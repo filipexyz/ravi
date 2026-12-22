@@ -4644,71 +4644,78 @@ describe("recovery admission under contention", () => {
 
   for (const phase of ["saved", "published"]) {
     for (const change of ["vacant", "reuse"]) {
-      it(`B11 routes a saved input after rename — ${phase} — ${change}`, async () => {
-        const credential = exhaustedClaudeCredential();
-        const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
-        const next = dispatcherForRecovery();
-        const epoch = "stale-name";
-        try {
-          await liveIntake(first).send({ prompt: "held-original", source: SOURCE });
-          dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
-          first.stopPoolReclaimer();
-          first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
-          first.shutdownAll();
-          resetRuntimeCredentialHealth(credential);
-          closeSessionStore();
-          closeRouterDb();
-          if (phase === "saved") changeOwner(change);
-          const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })[0]!;
-          const sent: RuntimeLaunchPrompt[] = [];
-          const result = await deliverDaemonRestartSessionEvent(
-            {
-              sessionName: snapshot.sessionName,
-              sessionKey: SESSION_KEY,
-              kind: "active",
-              restartEpoch: epoch,
-              reason: "test",
-              snapshot,
-            },
-            {
-              hasDelivery: dbHasDaemonRestartResumeDelivery,
-              markDelivered: dbMarkDaemonRestartResumeDelivered,
-              isTerminalTaskSession: () => false,
-              resolveSource: () => undefined,
-              publish: async (name, payload) => {
-                expect(name).toBe("main");
-                sent.push(payload);
+      for (const mode of ["continue", "pending_only"]) {
+        it(`B11 routes a saved input after rename — ${phase} — ${change} — ${mode}`, async () => {
+          const credential = exhaustedClaudeCredential();
+          const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+          const next = dispatcherForRecovery();
+          const epoch = "stale-name";
+          try {
+            await liveIntake(first).send({ prompt: "held-original", source: SOURCE });
+            dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+            first.stopPoolReclaimer();
+            first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+            first.shutdownAll();
+            resetRuntimeCredentialHealth(credential);
+            closeSessionStore();
+            closeRouterDb();
+            if (phase === "saved") changeOwner(change);
+            const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })[0]!;
+            // A normal held snapshot includes readable authority and emits a
+            // continuation. Also exercise a publisher restricted to pending work.
+            if (mode === "pending_only")
+              snapshot.metadata = { ...snapshot.metadata, crashRecoveryRestartResumeMode: mode };
+            const sent: RuntimeLaunchPrompt[] = [];
+            const result = await deliverDaemonRestartSessionEvent(
+              {
+                sessionName: snapshot.sessionName,
+                sessionKey: SESSION_KEY,
+                kind: "active",
+                restartEpoch: epoch,
+                reason: "test",
+                snapshot,
               },
-            },
-          );
-          expect(result.status).toBe("delivered");
-          expect(sent[0]?._daemonRestartResume?.pendingOnly).toBeTrue();
-          expect(dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })).toHaveLength(0);
-          if (phase === "published") changeOwner(change);
-          const seen: string[] = [];
-          spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
-            const text = await deliveredText(
-              options,
-              options.sessionName === "moved" ? SESSION_KEY : "agent:main:other",
+              {
+                hasDelivery: dbHasDaemonRestartResumeDelivery,
+                markDelivered: dbMarkDaemonRestartResumeDelivered,
+                isTerminalTaskSession: () => false,
+                resolveSource: () => undefined,
+                publish: async (name, payload) => {
+                  expect(name).toBe("main");
+                  sent.push(payload);
+                },
+              },
             );
-            seen.push(options.sessionName + "/" + text);
-          });
-          const intake = liveIntake(next);
-          await intake.send(sent[0]!);
-          await intake.send(sent[0]!);
-          expect(intake.msg.ack).toHaveBeenCalledTimes(2);
-          expect(intake.msg.nak).not.toHaveBeenCalled();
-          expect(seen.map((s) => s.split("/")[0])).toEqual(["moved"]);
-          expect(seen.join("").match(/held-original/g)).toEqual(["held-original"]);
-          expect(next.stashedMessages.size).toBe(0);
-        } finally {
-          first.shutdownAll();
-          next.shutdownAll();
-        }
-      });
+            expect(result.status).toBe("delivered");
+            expect(sent[0]?._daemonRestartResume?.sessionKey).toBe(SESSION_KEY);
+            expect(sent[0]?._daemonRestartResume?.pendingOnly === true).toBe(mode === "pending_only");
+            expect(dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })).toHaveLength(0);
+            if (phase === "published") changeOwner(change);
+            const seen: string[] = [];
+            spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+              const text = await deliveredText(
+                options,
+                options.sessionName === "moved" ? SESSION_KEY : "agent:main:other",
+              );
+              seen.push(options.sessionName + "/" + text);
+            });
+            const intake = liveIntake(next);
+            await intake.send(sent[0]!);
+            await intake.send(sent[0]!);
+            expect(intake.msg.ack).toHaveBeenCalledTimes(2);
+            expect(intake.msg.nak).not.toHaveBeenCalled();
+            expect(seen.map((s) => s.split("/")[0])).toEqual(["moved"]);
+            expect(seen.join("").match(/held-original/g)).toEqual(["held-original"]);
+            expect(seen.join("")).not.toContain("Daemon reiniciou");
+            expect(next.stashedMessages.size).toBe(0);
+          } finally {
+            first.shutdownAll();
+            next.shutdownAll();
+          }
+        });
+      }
     }
   }
-
   for (const paused of [false, true]) {
     it(`COR-B2 restart beyond deadline with owner pause — ${paused}`, async () => {
       const credential = exhaustedClaudeCredential();
@@ -6375,8 +6382,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       try {
         const old = await historicalSuite(boundaryDir, "c01cb156bb31be7aa4de92e0b5740eaffed517c0");
         for (const filter of [
-          "B11 routes a saved input after rename — saved — reuse",
-          "B11 routes a saved input after rename — published — reuse",
+          "B11 routes a saved input after rename — saved — reuse — continue",
+          "B11 routes a saved input after rename — published — reuse — continue",
           "arrival beats credential timer — offset 0 ms",
           "arrival beats credential timer — offset 1 ms",
           "expires before the busy transfer if the first prune crosses the deadline",
@@ -6532,9 +6539,9 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "wake-route",
         "prompt-subscription",
-        "if (wake?.pendingOnly && !wake.noticeOnly && wake.sessionKey)",
+        "if (wake?.sessionKey && !wake.noticeOnly)",
         "if (false)",
-        "B11 routes a saved input after rename — published — reuse",
+        "B11 routes a saved input after rename — published — reuse — continue",
         "toEqual",
       ],
 
@@ -6589,7 +6596,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "busy-transfer",
         "session-dispatcher",
-        "this.transferToLive(name, live);",
+        "this.transferToLive(name, live, notifiedChats);",
         "return;",
         "moved input keeps a consumer — live",
         "toHaveLength",

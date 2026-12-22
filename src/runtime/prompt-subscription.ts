@@ -731,10 +731,10 @@ export class RuntimePromptSubscription {
     intake = captureStartTarget(sessionName),
   ): Promise<void> {
     // A restart notification can be published before a rename. Only the
-    // persisted generation can redirect a pending-only wake. Never forward
+    // persisted generation can redirect a wake as pending-only. Never forward
     // producer text, caller authority or a continuation to another name.
     const wake = prompt._daemonRestartResume;
-    if (wake?.pendingOnly && !wake.noticeOnly && wake.sessionKey) {
+    if (wake?.sessionKey && !wake.noticeOnly) {
       const current = getSession(wake.sessionKey);
       const name = current?.name ?? current?.sessionKey;
       if (current && name && name !== sessionName) {
@@ -750,6 +750,10 @@ export class RuntimePromptSubscription {
             );
           })
         ) {
+          if (!this.options.canAcceptPrompt(name)) {
+            msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+            return;
+          }
           sessionName = name;
           intake = { sessionKey: current.sessionKey, createdAt: current.createdAt, agentId: current.agentId };
           prompt = buildDaemonRestartResumePrompt({
