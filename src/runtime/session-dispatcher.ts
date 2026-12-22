@@ -27,6 +27,7 @@ import {
   holdBootstrapNote,
   restartInputReceipt,
   restartLedgerDelivered,
+  restartEpochTakenByProvider,
   isBootstrap,
   isHeldNoteAvailable,
   retainedBootstrap,
@@ -130,7 +131,6 @@ import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { getReviewEndEvent } from "../session-trace/session-trace-db.js";
 import {
   buildRestartLostBackgroundTasksPrompt,
-  markRestartTaskReportDelivered,
   returnRestartTaskReport,
   takeRestartTaskReport,
 } from "./restart-background-tasks.js";
@@ -160,7 +160,7 @@ import {
   shouldInterruptRuntimeForIncoming,
   type RuntimeInterruptSuccessorPreparation,
   wakeRuntimeSessionIfDeliverable,
-  markStashedRestartReportsDelivered,
+  markRestartReportWakesAdmitted,
 } from "./delivery-queue.js";
 import { resolveSessionOutputTargetPreserving } from "./session-output-target.js";
 import { triggerAuthorityLendsOwner, triggerOwnSessionAdmitsPrompt } from "../triggers/authority.js";
@@ -692,9 +692,9 @@ export class RuntimeSessionDispatcher {
       );
     });
     if (!owned.length) return 0;
-    // The origin's own runtime takes a returned restart report here: its claim counts as delivered (security N2).
-    markStashedRestartReportsDelivered(name, live, owned);
     appendUniqueRuntimeMessages(live.pendingMessages, owned);
+    // The origin's own runtime took a returned restart report: its claim counts as delivered (security N2).
+    markRestartReportWakesAdmitted(name, live, owned);
     const taken = new Set(owned);
     const remaining = queue.filter((m) => !taken.has(m));
     if (remaining.length) this.stashedMessages.set(name, remaining);
@@ -959,6 +959,8 @@ export class RuntimeSessionDispatcher {
   ) {
     const sessionKey = restart?.sessionKey ?? getSessionByName(sessionName)?.sessionKey;
     if (!restart || !sessionKey) return;
+    // The provider took an input of this restart: its turn ran and delivered the report (B26.3).
+    if (restartEpochTakenByProvider(sessionKey, restart.restartEpoch)) return;
     // Checked here, right before the claim: an earlier await may have let the name
     // move to another owner. Only the current, unexpired owner of the same key and
     // agent gets the report back; otherwise nothing is claimed (security N1).
@@ -1035,12 +1037,11 @@ export class RuntimeSessionDispatcher {
    * belongs to another owner, refuse it and give the report back to that key's
    * native recovery, never to the new owner (B29).
    */
-  /** `admitting`: the last point before the wake joins a queue or a start. Admitted there, its claim can no longer
-   * be given back, so a later copy of the same wake undoes nothing (security N1). */
+  /** This only checks: the claim is marked delivered once the wake is actually in the origin's queue
+   * (`markRestartReportWakesAdmitted`), so a failure before that leaves the report returnable (security N1, B29). */
   private refuseForeignRestartReport(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
-    admitting = false,
     /** The runtime that would take the wake: it must be the origin's too, not only the registry entry (B29). */
     runtime?: { sessionKey: string; agentId?: string },
   ): boolean {
@@ -1059,19 +1060,8 @@ export class RuntimeSessionDispatcher {
       (!runtime ||
         (runtime.sessionKey === wake.originSessionKey &&
           (!wake.originAgentId || runtime.agentId === wake.originAgentId)))
-    ) {
-      if (admitting && wake.originRestartEpoch)
-        try {
-          markRestartTaskReportDelivered({
-            sessionKey: wake.originSessionKey,
-            restartEpoch: wake.originRestartEpoch,
-            taskIds: wake.taskIds,
-          });
-        } catch (error) {
-          log.error("Could not mark an admitted restart task report", { sessionName, error });
-        }
+    )
       return false;
-    }
     log.warn("Refusing a restart task report for a session that changed owner", { sessionName });
     if (wake.originRestartEpoch)
       try {
@@ -1453,12 +1443,23 @@ export class RuntimeSessionDispatcher {
     for (const [sessionName, messages] of this.stashedMessages) {
       // stopPoolReclaimer has already cancelled the waiters on normal shutdown.
       // Partition the actual atoms, independently of timer ownership. An atom restored for another owner of the
-      // name (restoredFor) is not the current owner's to snapshot.
+      // name (restoredFor) is never the current owner's: it is kept under its own session's current name while that
+      // session is unexpired with the same agent, and dropped otherwise.
       const owner = currentQueueOwner(sessionName);
       for (const message of messages) {
-        if (!matchesRestoredOwner(message, owner)) continue;
-        const snapshot = queuedOwner(sessionName, message, "stashed");
+        let named = sessionName;
+        if (!matchesRestoredOwner(message, owner)) {
+          const target = message.restoredFor!;
+          const origin = getUnexpiredSession(target.sessionKey);
+          if (!origin || origin.agentId !== target.agentId) continue;
+          named = origin.name ?? origin.sessionKey;
+        }
+        const snapshot = queuedOwner(named, message, "stashed");
         if (!snapshot) continue;
+        // The origin's name must still resolve to the origin itself, never to another session.
+        if (named !== sessionName && snapshot.sessionKey !== message.restoredFor?.sessionKey) continue;
+        if (named !== sessionName && !snapshot.metadata.live)
+          snapshot.metadata[CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY] = "pending_only";
         const owned = stashedByOwner.get(snapshot) ?? [];
         owned.push(message);
         stashedByOwner.set(snapshot, owned);
@@ -2164,6 +2165,9 @@ export class RuntimeSessionDispatcher {
       !prompt[retainedSupplement] &&
       !prompt[bootstrapBinding] &&
       !isThreadAttentionPrompt(prompt) &&
+      // A returned restart report goes straight to the admission that checks its origin: a timer keyed only by the
+      // name would carry it to whoever owns the name when it fires or when the daemon stops (B29).
+      !prompt._backgroundTask?.originSessionKey &&
       defer &&
       debounceMs &&
       debounceMs > 0 &&
@@ -4062,7 +4066,7 @@ export class RuntimeSessionDispatcher {
         }
       }
       // The last point before a cold start: a returned restart report goes only to its origin (B29).
-      if (this.refuseForeignRestartReport(sessionName, prompt, true)) return;
+      if (this.refuseForeignRestartReport(sessionName, prompt)) return;
       this.inFlightStartPrompts.set(sessionName, prompt);
       await startRuntimeSession({
         sessionName,
@@ -4075,7 +4079,13 @@ export class RuntimeSessionDispatcher {
         holdPausedRecovery: (key) => this.holdPausedRecovery(sessionName, prompt, key),
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
-        onRuntimeRegistered: options.onRuntimeRegistered,
+        onRuntimeRegistered: () => {
+          // The runtime is registered with the start's inputs in its queue: a returned report it carries is
+          // admitted by its origin only now, not at the check before the launch (security N1, B29).
+          const registered = this.streamingSessions.get(sessionName);
+          if (registered) markRestartReportWakesAdmitted(sessionName, registered, registered.pendingMessages);
+          options.onRuntimeRegistered?.();
+        },
         deferAbandonment: (id, reason) => this.pendingAbandonments.set(id, reason),
         drainPendingStarts: (failedTransfer) => {
           if (failedTransfer) this.failedSuccessorTransfers.add(failedTransfer);
@@ -5689,7 +5699,7 @@ export class RuntimeSessionDispatcher {
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
     if (prompt._daemonRestartResume) this.assertRestartRuntime(sessionName, prompt);
     // The last point before a returned restart report joins the live queue: the name may have moved (B29).
-    if (this.refuseForeignRestartReport(sessionName, prompt, true, existing)) return;
+    if (this.refuseForeignRestartReport(sessionName, prompt, existing)) return;
     log.info("Streaming: pushing message to existing session", { sessionName, reason: "live_session_queue" });
     if (sessionEntry) {
       updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
@@ -5718,6 +5728,8 @@ export class RuntimeSessionDispatcher {
       : [createQueuedRuntimeUserMessage(prompt)];
     if (!queuedMessages.length) return;
     appendUniqueRuntimeMessages(existing.pendingMessages, queuedMessages);
+    // Now in the origin's live queue: a returned report's claim can no longer be given back (security N1, B29).
+    markRestartReportWakesAdmitted(sessionName, existing, queuedMessages);
     updateRuntimeLiveState(sessionName, {
       activity: "thinking",
       summary: existing.turnActive ? `queued ${existing.pendingMessages.length}` : "prompt queued",

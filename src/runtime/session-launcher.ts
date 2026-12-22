@@ -189,7 +189,14 @@ export function holdStartForRuntimeCredential(
         unjudged.credentialHeld && unjudged.queuedAt !== undefined
           ? unjudged
           : { ...unjudged, credentialHeld: true as const, queuedAt: unjudged.queuedAt ?? now };
-      return owner && !marked.restoredFor ? { ...marked, restoredFor: owner } : marked;
+      // An ordinary input a restart restored carries that restart only as `restartEpoch`, which the next delivery
+      // overwrites. Held now, it keeps that restart as the one it was restored for, so its expiry can give that
+      // restart's task report back (B26.3).
+      const restored =
+        marked.restartEpoch && !marked.restoredRestartEpoch
+          ? { ...marked, restoredRestartEpoch: marked.restartEpoch }
+          : marked;
+      return owner && !restored.restoredFor ? { ...restored, restoredFor: owner } : restored;
     }),
   );
   options.holdForRuntimeCredential({ sessionName, selection });

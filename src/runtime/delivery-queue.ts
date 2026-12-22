@@ -1540,10 +1540,11 @@ export function isCurrentBootstrapInput(message: Pick<RuntimeUserMessage, "launc
 }
 
 /**
- * A returned restart task report stashed during a start under way counts as delivered only when its origin's own
- * runtime takes it: until then a refused copy can still give it back (security N2, c60927a).
+ * A returned restart task report counts as delivered only once it is in its origin's own runtime queue (live, taken
+ * from a stash, or the first input of its cold start): until then a failure or a refused copy can still give it back
+ * (security N1 and N2, B29).
  */
-export function markStashedRestartReportsDelivered(
+export function markRestartReportWakesAdmitted(
   sessionName: string,
   session: { sessionKey?: string; agentId?: string },
   stashed: RuntimeUserMessage[],
@@ -1600,10 +1601,10 @@ export async function* createRuntimeMessageGenerator({
       deferred.push(message);
       return false;
     });
-    markStashedRestartReportsDelivered(sessionName, session, owned);
     // A recovery stash can hold a retained turn next to the group that folded the same input: it is sent once.
     for (const message of withoutRepeatedRestartInputs(owned).reverse())
       session.pendingMessages.unshift({ ...message });
+    markRestartReportWakesAdmitted(sessionName, session, owned);
     if (deferred.length) stashedMessages.set(sessionName, deferred);
     else stashedMessages.delete(sessionName);
   }

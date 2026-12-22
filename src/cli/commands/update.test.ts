@@ -1456,6 +1456,9 @@ describe("managed update cutover readiness", () => {
   it("coordinated: keeps the intake recovery intent when the read confirming the runner's delete throws (B30)", async () => {
     const result = await exerciseRebind({ failReadsAfterIntakeDelete: 1 });
     expect(result.ok).toBe(false);
+    // Both events happened (an absent one has index −1, which would also be "less than").
+    expect(result.events).toContain("start:ravi");
+    expect(result.events).toContain("delete:ravi-channels:20");
     expect(result.events.indexOf("start:ravi")).toBeLessThan(result.events.indexOf("delete:ravi-channels:20"));
     expect(result.events).not.toContain("start:ravi-channels");
     expect(result.intake).toMatchObject({ by: "update-refused" });

@@ -1,3 +1,4 @@
+import { commitRestartLedgerReceipts } from "./start-admission-inbox.js";
 import * as launcher from "./session-launcher.js";
 import { configStore } from "../config-store.js";
 import { resolveRuntimeSessionIdentity } from "./session-resolver.js";
@@ -1443,7 +1444,14 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         },
       );
 
-      it.each(["onlyExpired", "boundary", "withSuccessor", "earlierEpoch", "foldedPartOwes"] as const)(
+      it.each([
+        "onlyExpired",
+        "boundary",
+        "withSuccessor",
+        "earlierEpoch",
+        "foldedPartOwes",
+        "earlierEpochTaken",
+      ] as const)(
         "keeps the native task wake when the restored queue held only expired credential holds (B26, %s)",
         async (mode) => {
           const calls: string[] = [];
@@ -1470,7 +1478,9 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               credentialHeld: true as const,
               queuedAt: s.now - 4 * 60 * 60_000 - (mode === "boundary" ? 0 : 1),
               // earlierEpoch (B26.3): an earlier restart restored this hold and its receipt took the task's report.
-              ...(mode === "earlierEpoch" || mode === "foldedPartOwes" ? { restoredRestartEpoch: "old-0" } : {}),
+              ...(mode === "earlierEpoch" || mode === "foldedPartOwes" || mode === "earlierEpochTaken"
+                ? { restoredRestartEpoch: "old-0" }
+                : {}),
             };
             const successor = createQueuedRuntimeUserMessage({ prompt: "valid successor" });
             // COR-N2 (c60927a): an input restored by old-0 was later folded under a new carrier (a steering cohort);
@@ -1486,7 +1496,10 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               foldedFrom: [foldedPart, { ...fresh }],
               foldedPendingIds: [foldedPart.pendingId!],
             };
-            if (mode === "earlierEpoch" || mode === "foldedPartOwes")
+            // earlierEpochTaken (Codex B26.3): the provider took another input of old-0, so old-0's turn ran.
+            if (mode === "earlierEpochTaken")
+              commitRestartLedgerReceipts([{ sessionKey, restartEpoch: "old-0", pendingId: "other-input" }]);
+            if (mode === "earlierEpoch" || mode === "foldedPartOwes" || mode === "earlierEpochTaken")
               recordSessionEvent({
                 sessionKey,
                 sessionName,
@@ -1515,6 +1528,14 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             const delivered = s.f.messages.map((m) => m.message.content);
             expect(delivered).not.toContainEqual(expect.stringContaining("held for a credential"));
             expect(expired).toEqual([expect.objectContaining({ receipt: held.pendingId, cause: "credential" })]);
+            if (mode === "earlierEpochTaken") {
+              // old-0's turn ran and delivered the report: it does not reopen and nothing wakes the task again.
+              expect(calls).toEqual([]);
+              expect(reports()).toEqual([
+                { owner: sessionKey, id: "lost", epoch: "old-0", reason: "reported_by_restart_turn" },
+              ]);
+              return;
+            }
             if (mode === "foldedPartOwes") {
               // The folded part still owes old-0: its report stays with old-0's receipt and the composed input's turn
               // does not report the task a second time under new-1 (COR-N2, the dispatcher's rule).

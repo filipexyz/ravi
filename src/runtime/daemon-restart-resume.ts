@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { hasOpenTurnApprovalForSession } from "../approval/store.js";
 import { restartEpochsOwedBy, restoredRestartEpochs, type RuntimeUserMessage } from "./host-session.js";
+import { restartEpochTakenByProvider } from "./start-admission-inbox.js";
 import {
   dbDeferUpdateQueue,
   dbObserveUpdateApproval,
@@ -812,7 +813,10 @@ async function deliverRestartEventOnce(
       try {
         reopenRestartReports({
           sessionKey,
-          restartEpochs: expired.flatMap(restoredRestartEpochs).filter((epoch) => !stillOwed.has(epoch)),
+          // An epoch whose turn the provider already ran delivered its report: it never reopens (B26.3).
+          restartEpochs: expired
+            .flatMap(restoredRestartEpochs)
+            .filter((epoch) => !stillOwed.has(epoch) && !restartEpochTakenByProvider(sessionKey, epoch)),
           currentEpoch: restartEpoch,
         });
       } catch (error) {

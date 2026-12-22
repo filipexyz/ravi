@@ -9,6 +9,7 @@ import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failur
 import { RuntimeStartCapacityError } from "./start-admission.js";
 import { afterEach, beforeEach, describe, expect, it, mock, setSystemTime, spyOn } from "bun:test";
 import { getRecentHistory } from "../db.js";
+import * as dbModule from "../db.js";
 import { configStore } from "../config-store.js";
 import { nats } from "../nats.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
@@ -80,7 +81,7 @@ import {
   dbSavePendingRestartAck,
   dbUpsertDaemonRestartEpoch,
 } from "../router/router-db.js";
-import { restartLedgerDelivered } from "./start-admission-inbox.js";
+import { commitRestartLedgerReceipts, restartLedgerDelivered } from "./start-admission-inbox.js";
 import { spawnSync } from "node:child_process";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { join } from "node:path";
@@ -3160,6 +3161,39 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       await cleanupIsolatedRaviState(stateDir);
     }
   });
+
+  // N26 conciliation with #1503 (no new ID): an atom restored for A waits in the stash under a name that B now owns.
+  // The snapshot keeps it under A's current name and key, and never under B; with A expired it is dropped.
+  it.each(["originRenamed", "originExpired"] as const)(
+    "keeps a stashed atom restored for a renamed session under that session, never the new owner of the name (%s)",
+    async (mode) => {
+      const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-restored-owner-");
+      try {
+        const now = Date.now();
+        const keyA = "agent:dev:test:owner-a";
+        const keyB = "agent:dev:test:owner-b";
+        getOrCreateSession(keyA, "dev", stateDir, { name: "shared" });
+        renameSessionName(keyA, "owner-a-renamed");
+        getOrCreateSession(keyB, "dev", stateDir, { name: "shared" });
+        if (mode === "originExpired") deleteSession(keyA);
+        dbUpsertDaemonRestartEpoch({ restartEpoch: "epoch-owner", reason: "test", createdAt: now });
+        const dispatcher = createDispatcher(2);
+        const ofA = {
+          ...createQueuedRuntimeUserMessage({ prompt: "work of A" }),
+          restoredFor: { sessionKey: keyA, agentId: "dev" },
+        };
+        const ofB = createQueuedRuntimeUserMessage({ prompt: "work of B" });
+        dispatcher.stashedMessages.set("shared", [ofA, ofB]);
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch: "epoch-owner", reason: "test", stoppedAt: now });
+        const contents = (key: string) =>
+          (dbGetDaemonRestartPendingMessages("epoch-owner", key) as RuntimeUserMessage[]).map((m) => m.message.content);
+        expect(contents(keyB)).toEqual(["work of B"]);
+        expect(contents(keyA)).toEqual(mode === "originRenamed" ? ["work of A"] : []);
+      } finally {
+        await cleanupIsolatedRaviState(stateDir);
+      }
+    },
+  );
 
   it("excludes an unsafe physical turn from daemon restart snapshots while preserving successors", async () => {
     const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-safe-restart-snapshot-");
@@ -8821,19 +8855,29 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
   // B26.3 through the real restore: E1 restored a held input P and its receipt took task T's report; E2 restores P
   // again from the snapshot and P expires in transport (at or past its deadline) or while waiting for the slot. The
   // last input fell, so T is woken once through E1's report. A surviving sibling keeps the turn and wakes nothing.
-  it.each(["beforeDeadline", "atDeadline", "pastDeadline", "atDeadlineWithSibling", "waitForSlot"] as const)(
+  // Codex B26.3 (c60927a): P was an ordinary input E1 restored, and the launcher held it for a credential only at
+  // E1's start (`ordinaryHeld*`, built by the real `holdStartForRuntimeCredential`); `ordinaryHeldTaken` adds a
+  // provider receipt for another input of E1, so E1's turn ran and its report is not given back.
+  it.each([
+    "beforeDeadline",
+    "atDeadline",
+    "pastDeadline",
+    "atDeadlineWithSibling",
+    "waitForSlot",
+    "ordinaryHeldAtDeadline",
+    "ordinaryHeldWaitForSlot",
+    "ordinaryHeldTaken",
+  ] as const)(
     "B26 gives E1's report back when a hold restored by E1 and E2 expires on its E2 restore (%s)",
     async (mode) => {
       await withTaskSession("ravi-cred-e1e2-", async ({ sessionName }) => {
         const sessionKey = `agent:main:test:${sessionName}`;
         const restartEpoch = `e2-${mode}`;
         const deadline = 1_800_000_000_000;
+        const ordinaryHeld = mode.startsWith("ordinaryHeld");
+        const slotWait = mode === "waitForSlot" || mode === "ordinaryHeldWaitForSlot";
         let clock =
-          mode === "beforeDeadline" || mode === "waitForSlot"
-            ? deadline - 1
-            : mode === "pastDeadline"
-              ? deadline + 1
-              : deadline;
+          mode === "beforeDeadline" || slotWait ? deadline - 1 : mode === "pastDeadline" ? deadline + 1 : deadline;
         setSystemTime(new Date(clock));
         const launch = spyOn(launcherModule, "startRuntimeSession").mockResolvedValue();
         const emit = spyOn(nats, "emit").mockImplementation(async () => {});
@@ -8849,16 +8893,38 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             payloadJson: { taskId: "lost-1", restartEpoch: "E1", reason: "reported_by_restart_turn" },
           });
           dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
-          const held = {
-            ...createQueuedRuntimeUserMessage({
-              prompt: "held",
-              source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
-            }),
+          const heldBase = createQueuedRuntimeUserMessage({
+            prompt: "held",
+            source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+          });
+          let held = {
+            ...heldBase,
             credentialHeld: true as const,
             queuedAt: deadline - 4 * 60 * 60_000,
             restoredRestartEpoch: "E1",
             restoredFor: { sessionKey, agentId: "main" },
-          };
+          } as RuntimeUserMessage;
+          if (ordinaryHeld) {
+            // E1 restored P as an ordinary input (only `restartEpoch`); E1's start then found no credential.
+            const ordinary = { ...heldBase, queuedAt: deadline - 4 * 60 * 60_000, restartEpoch: "E1" };
+            const stash = new Map<string, RuntimeUserMessage[]>();
+            const result = launcherModule.holdStartForRuntimeCredential(
+              {
+                sessionName,
+                prompt: { prompt: "held", _resumeStashedMessages: true },
+                stashedMessages: stash,
+                holdForRuntimeCredential: () => true,
+              },
+              [ordinary],
+              { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+              { sessionKey, agentId: "main" },
+            );
+            expect(result.held).toBe(true);
+            held = stash.get(sessionName)![0]!;
+            expect(held.credentialHeld).toBe(true);
+            if (mode === "ordinaryHeldTaken")
+              commitRestartLedgerReceipts([{ sessionKey, restartEpoch: "E1", pendingId: "other-input" }]);
+          }
           const sibling = createQueuedRuntimeUserMessage({ prompt: "sibling" });
           dbRecordDaemonRestartSessionSnapshot({
             restartEpoch,
@@ -8908,7 +8974,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           };
           const original = reserve.reserveRuntimeSessionStart.bind(dispatcher);
           reserve.reserveRuntimeSessionStart = async (...args) => {
-            if (mode === "waitForSlot") {
+            if (slotWait) {
               clock = deadline + 1;
               setSystemTime(new Date(clock));
             }
@@ -8924,6 +8990,10 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           } else if (mode === "atDeadlineWithSibling") {
             expect(wakes).toEqual([]);
             expect(launched).toEqual([sibling.pendingId]);
+          } else if (mode === "ordinaryHeldTaken") {
+            // E1's turn ran: its report was delivered and is never given back.
+            expect(launch).not.toHaveBeenCalled();
+            expect(wakes).toEqual([]);
           } else {
             expect(launch).not.toHaveBeenCalled();
             expect(wakes).toEqual([{ name: sessionName, taskIds: ["lost-1"] }]);
@@ -8947,6 +9017,11 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     "duringColdStart",
     "redeliveredAfterAdmission",
     "registryAProcessB",
+    "debounceSameOwner",
+    "debounceNameMoved",
+    "saveFailsLive",
+    "saveFailsPendingStart",
+    "launchFailsCold",
   ] as const)("B29 never delivers a returned restart report to a new owner of the name (%s)", async (mode) => {
     await withTaskSession("ravi-cred-dest-", async ({ sessionName, stateDir }) => {
       const sessionKey = `agent:main:test:${sessionName}`;
@@ -9005,6 +9080,78 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         return;
       }
       expect(accepted).toHaveLength(1);
+      if (mode === "saveFailsLive" || mode === "saveFailsPendingStart" || mode === "launchFailsCold") {
+        // Codex addendum (c60927a): the wake passes the origin check, then fails before it is in the origin's queue
+        // (a controlled write failure in saveMessage, or a launch that throws before the runtime registers). This
+        // simulates the consumer's retry after a NAK; it is not a transport redelivery observed. The name then moves
+        // to B and the retry is refused: the claim was never marked delivered, so the report goes back to A.
+        const claimStatus = () =>
+          (
+            getDb()
+              .query(
+                "SELECT status FROM session_events WHERE session_key=? AND event_type='background_task.restart_report_released'",
+              )
+              .all(sessionKey) as Array<{ status: string }>
+          ).map((row) => row.status);
+        const liveA = createTaskBoundSession({ turnActive: false, sessionKey });
+        if (mode === "saveFailsLive") dispatcher.streamingSessions.set(sessionName, liveA);
+        if (mode === "saveFailsPendingStart") dispatcher.pendingStartSessions.add(sessionName);
+        const save = spyOn(dbModule, "saveMessage").mockImplementation(() => {
+          throw new Error("fixture: database busy");
+        });
+        const launch = spyOn(launcherModule, "startRuntimeSession").mockRejectedValue(
+          new Error("fixture: launch failed before the runtime registered"),
+        );
+        const { name: _f, ...wake } = accepted[0]!;
+        try {
+          await dispatcher.handlePromptImmediate(sessionName, structuredClone(wake) as never).catch(() => {});
+        } finally {
+          save.mockRestore();
+          launch.mockRestore();
+        }
+        expect(liveA.pendingMessages).toEqual([]);
+        expect(claimStatus()).toEqual(["released"]);
+        expect(lost()).toBeGreaterThan(0);
+        dispatcher.streamingSessions.delete(sessionName);
+        dispatcher.pendingStartSessions.delete(sessionName);
+        dispatcher.stashedMessages.delete(sessionName);
+        moveName();
+        const liveB = createTaskBoundSession({ turnActive: false, sessionKey: `agent:main:test:other-${sessionName}` });
+        dispatcher.streamingSessions.set(sessionName, liveB);
+        await dispatcher.handlePromptImmediate(sessionName, structuredClone(wake) as never);
+        expect(liveB.pendingMessages).toEqual([]);
+        expect(lost()).toBe(0);
+        expect(claimStatus()).toEqual([]);
+        return;
+      }
+      if (mode === "debounceSameOwner" || mode === "debounceNameMoved") {
+        // Codex B29 (c60927a): the agent groups live input by name. The wake comes through the production intake with
+        // a deferred receipt and never enters that per-name buffer: it reaches the origin's live queue at once, or,
+        // with the name already moved, it is refused before any write and the report goes back.
+        dbUpdateAgent("main", { debounceMs: 60000 });
+        configStore.refresh();
+        if (mode === "debounceNameMoved") moveName();
+        const live = createTaskBoundSession({
+          turnActive: false,
+          sessionKey: mode === "debounceNameMoved" ? `agent:main:test:other-${sessionName}` : sessionKey,
+        });
+        dispatcher.streamingSessions.set(sessionName, live);
+        const defer = mock((): never => {
+          throw new Error("returned report entered the debounce buffer");
+        });
+        const { name: _d, ...wake } = accepted[0]!;
+        await dispatcher.handlePrompt(sessionName, wake as never, undefined, defer);
+        expect(defer).not.toHaveBeenCalled();
+        expect(dispatcher.debounceStates.has(sessionName)).toBe(false);
+        if (mode === "debounceSameOwner") {
+          expect(live.pendingMessages).toHaveLength(1);
+          expect(lost()).toBeGreaterThan(0);
+        } else {
+          expect(live.pendingMessages).toEqual([]);
+          expect(lost()).toBe(0);
+        }
+        return;
+      }
       if (mode === "registryAProcessB") {
         // The name is A's in the registry again, but the runtime under it is still B's (B reused the name, started a
         // turn and waits for input): the wake must not join B's queue (B29).
