@@ -69,6 +69,7 @@ import {
   reconcileChildRuns,
   releaseChildRunRuntime,
 } from "../automation/child-runs.js";
+import { reportCronOutcome } from "./delivery.js";
 import { notifyAutomationOff } from "./automation-notice.js";
 import {
   deliverCronFailureReports,
@@ -77,7 +78,6 @@ import {
   notifyUndeliveredRunReturn,
   prepareCronFailureReport,
   recordUnreadableCronFailure,
-  resolveCronFailureAlerts,
   type CronFailureJob,
   type CronFailureReport,
 } from "./failure-notification.js";
@@ -88,6 +88,8 @@ import {
   cronRunNotification,
   pendingCronFailureReports,
   pendingCronTerminals,
+  pendingCronDeliveries,
+  reconcileCronDelivery,
   markCronRunReported,
   rebindCronRunSession,
   isCronFailureReportPending,
@@ -473,9 +475,13 @@ export class CronRunner {
       return;
     }
 
+    const oneShot = job.deleteAfterRun || job.schedule.type === "at";
+    if (scheduled && oneShot && (current.nextRunAt === undefined || current.nextRunAt > startTime)) return;
     if (scheduled && job.sessionTarget === "thread" && (await this.threadRunStillOpen(job, startTime))) {
       // One run at a time: a slow run never piles up open children. A manual run still goes.
-      dbSetJobNextRun(job.id, this.calculateFollowupRun(job, startTime));
+      // A new one-shot scheduled during the open run has not been admitted. Defer it without
+      // spinning on an overdue timer or restoring a slot consumed concurrently by a manual run.
+      dbSetJobNextRun(job.id, job.nextRunAt, oneShot ? startTime + 60_000 : this.calculateFollowupRun(job, startTime));
       log.info("Thread run skipped; the previous run is still open", { jobId: job.id, jobName: job.name });
       return;
     }
@@ -484,11 +490,12 @@ export class CronRunner {
     try {
       const sessionName =
         job.sessionTarget === "thread"
-          ? await this.executeThreadJob(job, startTime, authority, runId)
+          ? await this.executeThreadJob(job, startTime, authority, runId, scheduled)
           : job.sessionTarget === "main"
-            ? await this.executeMainJob(job, startTime, authority, runId)
-            : await this.executeIsolatedJob(job, startTime, authority, runId);
+            ? await this.executeMainJob(job, startTime, authority, runId, scheduled)
+            : await this.executeIsolatedJob(job, startTime, authority, runId, scheduled);
 
+      if (!sessionName) return;
       log.info("Job dispatched", { jobId: job.id, jobName: job.name, sessionName });
 
       // One-shots stay inspectable until their turn actually succeeds.
@@ -530,6 +537,16 @@ export class CronRunner {
   }
 
   private async reconcileTurnOutcomes(): Promise<void> {
+    const before = Date.now() - 2 * 60 * 60_000;
+    for (const runId of pendingCronDeliveries()) {
+      if (!this.running) return;
+      try {
+        await reportCronOutcome(reconcileCronDelivery(runId, before));
+      } catch (error) {
+        log.error("Failed to reconcile missing cron delivery", { runId, error });
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     for (const { finishedAt, ...outcome } of pendingCronTerminals()) {
       if (!this.running) return;
       try {
@@ -550,10 +567,14 @@ export class CronRunner {
       // bound (on whichever daemon made the thread). Anything else is not this run's turn.
       if (pending.session_name !== pendingChildRunSession(pending.id)) return;
       if (getChildRun(pending.id)?.childSessionName !== outcome.sessionName) return;
-      if (!rebindCronRunSession(pending.id, pending.session_name, outcome.sessionName)) return;
+      if (
+        !rebindCronRunSession(pending.id, pending.session_name, outcome.sessionName) &&
+        getCronRun(pending.id)?.session_name !== outcome.sessionName
+      )
+        return;
     }
     const state = buildCronTurnOutcomeState(outcome, { dispatchedAt: pending.admitted_at, now: finishedAt });
-    const settled = settleCronRun(pending.id, outcome.sessionName, state, finishedAt);
+    const settled = settleCronRun(pending.id, outcome.sessionName, state, finishedAt, outcome.deliveryIssue);
     if (!settled) return;
     // Closing claims the slot synchronously. Neither delivery should hold up the other.
     const closing = this.finishThreadRun(settled.id, state).catch((error) => {
@@ -562,19 +583,15 @@ export class CronRunner {
         error: error instanceof Error ? error.message : String(error),
       });
     });
-    if (state.lastStatus === "error") {
-      if (await notifyCronFailure(cronRunNotification(settled), state.lastError ?? "Agent turn failed"))
-        markCronRunReported(settled.id);
-    } else if (state.lastStatus === "ok") {
-      resolveCronFailureAlerts(settled.job_id, settled.admitted_at);
-    }
+    await reportCronOutcome(settled);
     await closing;
-    log[state.lastStatus === "ok" ? "info" : "warn"]("Job turn finished", {
+    log[settled.status === "error" ? "warn" : "info"]("Job turn finished", {
       jobId: settled.job_id,
       runId: settled.id,
       sessionName: outcome.sessionName,
       outcome: outcome.kind,
-      status: state.lastStatus,
+      status: settled.status,
+      delivery: settled.delivery_status,
       durationMs: state.lastDurationMs,
     });
   }
@@ -907,10 +924,12 @@ export class CronRunner {
     startTime: number,
     authority: CronRunAuthority,
     runId: string,
-  ): Promise<string> {
+    scheduled: boolean,
+  ): Promise<string | undefined> {
     const agentId = job.agentId ?? getDefaultAgentId();
 
     let sessionName: string;
+    let missingReply = false;
     let source: CronPromptSource | undefined;
 
     if (job.replySession) {
@@ -928,6 +947,7 @@ export class CronRunner {
       } else {
         // Fallback: derive source from old-style key and use main session
         source = deriveSourceFromSessionKey(job.replySession) ?? undefined;
+        missingReply = !source;
         sessionName = this.resolveMainSessionName(agentId);
       }
     } else {
@@ -941,7 +961,7 @@ export class CronRunner {
 
     const prompt = `[Cron: ${job.name} ${this.formatNow()}]\n${job.message}`;
 
-    this.trackAgentDispatch(job, sessionName, startTime, runId);
+    if (!this.trackAgentDispatch(job, sessionName, startTime, runId, scheduled)) return;
     await publishSessionPrompt(sessionName, {
       prompt,
       source: markCronSourceAsBackground(source),
@@ -951,6 +971,8 @@ export class CronRunner {
       _jobId: job.id,
       _cronAuthority: authority,
       _cronRunId: runId,
+      ...(job.replySession ? { _cronReplyExpected: true } : {}),
+      ...(missingReply ? { _cronReplyMissing: true } : {}),
     });
     return sessionName;
   }
@@ -964,7 +986,8 @@ export class CronRunner {
     startTime: number,
     authority: CronRunAuthority,
     runId: string,
-  ): Promise<string> {
+    scheduled: boolean,
+  ): Promise<string | undefined> {
     const agentId = job.agentId ?? getDefaultAgentId();
     const agent = getAgent(agentId);
     const agentCwd = agent ? expandHome(agent.cwd) : `/tmp/ravi-${agentId}`;
@@ -1007,7 +1030,7 @@ export class CronRunner {
       source.accountId = job.accountId;
     }
 
-    this.trackAgentDispatch(job, sessionName, startTime, runId);
+    if (!this.trackAgentDispatch(job, sessionName, startTime, runId, scheduled)) return;
     await publishSessionPrompt(sessionName, {
       prompt,
       source: markCronSourceAsBackground(source),
@@ -1017,6 +1040,8 @@ export class CronRunner {
       _jobId: job.id,
       _cronAuthority: authority,
       _cronRunId: runId,
+      ...(job.replySession ? { _cronReplyExpected: true } : {}),
+      ...(job.replySession && !source ? { _cronReplyMissing: true } : {}),
     });
     return sessionName;
   }
@@ -1033,7 +1058,8 @@ export class CronRunner {
     startTime: number,
     authority: CronRunAuthority,
     runId: string,
-  ): Promise<string> {
+    scheduled: boolean,
+  ): Promise<string | undefined> {
     const agentId = job.agentId ?? getDefaultAgentId();
     const parent = this.resolveThreadParent(job, agentId);
     const parentName = parent.name ?? parent.sessionKey;
@@ -1047,12 +1073,13 @@ export class CronRunner {
       _jobId: job.id,
       _cronAuthority: authority,
       _cronRunId: runId,
+      ...(surface ? { _cronReplyExpected: true } : {}),
     };
     if (surface) {
       // A visible run (a Slack thread under the parent's chat): its session is made when the thread
       // lands, and the launch above is published there then. Until bound, it goes by a placeholder.
       const pending = pendingChildRunSession(runId);
-      this.trackAgentDispatch(job, pending, startTime, runId);
+      if (!this.trackAgentDispatch(job, pending, startTime, runId, scheduled)) return;
       const run = openChildRun({
         id: runId,
         originKind: "cron",
@@ -1077,10 +1104,9 @@ export class CronRunner {
     // Named after the whole run id, never truncated: a run never takes the name, and so the
     // history, of an earlier run whose session was pruned.
     const childName = ensureUniqueName(`${slugify(agentId).slice(0, 24)}-run-${runId}`);
+    if (!this.trackAgentDispatch(job, childName, startTime, runId, scheduled)) return;
     const session = getOrCreateSession(childKey, agentId, agentCwd, { name: childName });
     if (!session.name) updateSessionName(session.sessionKey, childName);
-    // Admitted first: a failure from here on settles the run, which closes its child.
-    this.trackAgentDispatch(job, childName, startTime, runId);
     openChildRun({
       id: runId,
       originKind: "cron",
@@ -1206,9 +1232,15 @@ export class CronRunner {
     );
   }
 
-  private trackAgentDispatch(job: CronJob, sessionName: string, startTime: number, runId: string): void {
+  private trackAgentDispatch(
+    job: CronJob,
+    sessionName: string,
+    startTime: number,
+    runId: string,
+    scheduled: boolean,
+  ): boolean {
     // Register before publish: a launch failure may arrive before its ack.
-    admitCronRun(runId, job, sessionName, startTime, this.calculateFollowupRun(job, startTime));
+    return admitCronRun(runId, job, sessionName, startTime, this.calculateFollowupRun(job, startTime), scheduled);
   }
 
   /**

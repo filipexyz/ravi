@@ -4049,6 +4049,26 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   ensureColumn(db, "cron_jobs", "creator_chat", "TEXT");
   // A `--thread` job's runs show where the session they report to answers only when asked (`--visible`).
   ensureColumn(db, "cron_jobs", "thread_visible", "INTEGER NOT NULL DEFAULT 0");
+  // Preserve the outstanding snapshot of an admission made by the previous release.
+  if (!tableHasColumn(db, "cron_jobs", "last_run_id")) {
+    db.transaction(() => {
+      ensureColumn(db, "cron_jobs", "last_run_id", "TEXT");
+      db.exec(`UPDATE cron_jobs SET last_run_id = (
+        SELECT id FROM cron_runs WHERE job_id = cron_jobs.id AND status = 'pending'
+          AND admitted_at = cron_jobs.last_run_at ORDER BY rowid DESC LIMIT 1
+      ) WHERE last_run_id IS NULL AND last_status IS NULL AND last_run_at IS NOT NULL`);
+      db.exec(`UPDATE cron_jobs SET next_run_at = NULL WHERE last_run_id IS NOT NULL
+        AND (delete_after_run = 1 OR schedule_type = 'at')`);
+    }).immediate();
+  }
+  ensureColumn(db, "cron_runs", "turn_status", "TEXT");
+  ensureColumn(db, "cron_runs", "delivery_status", "TEXT");
+  ensureColumn(db, "cron_runs", "delivery_reason", "TEXT");
+  ensureColumn(db, "cron_runs", "pending_emits", "TEXT");
+  ensureColumn(db, "cron_runs", "queued_jobs", "TEXT");
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_cron_awaiting_delivery ON cron_runs(finished_at) WHERE turn_status IS NOT NULL AND (pending_emits IS NOT NULL OR queued_jobs IS NOT NULL)",
+  );
 
   // Migration: add heartbeat_account_id column to agents
   if (addAgentColumnIfMissing("heartbeat_account_id", "ALTER TABLE agents ADD COLUMN heartbeat_account_id TEXT")) {
