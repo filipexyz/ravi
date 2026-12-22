@@ -83,6 +83,10 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   retainedSupplement?: true;
   /** Trusted restart snapshot only. The transport never supplies queue atoms. */
   bootstrapInput?: BootstrapInput;
+  /** Trusted snapshot fields. Transport prompts cannot specify these. */
+  restartTarget?: { sessionKey: string; createdAt: number };
+  credentialDeadline?: number;
+  restartReceipt?: { epoch: string; key: string; id: string; committed?: boolean };
   /** The note texts are already in this atom. Keep their own history attribution through restart. */
   boundNotes?: (RuntimeLaunchPrompt & { inboxId?: string; rootReceipt?: string })[];
   /** Ordered composition before decoration. Each null consumes one bound note, the final string is the carrier. */

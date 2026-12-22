@@ -405,6 +405,10 @@ export class RuntimeSessionDispatcher {
 
   constructor(private readonly options: RuntimeSessionDispatcherOptions) {
     this.credentialWaiter = new RuntimeCredentialWaiter({
+      transferToBusySession: (name) => {
+        const live = this.streamingSessions.get(name);
+        if (live && !live.done && !live.starting && !isWorkPaused(live.sessionKey)) this.transferToLive(name, live);
+      },
       reconcileTargets: (name) => this.reconcileCredentialHolds(name),
       hasHeldMessages: (sessionName) => (this.stashedMessages.get(sessionName)?.length ?? 0) > 0,
       isSessionBusy: (sessionName) => {
@@ -514,11 +518,41 @@ export class RuntimeSessionDispatcher {
     )?.pendingId;
   }
 
+  // A new name can have a wait under its former name. Timers still check just
+  // their own queue. Do the cross-name lookup before the first new arrival.
+  private reconcileBeforeArrival(name: string): void {
+    if (!this.credentialWaiter.size) return;
+    this.reconcileCredentialHolds(this.credentialWaiter.has(name) ? name : undefined);
+  }
+
+  private transferToLive(name: string, live: RuntimeHostStreamingSession): number {
+    const queue = this.stashedMessages.get(name);
+    if (!queue?.length) return 0;
+    const current = queue.some((m) => m.launchPrompt?.[recoveryTarget]) ? getSession(live.sessionKey) : undefined;
+    const owned = queue.filter((m) => {
+      const target = m.launchPrompt?.[recoveryTarget];
+      return (
+        !target ||
+        (target.sessionKey === live.sessionKey &&
+          target.createdAt === current?.createdAt &&
+          (current.name ?? current.sessionKey) === name)
+      );
+    });
+    if (!owned.length) return 0;
+    appendUniqueRuntimeMessages(live.pendingMessages, owned);
+    const taken = new Set(owned);
+    const remaining = queue.filter((m) => !taken.has(m));
+    if (remaining.length) this.stashedMessages.set(name, remaining);
+    else this.stashedMessages.delete(name);
+    this.wakeStreamingSessionIfDeliverable(name);
+    return owned.length;
+  }
+
   // Resolve every atom before touching the maps. A swap of two names must
   // not merge the queues or cancel the timer we just moved to the other name.
   private reconcileCredentialHolds(name?: string): void {
     // Each wait has its own timer. Reading every other queue on each tick
-    // would make an outage quadratic. Only a move or snapshot needs the full pass.
+    // would make an outage quadratic. Moves and arrivals under new names require a wider check.
     if (name !== undefined) {
       const queue = this.stashedMessages.get(name);
       if (!queue?.some((m) => m.launchPrompt?.[recoveryTarget])) return;
@@ -534,7 +568,6 @@ export class RuntimeSessionDispatcher {
         return;
     }
     const moves: {
-      from: string;
       to?: string;
       message: RuntimeUserMessage;
       selection: RuntimeCredentialWaitSelection;
@@ -548,15 +581,9 @@ export class RuntimeSessionDispatcher {
         const prompt = message.launchPrompt;
         const target = prompt?.[recoveryTarget];
         if (!prompt || !target) return true;
-        const resolved = resolveRetainedStartTarget({
-          sessionName,
-          sessionKey: target.sessionKey,
-          sessionCreatedAt: target.createdAt,
-          prompt,
-        });
-        const to = "invalid" in resolved ? undefined : resolved.sessionName;
+        const to = this.resolveStashedName(sessionName, message);
         if (to === sessionName) return true;
-        moves.push({ from: sessionName, to, message, selection, since });
+        moves.push({ to, message, selection, since });
         return false;
       });
       if (keep.length !== held.length) remaining.set(sessionName, keep);
@@ -568,19 +595,18 @@ export class RuntimeSessionDispatcher {
         this.credentialWaiter.cancel(name);
       }
     }
-    for (const { from, to, message, selection, since } of moves) {
-      if (!to) {
-        log.warn("Credential input target removed or frozen destination changed", {
-          sessionName: from,
-          pendingId: message.pendingId,
-        });
-        continue;
-      }
+    const merged = new Map<string, number>();
+    for (const { to, message, selection, since } of moves) {
+      if (!to) continue;
       // Transfer the original object, including callbacks and host-only target.
       const destination = this.stashedMessages.get(to) ?? [];
       destination.push(message);
       this.stashedMessages.set(to, destination);
       this.credentialWaiter.arm(to, selection, since);
+      merged.set(to, Math.min(merged.get(to) ?? since, since));
+    }
+    for (const [name, since] of merged) {
+      this.stashedMessages.get(name)?.sort((a, b) => (a.queuedAt ?? since) - (b.queuedAt ?? since));
     }
   }
 
@@ -734,7 +760,16 @@ export class RuntimeSessionDispatcher {
     }
   }
 
+  private captureCredentialDeadlines(): void {
+    for (const { sessionName, since } of this.credentialWaiter.snapshot()) {
+      for (const atom of this.stashedMessages.get(sessionName) ?? []) {
+        atom.credentialDeadline ??= (atom.queuedAt ?? since) + RETAINED_REQUEST_TTL_MS;
+      }
+    }
+  }
+
   stopPoolReclaimer(): void {
+    this.captureCredentialDeadlines();
     this.credentialWaiter.stop();
     this.reclaiming = false;
     if (this.reclaimTimer) {
@@ -770,7 +805,7 @@ export class RuntimeSessionDispatcher {
   }
 
   recordDaemonRestartSnapshot(options: DaemonRestartSnapshotOptions): number {
-    this.reconcileCredentialHolds();
+    this.captureCredentialDeadlines();
     const stoppedAt = options.stoppedAt ?? Date.now();
     const snapshots = new Map<string, RestartSnapshotAccumulator>();
 
@@ -918,15 +953,25 @@ export class RuntimeSessionDispatcher {
       addPrompt(sessionName, prompt, "inFlightStart");
     }
 
+    const stashedByOwner = new Map<RestartSnapshotAccumulator, RuntimeUserMessage[]>();
     for (const [sessionName, messages] of this.stashedMessages) {
-      const snapshot = getAccumulator(sessionName, {
-        activity: "queued",
-        nonIdle: messages.length > 0,
-        lastActivityAt: newestRuntimeMessageQueuedAt(messages, stoppedAt),
-        metadata: { stashed: true },
-      });
-      appendRestartPendingMessages(snapshot, messages.map(cloneRuntimeUserMessage));
+      // stopPoolReclaimer has already cancelled the waiters on normal shutdown.
+      // Partition the actual atoms, independently of timer ownership.
+      for (const message of messages) {
+        const name = this.resolveStashedName(sessionName, message);
+        if (!name) continue;
+        const snapshot = getAccumulator(name, {
+          activity: "queued",
+          nonIdle: true,
+          lastActivityAt: message.queuedAt ?? stoppedAt,
+          metadata: { stashed: true },
+        });
+        const owned = stashedByOwner.get(snapshot) ?? [];
+        owned.push(cloneRuntimeUserMessage(message));
+        stashedByOwner.set(snapshot, owned);
+      }
     }
+    for (const [snapshot, owned] of stashedByOwner) appendRestartPendingMessages(snapshot, owned);
 
     for (const [sessionName, state] of this.debounceStates) {
       for (const prompt of state.messages) {
@@ -972,6 +1017,8 @@ export class RuntimeSessionDispatcher {
         lastActivityAt: snapshot.lastActivityAt,
         stoppedAt: snapshot.stoppedAt,
         pendingMessages: snapshot.pendingMessages.map((message) => {
+          const target = message.launchPrompt?.[recoveryTarget];
+          if (target) message.restartTarget = target;
           const binding = message.launchPrompt?.[bootstrapBinding];
           if (!binding) return message;
           const { original, receipt, dependency } = binding;
@@ -1486,7 +1533,7 @@ export class RuntimeSessionDispatcher {
         [retainedSupplement]: true,
         [bootstrapBinding]: { original: prompt, dependency: supplement },
       };
-    if (this.credentialWaiter.has(sessionName)) this.reconcileCredentialHolds(sessionName);
+    this.reconcileBeforeArrival(sessionName);
     if (this.credentialWaiter.has(sessionName)) this.dropCancelledCredentialBootstrap(sessionName);
     // An owner claim code a person sends in a direct message is read here, before any agent
     // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
@@ -2789,6 +2836,31 @@ export class RuntimeSessionDispatcher {
     let rejected = false;
     const pendingMessages: RuntimeUserMessage[] = [];
     for (const message of saved) {
+      const target = message.restartTarget;
+      if (target) {
+        const current = getSession(sessionKey);
+        if (
+          !message.launchPrompt ||
+          target.sessionKey !== sessionKey ||
+          current?.createdAt !== target.createdAt ||
+          (current.name ?? current.sessionKey) !== sessionName ||
+          (message.credentialDeadline !== undefined &&
+            message.credentialDeadline <= (this.options.now?.() ?? Date.now()) &&
+            !isWorkPaused(sessionKey))
+        ) {
+          rejected = true;
+          continue;
+        }
+        message.launchPrompt[recoveryTarget] = target;
+        if (message.credentialDeadline !== undefined && message.pendingId) {
+          const ids = readSnapshotMetadata().claimedHeldInputs;
+          if (Array.isArray(ids) && ids.includes(message.pendingId)) {
+            rejected = true;
+            continue;
+          }
+          message.restartReceipt = { epoch: restartResume.restartEpoch, key: sessionKey, id: message.pendingId };
+        }
+      }
       const result = this.restorePendingInput(sessionName, sessionKey, message);
       if (result === "reject") {
         rejected = true;
@@ -2876,12 +2948,13 @@ export class RuntimeSessionDispatcher {
       )
         return false;
       const binding = message.launchPrompt?.[bootstrapBinding];
-      if (!binding?.dependency) return true;
+      if (!binding?.dependency && !message.restartReceipt) return true;
       if (
         this.stashedMessages.get(sessionName)?.some(sameInput) ||
         (live && !live.done && live.pendingMessages.some(sameInput))
       )
         return false;
+      if (!binding?.dependency) return true;
       const receipt = restartInputReceipt(
         binding.dependency,
         sessionKey,
@@ -2981,7 +3054,7 @@ export class RuntimeSessionDispatcher {
         return;
       }
       assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
-      if (this.credentialWaiter.has(sessionName)) this.reconcileCredentialHolds(sessionName);
+      this.reconcileBeforeArrival(sessionName);
       this.capacityBlockedRestarts.delete(sessionName);
       if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
       prompt[bootstrapBinding]?.validate?.();
@@ -3475,6 +3548,48 @@ export class RuntimeSessionDispatcher {
     this.barrierStuckAlerted.delete(sessionName);
   }
 
+  private resolveStashedName(name: string, atom: RuntimeUserMessage): string | undefined {
+    const prompt = atom.launchPrompt;
+    const target = prompt?.[recoveryTarget];
+    if (!prompt || !target) return name;
+    const resolved = resolveRetainedStartTarget({
+      sessionName: name,
+      sessionKey: target.sessionKey,
+      sessionCreatedAt: target.createdAt,
+      prompt,
+    });
+    if ("invalid" in resolved) {
+      recordRuntimeTraceEvent({
+        sessionKey: target.sessionKey,
+        sessionName: name,
+        eventGroup: "dispatch",
+        eventType: "dispatch.bound_input_dropped",
+        status: "cancelled",
+        payloadJson: { pendingId: atom.pendingId, reason: resolved.invalid },
+      });
+      return;
+    }
+    return resolved.sessionName;
+  }
+
+  private reconcileTransportStash(name: string): void {
+    const queue = this.stashedMessages.get(name);
+    if (!queue?.length) return;
+    const resolved = queue.map((atom) => ({ atom, to: this.resolveStashedName(name, atom) }));
+    const keep = resolved.filter((m) => m.to === name).map((m) => m.atom);
+    if (keep.length === queue.length) return;
+    if (keep.length) this.stashedMessages.set(name, keep);
+    else this.stashedMessages.delete(name);
+    for (const { atom, to } of resolved) {
+      if (!to || to === name) continue;
+      const destination = appendUniqueRuntimeMessagesToStash(to, [atom], this.stashedMessages);
+      destination.sort((a, b) => (a.queuedAt ?? 0) - (b.queuedAt ?? 0));
+      const live = this.streamingSessions.get(to);
+      if (live && !live.done) this.transferToLive(to, live);
+      else if (!this.credentialWaiter.has(to)) this.capacityBlockedRestarts.set(to, undefined);
+    }
+  }
+
   private async waitForTransportRestartBackoff(backoffMs: number): Promise<void> {
     await new Promise<void>((resolve) => setTimeout(resolve, backoffMs));
   }
@@ -3630,21 +3745,17 @@ export class RuntimeSessionDispatcher {
         this.pendingStartSessions.delete(sessionName);
       }
 
+      this.reconcileTransportStash(sessionName);
       const liveAfterBackoff = this.streamingSessions.get(sessionName);
       if (liveAfterBackoff && !liveAfterBackoff.done) {
         // Someone else won the race while we slept. Never start a second
         // provider: hand any prompts that queued during the backoff to the
         // live session instead.
-        const queued = this.stashedMessages.get(sessionName) ?? [];
-        if (queued.length > 0) {
-          appendUniqueRuntimeMessages(liveAfterBackoff.pendingMessages, queued);
-          this.stashedMessages.delete(sessionName);
-          this.wakeStreamingSessionIfDeliverable(sessionName);
-        }
+        const handedOffPrompts = this.transferToLive(sessionName, liveAfterBackoff);
         log.info("Skipping restart: a replacement provider started during backoff", {
           sessionName,
           reason,
-          handedOffPrompts: queued.length,
+          handedOffPrompts,
         });
         recordRuntimeTraceEvent({
           sessionKey: traceIdentity.sessionKey,
@@ -3659,7 +3770,7 @@ export class RuntimeSessionDispatcher {
           payloadJson: {
             reason,
             skippedReason: "replacement_started_during_backoff",
-            handedOffPrompts: queued.length,
+            handedOffPrompts,
           },
         });
         return;
@@ -5595,10 +5706,6 @@ function appendRestartPendingMessages(snapshot: RestartSnapshotAccumulator, mess
   if (messages.length > 0) {
     snapshot.nonIdle = true;
   }
-}
-
-function newestRuntimeMessageQueuedAt(messages: RuntimeUserMessage[], fallback: number): number {
-  return messages.reduce((newest, message) => Math.max(newest, message.queuedAt ?? newest), fallback);
 }
 
 function normalizePersistedRuntimeMessages(messages: unknown[]): RuntimeUserMessage[] {

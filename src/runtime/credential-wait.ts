@@ -33,6 +33,8 @@ export interface RuntimeCredentialWaitDeps {
   hasHeldMessages(sessionName: string): boolean;
   /** True while a runtime for the session is live or starting: that start owns the held messages. */
   isSessionBusy(sessionName: string): boolean;
+  /** A busy dispatcher must confirm transfer or retain its timer. */
+  transferToBusySession?(name: string): void;
   /** Ask the pool for the same request; must not start a turn. */
   isCredentialAvailable(selection: RuntimeCredentialWaitSelection): Promise<boolean>;
   /**
@@ -98,6 +100,10 @@ export class RuntimeCredentialWaiter {
     });
   }
 
+  get size(): number {
+    return this.waits.size;
+  }
+
   has(sessionName: string): boolean {
     return this.waits.has(sessionName);
   }
@@ -140,6 +146,17 @@ export class RuntimeCredentialWaiter {
         },
         notifiedChats,
       );
+    const busyOutcome = () => {
+      if (this.deps.hasHeldMessages(sessionName) && this.deps.transferToBusySession) {
+        this.deps.transferToBusySession(sessionName);
+        if (this.deps.hasHeldMessages(sessionName)) {
+          this.schedule(sessionName, state);
+          return "waiting" as const;
+        }
+      }
+      this.cancel(sessionName);
+      return "released" as const;
+    };
     let available = false;
     try {
       this.deps.reconcileTargets?.(sessionName);
@@ -153,10 +170,7 @@ export class RuntimeCredentialWaiter {
       }
       if (this.waits.get(sessionName) !== state) return "released";
       if (!this.deps.hasHeldMessages(sessionName) || this.deps.isSessionBusy(sessionName)) {
-        // Nothing left to run, or another start owns the held messages; that
-        // start holds again if it also finds the pool empty.
-        this.cancel(sessionName);
-        return "released";
+        return busyOutcome();
       }
       const selection = state.selection;
       available = await this.deps.isCredentialAvailable(selection);
@@ -183,8 +197,7 @@ export class RuntimeCredentialWaiter {
     }
     // The pool read awaited: a new message may have started the session since.
     if (!this.deps.hasHeldMessages(sessionName) || this.deps.isSessionBusy(sessionName)) {
-      this.cancel(sessionName);
-      return "released";
+      return busyOutcome();
     }
     this.cancel(sessionName);
     log.info("Runtime credential available again; resuming held session", {

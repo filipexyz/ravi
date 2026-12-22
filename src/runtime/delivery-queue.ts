@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
 import { DEFAULT_DELIVERY_BARRIER, type DeliveryBarrier } from "../delivery-barriers.js";
-import { dbGetContext, dbGetContextByKey } from "../router/router-db.js";
+import { dbGetContext, dbGetContextByKey, dbClaimRestartHeldInputs } from "../router/router-db.js";
 import { recordRuntimeTraceEvent, type RuntimeTraceTurnStartResult } from "../session-trace/runtime-trace.js";
 import { dbHasActiveTaskForSession } from "../tasks/task-db.js";
 import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
@@ -1619,6 +1619,14 @@ export async function* createRuntimeMessageGenerator({
           thinking: session.currentThinking,
         },
       };
+      // Persist the whole restored cohort together, only at the adapter pull.
+      const claims = deliverable.flatMap((m) =>
+        m.restartReceipt && !m.restartReceipt.committed ? [m.restartReceipt] : [],
+      );
+      if (claims.length) {
+        dbClaimRestartHeldInputs(claims);
+        for (const claim of claims) claim.committed = true;
+      }
       // Nothing asynchronous may separate this receipt from the first adapter pull.
       for (const message of deliverable) {
         const binding = message.launchPrompt?.[bootstrapBinding];

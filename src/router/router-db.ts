@@ -7882,6 +7882,24 @@ export function dbGetDaemonRestartPendingMessages(restartEpoch: string, sessionK
   return parseJsonArray(row?.pending_messages_json ?? null);
 }
 
+/** A published wake can be redelivered. Only an actual generator pull owns these pending IDs. */
+export function dbClaimRestartHeldInputs(claims: readonly { epoch: string; key: string; id: string }[]): void {
+  const db = getDb();
+  const claim = db.query(`
+    UPDATE daemon_restart_session_snapshots
+    SET metadata_json = json_insert(
+      json_insert(coalesce(metadata_json, '{}'), '$.claimedHeldInputs', json('[]')),
+      '$.claimedHeldInputs[#]', ?)
+    WHERE restart_epoch = ? AND session_key = ?
+      AND NOT EXISTS (SELECT 1 FROM json_each(metadata_json, '$.claimedHeldInputs') WHERE value = ?)
+  `);
+  db.transaction(() => {
+    for (const { epoch, key, id } of claims) {
+      if (claim.run(id, epoch, key, id).changes !== 1) throw new Error("Restart input no longer available");
+    }
+  }).immediate();
+}
+
 export function dbHasDaemonRestartResumeDelivery(restartEpoch: string, sessionKey: string): boolean {
   const row = getDb()
     .prepare("SELECT 1 AS found FROM daemon_restart_resume_deliveries WHERE restart_epoch = ? AND session_key = ?")
