@@ -1,0 +1,403 @@
+name: Release (signed)
+# Production release of Ravi through GitHub Releases, end to end in CI.
+# ONLY trigger: workflow_dispatch from refs/heads/main (the `plan` job refuses any
+# other ref; the `release-signing` environment accepts only main). This file must
+# also exist on the default branch (dev) for the Run workflow button; dispatch it
+# always with --ref main. The commit to release is an INPUT (main for stable, dev
+# for next); it is built without secrets (`build`) and attested. Every other job
+# runs code ONLY from the main checkout (SIGNER_CHECKOUT, all under CODEOWNERS) with
+# a Bun binary downloaded at a pinned sha256 (no setup-bun, no cache); the released
+# commit is DATA. Key step: key, no token. Token steps: token, no key. Published as
+# a pre-release, verified as a client, then (stable only) promoted. Any failure
+# runs the `alert` job. Operator runbook: design/release-ci-operator.md.
+# Runs are findable by version: the approved run of the previous release is the
+# comparison base of the signer digest (runbook section 2).
+run-name: Release ${{ inputs.version }} (${{ inputs.channel }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, 3.<yymmdd>.<n> (no leading v)"
+        required: true
+        type: string
+      commit:
+        description: "Full 40-hex SHA to release (on main for stable, on dev for next)"
+        required: true
+        type: string
+      channel:
+        description: "Channel"
+        required: true
+        type: choice
+        options: [next, stable]
+
+permissions: {}
+
+concurrency:
+  group: ravi-release-signed
+  cancel-in-progress: false
+
+env:
+  # Every file the trusted jobs run. The import closure of release/signer/*.ts must
+  # stay inside this list and inside .github/CODEOWNERS (test: signer import closure).
+  SIGNER_CHECKOUT: |
+    release/signer/
+    release/trust-anchor.json
+    src/distribution/artifact.ts
+    src/distribution/anchor-fingerprint.ts
+    src/distribution/releases.ts
+    src/fs/safe-realpath.ts
+    src/utils/account-home.ts
+  # Official SHASUMS256.txt of bun-v1.3.11 (checked 22/12/2026). Baseline build: runs on every x64 runner.
+  BUN_ZIP_URL: https://github.com/oven-sh/bun/releases/download/bun-v1.3.11/bun-linux-x64-baseline.zip
+  BUN_ZIP_SHA256: abe346f63414547cdf6b35b7a649a490c728b93d006226156923918a84c0e59b
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      commit: ${{ steps.plan.outputs.commit }}
+      channel: ${{ steps.plan.outputs.channel }}
+      signer_digest: ${{ steps.plan.outputs.signer_digest }}
+      signer_commit: ${{ steps.plan.outputs.signer_commit }}
+    steps:
+      - name: Only from main
+        env:
+          REF: ${{ github.ref }}
+        run: test "$REF" = "refs/heads/main" || { echo "::error::release runs only from a dispatch on refs/heads/main"; exit 1; }
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.SIGNER_CHECKOUT }}
+      - name: Bun (pinned sha256, no cache)
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/bun.zip"
+          curl -sSfL --retry 3 --retry-all-errors --retry-delay 2 -o "$zip" "$BUN_ZIP_URL"
+          echo "$BUN_ZIP_SHA256  $zip" | sha256sum -c -
+          unzip -q -o "$zip" -d "$RUNNER_TEMP/bun-pinned"
+          echo "$RUNNER_TEMP/bun-pinned/bun-linux-x64-baseline" >> "$GITHUB_PATH"
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: bun --no-install --no-env-file --config=/dev/null release/signer/plan.ts
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { platform: linux-x64-gnu, runner: ubuntu-24.04 }
+          - { platform: linux-arm64-gnu, runner: ubuntu-24.04-arm }
+          - { platform: darwin-arm64, runner: macos-15 }
+          - { platform: darwin-x64, runner: macos-15-intel }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Same commit as planned
+        run: test "$(git rev-parse HEAD)" = "$COMMIT"
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: "1.3.11"
+          no-cache: true
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version-file: sidecars/whatsapp/go.mod
+          cache: false
+      - name: Isolate Ravi state
+        run: echo "RAVI_STATE_DIR=$RUNNER_TEMP/ravi-build-state" >> "$GITHUB_ENV"
+      - name: Stamp version
+        run: |
+          bun -e 'const f="package.json";const p=JSON.parse(await Bun.file(f).text());p.version=process.env.VERSION;await Bun.write(f,JSON.stringify(p,null,2)+"\n")'
+          grep -q "\"version\": \"$VERSION\"" package.json
+      - run: bun install --frozen-lockfile
+      - name: WhatsApp sidecar
+        env:
+          SIDECAR_VERSION: ${{ env.VERSION }}
+          SIDECAR_COMMIT: ${{ env.COMMIT }}
+        run: bash scripts/build-whatsapp-sidecar.sh
+      - run: bun run build
+      - name: Assemble, smoke and pack
+        run: |
+          set -euo pipefail
+          bash scripts/release/assemble-tree.sh "$RUNNER_TEMP/tree"
+          smoke="$RUNNER_TEMP/smoke"; mkdir -p "$smoke"
+          bun build scripts/release/smoke-sdks.ts --target bun --outfile "$smoke/smoke.js" \
+            --external ink --external react --external '@anthropic-ai/*' --external nats
+          ln -s "$RUNNER_TEMP/tree/node_modules" "$smoke/node_modules"
+          (cd "$smoke" && bun --no-install smoke.js)
+          branch=dev; [ "$CHANNEL" = latest ] && branch=main
+          mkdir -p "$RUNNER_TEMP/out"
+          bun scripts/pack-github-release.ts candidate "$RUNNER_TEMP/tree" "$branch" "$COMMIT" "$RUNNER_TEMP/out" > /dev/null
+          gzip -6 -n "$RUNNER_TEMP"/out/ravi-*.bin
+          rm -rf "$RUNNER_TEMP"/out/.pack-*
+      - name: Offline tools for clients without a token (built once, on linux-x64)
+        if: matrix.platform == 'linux-x64-gnu'
+        run: |
+          set -euo pipefail
+          bun build scripts/bootstrap-github-release.ts --target bun --outfile "$RUNNER_TEMP/out/ravi-bootstrap.js"
+          bun build scripts/release/stage-from-dir.ts --target bun --outfile "$RUNNER_TEMP/out/ravi-stage-from-dir.js"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package-${{ matrix.platform }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 30
+
+  attest:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      SIGNER_DIGEST: ${{ needs.plan.outputs.signer_digest }}
+      SIGNER_COMMIT: ${{ needs.plan.outputs.signer_commit }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: package-*
+          path: ${{ runner.temp }}/assets
+          merge-multiple: true
+      - name: Exactly the ten expected files (names derived from the plan, never from the build)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/assets"
+          expected=""
+          for p in darwin-arm64 darwin-x64 linux-arm64-gnu linux-x64-gnu; do
+            expected+="ravi-$CHANNEL-$VERSION-$p.json"$'\n'"ravi-$CHANNEL-$VERSION-$p.bin.gz"$'\n'
+          done
+          expected+=$'ravi-bootstrap.js\nravi-stage-from-dir.js\n'
+          printf '%s' "$expected" | sort > "$RUNNER_TEMP/expected.txt"
+          ls -A | sort > "$RUNNER_TEMP/present.txt"
+          diff "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/present.txt" > /dev/null || { echo "::error::the build did not produce exactly the 10 expected files"; exit 1; }
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: |
+            ${{ runner.temp }}/assets/ravi-*.json
+            ${{ runner.temp }}/assets/ravi-*.bin.gz
+            ${{ runner.temp }}/assets/ravi-bootstrap.js
+            ${{ runner.temp }}/assets/ravi-stage-from-dir.js
+      - name: What the approver is about to sign (job summary)
+        run: |
+          set -euo pipefail
+          {
+            echo "### Release v$VERSION ($CHANNEL)"
+            echo "- commit: \`$COMMIT\`"
+            echo "- dispatched from: \`$GITHUB_REF\` at \`$GITHUB_SHA\`"
+            echo "- signer checkout digest: \`$SIGNER_DIGEST\`; last commit touching it: \`$SIGNER_COMMIT\` (compare the digest with the plan summary of the approved run of the previous release)"
+            echo ""
+            echo "| file | sha256 |"
+            echo "|---|---|"
+            while read -r name; do
+              echo "| $name | \`$(sha256sum "$RUNNER_TEMP/assets/$name" | cut -d' ' -f1)\` |"
+            done < "$RUNNER_TEMP/expected.txt"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  sign:
+    needs: [plan, attest]
+    runs-on: ubuntu-24.04
+    # One human approval per release; deploys only from main (environment rule).
+    environment: release-signing
+    permissions:
+      contents: write
+      attestations: read
+    outputs:
+      epoch: ${{ steps.prepare.outputs.epoch }}
+      bootstrap_sha256: ${{ steps.prepare.outputs.bootstrap_sha256 }}
+      stage_sha256: ${{ steps.prepare.outputs.stage_sha256 }}
+      attempted: ${{ steps.publish.outputs.attempted }}
+      publish: ${{ steps.publish.outputs.publish }}
+    env:
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.SIGNER_CHECKOUT }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: package-*
+          path: ${{ runner.temp }}/in
+          merge-multiple: true
+      - name: Arrange the release data
+        run: |
+          set -euo pipefail
+          W="$RUNNER_TEMP/work"; mkdir -p "$W/packages" "$W/tools"
+          mv "$RUNNER_TEMP"/in/ravi-bootstrap.js "$RUNNER_TEMP"/in/ravi-stage-from-dir.js "$W/tools/"
+          mv "$RUNNER_TEMP"/in/ravi-* "$W/packages/"
+          echo "W=$W" >> "$GITHUB_ENV"
+      - name: Bun (pinned sha256, no cache; after the build data is in place, before Prepare and Sign)
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/bun.zip"
+          curl -sSfL --retry 3 --retry-all-errors --retry-delay 2 -o "$zip" "$BUN_ZIP_URL"
+          echo "$BUN_ZIP_SHA256  $zip" | sha256sum -c -
+          unzip -q -o "$zip" -d "$RUNNER_TEMP/bun-pinned"
+          echo "$RUNNER_TEMP/bun-pinned/bun-linux-x64-baseline" >> "$GITHUB_PATH"
+      - name: Prepare (token, no key; read-only on GitHub) - attestation, predecessor, expected generation
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun --no-install --no-env-file --config=/dev/null release/signer/prepare.ts --prepare "$W"
+      - name: Sign (key, no token)
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: bun --no-install --no-env-file --config=/dev/null release/signer/sign-release.ts "$W"
+      - name: Compare-and-swap (token, no key)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun --no-install --no-env-file --config=/dev/null release/signer/prepare.ts --cas "$W"
+      - name: Delete this version's orphan draft (token, no key)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun --no-install --no-env-file --config=/dev/null release/signer/prepare.ts --clean-draft
+      - name: Publish as pre-release (token, no key)
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_DIGEST: ${{ needs.plan.outputs.signer_digest }}
+          SIGNER_COMMIT: ${{ needs.plan.outputs.signer_commit }}
+        run: |
+          set -euo pipefail
+          echo "attempted=true" >> "$GITHUB_OUTPUT"
+          cp release/trust-anchor.json "$W/catalogs/ravi-trust-anchor.json"
+          bun --no-install --no-env-file --config=/dev/null release/signer/publish.ts "$TAG" "$RELEASE_COMMIT" \
+            "$W"/packages/* "$W"/catalogs/* "$W"/tools/*
+
+  verify:
+    # Runs whenever a publication may have happened, also when `sign` failed after it.
+    needs: [plan, sign]
+    if: ${{ always() && needs.sign.outputs.attempted == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      RELEASE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      EXPECTED_EPOCH: ${{ needs.sign.outputs.epoch }}
+      BOOTSTRAP_SHA256: ${{ needs.sign.outputs.bootstrap_sha256 }}
+      STAGE_SHA256: ${{ needs.sign.outputs.stage_sha256 }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.SIGNER_CHECKOUT }}
+      - name: Bun (pinned sha256, no cache)
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/bun.zip"
+          curl -sSfL --retry 3 --retry-all-errors --retry-delay 2 -o "$zip" "$BUN_ZIP_URL"
+          echo "$BUN_ZIP_SHA256  $zip" | sha256sum -c -
+          unzip -q -o "$zip" -d "$RUNNER_TEMP/bun-pinned"
+          echo "$RUNNER_TEMP/bun-pinned/bun-linux-x64-baseline" >> "$GITHUB_PATH"
+      - name: Download as a client and run the consumer verifier (no credential)
+        run: bun --no-install --no-env-file --config=/dev/null release/signer/verify-published.ts --anchor release/trust-anchor.json
+
+  promote:
+    # Stable only, and only after a green signature AND a green verification.
+    needs: [plan, sign, verify]
+    if: ${{ !cancelled() && needs.plan.outputs.channel == 'latest' && needs.sign.result == 'success' && needs.verify.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      promotion: ${{ steps.promote.outputs.promotion }}
+    env:
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      EXPECTED_EPOCH: ${{ needs.sign.outputs.epoch }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ env.SIGNER_CHECKOUT }}
+      - name: Bun (pinned sha256, no cache)
+        run: |
+          set -euo pipefail
+          zip="$RUNNER_TEMP/bun.zip"
+          curl -sSfL --retry 3 --retry-all-errors --retry-delay 2 -o "$zip" "$BUN_ZIP_URL"
+          echo "$BUN_ZIP_SHA256  $zip" | sha256sum -c -
+          unzip -q -o "$zip" -d "$RUNNER_TEMP/bun-pinned"
+          echo "$RUNNER_TEMP/bun-pinned/bun-linux-x64-baseline" >> "$GITHUB_PATH"
+      - name: Promote if the tag is at the commit and still the stable head, then confirm by /releases/latest
+        id: promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun --no-install --no-env-file --config=/dev/null release/signer/promote.ts
+
+  alert:
+    # Any failure or cancellation, including of `sign`: no secret, no token, no checkout.
+    needs: [plan, build, attest, sign, verify, promote]
+    if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      SIGN: ${{ needs.sign.result }}
+      ATTEMPTED: ${{ needs.sign.outputs.attempted }}
+      PUBLISH: ${{ needs.sign.outputs.publish }}
+      EPOCH: ${{ needs.sign.outputs.epoch }}
+      VERIFY: ${{ needs.verify.result }}
+      PROMOTE: ${{ needs.promote.result }}
+      PROMOTION: ${{ needs.promote.outputs.promotion }}
+    steps:
+      - name: Alert with what was OBSERVED and the manual recovery
+        run: |
+          na="não informado"
+          {
+            echo "### Release ${TAG:-$na}: FAILED"
+            echo "- sign: ${SIGN:-$na}; publication attempted: ${ATTEMPTED:-$na}; publisher outcome: ${PUBLISH:-$na}"
+            echo "- verify: ${VERIFY:-$na}; promote: ${PROMOTE:-$na}; promotion observed: ${PROMOTION:-$na}"
+            echo "- expected generation: ${EPOCH:-$na}"
+            echo ""
+            if [ -z "${TAG:-}" ]; then
+              echo "The plan produced no release identity: nothing was signed or published by this run. Fix the dispatch (ref, inputs) and dispatch again."
+            elif [ "${PUBLISH:-}" = draft-preserved ]; then
+              echo "The draft of $TAG was preserved and never published: check it with \`gh release view $TAG --repo $GITHUB_REPOSITORY --json isDraft,assets\`, then dispatch the SAME version again (the orphan draft of this version is deleted after signing)."
+            else
+              echo "A missing value ($na) does not prove that nothing was written (a lost runner loses its outputs): inspect the remote state anyway."
+              echo "A pre-release does NOT revoke anything for clients. Manual recovery (runbook, Publicação incerta):"
+              echo "1. \`gh release view $TAG --repo $GITHUB_REPOSITORY --json isDraft,isPrerelease,assets,tagName\`"
+              echo "2. \`gh api repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG --jq .object.sha\` must be the released commit; otherwise stop and investigate (never promote)."
+              echo "3. \`RELEASE_CHANNEL=$CHANNEL RELEASE_VERSION=${TAG#v} RELEASE_COMMIT=<commit> EXPECTED_EPOCH=${EPOCH:-<the expected-epoch line of the Prepare log>} BOOTSTRAP_SHA256=<hash> STAGE_SHA256=<hash> bun --no-install --no-env-file --config=/dev/null release/signer/verify-published.ts --anchor release/trust-anchor.json\`"
+              echo "   The two hashes: the lines \`tool-sha256 ravi-bootstrap.js <hash>\` and \`tool-sha256 ravi-stage-from-dir.js <hash>\` of the Prepare log, or the rows ravi-bootstrap.js and ravi-stage-from-dir.js of the attest job summary of this SAME run (after checking the plan identity). If neither source is available, do NOT promote."
+              echo "4. Never delete a published tag (immutable). Wrong content: stop installations and publish a corrective release with a higher generation."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::release ${TAG:-$na} failed (sign=${SIGN:-$na} publish=${PUBLISH:-$na} verify=${VERIFY:-$na} promotion=${PROMOTION:-$na} generation=${EPOCH:-$na}). See the job summary."
+          exit 1
