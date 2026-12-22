@@ -2256,8 +2256,13 @@ esac
         });
       }
 
-      for (const revoke of ["succeeds", "fails"] as const) {
-        test(`CDX-B19 (the command, secret store): two logins with no id share one slot; B takes it while A's renewal is in flight and the lookup of that slot is refused when the renewal is checked, the revocation ${revoke}: the renewal is never written over B, B stays in the store and stays active`, async () => {
+      for (const [revoke, selection] of [
+        ["succeeds", "readable"],
+        ["fails", "readable"],
+        ["succeeds", "unreadable"],
+        ["fails", "unreadable"],
+      ] as const) {
+        test(`CDX-B19 (the command, secret store, the file that names the active login ${selection}): two logins with no id share one slot; B takes it while A's renewal is in flight and the lookup of that slot is refused when the renewal is checked, the revocation ${revoke}: the renewal is never written over B, B stays in the store and stays active`, async () => {
           const nameless = (refreshToken: string, minute: number, loginId: string): CloudCredentials =>
             ({ ...versioned(refreshToken, minute), user: undefined, loginId }) as CloudCredentials;
           const accountA = nameless("refresh-a", 1, "login-a");
@@ -2265,6 +2270,7 @@ esac
           writeCloudCredentials(accountA);
           let logouts = 0;
           const sentWith: string[] = [];
+          let pointerBefore = "";
           const failFind = join(shimDir, "failfind");
           const client = {
             logout: async (input: { refreshToken: string }) => {
@@ -2274,6 +2280,11 @@ esac
                 // `ravi login` of another login with no id takes the one legacy slot, and from now on the store refuses to look it up.
                 writeCloudCredentials(accountB);
                 writeFileSync(failFind, "_legacy");
+                // The file that names the active login cannot be read either: a selection that exists, not an empty one.
+                if (selection === "unreadable") {
+                  pointerBefore = readFileSync(join(getCloudAuthDir(), "active.json"), "utf8");
+                  writeFileSync(join(getCloudAuthDir(), "active.json"), "{broken", { mode: 0o600 });
+                }
                 throw new CloudAuthError("AUTH_EXPIRED", "expired");
               }
               rmSync(failFind, { force: true });
@@ -2298,6 +2309,10 @@ esac
           const stored = readFileSync(join(shimDir, "store", "_legacy"), "utf8");
           expect(stored).toContain("refresh-b");
           expect(stored).not.toContain("refresh-a2");
+          // The file that names the active login is readable again (it names B's slot).
+          if (selection === "unreadable") {
+            writeFileSync(join(getCloudAuthDir(), "active.json"), pointerBefore, { mode: 0o600 });
+          }
           // The lookup works again: B is whole, selected, and no logout request carried B's session.
           expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
           expect(readActiveCloudAuthUserId()).toBe("_legacy");

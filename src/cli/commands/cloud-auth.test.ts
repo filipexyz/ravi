@@ -1396,6 +1396,43 @@ describe("N28: the logout is about one login, with logins made by the real login
     });
   }
 
+  it("CDX-B20 / N30: a login saved before `loginId` existed, renewed by another process that learned the account id while its logout ran: the renewal is kept and said (incomplete, exit 1), never counted as removed, and its Console session is never revoked", async () => {
+    await withFileBackend("ravi-logout-b20-", async () => {
+      const sim = new SimConsole();
+      const made = await sim.login(null);
+      // A login saved before the field existed: no `loginId` on disk, no account id.
+      const { loginId: _name, ...legacy } = made;
+      writeCloudCredentials(legacy as CloudCredentials);
+      expect(readCloudCredentials()?.loginId).toBeUndefined();
+      let renewedToken = "";
+      sim.onLogout = async () => {
+        // Another terminal renews the very login through the real renewal path; the Console now knows the account.
+        const renewed = await sim.client.refresh(
+          { refreshToken: legacy.refreshToken, installationId: legacy.installationId },
+          legacy as CloudCredentials,
+        );
+        expect(renewed.loginId).toBeUndefined();
+        renewedToken = renewed.refreshToken;
+        writeCloudCredentials({ ...renewed, user: { id: "user-x", email: "x@example.test" } });
+      };
+      const result = await logout(sim);
+      expect(result).toMatchObject({ localRemoval: "incomplete", loggedOut: false, success: false });
+      expect(process.exitCode).toBe(1);
+      // The renewal stays saved and selected (the next `ravi logout` is about an account with an id), and its session is alive.
+      expect(readCloudCredentialsForUser("user-x")?.refreshToken).toBe(renewedToken);
+      expect(readCloudCredentials()?.refreshToken).toBe(renewedToken);
+      expect(sim.sessionOf(made).revoked).toBe(false);
+    });
+  });
+
+  it("CDX-N9: the early returns of the logout say what was removed too", async () => {
+    await withFileBackend("ravi-logout-n9-", async () => {
+      const sim = new SimConsole();
+      const none = await logout(sim);
+      expect(none).toMatchObject({ success: true, loggedOut: false, revoked: false, localRemoval: "none-found" });
+    });
+  });
+
   it("N29: an incomplete local removal is a failure the exit code shows; a complete one is not", async () => {
     await withFileBackend("ravi-logout-n29-", async () => {
       const sim = new SimConsole();

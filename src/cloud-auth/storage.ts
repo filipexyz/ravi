@@ -354,7 +354,7 @@ function shouldActivate(options: WriteCloudCredentialsOptions, env: NodeJS.Proce
   }
   let pointerActiveUserId: string | null = null;
   try {
-    pointerActiveUserId = readPointer(env)?.activeUserId ?? null;
+    pointerActiveUserId = readPointerStrict(env)?.activeUserId ?? null;
   } catch {
     // no-cause: a pointer that cannot be read is told as a failed read of the active login.
     readFailed = true;
@@ -503,12 +503,12 @@ function slotsToLookAt(env: NodeJS.ProcessEnv, account: string): string[] {
 /**
  * Whether a saved login is the very login a logout is about: the same account id when both name one, otherwise the same
  * `loginId` (every renewal of a login carries the one it renews; a new `ravi login`, even by the same person on the same
- * machine, mints another), or the same refresh or access token (it is the same login, byte for byte). Nothing else proves it:
+ * machine, mints another), or the same refresh token (it is the same login, byte for byte). Nothing else proves it:
  * not the installation (every login of a machine has the same one) and not `createdAt` (a new login copies the one of the
  * login it is saved next to). A login that names no account id is therefore never taken for another login saved next to it.
  */
 export function isSameLoginLineage(saved: CloudCredentials, ours: CloudCredentials): boolean {
-  if (saved.refreshToken === ours.refreshToken || saved.accessToken === ours.accessToken) return true;
+  if (saved.refreshToken === ours.refreshToken) return true;
   const savedId = saved.user?.id?.trim() || null;
   const ourId = ours.user?.id?.trim() || null;
   if (savedId && ourId) return savedId === ourId;
@@ -524,6 +524,12 @@ export interface LoggedOutLogin {
   userEmail?: string | null | undefined;
   /** Which login it is (`loginId`): every renewal of it carries the same one, another login saved next to it does not. */
   loginId?: string | undefined;
+  /**
+   * Where the login comes from (`installationId`, `createdAt`). It never proves two logins are one: every login of a machine
+   * shares both. It only says a saved login MAY be a renewal of a login that has no `loginId` (saved before the field existed).
+   */
+  installationId?: string | undefined;
+  createdAt?: string | undefined;
 }
 
 /**
@@ -601,12 +607,23 @@ export function deleteCloudCredentialsOfLogout(
     }
     // Kept on purpose, and said: a login with no id and no e-mail saved next to one that has neither is not provably a renewal of
     // it (that would carry its `loginId`), so it is neither removed nor taken for removed.
+    // The same for a login saved before `loginId` existed: its renewal (saved by another process while the logout ran, even one
+    // that learned the account id) carries no name either, so a saved login with no name and the same installation and
+    // `createdAt` may be that renewal. It is kept and said, never counted as removed.
     let ambiguousKept = false;
-    if (!accountId && email === null) {
+    if (!accountId) {
       for (const id of slotsToLookAt(env, accountSlot)) {
         try {
           const saved = readCloudCredentialsForUser(id, env);
-          if (saved && !saved.user?.id?.trim() && !saved.user?.email?.trim() && !isIt(saved)) ambiguousKept = true;
+          if (!saved || isIt(saved)) continue;
+          const namesNothing = email === null && !saved.user?.id?.trim() && !saved.user?.email?.trim();
+          const mayBeRenewal =
+            login.loginId === undefined &&
+            saved.loginId === undefined &&
+            login.installationId !== undefined &&
+            saved.installationId === login.installationId &&
+            saved.createdAt === login.createdAt;
+          if (namesNothing || mayBeRenewal) ambiguousKept = true;
         } catch {
           // no-cause: a slot that cannot be read is not shown to be an ambiguous login; nothing is claimed about it.
         }
@@ -793,6 +810,32 @@ function readPointer(env: NodeJS.ProcessEnv): CloudAuthStorePointer | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The selection, told apart from its absence: a pointer file that is not there is "no selection" (null), but one that is there
+ * and cannot be read or parsed is a selection that exists and cannot be known, so it throws. A writer that must not write over
+ * a login it cannot confirm uses this one; the plain reader above answers null for both.
+ */
+function readPointerStrict(env: NodeJS.ProcessEnv): CloudAuthStorePointer | null {
+  const path = getActiveCloudAuthPointerPath(env);
+  if (!existsSync(path)) return null;
+  assertUserOnlyFileMode(path);
+  const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+  const input =
+    parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  const activeUserId = typeof input?.activeUserId === "string" ? input.activeUserId.trim() : "";
+  if (!input || !activeUserId) {
+    throw new CloudAuthError("CREDENTIALS_INVALID", "The saved selection of the active login is not readable.");
+  }
+  const backend = input.backend === "libsecret" || input.backend === "keychain" ? input.backend : "file";
+  return { version: 1, activeUserId, backend };
+}
+
+/** The account the selection names (null when there is none); throws when the selection exists and cannot be read. */
+export function readSelectedCloudAuthUserIdStrict(env: NodeJS.ProcessEnv = process.env): string | null {
+  migrateLegacyCloudAuthStore(env);
+  return readPointerStrict(env)?.activeUserId ?? null;
 }
 
 function writePointer(pointer: CloudAuthStorePointer, env: NodeJS.ProcessEnv): void {

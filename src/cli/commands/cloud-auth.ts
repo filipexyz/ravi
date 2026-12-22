@@ -23,7 +23,7 @@ import {
   isSameLoginLineage,
   persistMeIntoCredentials,
   readCloudCredentials,
-  readActiveCloudAuthUserId,
+  readSelectedCloudAuthUserIdStrict,
   readCloudCredentialsForUser,
   shouldPersistHydratedIdentity,
   toSafeCloudAuthSession,
@@ -281,6 +281,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       loggedOut: true,
       consoleUrl: normalizeConsoleUrl(options.console ?? DEFAULT_CONSOLE_URL),
       revoked: false,
+      localRemoval: "removed" as const,
       revokeError: toSafeCloudLogoutError(cloudError),
     };
     printPayload(payload, options.json, () => {
@@ -295,6 +296,8 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       success: true,
       loggedOut: false,
       consoleUrl: normalizeConsoleUrl(options.console ?? DEFAULT_CONSOLE_URL),
+      revoked: false,
+      localRemoval: "none-found" as const,
     };
     printPayload(payload, options.json, () => {
       console.log("No Ravi Cloud CLI credentials are stored locally.");
@@ -327,7 +330,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
             // the selection names it, a login lives there that this command cannot confirm is its own: it is never written over.
             let selected: string | null;
             try {
-              selected = readActiveCloudAuthUserId(env);
+              selected = readSelectedCloudAuthUserIdStrict(env);
             } catch {
               // no-cause: a selection that cannot be read leaves the occupant unconfirmed, and nothing is written over it.
               throw new SlotTakenByAnotherLogin();
@@ -400,6 +403,8 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
         userId: logoutCredentials.user?.id ?? credentials.user?.id,
         userEmail: logoutCredentials.user?.email ?? credentials.user?.email,
         loginId: logoutCredentials.loginId ?? credentials.loginId,
+        installationId: credentials.installationId,
+        createdAt: credentials.createdAt,
       });
       localRemoval = outcome.ambiguousKept ? "incomplete" : outcome.removed > 0 ? "removed" : "none-found";
     } else {
