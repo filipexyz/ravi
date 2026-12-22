@@ -2,6 +2,7 @@ import { ConsoleApiClient, type ConsoleRequestLimits, refreshCredentialsForStore
 import {
   CloudAuthError,
   isAwaitingLoginError,
+  keepsQueuedAttempt,
   isCloudAuthError,
   isConsoleRequestInterruptedError,
 } from "../cloud-auth/errors.js";
@@ -165,12 +166,13 @@ export class ConsoleSyncBridge {
     } catch (error) {
       const code = bridgeErrorCode(error);
       const awaitingLogin = isAwaitingLoginError(error);
-      const retryable = awaitingLogin || isRetryableBridgeError(error);
+      const keepsAttempt = keepsQueuedAttempt(error);
+      const retryable = keepsAttempt || isRetryableBridgeError(error);
       markOutboxFailed({
         ids: batch.items.map((item) => item.id),
         errorCode: code,
         retryable,
-        awaitingLogin,
+        awaitingLogin: keepsAttempt,
         leaseId: batch.leaseId,
       });
       log.warn("Console sync push failed", { code });

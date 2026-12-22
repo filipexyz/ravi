@@ -1,18 +1,5 @@
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync,
-  closeSync,
-  constants,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CloudAuthError } from "./errors.js";
 import type { CloudAuthBackendName } from "./types.js";
@@ -171,7 +158,6 @@ function createLibsecretBackend(deps: CloudAuthBackendDeps): CloudAuthSecretBack
         ["store", "--label", `Ravi Cloud ${userId}`, "service", LIBSECRET_SERVICE, "account", userId],
         { input: payload, track: true },
       );
-      if (result.status === HELPER_REGISTRATION_UNAVAILABLE_STATUS) throw new HelperRegistrationUnavailableError();
       if (result.status !== 0) {
         throw new CloudAuthError(
           "CREDENTIALS_INVALID",
@@ -207,7 +193,6 @@ function createKeychainBackend(deps: CloudAuthBackendDeps): CloudAuthSecretBacke
         ["add-generic-password", "-a", userId, "-s", KEYCHAIN_SERVICE, "-w", payload, "-U"],
         { track: true },
       );
-      if (result.status === HELPER_REGISTRATION_UNAVAILABLE_STATUS) throw new HelperRegistrationUnavailableError();
       if (result.status !== 0) {
         throw new CloudAuthError(
           "CREDENTIALS_INVALID",
@@ -230,155 +215,42 @@ function defaultCommandExists(command: string): boolean {
 }
 
 /**
- * The lock a secret-store helper runs under: its directory and the nonce of its holder. While it is set, a helper that
- * writes a secret is started with a named pipe of the lock directory open (its descriptor 3). The helper carries it from
- * the moment it exists until it ends, through any prompt. Nobody is ever signalled because of it: whoever finds the lock of
- * a holder that died asks the KERNEL whether anyone still has the pipe open (a reader of a pipe with no writer left sees
- * end-of-file; one with a writer sees "would block"), and waits while anyone does. Nothing about pids, names, times or a
- * list of processes enters into it, so a process that merely opens the same file cannot be hurt, a pid cannot be
- * recycled under a question that never names one, and an answer that is not a clear "no writer" is never taken for one.
+ * The descriptor of the kernel lock a secret-store helper runs under. While it is set, a helper that writes a secret is
+ * started with it as its descriptor 3: the lock is held by the open file description, so it stays held for as long as the
+ * helper lives, through any prompt, even if this process is gone, and the kernel frees it the moment the helper ends. Nobody
+ * is ever signalled, and nothing about pids, names, times or a list of processes enters into it.
  */
-let helperLock: { lockDir: string; nonce: string } | null = null;
+let helperLockFd: number | null = null;
 
-export function withBackendHelperLock<T>(lock: { lockDir: string; nonce: string } | null, run: () => T): T {
-  const previous = helperLock;
-  helperLock = lock;
+export function withBackendHelperLock<T>(fd: number | null, run: () => T): T {
+  const previous = helperLockFd;
+  helperLockFd = fd;
   try {
     return run();
   } finally {
-    helperLock = previous;
+    helperLockFd = previous;
   }
 }
-
-/** The status of a helper that was not started because the lock is no longer its holder's, or could not be registered. */
-export const HELPER_LOCK_LOST_STATUS = 111;
-/** The pipe of a lock directory the helper holds open. */
-export const HELPER_REGISTRATION_FILE = "helper";
-/** The status of a helper that was not started because its registration cannot be made here (no named pipe can be created). */
-export const HELPER_REGISTRATION_UNAVAILABLE_STATUS = 112;
-
-/**
- * The secret store cannot be used SAFELY here: a helper that outlives its holder could not be registered (no `mkfifo` on the
- * PATH, a filesystem with no named pipes). It is not the secret store refusing a write, so the login is not quietly written
- * to the file store: the caller says so and names the way out.
- */
-export class HelperRegistrationUnavailableError extends CloudAuthError {
-  constructor(cause?: unknown) {
-    super(
-      "CREDENTIALS_INVALID",
-      "The secret store cannot be used safely here: a named pipe for its helper cannot be created (no `mkfifo` on the PATH, or a filesystem without named pipes). Nothing was stored. Fix the PATH or the state directory, or set RAVI_CLOUD_AUTH_BACKEND=file.",
-      { retryable: false, ...(cause === undefined ? {} : { cause }) },
-    );
-  }
-}
-
-/** Tests only: runs at the start of a helper, with its registration open and before the last check of the lock. */
-let helperStartHook: (() => void) | null = null;
-export function setHelperStartHookForTests(hook: (() => void) | null): void {
-  helperStartHook = hook;
-}
-
-/**
- * Whether the helper registered at this pipe has ended: true when no process has it open (also when it never existed),
- * false when one does, null when that cannot be told (a registration that is not a pipe, or an unexpected error). Only
- * true is a proof of the end.
- */
-export function helperRegistrationEnded(file: string): boolean | null {
-  let isFifo: boolean;
-  try {
-    isFifo = statSync(file).isFIFO();
-  } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? true : null;
-  }
-  if (!isFifo) return null;
-  let fd: number;
-  try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
-  } catch {
-    // no-cause: the pipe cannot be looked at: nothing is proven.
-    return null;
-  }
-  try {
-    // Zero bytes: every writer is gone. "Would block": somebody still has it open.
-    return readSync(fd, Buffer.alloc(1), 0, 1, null) === 0 ? true : null;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code === "EAGAIN" ? false : null;
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function lockIsStillHolders(lock: { lockDir: string; nonce: string }): boolean {
-  try {
-    const owner = JSON.parse(readFileSync(join(lock.lockDir, "owner"), "utf8")) as { nonce?: unknown };
-    return owner.nonce === lock.nonce;
-  } catch {
-    // no-cause: no readable owner is a lock that is not this holder's.
-    return false;
-  }
-}
-
-const HELPER_REGISTRATION_UNAVAILABLE: CommandResult = {
-  status: HELPER_REGISTRATION_UNAVAILABLE_STATUS,
-  stdout: "",
-  stderr: "the helper was not started: its registration (a named pipe) cannot be made here",
-};
-
-const HELPER_NOT_STARTED: CommandResult = {
-  status: HELPER_LOCK_LOST_STATUS,
-  stdout: "",
-  stderr: "the helper was not started: the lock is no longer its holder's, or the registration could not be made",
-};
 
 function defaultRunCommand(
   command: string,
   args: string[],
   options: { input?: string; track?: boolean } = {},
 ): CommandResult {
-  const lock = options.track ? helperLock : null;
-  if (!lock) {
-    const result = spawnSync(command, args, { encoding: "utf8", input: options.input, env: process.env });
-    return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
-  }
-  if (!lockIsStillHolders(lock)) return HELPER_NOT_STARTED;
-  let registration: number;
-  try {
-    const file = join(lock.lockDir, HELPER_REGISTRATION_FILE);
-    if (!existsSync(file)) {
-      const made = spawnSync("mkfifo", ["-m", "600", file], { env: process.env });
-      // A lock that moved on while it was asked is the lock lost; anything else is a pipe that cannot be made here.
-      if (made.status !== 0) return lockIsStillHolders(lock) ? HELPER_REGISTRATION_UNAVAILABLE : HELPER_NOT_STARTED;
-    }
-    if (!statSync(file).isFIFO()) return HELPER_REGISTRATION_UNAVAILABLE;
-    registration = openSync(file, "r+");
-  } catch {
-    // no-cause: the registration cannot be opened: the lock is gone (not started) or no pipe can be had here (unavailable).
-    return lockIsStillHolders(lock) ? HELPER_REGISTRATION_UNAVAILABLE : HELPER_NOT_STARTED;
-  }
-  try {
-    helperStartHook?.();
-    // The last check, with the registration already open: a lock that moved on since is never written under.
-    if (!lockIsStillHolders(lock)) return HELPER_NOT_STARTED;
-    const result = spawnSync(command, args, {
-      encoding: "utf8",
-      input: options.input,
-      env: process.env,
-      // The registration goes to the helper as its descriptor 3 (and stays open in this process until the helper ends).
-      stdio: ["pipe", "pipe", "pipe", registration],
-    });
-    return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
-  } finally {
-    closeSync(registration);
-  }
+  const fd = options.track ? helperLockFd : null;
+  const result = spawnSync(command, args, {
+    encoding: "utf8",
+    input: options.input,
+    env: process.env,
+    // The lock goes to the helper as its descriptor 3 (and stays open in this process until the lock is released).
+    ...(fd === null ? {} : { stdio: ["pipe", "pipe", "pipe", fd] }),
+  });
+  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
-/** Tests only: runs a helper the way a secret-store write does, under the given lock. */
-export function runSecretHelperForTests(
-  lock: { lockDir: string; nonce: string },
-  command: string,
-  args: string[],
-): CommandResult {
-  return withBackendHelperLock(lock, () => defaultRunCommand(command, args, { track: true }));
+/** Tests only: runs a helper the way a secret-store write does, under the given lock descriptor. */
+export function runSecretHelperForTests(fd: number, command: string, args: string[]): CommandResult {
+  return withBackendHelperLock(fd, () => defaultRunCommand(command, args, { track: true }));
 }
 
 function redactSecurityError(value: string): string {

@@ -6,7 +6,7 @@
  */
 import { appendFileSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { runSecretHelperForTests, setHelperStartHookForTests } from "../secret-backends.js";
+import { runSecretHelperForTests } from "../secret-backends.js";
 import { acquireStoreWriteLock, writeCloudCredentials } from "../storage.js";
 import type { CloudCredentials } from "../types.js";
 
@@ -22,20 +22,12 @@ function sleep(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-// A helper start that waits at a barrier the test controls (a file): installed here, never read from the environment by
-// production code.
-const helperBarrier = process.env.RAVI_TEST_HELPER_BARRIER;
-if (helperBarrier) {
-  setHelperStartHookForTests(() => {
-    writeFileSync(`${helperBarrier}.reached`, "1");
-    while (!existsSync(`${helperBarrier}.go`)) sleep(20);
-  });
-}
-
 if (role === "R") {
-  // Starts a secret-store helper under a lock the test describes in the environment, and says what became of it.
+  // Takes the lock and starts a secret-store helper under it (the helper inherits the lock), and says what became of it.
+  const lock = acquireStoreWriteLock(process.env);
+  writeFileSync(join(dir, "R-locked"), lock?.fd === null || !lock ? "0" : "1");
   const result = runSecretHelperForTests(
-    { lockDir: process.env.RAVI_TEST_LOCK_DIR ?? "", nonce: process.env.RAVI_TEST_LOCK_NONCE ?? "" },
+    lock?.fd ?? -1,
     process.env.RAVI_TEST_HELPER_COMMAND ?? "",
     JSON.parse(process.env.RAVI_TEST_HELPER_ARGS ?? "[]") as string[],
   );

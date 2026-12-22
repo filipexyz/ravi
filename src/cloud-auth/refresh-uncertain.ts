@@ -102,7 +102,13 @@ export function recordUncertainRefresh(
   const hash = tokenHash(refreshToken);
   remembered.add(memoryKey(hash, env));
   // The read, the pruning and the write are one step under the store lock, the one a repair of an unreadable file runs under.
-  return underStoreExclusion(env, () => recordUncertainRefreshUnlocked(hash, now, env, liveRefreshTokens));
+  // Without the lock the mark is still written (a mark that does not reach the disk is a token another process sends again,
+  // and the Console revokes the login), but ADDITIVELY: no pruning, so no mark another writer is protecting is dropped.
+  return underStoreExclusion(
+    env,
+    () => recordUncertainRefreshUnlocked(hash, now, env, liveRefreshTokens),
+    () => recordUncertainRefreshUnlocked(hash, now, env, undefined),
+  );
 }
 
 function recordUncertainRefreshUnlocked(
@@ -130,6 +136,21 @@ function recordUncertainRefreshUnlocked(
   return writeStore(next, env);
 }
 
+/**
+ * Whether a renewal that may not finish can still be remembered on disk. With the list of the saved logins nothing is ever
+ * refused (the marks are bounded by the saved logins); without it, a file at its cap takes no new mark, so the renewal must
+ * not be sent at all: a mark held only in this process is a token another process sends again.
+ */
+export function canRememberUncertainRefresh(
+  env: NodeJS.ProcessEnv = process.env,
+  liveRefreshTokens?: readonly string[],
+): boolean {
+  if (liveRefreshTokens) return true;
+  const store = readStore(env);
+  // An unreadable file already holds every renewal; a missing or short one has room.
+  return store.state !== "ok" || store.entries.length < MAX_ENTRIES;
+}
+
 /** Whether a renewal with this refresh token did not finish and is therefore not sent again. */
 export function isRefreshUncertain(refreshToken: string, env: NodeJS.ProcessEnv = process.env): boolean {
   const hash = tokenHash(refreshToken);
@@ -143,7 +164,14 @@ export function isRefreshUncertain(refreshToken: string, env: NodeJS.ProcessEnv 
 export function clearUncertainRefresh(refreshToken: string, env: NodeJS.ProcessEnv = process.env): void {
   const hash = tokenHash(refreshToken);
   remembered.delete(memoryKey(hash, env));
-  underStoreExclusion(env, () => clearUncertainRefreshUnlocked(hash, env));
+  // No file, nothing to remove, and no wait for the store lock. Without the lock the mark stays on disk (held a little
+  // longer, never released early).
+  if (!existsSync(uncertainRefreshPath(env))) return;
+  underStoreExclusion(
+    env,
+    () => clearUncertainRefreshUnlocked(hash, env),
+    () => {},
+  );
 }
 
 function clearUncertainRefreshUnlocked(hash: string, env: NodeJS.ProcessEnv): void {
@@ -163,9 +191,12 @@ function clearUncertainRefreshUnlocked(hash: string, env: NodeJS.ProcessEnv): vo
  */
 export function repairUnreadableUncertainRefresh(
   env: NodeJS.ProcessEnv = process.env,
-  otherLoginTokens?: readonly string[],
+  otherLoginTokens?: readonly string[] | null,
 ): void {
   if (readStore(env).state !== "unreadable") return;
+  // `null`: the other logins could not be read just now (a failure, not an empty list): the unreadable file stays, holding every
+  // renewal, and the next saved login repairs it.
+  if (otherLoginTokens === null) return;
   if (otherLoginTokens) {
     const now = Date.now();
     // When the marks cannot be preserved the unreadable file stays: it holds every renewal (fail closed); the next login retries.

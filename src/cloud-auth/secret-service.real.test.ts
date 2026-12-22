@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { closeSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { spawn, spawnSync } from "bun";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { helperRegistrationEnded } from "./secret-backends.js";
+import { acquireKernelLock } from "./store-lock.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "./storage.js";
 import type { CloudCredentials } from "./types.js";
 
@@ -60,33 +60,38 @@ describe.skipIf(!real)("the real Secret Service (secret-tool), a disposable keyr
     rmSync(stateDir, { recursive: true, force: true });
   });
 
-  test("a write through the store goes through the real secret-tool with the registration pipe inherited, and reads back", () => {
+  test("a write through the store goes through the real secret-tool with the lock inherited, and reads back", () => {
     writeCloudCredentials(creds("refresh-real-1"));
     expect(readCloudCredentials()?.refreshToken).toBe("refresh-real-1");
     const looked = spawnSync(["secret-tool", "lookup", "service", "ravi.cloud-auth", "account", "user-real"]);
     expect(looked.stdout.toString()).toContain("refresh-real-1");
-    // Nothing of the lock or its registration is left behind once the write is over.
-    expect(readdirSync(join(stateDir, "cloud-auth")).filter((name) => name.startsWith("store-write.lock"))).toEqual([]);
+    // Once the write is over nothing keeps the lock: the next writer takes it at once.
+    const next = acquireKernelLock(join(stateDir, "cloud-auth", "store.lock"), 200);
+    expect(next).not.toBeNull();
+    next?.release();
   });
 
-  test("a pending write keeps the inherited descriptor open for as long as it is pending, and lets go when it ends", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "ravi-real-pipe-"));
-    const pipe = join(dir, "helper");
-    spawnSync(["mkfifo", pipe]);
-    const fd = openSync(pipe, "r+");
+  test("a pending write keeps the inherited lock for as long as it is pending, even with its holder gone, and the kernel frees it when it ends", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-real-lock-"));
+    const lockPath = join(dir, "lock");
+    const holder = acquireKernelLock(lockPath, 200);
+    expect(holder).not.toBeNull();
     // `secret-tool store` waits on its input for the secret: a real write that is pending.
     const store = spawn(
       ["secret-tool", "store", "--label", "ravi-evidence", "service", "ravi-evidence", "account", "pending"],
-      { stdin: "pipe", stdout: "ignore", stderr: "ignore", stdio: ["pipe", "ignore", "ignore", fd] },
+      { stdin: "pipe", stdout: "ignore", stderr: "ignore", stdio: ["pipe", "ignore", "ignore", holder?.fd ?? -1] },
     );
-    closeSync(fd);
+    // The holder lets go (its process would be gone): the description is still held by the helper.
+    holder?.release();
     try {
       await new Promise((resolve) => setTimeout(resolve, 800));
-      expect(helperRegistrationEnded(pipe)).toBe(false);
+      expect(acquireKernelLock(lockPath, 100)).toBeNull();
       store.stdin?.write("synthetic-secret");
       store.stdin?.end();
       expect(await store.exited).toBe(0);
-      expect(helperRegistrationEnded(pipe)).toBe(true);
+      const after = acquireKernelLock(lockPath, 500);
+      expect(after).not.toBeNull();
+      after?.release();
       const looked = spawnSync(["secret-tool", "lookup", "service", "ravi-evidence", "account", "pending"]);
       expect(looked.stdout.toString()).toBe("synthetic-secret");
     } finally {

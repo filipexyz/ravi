@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { serve } from "bun";
 import { ConsoleApiClient } from "../cloud-auth/client.js";
+import { CloudAuthError } from "../cloud-auth/errors.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { pushTraceExportBatch } from "../session-trace/cloud-trace-export.js";
 import { getDb } from "../router/router-db.js";
@@ -515,6 +516,48 @@ describe("a Console timeout in the automatic outboxes", () => {
     expect(fake.stored.has(event.eventId)).toBe(true);
     const record = inspectSyncRecord(event.id)!.record as { status: string };
     expect(record.status).not.toBe("dead");
+  });
+
+  it("B13 (Codex): a renewal the Console accepted that cannot be stored yet does not spend the attempt of the batch behind it: the last attempt is not dead-lettered, and the kept renewal is stored by the next try (one renewal in all)", async () => {
+    const event = enqueueSyncEvent({
+      domain: "crm",
+      eventType: "crm.test",
+      entityType: "item",
+      entityId: "unstored",
+      idempotencyKey: "unstored-1",
+      payload: { entity: "unstored" },
+    })!;
+    // The last attempt: reserving it for this push makes it the eighth.
+    getDb().prepare("UPDATE sync_outbox SET attempt_count = 7 WHERE id = ?").run(event.id);
+    fake.expireUploads = true;
+    savedLogin = { access: "access", refresh: "refresh" };
+    // The saved login is a real one in the isolated state: the renewal is stored over it, inside the store's lock.
+    writeCloudCredentials(credentials());
+    let storeBusy = true;
+    const busyBridge = () =>
+      new ConsoleSyncBridge({
+        readCredentials: () => credentials(),
+        writeCredentials: ((renewed: CloudCredentials, env?: NodeJS.ProcessEnv, options?: object) => {
+          if (storeBusy) throw new CloudAuthError("SERVER_UNAVAILABLE", "store busy", { retryable: true });
+          writeCloudCredentials(renewed, env, options);
+          savedLogin = { access: renewed.accessToken, refresh: renewed.refreshToken };
+        }) as never,
+        createClient: (creds) =>
+          new ConsoleApiClient({ consoleUrl: creds.consoleUrl, timeoutMs: 150, actorContact: () => null }),
+      });
+    const first = await busyBridge().push();
+    expect(first).toMatchObject({ status: "failed" });
+    expect(fake.refreshes).toBe(1);
+    const record = inspectSyncRecord(event.id)!.record as { status: string; attemptCount: number };
+    expect(record.status).toBe("failed");
+    expect(record.attemptCount).toBe(7);
+    // The store frees: the kept renewal is stored by the next try, with no second renewal at the Console, and the batch is delivered.
+    storeBusy = false;
+    letBackoffPass();
+    const second = await busyBridge().push();
+    expect(second).toMatchObject({ status: "uploaded", acked: 1 });
+    expect(fake.refreshes).toBe(1);
+    expect(savedLogin.refresh).toBe("refresh-2");
   });
 
   it("says it waits for a new login in a pull too, and a plain slow upload says nothing of the kind", async () => {

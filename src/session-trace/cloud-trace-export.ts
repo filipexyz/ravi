@@ -10,7 +10,7 @@ import {
   setSyncCursor,
 } from "../sync/db.js";
 import { sanitizeSyncError, sanitizeSyncPayload } from "../sync/redaction.js";
-import { isAwaitingLoginError, isConsoleRequestInterruptedError } from "../cloud-auth/errors.js";
+import { isAwaitingLoginError, isConsoleRequestInterruptedError, keepsQueuedAttempt } from "../cloud-auth/errors.js";
 import { createConsoleSyncBridge, LOGIN_WAIT_NEXT_STEP, type ConsoleSyncBridge } from "../sync/console-bridge.js";
 
 const TRACE_CURSOR_DOMAIN = "runtime_trace";
@@ -233,11 +233,12 @@ export async function pushTraceExportBatch(
       acked += 1;
     } catch (error) {
       const code = traceExportErrorCode(error);
-      const awaitingLogin = isAwaitingLoginError(error);
+      const awaitingLogin = keepsQueuedAttempt(error);
       const retryable = awaitingLogin || isRetryableTraceExportError(error);
+      const reallyAwaitingLogin = isAwaitingLoginError(error);
       firstErrorCode ??= code;
       if (awaitingLogin) {
-        awaitingLoginSeen = true;
+        if (reallyAwaitingLogin) awaitingLoginSeen = true;
         // Every item this lease took waits for the new login, not only the one that met the wall: the rest would be
         // leased again at each tick, each time one attempt more.
         const waiting = batch.items.slice(position);

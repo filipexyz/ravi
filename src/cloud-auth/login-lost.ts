@@ -46,9 +46,23 @@ export function recordCloudLoginLost(
   input: Omit<CloudLoginLost, "version" | "id" | "at" | "userId"> & { at?: string; userId?: string | null },
   env: NodeJS.ProcessEnv = process.env,
 ): CloudLoginLost {
+  return recordCloudLoginLostIf(input, undefined, env) as CloudLoginLost;
+}
+
+/**
+ * Records the loss only while `stillLost` holds, decided under the same lock as the write (null: nothing recorded). A login
+ * that was saved again while the caller waited for the store is the good one, and no notice is made for the old token.
+ */
+export function recordCloudLoginLostIf(
+  input: Omit<CloudLoginLost, "version" | "id" | "at" | "userId"> & { at?: string; userId?: string | null },
+  stillLost: (() => boolean) | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): CloudLoginLost | null {
   // The read of the current record and the write of the new one are one step under the store lock (the same one the
   // writers of the saved logins and the sweep's cleanup use): a record cannot be replaced between another's check and removal.
-  return underStoreExclusion(env, () => recordCloudLoginLostUnlocked(input, env));
+  // Recording only adds, so without the lock it still runs (best effort).
+  const run = () => (stillLost && !stillLost() ? null : recordCloudLoginLostUnlocked(input, env));
+  return underStoreExclusion(env, run, run);
 }
 
 function recordCloudLoginLostUnlocked(
@@ -58,7 +72,7 @@ function recordCloudLoginLostUnlocked(
   const existing = readCloudLoginLost(env);
   // The same account keeps its one loss (one notice). Another account's record is a different episode: the record is for
   // the login that matters now, so it is replaced and the old one cannot send the owner to approve the account that left.
-  if (existing && sameLostAccount(existing, input)) return existing;
+  if (existing && sameLostEpisode(existing, input)) return existing;
   const at = input.at ?? new Date().toISOString();
   const record: CloudLoginLost = {
     version: 1,
@@ -76,6 +90,25 @@ function recordCloudLoginLostUnlocked(
   return record;
 }
 
+/**
+ * Recording: a record that names an account is never replaced by a loss that names nothing (that account's loss stands,
+ * and its approval link keeps working); a record that names nothing stays too (the first loss stands). Only a loss that
+ * names ANOTHER account is a new episode.
+ */
+function sameLostEpisode(
+  existing: CloudLoginLost,
+  input: { userId?: string | null; userEmail: string | null },
+): boolean {
+  if (existing.userId && input.userId) return existing.userId === input.userId;
+  if (existing.userEmail && input.userEmail) return existing.userEmail.toLowerCase() === input.userEmail.toLowerCase();
+  const existingNamesNobody = !existing.userId && !existing.userEmail;
+  const inputNamesNobody = !input.userId && !input.userEmail;
+  if (existingNamesNobody || inputNamesNobody) return true;
+  // Both name an account, by different keys (an id on one side, an email on the other): not told apart, the first stands.
+  return false;
+}
+
+/** Clearing: a login stored for an account removes the record of THAT account; a login that names nothing removes only a record that names nothing. */
 function sameLostAccount(
   existing: CloudLoginLost,
   input: { userId?: string | null; userEmail: string | null },
@@ -135,7 +168,12 @@ export function clearCloudLoginLostOfAccount(
 /** Remove the record only if it is still this episode: a newer loss that replaced it meanwhile is not touched. */
 export function clearCloudLoginLostIf(id: string, env: NodeJS.ProcessEnv = process.env): void {
   // Compare and remove as one step under the store lock: a newer loss written between the two is never removed.
-  underStoreExclusion(env, () => {
-    if (readCloudLoginLost(env)?.id === id) clearCloudLoginLost(env);
-  });
+  // Without the lock nothing is removed: a notice that stays is told once more at worst, a newer one removed is lost.
+  underStoreExclusion(
+    env,
+    () => {
+      if (readCloudLoginLost(env)?.id === id) clearCloudLoginLost(env);
+    },
+    () => {},
+  );
 }

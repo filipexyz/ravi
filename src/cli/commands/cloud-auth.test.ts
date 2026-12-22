@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
+import { serve } from "bun";
 import { ConsoleApiClient } from "../../cloud-auth/client.js";
+import { readCloudLoginLost } from "../../cloud-auth/login-lost.js";
+import { readCloudCredentials, readCloudCredentialsForUser, writeCloudCredentials } from "../../cloud-auth/storage.js";
 import { CloudAuthError } from "../../cloud-auth/errors.js";
 import type { CloudCredentials, CredentialExchangeInput } from "../../cloud-auth/types.js";
 import { closeConsoleScopeStore, getConsoleScopeDefault } from "../../console-scope/store.js";
@@ -378,6 +381,112 @@ describe("cloud auth root command handlers", () => {
         organization: { id: "org_123", name: "Acme" },
       }),
     ).toBeNull();
+  });
+
+  describe("B15: a logout removes only the login it logged out", () => {
+    const account = (id: string, refreshToken: string): CloudCredentials => ({
+      ...makeCredentials(),
+      accessToken: `access-${id}`,
+      refreshToken,
+      user: { id, email: `${id}@example.com` },
+      organization: { id: "org_123", name: "Acme" },
+    });
+    const withTwoAccounts = async (): Promise<{ restore: () => void }> => {
+      stateDir = await createIsolatedRaviState("ravi-logout-b15-");
+      const previous = process.env.RAVI_CLOUD_AUTH_BACKEND;
+      process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
+      // B is saved first, then A becomes the active login.
+      writeCloudCredentials(account("user-b", "refresh-b"));
+      writeCloudCredentials(account("user-a", "refresh-a"));
+      expect(readCloudCredentials()?.user?.id).toBe("user-a");
+      return {
+        restore: () => {
+          if (previous === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
+          else process.env.RAVI_CLOUD_AUTH_BACKEND = previous;
+        },
+      };
+    };
+
+    it("the renewal for the logout is refused: A is removed, B (promoted by that removal) stays saved, and no loss is recorded for A", async () => {
+      const { restore } = await withTwoAccounts();
+      try {
+        const client = {
+          logout: mock(async () => {
+            throw new CloudAuthError("AUTH_EXPIRED", "expired");
+          }),
+          refresh: mock(async () => {
+            throw new CloudAuthError("AUTH_REQUIRED", "revoked");
+          }),
+        } as unknown as ConsoleApiClient;
+        const { result } = await captureConsole(() => runLogout({ json: true }, { client }));
+        expect(result).toMatchObject({ loggedOut: true, revoked: false });
+        expect(readCloudCredentialsForUser("user-a")).toBeNull();
+        expect(readCloudCredentialsForUser("user-b")?.refreshToken).toBe("refresh-b");
+        expect(readCloudLoginLost()).toBeNull();
+      } finally {
+        restore();
+      }
+    });
+
+    it("the renewal succeeds: the renewed login of A is removed, B stays", async () => {
+      const { restore } = await withTwoAccounts();
+      try {
+        const client = {
+          logout: mock(async (_input: unknown, accessToken?: string) => {
+            if (accessToken === "access-user-a") throw new CloudAuthError("AUTH_EXPIRED", "expired");
+            return { success: true };
+          }),
+          refresh: mock(async () => ({
+            ...account("user-a", "refresh-a-renewed"),
+            accessToken: "access-renewed",
+          })),
+        } as unknown as ConsoleApiClient;
+        const { result } = await captureConsole(() => runLogout({ json: true }, { client }));
+        expect(result).toMatchObject({ loggedOut: true, revoked: true });
+        expect(readCloudCredentialsForUser("user-a")).toBeNull();
+        expect(readCloudCredentialsForUser("user-b")?.refreshToken).toBe("refresh-b");
+      } finally {
+        restore();
+      }
+    });
+
+    it("a 401 whose body does not come on the logout request itself is an interruption: no renewal, A removed, B stays", async () => {
+      const { restore } = await withTwoAccounts();
+      const stalled = serve({
+        port: 0,
+        fetch() {
+          return new Response(
+            new ReadableStream({
+              async start(controller) {
+                controller.enqueue(new TextEncoder().encode("{"));
+                await new Promise((resolve) => setTimeout(resolve, 600));
+                controller.close();
+              },
+            }),
+            { status: 401 },
+          );
+        },
+      });
+      try {
+        const refresh = mock(async () => {
+          throw new Error("a logout must not start a renewal");
+        });
+        const real = new ConsoleApiClient({
+          consoleUrl: `http://127.0.0.1:${stalled.port}`,
+          timeoutMs: 150,
+          actorContact: () => null,
+        });
+        (real as unknown as { refresh: unknown }).refresh = refresh;
+        const { result } = await captureConsole(() => runLogout({ json: true }, { client: real }));
+        expect(result).toMatchObject({ loggedOut: true, revoked: false });
+        expect(refresh).not.toHaveBeenCalled();
+        expect(readCloudCredentialsForUser("user-a")).toBeNull();
+        expect(readCloudCredentialsForUser("user-b")?.refreshToken).toBe("refresh-b");
+      } finally {
+        await stalled.stop(true);
+        restore();
+      }
+    });
   });
 
   it("revokes on logout, deletes local credentials, and redacts JSON output", async () => {

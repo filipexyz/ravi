@@ -299,6 +299,26 @@ export function isAwaitingLoginError(error: unknown): boolean {
   return error instanceof ConsoleRequestInterruptedError && error.purpose === "login_refresh";
 }
 
+/**
+ * A renewal the Console already accepted that could not be stored (the store was busy): it is kept in this process and
+ * stored by the next try, so whatever waited on the login must NOT spend an attempt on it (a batch on its last attempt would
+ * otherwise be dead-lettered for something that is not its failure). It is not a wait for a new login.
+ */
+export class RenewalNotStoredError extends CloudAuthError {
+  constructor(cause: unknown) {
+    super(
+      "SERVER_UNAVAILABLE",
+      "The renewed login could not be saved yet (the saved logins are being changed by another process). It is kept and saved on the next try.",
+      { retryable: true, cause },
+    );
+  }
+}
+
+/** The wait is for a renewal to be saved or for a new login: the work queued behind it keeps its attempt either way. */
+export function keepsQueuedAttempt(error: unknown): boolean {
+  return isAwaitingLoginError(error) || error instanceof RenewalNotStoredError;
+}
+
 export function isConsoleRequestInterruptedError(error: unknown): error is ConsoleRequestInterruptedError {
   return error instanceof ConsoleRequestInterruptedError;
 }

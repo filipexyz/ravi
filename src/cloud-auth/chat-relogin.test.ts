@@ -393,6 +393,95 @@ describe("an approved login is written only for the loss that is still recorded,
     }
   });
 
+  test("N21 (CodeRabbit 5011707163): a login first stored with no user id, whose renewal now carries one, is matched through the active login by its token: stored; after a logout, not", async () => {
+    for (const logout of [false, true]) {
+      const anonymous = { ...creds("user-1", "a@example.test"), user: { email: "a@example.test" } } as CloudCredentials;
+      const episode = recordCloudLoginLost({
+        code: "CONSOLE_REQUEST_TIMEOUT",
+        reason: "r",
+        consoleUrl: lost.consoleUrl,
+        userId: null,
+        userEmail: "a@example.test",
+        organizationName: null,
+      });
+      // The renewal learned the account id meanwhile: the saved login sits in the legacy slot, not in the slot of that id.
+      const renewed = {
+        ...anonymous,
+        user: { id: "user-1", email: "a@example.test" },
+        accessToken: "access-renewed",
+        refreshToken: "refresh-renewed",
+      } as CloudCredentials;
+      let late: unknown = null;
+      const relogin = await startChatRelogin(episode, {
+        startDeviceLogin: async (input) => ({
+          authUrl: "https://console.example.test/device?code=ABCD",
+          userCode: "ABCD",
+          expiresInSeconds: 900,
+          complete: async () => {
+            input.acceptCredentials(anonymous);
+            input.writeCredentials(anonymous);
+            if (logout) deleteCloudCredentials();
+            try {
+              input.writeCredentials(renewed);
+            } catch (error) {
+              late = error;
+            }
+            return { credentials: renewed };
+          },
+        }),
+      });
+      await relogin.outcome;
+      if (logout) {
+        expect(late).toMatchObject({ code: "AUTH_EXPIRED" });
+        expect(readCloudCredentials()).toBeNull();
+      } else {
+        expect(late).toBeNull();
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-renewed");
+      }
+      deleteCloudCredentials();
+    }
+  });
+
+  test("B12 (Codex): an approval whose login is removed by a logout right after it was written (while the project default is read) is not confirmed as restored", async () => {
+    const approver = creds("user-1", "a@example.test");
+    const episode = record("user-1", "a@example.test");
+    const relogin = await startChatRelogin(episode, {
+      startDeviceLogin: async (input) => ({
+        authUrl: "https://console.example.test/device?code=ABCD",
+        userCode: "ABCD",
+        expiresInSeconds: 900,
+        complete: async () => {
+          input.acceptCredentials(approver);
+          input.writeCredentials(approver);
+          // What the login does after the write (it reads the project default) ends with the login gone.
+          deleteCloudCredentials();
+          return { credentials: approver };
+        },
+      }),
+    });
+    expect(await relogin.outcome).toMatchObject({ status: "failed" });
+    expect(readCloudCredentials()).toBeNull();
+  });
+
+  test("B12 (Codex): the same approval, with its login still saved, is confirmed as restored", async () => {
+    const approver = creds("user-1", "a@example.test");
+    const episode = record("user-1", "a@example.test");
+    const relogin = await startChatRelogin(episode, {
+      startDeviceLogin: async (input) => ({
+        authUrl: "https://console.example.test/device?code=ABCD",
+        userCode: "ABCD",
+        expiresInSeconds: 900,
+        complete: async () => {
+          input.acceptCredentials(approver);
+          input.writeCredentials(approver);
+          return { credentials: approver };
+        },
+      }),
+    });
+    expect(await relogin.outcome).toMatchObject({ status: "restored" });
+    expect(readCloudCredentials()?.user?.id).toBe("user-1");
+  });
+
   test("B1: a single account whose login a refusal removed: an approval that cannot take the lock is not a success, keeps the loss, and works once the lock is free", async () => {
     const previousWait = process.env[STORE_WRITE_LOCK_WAIT_ENV];
     process.env[STORE_WRITE_LOCK_WAIT_ENV] = "150";

@@ -18,6 +18,7 @@ import { readOrCreateInstallationKey } from "../../cloud-auth/installation-key.j
 import { redactCloudAuthPayload } from "../../cloud-auth/redaction.js";
 import {
   deleteCloudCredentials,
+  deleteCloudCredentialsIfHolding,
   persistMeIntoCredentials,
   readCloudCredentials,
   shouldPersistHydratedIdentity,
@@ -308,6 +309,8 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
           credentials,
           write,
           delete: del,
+          // The login is being logged out on purpose: its loss is not news for the owner, and no approval link is made for it.
+          onLoginLost: () => {},
         });
         await client.logout(
           { refreshToken: logoutCredentials.refreshToken, installationId: logoutCredentials.installationId },
@@ -321,7 +324,16 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       revokeError = toSafeCloudLogoutError(error);
     }
   } finally {
-    del();
+    // Only the login this command logged out is removed: the one it read and, if a renewal replaced it, the renewed one. A
+    // refusal of the renewal may already have removed it and promoted another saved account; that account is not this
+    // command's to remove. (A stand-in store given by a caller keeps its single removal.)
+    if (del === deleteCloudCredentials) {
+      for (const token of new Set([credentials.refreshToken, logoutCredentials.refreshToken])) {
+        deleteCloudCredentialsIfHolding(token);
+      }
+    } else {
+      del();
+    }
   }
 
   const payload = {

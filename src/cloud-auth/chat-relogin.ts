@@ -139,7 +139,8 @@ function restoredLoginWriter(lost: CloudLoginLost) {
   // The refresh token of the login this writer stored last: a later write of the same login (a renewal while the project
   // default is read) is only the next version of THAT login.
   let lastStoredToken: string | null = null;
-  return (credentials: CloudCredentials): void => {
+  let lastStoredAccount: { id: string | null; email: string | null } | null = null;
+  const write = (credentials: CloudCredentials): void => {
     const userId = credentials.user?.id ?? null;
     const previousToken = lastStoredToken;
     writeCloudCredentials(credentials, process.env, {
@@ -179,16 +180,36 @@ function restoredLoginWriter(lost: CloudLoginLost) {
       },
     });
     lastStoredToken = credentials.refreshToken;
+    lastStoredAccount = { id: credentials.user?.id ?? null, email: credentials.user?.email ?? null };
   };
+  /** Whether the login this writer stored is still a saved login of that account (a logout since, or a refusal that removed it, says no). */
+  const stillSaved = (): boolean => {
+    // Nothing written through this writer (a completion that stored nothing): there is no login of ours to look for.
+    if (!lastStoredAccount) return true;
+    const saved =
+      (lastStoredAccount.id ? readCloudCredentialsForUser(lastStoredAccount.id) : null) ?? readCloudCredentials();
+    if (!saved) return false;
+    if (lastStoredAccount.id && saved.user?.id) return saved.user.id === lastStoredAccount.id;
+    if (lastStoredAccount.email && saved.user?.email)
+      return saved.user.email.toLowerCase() === lastStoredAccount.email.toLowerCase();
+    return lastStoredToken !== null && saved.refreshToken === lastStoredToken;
+  };
+  return Object.assign(write, { stillSaved });
 }
 
 function trackOutcome(
   complete: () => Promise<{ credentials: CloudCredentials }>,
   state: { rejectedOtherAccount: boolean; rejectedEmail: string | null },
+  stillSaved: () => boolean = () => true,
 ): Promise<ChatReloginOutcome> {
   return complete()
     .then(
-      ({ credentials }): ChatReloginOutcome => ({ status: "restored", userEmail: credentials.user?.email ?? null }),
+      ({ credentials }): ChatReloginOutcome =>
+        // "Restored" is said only if the restored login is still saved when the approval ends: a logout or a refusal during
+        // what the login does after the write (the project default is read) must not be confirmed to the owner as restored.
+        stillSaved()
+          ? { status: "restored", userEmail: credentials.user?.email ?? null }
+          : { status: "failed", cause: "The restored login is no longer saved on this machine." },
       (error: unknown): ChatReloginOutcome => {
         // Only the account check means "another account"; any other refusal keeps its real cause.
         if (state.rejectedOtherAccount) return { status: "wrong_account", userEmail: state.rejectedEmail };
@@ -229,11 +250,12 @@ export async function startChatRelogin(
     );
   }
   const { state, accept } = accountCheck(lost);
+  const writer = restoredLoginWriter(lost);
   const started = await (deps.startDeviceLogin ?? defaultStartDeviceLogin)({
     consoleUrl: lost.consoleUrl,
     timeoutSeconds: DEFAULT_APPROVAL_SECONDS,
     acceptCredentials: accept,
-    writeCredentials: restoredLoginWriter(lost),
+    writeCredentials: writer,
   });
   if (!started.authUrl) {
     throw new CloudAuthError("SERVER_UNAVAILABLE", "The Console started the login without an approval link.", {
@@ -253,7 +275,7 @@ export async function startChatRelogin(
     authUrl: started.authUrl,
     userCode: started.userCode ?? null,
     validMinutes: seconds ? Math.max(1, Math.round(seconds / 60)) : null,
-    outcome: trackOutcome(started.complete, state),
+    outcome: trackOutcome(started.complete, state, writer.stillSaved),
   };
 }
 
@@ -274,13 +296,14 @@ export async function resumeChatRelogin(
     return null;
   }
   const { state, accept } = accountCheck(lost);
+  const writer = restoredLoginWriter(lost);
   const started = await (deps.startDeviceLogin ?? defaultStartDeviceLogin)({
     consoleUrl: pending.resume.consoleUrl,
     timeoutSeconds: Math.max(1, Math.ceil((pending.expiresAt - now) / 1000)),
     acceptCredentials: accept,
-    writeCredentials: restoredLoginWriter(lost),
+    writeCredentials: writer,
     resume: pending.resume,
   });
   // Wrapped: awaiting a bare promise here would wait for the approval itself.
-  return { outcome: trackOutcome(started.complete, state) };
+  return { outcome: trackOutcome(started.complete, state, writer.stillSaved) };
 }
