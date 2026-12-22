@@ -7516,6 +7516,67 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  for (const phase of ["prepared", "handed off"]) {
+    it(`REV-N2 keeps the standalone input during interruption and records folded parts once — ${phase}`, async () => {
+      const types = await import("./message-types.js");
+      const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
+      const queued = (text: string) =>
+        createQueuedRuntimeUserMessage({ ...steeringPrompt(text), [types.recoveryTarget]: target });
+      const first = queued("first");
+      const later = queued("later");
+      const live = existingConsumer([first]);
+      live.queryHandle.interrupt = async () => {};
+      const dispatcher = dispatcherForRecovery();
+      dispatcher.streamingSessions.set("main", live);
+      const preparing = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const input = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session: live,
+        stashedMessages: dispatcher.stashedMessages,
+        transformTurnPrompt: async ({ combinedPrompt }) => {
+          if (phase === "prepared") {
+            preparing.resolve();
+            await finish.promise;
+          }
+          return combinedPrompt;
+        },
+      });
+      const pull = input.next();
+      try {
+        if (phase === "prepared") await Promise.race([preparing.promise, pull]);
+        else await pull;
+        expect(live.currentTurnHandedOff).toBe(phase === "handed off");
+        expect(first.clientMessageId).toBeTruthy();
+        live.pendingMessages.push(later);
+        const folded = prepareRuntimeInterruptSuccessor("main", live)!.message;
+        expect(folded.foldedFrom?.map((atom) => atom.pendingId)).toEqual([first.pendingId, later.pendingId]);
+        expect(folded.foldedFrom?.[0]?.clientMessageId).toBe(first.clientMessageId);
+        expect(live.pendingMessages[0]).toBe(first);
+        live.currentTurnSuperseded = true;
+        getOrCreateSession(SESSION_KEY, "other", stateDir!);
+        for (const restartEpoch of ["one", "two"]) {
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+          expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+        }
+        const rows = getDb()
+          .query(
+            "SELECT json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs WHERE state='recorded' AND admitted=0 ORDER BY rowid",
+          )
+          .all();
+        expect(rows).toEqual(
+          phase === "prepared" ? [{ id: first.pendingId }, { id: later.pendingId }] : [{ id: later.pendingId }],
+        );
+      } finally {
+        dispatcher.shutdownAll();
+        finish.resolve();
+        await pull;
+        await input.return(undefined);
+      }
+    });
+  }
+
   it("REV-N2 records only unattempted inputs of the same generation in a folded queue", async () => {
     const { recordReassignedInputs } = await import("./work-pause.js");
     const types = await import("./message-types.js");

@@ -90,7 +90,9 @@ Compare the original epoch and session generation in `daemon_restart_session_sna
 
 The local inbox item `runtime_agent_changed` explains why the original owner must seek fresh admission. It contains no request text, prompt, target or caller context. The private records stay in the existing work database with no automatic deletion. Do not export the payload.
 
-When the log says `Session agent changed during delivery`, compare the number of candidates with the number newly stored. The latter excludes repeated receipts, attempted work and invalid targets. Count records on an authorized read-only copy without printing message bodies.
+In `Session agent changed during delivery`, `count` measures candidate queue entries. A single folded entry may contain several inputs. `recorded` counts newly inserted inputs, including independently admitted tasks. Repeated receipts, attempts and invalid targets add no rows. These numbers can differ in either direction.
+
+Count only historical, non-executable records on an authorized read-only copy without printing message bodies. The query excludes admitted tasks.
 
 ```sql
 SELECT count(*) AS historical_agent_change_records
@@ -100,3 +102,16 @@ WHERE state = 'recorded' AND admitted = 0 AND pause_id IS NULL
 ```
 
 This is a historical count. A fresh admission leaves the existing record intact, so the count cannot tell how many requests still need admission. These records have no automatic release. A task independently admitted for the current agent follows its ordinary claim and revalidation path. It can never use a recorded request as a grant. Preserve the original key, creation time and receipt for investigation. Verify the intended agent and ask the sender for fresh admission through the normal route. Never promote the row to waiting or forward a stored prompt, context or authorization.
+
+### Rollback with reassigned tasks
+
+Stop intake on the current version. Finish graceful shutdown and keep older workers stopped. On a consistent read-only copy of the final database, check for unsettled assignment receipts.
+
+```sql
+SELECT state, count(*) AS unsettled
+FROM work_pause_inputs
+WHERE receipt GLOB 'reassigned-task:*' AND state IN ('waiting', 'claimed')
+GROUP BY state
+```
+
+Do not start an older worker on this database if any rows remain or the check cannot be completed. Older workers can claim these inputs without retaining a revoked assignment or notifying its original owner. Keep the current release logic in service for normal revalidation and settlement. A claimed input needs authorized reconciliation of its outcome before downgrade. Never force a claim, reset a receipt, bypass a pause or copy the payload. Repeat the shutdown and check before switching versions.
