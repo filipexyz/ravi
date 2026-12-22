@@ -6,6 +6,7 @@ import { Database } from "bun:sqlite";
 import { GithubError, type GithubRequest } from "./github.js";
 import { openPublicationJournal } from "./journal.js";
 import type { GhWatchFollowDeps } from "../hooks/gh-watch.js";
+import type { HeadConvergence } from "../hooks/gh-pr-publish.js";
 import type { WatchRecord } from "../watch/types.js";
 import type { Trigger } from "../triggers/types.js";
 import { getOrCreateSession } from "../router/sessions.js";
@@ -188,7 +189,11 @@ export function publicationFixture() {
     provenance: { actor: "agent:test" },
     journal: (plan: Parameters<typeof openPublicationJournal>[0], provenance: Record<string, string | null>) =>
       openPublicationJournal(plan, provenance, db),
-    publication: { follow, verifyFollow: async () => {} },
+    publication: { follow, verifyFollow: async () => {} } as {
+      follow: GhWatchFollowDeps;
+      verifyFollow: () => Promise<void>;
+      convergence?: Partial<HeadConvergence>;
+    },
   };
   return {
     root,
