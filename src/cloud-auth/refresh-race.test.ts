@@ -1722,6 +1722,26 @@ esac
         expect(existsSync(tomb)).toBe(false);
       });
 
+      test("a staging directory older than an hour is swept only when its writer is gone (CodeRabbit 5011228587)", () => {
+        const authDir = getCloudAuthDir();
+        mkdirSync(authDir, { recursive: true });
+        const old = new Date(Date.now() - 2 * 60 * 60_000);
+        const mk = (name: string, pid: number) => {
+          const dir = join(authDir, `store-write.lock.new.${name}`);
+          mkdirSync(dir);
+          writeFileSync(join(dir, "owner"), JSON.stringify({ pid, nonce: name, at: 0, startedAt: 0 }));
+          utimesSync(dir, old, old);
+          return dir;
+        };
+        const alive = mk("alive", process.pid);
+        const gone = mk("gone", 2 ** 22 - 3);
+        resetStoreLockSweepForTests();
+        acquireStoreWriteLock(process.env)?.release();
+        expect(existsSync(alive)).toBe(true);
+        expect(existsSync(gone)).toBe(false);
+        rmSync(alive, { recursive: true, force: true });
+      });
+
       test("N13: a file copy of a secret-store login dated in the future is not a write of this machine and never wins", () => {
         writeCloudCredentials(versioned("refresh-0", 0));
         const dir = join(getCloudAuthDir(), "users", "user-1");

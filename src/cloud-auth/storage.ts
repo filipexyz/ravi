@@ -101,9 +101,23 @@ export function readCloudCredentialsForUser(
   if (backend.name === "file") return preferred == null ? null : parseStoredCredentials(preferred, path);
   // A keychain or libsecret that could not take a write left that login in the file store (the portable fallback): the
   // newer of the two is the saved login, so a renewed login is never hidden behind an older item the secret store kept.
-  const fallback = resolveBackend(env, "file").read(id);
+  let fallback: string | null = null;
+  try {
+    fallback = resolveBackend(env, "file").read(id);
+  } catch (error) {
+    // A concurrent secret-store write removes the file copy between the existence check and the read: absent, not a failure.
+    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+  }
   const first = preferred == null ? null : parseStoredCredentials(preferred, path);
-  let second = fallback == null ? null : parseStoredCredentials(fallback, path);
+  let second: CloudCredentials | null = null;
+  if (fallback != null) {
+    try {
+      second = parseStoredCredentials(fallback, path);
+    } catch (error) {
+      // The mode check of the file copy can race the same removal: a vanished copy is absent, a bad one still fails.
+      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+    }
+  }
   // A copy in the file store stamped in the future is not something a write of this machine made: it is ignored (and said).
   if (second && Date.parse(second.updatedAt) > Date.now() + FILE_COPY_FUTURE_SKEW_MS) {
     log.warn(`The file copy of a ${backend.name} login is dated in the future and was ignored`);
@@ -322,6 +336,18 @@ export function resetStoreLockSweepForTests(): void {
  * still waiting on its prompt. Best effort, at most once a minute.
  */
 let lastLeftoverSweepAt = 0;
+/** A staging directory whose writer is still alive (paused, not gone) is not clutter. */
+function stagingOwnerAlive(path: string): boolean {
+  try {
+    const owner = JSON.parse(readFileSync(join(path, STORE_WRITE_LOCK_OWNER), "utf8")) as { pid?: unknown };
+    if (typeof owner.pid !== "number") return false;
+    process.kill(owner.pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists; anything else (unreadable owner, no such process) is not a live writer.
+    return (error as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
 function sweepStoreLockLeftovers(authDir: string): void {
   const now = Date.now();
   if (now - lastLeftoverSweepAt < 60_000) return;
@@ -332,6 +358,7 @@ function sweepStoreLockLeftovers(authDir: string): void {
       if (!dead && !name.startsWith(`${STORE_WRITE_LOCK}.new.`)) continue;
       const path = join(authDir, name);
       if (now - statSync(path).mtimeMs <= STORE_LOCK_LEFTOVER_MS) continue;
+      if (!dead && stagingOwnerAlive(path)) continue;
       if (dead && helperRegistrationEnded(join(path, HELPER_REGISTRATION_FILE)) !== true) continue;
       rmSync(path, { recursive: true, force: true });
     }
@@ -399,6 +426,12 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
     } catch (error) {
       rmSync(staging, { recursive: true, force: true });
       const code = (error as NodeJS.ErrnoException)?.code;
+      // The staging directory was swept while this writer was paused: nothing was placed, so acquisition starts over
+      // (never a lock this writer does not hold).
+      if (code === "ENOENT" && existsSync(authDir)) {
+        if (Date.now() >= deadline) return null;
+        continue;
+      }
       if (code !== "EEXIST" && code !== "ENOTEMPTY" && code !== "EPERM" && code !== "EBUSY") {
         // Not "somebody holds it": the directory cannot be used here, so there is nothing to serialize against.
         return { nonce: null, release: () => {}, stillMine: () => true };
