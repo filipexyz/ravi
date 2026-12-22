@@ -7193,7 +7193,7 @@ describe("recovery admission under contention", () => {
       });
       return { runtimeRequest: {}, toolContext: {} } as never;
     });
-    const enter = async (name: string, text: string, phase: string) => {
+    const send = async (name: string, prompt: RuntimeLaunchPrompt) => {
       const msg = {
         subject: "session." + name + ".prompt",
         info: { streamSequence: ++sequence },
@@ -7201,10 +7201,13 @@ describe("recovery admission under contention", () => {
         nak: mock(() => {}),
         working: mock(() => {}),
       };
-      sub["schedulePromptDispatch"](name, steeringPrompt(text), msg as never);
+      sub["schedulePromptDispatch"](name, prompt, msg as never);
       await sub["sessionDispatchTails"].get(name);
       expect(msg.ack).toHaveBeenCalledTimes(1);
       expect(msg.nak).not.toHaveBeenCalled();
+    };
+    const enter = async (name: string, text: string, phase: string, prompt = steeringPrompt(text)) => {
+      await send(name, prompt);
       const session = dispatcher.streamingSessions.get(name)!;
       expect(session.sessionKey).toBe(SESSION_KEY);
       const input = inputs.get(name)!;
@@ -7236,8 +7239,134 @@ describe("recovery admission under contention", () => {
       for (const input of inputs.values()) await input.return(undefined);
       await Promise.all(loop.mock.results.map((result) => result.value));
     };
-    return { dispatcher, enter, close };
+    return { dispatcher, enter, send, close };
   }
+
+  it("REV-N1 snapshots a fallback executor while the persisted agent is unchanged", async () => {
+    getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+    const { dispatcher, enter, close } = snapshotHost();
+    const restartEpoch = "fallback";
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+    try {
+      await enter("main", "fallback", "prepared", { prompt: "fallback", deliveryBarrier: "after_response" });
+      const live = dispatcher.streamingSessions.get("main")!;
+      expect(live.agentId).toBe("main");
+      expect(getSession(SESSION_KEY)?.agentId).toBe("removed");
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+      expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)?.metadata?.live).toBeTrue();
+      expect(dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY)).toMatchObject([
+        { pendingId: live.pendingMessages[0]!.pendingId },
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  for (const path of ["live", "snapshot"]) {
+    it(`REV-N2 preserves an unattempted successor across agent reassignment — ${path}`, async () => {
+      const config = configStore.getConfig();
+      const other = { ...config.agents.main!, id: "other" };
+      spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: { ...config.agents, other } });
+      const { dispatcher, enter, send, close } = snapshotHost();
+      const restartEpoch = "reassigned";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      try {
+        await enter("main", "old", "sent");
+        await send("main", { ...steeringPrompt("queued"), deliveryBarrier: "after_response" });
+        const live = dispatcher.streamingSessions.get("main")!;
+        const queued = live.pendingMessages.find((m) => m.launchPrompt?.prompt === "queued")!;
+        const { recoveryTarget } = await import("./message-types.js");
+        expect(queued.launchPrompt?.[recoveryTarget]).toEqual({
+          sessionKey: SESSION_KEY,
+          createdAt: getSession(SESSION_KEY)!.createdAt,
+        });
+        expect(queued.clientMessageId).toBeUndefined();
+        const id = queued.pendingId!;
+        expect(id).toBeTruthy();
+        getOrCreateSession(SESSION_KEY, "other", stateDir!);
+        if (path === "live") {
+          const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+          await dispatcher.handlePromptImmediate("main", { prompt: "new route", _agentId: "other" });
+          expect(start).toHaveBeenCalledTimes(1);
+          expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toContain(id);
+          return;
+        }
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)?.metadata?.live).not.toBeTrue();
+        const saved = dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
+        expect(saved.map((m) => m.pendingId)).toEqual([id]);
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  for (const peer of ["foreign", "idle"]) {
+    it(`REV-N3 only the retry owner gets the saved flag — ${peer}`, async () => {
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "capacity-rename";
+      const now = Date.now();
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      try {
+        await enter("main", "retry", "prepared");
+        const original = dispatcher.streamingSessions.get("main")!;
+        const retry = original.pendingMessages[0]!;
+        retry.providerCapacityRetry = { startedAt: now, retries: 1, notBefore: now + 5000 };
+        renameSessionName(SESSION_KEY, "moved");
+        if (peer === "idle") await enter("moved", "other", "idle");
+        else {
+          // A retired, unrelated generation still occupies the new name in memory.
+          const stale = { ...existingConsumer(), sessionKey: "agent:main:gone" };
+          stale.queryHandle.interrupt = async () => {};
+          dispatcher.streamingSessions.set("moved", stale);
+        }
+        const other = dispatcher.streamingSessions.get("moved")!;
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        expect(dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY)).toMatchObject([
+          { pendingId: retry.pendingId, providerCapacityRetry: retry.providerCapacityRetry },
+        ]);
+        expect(other.capacityRetrySnapshotSaved).not.toBeTrue();
+        expect(original.capacityRetrySnapshotSaved).toBeTrue();
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  it("REV-N5 restores an ordinary renamed preparation without pause", async () => {
+    const { dispatcher, enter, close } = snapshotHost();
+    const restartEpoch = "ordinary-rename";
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+    try {
+      await enter("main", "ordinary", "prepared");
+      renameSessionName(SESSION_KEY, "moved");
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+    } finally {
+      await close();
+    }
+    const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+    try {
+      const seen = releasedTexts();
+      const snapshot = dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)!;
+      const result = await deliverDaemonRestartSessionEvent(
+        { restartEpoch, reason: "test", sessionName: "moved", sessionKey: SESSION_KEY, kind: "active", snapshot },
+        {
+          hasDelivery: dbHasDaemonRestartResumeDelivery,
+          markDelivered: dbMarkDaemonRestartResumeDelivered,
+          isTerminalTaskSession: () => false,
+          resolveSource: () => undefined,
+          publish: async (name, wake) => {
+            expect(wake._daemonRestartResume?.pendingOnly).toBeTrue();
+            await next.handlePromptImmediate(name, wake);
+          },
+        },
+      );
+      expect(result.status).toBe("delivered");
+      expect(seen).toEqual(["moved/ordinary"]);
+    } finally {
+      next.shutdownAll();
+    }
+  });
 
   for (const change of ["replacement", "recreate", "retired", "late abort", "agent"]) {
     it(`SEC-N25 replacement excludes the old live snapshot — ${change}`, async () => {
