@@ -16,6 +16,7 @@ import {
   getCloudCredentialsPath,
   isSameLoginLineage,
   listCloudAuthUserIds,
+  localLockFailureOf,
   localSelectionFailureOf,
   persistMeIntoCredentials,
   readActiveCloudAuthUserId,
@@ -29,6 +30,28 @@ import {
 import type { CloudCredentials } from "./types.js";
 
 installCloudAuthTestState();
+
+describe("what kind of failure kept the lock file from being opened", () => {
+  const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
+  // `acquireStoreWriteLock` wraps the cause of the open in a retryable error of its own, which says nothing of the kind.
+  const wrapped = (code: string) =>
+    new CloudAuthError("SERVER_UNAVAILABLE", "The lock file of the saved logins cannot be opened", {
+      retryable: true,
+      cause: errno(code),
+    });
+
+  it("a lock file this user cannot open, or that is not a file, stays so until it is fixed", () => {
+    for (const code of ["EACCES", "EPERM", "EISDIR", "ELOOP", "EROFS"]) {
+      expect(localLockFailureOf(wrapped(code))).toBe("lockfile");
+    }
+  });
+
+  it("a failure of the open that passes can be repeated", () => {
+    for (const code of ["EIO", "EMFILE", "ENFILE", "EAGAIN", "EBUSY", "EINTR"]) {
+      expect(localLockFailureOf(wrapped(code))).toBe("transient");
+    }
+  });
+});
 
 describe("COR-N5: the order of the reasons a removal cannot be complete (names-nothing, then unconfirmed, then may-be-renewal)", () => {
   // The logged-out login names no account and no e-mail; what was saved when its logout began is an empty record, so every

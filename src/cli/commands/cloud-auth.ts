@@ -273,7 +273,9 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
   const del = deps.deleteCredentials ?? deleteCloudCredentials;
   // What is saved when the logout begins, taken before its login is read: a login saved before `loginId` existed has no name
   // its renewal could carry, so the removal later tells a renewal (a saved login with no name that is new or changed since
-  // now) from another account saved before this version (unchanged). A snapshot that cannot be taken counts everything as new.
+  // now) from another account saved before this version (unchanged). The snapshot is taken in one step with the login, under the
+  // store lock: without the lock the logout stops here (a stand-in reader given by a test is the only path with no snapshot, and
+  // it counts everything as new).
   let savedBefore: SavedLoginsSnapshot | undefined;
   let credentials: CloudCredentials | null;
   try {
@@ -469,7 +471,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       console.log(
         incompleteReason === "unconfirmed"
           ? "Local removal incomplete: a saved login could not be read, so the logout cannot confirm that nothing of this login is left. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours."
-          : "Local removal incomplete: a saved login that may be this one (renewed by another process, or saved with no name) was kept, or this one moved where the logout could not look, and nothing was logged out for it. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours.",
+          : "Local removal incomplete: a saved login that may be this one (renewed by another process, or saved with no name) was kept, or this one moved where the logout could not look, and it was not removed from this machine. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours.",
       );
     console.log(
       revoked ? "Console session: revoked" : `Console revoke did not complete: ${revokeError?.code ?? "UNKNOWN"}`,

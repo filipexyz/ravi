@@ -317,14 +317,14 @@ function localSelectionMessage(failure: LocalSelectionFailure): string {
       ? "The saved selection of the active Ravi login on this machine cannot be read"
       : failure === "denied"
         ? "The saved selection of the active Ravi login on this machine cannot be opened with the access of this user"
-        : "The saved selection of the active Ravi login on this machine could not be read just now";
+        : "The saved logins of this machine could not be read just now";
   return `${head}, so the logout was not completed: no saved login was removed and no session was revoked.`;
 }
 
 function localSelectionNextStep(failure: LocalSelectionFailure): string {
   switch (failure) {
     case "unreadable":
-      return "repeating the logout does not help: run 'ravi login' to save the selection again, then run 'ravi logout'";
+      return "repeating the logout does not help: run 'ravi login' to save the selection again, then run 'ravi logout' (it logs out that new login), then run 'ravi whoami' and run 'ravi logout' again while a login you want to leave is still saved";
     case "denied":
       return "repeating the logout does not help: restore the access of this user to the Ravi cloud-auth directory in the state directory (readable and writable by this user only), then run 'ravi logout' again";
     case "transient":

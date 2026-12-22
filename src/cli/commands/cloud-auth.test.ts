@@ -1758,6 +1758,7 @@ describe("N28: the logout is about one login, with logins made by the real login
   const runLogoutProcess = async (
     json: boolean,
     extraEnv: Record<string, string> = {},
+    command = "logout",
   ): Promise<{ code: number; stdout: string; stderr: string }> => {
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) {
@@ -1769,7 +1770,7 @@ describe("N28: the logout is about one login, with logins made by the real login
     env.HOME = join(stateDir as string, "home");
     Object.assign(env, extraEnv);
     mkdirSync(env.HOME, { recursive: true });
-    const child = spawn(["bun", join(import.meta.dir, "..", "index.ts"), "logout", ...(json ? ["--json"] : [])], {
+    const child = spawn(["bun", join(import.meta.dir, "..", "index.ts"), command, ...(json ? ["--json"] : [])], {
       env,
       stdout: "pipe",
       stderr: "pipe",
@@ -1849,8 +1850,32 @@ describe("N28: the logout is about one login, with logins made by the real login
       // The login that was saved before is not lost by the recovery, and its session was never touched.
       expect(readCloudCredentialsForUser("user-a")?.refreshToken).toBe(before.refreshToken);
       expect(sim.sessionOf(before).revoked).toBe(false);
+      // The step the error names after the logout: `whoami` now shows the login that was hidden (the selection moved to it), and
+      // running the logout again takes it out, with its session revoked: nothing is left saved.
+      expect(readCloudCredentials()?.refreshToken).toBe(before.refreshToken);
+      const again = await logout(sim);
+      expect(again).toMatchObject({ localRemoval: "removed", success: true, revoked: true });
+      expect(sim.sessionOf(before).revoked).toBe(true);
+      expect(readCloudCredentials()).toBeNull();
     });
   });
+
+  it("the unreadable selection through the real `ravi whoami` process: it does not repeat the logout's error, it says there is no login to use and points to `ravi login`, the step the logout names", async () => {
+    await withFileBackend("ravi-whoami-selection-", async () => {
+      const sim = new SimConsole();
+      const made = await sim.login({ id: "user-a", email: "a@example.test" });
+      writeFileSync(join(getCloudAuthDir(), "active.json"), "{broken", { mode: 0o600 });
+      const who = await runLogoutProcess(true, {}, "whoami");
+      expect(who.code).toBe(1);
+      const envelope = JSON.parse(who.stdout.slice(who.stdout.indexOf("{"))) as { error: Record<string, unknown> };
+      expect(envelope.error.code).toBe("AUTH_REQUIRED");
+      expect(String(envelope.error.suggestedAction)).toContain("ravi login");
+      // Not the logout's local error, and no id, e-mail or token.
+      expect(who.stdout + who.stderr).not.toContain("so the logout was not completed");
+      expect(who.stdout + who.stderr).not.toContain(made.refreshToken);
+      expect(readCloudCredentialsForUser("user-a")?.refreshToken).toBe(made.refreshToken);
+    });
+  }, 120000);
 
   it("the selection file with the wrong mode keeps its behaviour: through the real process, CREDENTIALS_INVALID with the catalog words, exit 1, the saved login intact", async () => {
     await withFileBackend("ravi-logout-selection-mode-", async () => {
