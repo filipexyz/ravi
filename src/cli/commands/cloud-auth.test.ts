@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { serve, spawn } from "bun";
 import { ConsoleApiClient } from "../../cloud-auth/client.js";
@@ -14,7 +14,7 @@ import {
   STORE_WRITE_LOCK_WAIT_ENV,
   writeCloudCredentials,
 } from "../../cloud-auth/storage.js";
-import { CloudAuthError } from "../../cloud-auth/errors.js";
+import { CloudAuthError, LocalLoginStoreError } from "../../cloud-auth/errors.js";
 import { getCloudUserCredentialsPath } from "../../cloud-auth/secret-backends.js";
 import type { CloudCredentials, CredentialExchangeInput } from "../../cloud-auth/types.js";
 import { closeConsoleScopeStore, getConsoleScopeDefault } from "../../console-scope/store.js";
@@ -1650,7 +1650,7 @@ describe("N28: the logout is about one login, with logins made by the real login
     });
   }
 
-  it("SEG-N1 (the race): the logout begins while another process holds the store lock between saving the renewal slot and moving the selection: it is never reported as nothing left, the renewal and the neighbouring account are kept and selected as saved, no session is revoked", async () => {
+  it("COR-N3, lock unavailable vs acquired: a logout that begins while the lock is held for the whole wait stops before it asks the Console for anything (a retryable local error, nothing changed, the renewal and the neighbour as saved); the same logout once the lock is free reads the renewal and removes it, the neighbour intact", async () => {
     await withFileBackend("ravi-logout-n1-race-", async () => {
       const previousWait = process.env[STORE_WRITE_LOCK_WAIT_ENV];
       process.env[STORE_WRITE_LOCK_WAIT_ENV] = "50";
@@ -1669,22 +1669,35 @@ describe("N28: the logout is about one login, with logins made by the real login
           { refreshToken: legacy.refreshToken, installationId: legacy.installationId },
           legacy as CloudCredentials,
         );
-        sim.failNextLogout = true;
         let pending: Promise<LogoutResult> | null = null;
         writeCloudCredentials({ ...renewed, user: { id: "user-x", email: "x@example.test" } }, process.env, {
           activateIf: () => true,
-          // The slot is saved, the selection has not moved: the logout begins now, in the middle of the writer.
+          // The slot is saved, the selection has not moved: the logout begins now, in the middle of the writer, and the lock
+          // is not available for its whole wait.
           afterActivationDecision: () => {
             pending = logout(sim);
           },
         });
-        const result = await (pending as unknown as Promise<LogoutResult>);
-        expect(result).toMatchObject({ localRemoval: "incomplete", success: false, loggedOut: false });
-        expect(process.exitCode).toBe(1);
+        let busy: unknown = null;
+        await (pending as unknown as Promise<LogoutResult>).catch((error: unknown) => {
+          busy = error;
+        });
+        expect(busy).toBeInstanceOf(LocalLoginStoreError);
+        expect(busy).toMatchObject({ failure: "busy", code: "SERVER_UNAVAILABLE", retryable: true });
+        // It never asked the Console: nothing was revoked, nothing was removed, the renewal and the neighbour stay as saved.
+        expect(sim.logouts).toHaveLength(0);
         expect(readCloudCredentials()?.refreshToken).toBe(renewed.refreshToken);
         expect(readCloudCredentialsForUser("user-x")?.refreshToken).toBe(renewed.refreshToken);
         expect(readCloudCredentialsForUser("user-c")?.refreshToken).toBe(neighbour.refreshToken);
         expect(sim.sessionOf(made).revoked).toBe(false);
+        expect(sim.sessionOf(neighbour).revoked).toBe(false);
+
+        // The lock is free now: the same logout reads the renewal whole and removes it, the neighbour untouched.
+        const after = await logout(sim);
+        expect(after).toMatchObject({ localRemoval: "removed", success: true, revoked: true });
+        expect(readCloudCredentialsForUser("user-x")).toBeNull();
+        expect(readCloudCredentialsForUser("user-c")?.refreshToken).toBe(neighbour.refreshToken);
+        expect(sim.sessionOf(made).revoked).toBe(true);
         expect(sim.sessionOf(neighbour).revoked).toBe(false);
       } finally {
         if (previousWait === undefined) delete process.env[STORE_WRITE_LOCK_WAIT_ENV];
@@ -1738,6 +1751,250 @@ describe("N28: the logout is about one login, with logins made by the real login
       expect(error).not.toBeNull();
       expect(sim.logouts).toHaveLength(0);
       expect(readCloudCredentialsForUser("user-a")?.refreshToken).toBe(made.refreshToken);
+    });
+  });
+
+  /** The real `ravi logout` process (text or JSON) on this isolated state: no Console is reachable, none is needed to stop. */
+  const runLogoutProcess = async (
+    json: boolean,
+    extraEnv: Record<string, string> = {},
+  ): Promise<{ code: number; stdout: string; stderr: string }> => {
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && !key.startsWith("RAVI_")) env[key] = value;
+    }
+    env.RAVI_STATE_DIR = stateDir as string;
+    env.RAVI_CLOUD_AUTH_BACKEND = "file";
+    env.RAVI_SUPPRESS_AUDIT_EVENTS = "1";
+    env.HOME = join(stateDir as string, "home");
+    Object.assign(env, extraEnv);
+    mkdirSync(env.HOME, { recursive: true });
+    const child = spawn(["bun", join(import.meta.dir, "..", "index.ts"), "logout", ...(json ? ["--json"] : [])], {
+      env,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    return { code, stdout, stderr };
+  };
+
+  for (const [label, body] of [
+    ["the JSON does not parse", "{broken"],
+    ["it names nobody", '{"version":1,"activeUserId":"","backend":"file"}'],
+  ] as const) {
+    it(`the selection that cannot be read (${label}), through the real ravi logout process: the logout says it was not completed, is not retryable, exits 1, blames no Console and the saved login is intact`, async () => {
+      await withFileBackend("ravi-logout-selection-cli-", async () => {
+        const sim = new SimConsole();
+        const made = await sim.login({ id: "user-a", email: "a@example.test" });
+        writeFileSync(join(getCloudAuthDir(), "active.json"), body, { mode: 0o600 });
+
+        const json = await runLogoutProcess(true);
+        expect(json.code).toBe(1);
+        const envelope = JSON.parse(json.stdout.slice(json.stdout.indexOf("{"))) as {
+          success: boolean;
+          error: Record<string, unknown> & { context: Record<string, unknown> };
+        };
+        expect(envelope.success).toBe(false);
+        expect(envelope.error.code).toBe("CREDENTIALS_INVALID");
+        expect(envelope.error.retryable).toBe(false);
+        expect(String(envelope.error.message)).toContain("so the logout was not completed");
+        expect(String(envelope.error.message)).toContain("no saved login was removed and no session was revoked");
+        expect(String(envelope.error.suggestedAction)).toContain("repeating the logout does not help");
+        expect(String(envelope.error.suggestedAction)).toContain("'ravi login'");
+        expect(envelope.error.context.provider).toBe("local");
+
+        const text = await runLogoutProcess(false);
+        expect(text.code).toBe(1);
+        expect(text.stderr).toContain("CREDENTIALS_INVALID: The saved selection of the active Ravi login");
+        expect(text.stderr).toContain("Next: repeating the logout does not help");
+
+        // Neither output blames the Console nor prints an id, an e-mail or a token.
+        for (const output of [json.stdout + json.stderr, text.stdout + text.stderr]) {
+          expect(output).not.toContain("Console service is unavailable");
+          expect(output).not.toContain("retry when the provider is available");
+          expect(output).not.toContain("user-a");
+          expect(output).not.toContain("a@example.test");
+          expect(output).not.toContain(made.refreshToken);
+          expect(output).not.toContain(made.accessToken);
+        }
+        // Nothing was removed and no session was revoked.
+        expect(sim.logouts).toHaveLength(0);
+        expect(readCloudCredentialsForUser("user-a")?.refreshToken).toBe(made.refreshToken);
+        expect(sim.sessionOf(made).revoked).toBe(false);
+      });
+    }, 120000);
+  }
+
+  it("the recovery the error names works: ravi login saves the selection again and the logout then removes that login (the one saved before stays on this machine)", async () => {
+    await withFileBackend("ravi-logout-selection-recovery-", async () => {
+      const sim = new SimConsole();
+      const before = await sim.login({ id: "user-a", email: "a@example.test" });
+      writeFileSync(join(getCloudAuthDir(), "active.json"), "{broken", { mode: 0o600 });
+      let error: unknown = null;
+      try {
+        await logout(sim);
+      } catch (caught) {
+        error = caught;
+      }
+      expect((error as { name?: string } | null)?.name).toBe("LocalLoginStoreError");
+      const after = await sim.login({ id: "user-b", email: "b@example.test" });
+      expect(readCloudCredentials()?.refreshToken).toBe(after.refreshToken);
+      const result = await logout(sim);
+      expect(result).toMatchObject({ localRemoval: "removed", success: true, revoked: true });
+      expect(sim.sessionOf(after).revoked).toBe(true);
+      // The login that was saved before is not lost by the recovery, and its session was never touched.
+      expect(readCloudCredentialsForUser("user-a")?.refreshToken).toBe(before.refreshToken);
+      expect(sim.sessionOf(before).revoked).toBe(false);
+    });
+  });
+
+  it("the selection file with the wrong mode keeps its behaviour: through the real process, CREDENTIALS_INVALID with the catalog words, exit 1, the saved login intact", async () => {
+    await withFileBackend("ravi-logout-selection-mode-", async () => {
+      const sim = new SimConsole();
+      const made = await sim.login({ id: "user-a", email: "a@example.test" });
+      chmodSync(join(getCloudAuthDir(), "active.json"), 0o644);
+      const json = await runLogoutProcess(true);
+      expect(json.code).toBe(1);
+      const envelope = JSON.parse(json.stdout.slice(json.stdout.indexOf("{"))) as { error: Record<string, unknown> };
+      expect(envelope.error.code).toBe("CREDENTIALS_INVALID");
+      expect(envelope.error.message).toBe("Console credentials are invalid.");
+      chmodSync(join(getCloudAuthDir(), "active.json"), 0o600);
+      expect(readCloudCredentialsForUser("user-a")?.refreshToken).toBe(made.refreshToken);
+      expect(sim.logouts).toHaveLength(0);
+    });
+  }, 120000);
+
+  it("the lock file of the saved logins cannot be opened (something else is in its place): not retryable, with the access or the file as the next step, never said to be another process, nothing removed, the login intact", async () => {
+    await withFileBackend("ravi-logout-lockfile-", async () => {
+      const sim = new SimConsole();
+      const made = await sim.login({ id: "user-a", email: "a@example.test" });
+      const lockPath = join(getCloudAuthDir(), "store.lock");
+      rmSync(lockPath, { force: true });
+      mkdirSync(lockPath);
+      try {
+        const json = await runLogoutProcess(true);
+        expect(json.code).toBe(1);
+        const envelope = JSON.parse(json.stdout.slice(json.stdout.indexOf("{"))) as { error: Record<string, unknown> };
+        expect(envelope.error.code).toBe("CREDENTIALS_INVALID");
+        expect(envelope.error.retryable).toBe(false);
+        expect(String(envelope.error.message)).toContain("lock file of the saved logins");
+        expect(String(envelope.error.message)).toContain("cannot be opened with the access of this user");
+        expect(String(envelope.error.message)).toContain("no saved login was removed and no session was revoked");
+        expect(String(envelope.error.message)).not.toContain("another process");
+        expect(String(envelope.error.suggestedAction)).toContain("restore the access of this user");
+        expect(String(envelope.error.suggestedAction)).toContain("remove it");
+        expect(json.stdout + json.stderr).not.toContain("Console service is unavailable");
+        expect(json.stdout + json.stderr).not.toContain(made.refreshToken);
+        const text = await runLogoutProcess(false);
+        expect(text.code).toBe(1);
+        expect(text.stderr).toContain("CREDENTIALS_INVALID: The lock file of the saved logins");
+      } finally {
+        rmSync(lockPath, { recursive: true, force: true });
+      }
+      // Nothing was removed and the Console was never asked.
+      expect(sim.logouts).toHaveLength(0);
+      expect(readCloudCredentialsForUser("user-a")?.refreshToken).toBe(made.refreshToken);
+      expect(sim.sessionOf(made).revoked).toBe(false);
+    });
+  }, 120000);
+
+  it("COR-N3, through the real process: the store lock is held for the whole wait, so the logout stops before it asks the Console for anything: exit 1, retryable, local words (not the Console's), nothing changed; once the lock is free the same logout removes the login", async () => {
+    await withFileBackend("ravi-logout-busy-cli-", async () => {
+      const sim = new SimConsole();
+      const server = sim.listen();
+      try {
+        const made = await sim.login({ id: "user-a", email: "a@example.test" });
+        const holder = acquireStoreWriteLock(process.env);
+        expect(holder).not.toBeNull();
+        try {
+          const json = await runLogoutProcess(true, { [STORE_WRITE_LOCK_WAIT_ENV]: "200" });
+          expect(json.code).toBe(1);
+          const envelope = JSON.parse(json.stdout.slice(json.stdout.indexOf("{"))) as {
+            error: Record<string, unknown> & { context: Record<string, unknown> };
+          };
+          expect(envelope.error.code).toBe("SERVER_UNAVAILABLE");
+          expect(envelope.error.retryable).toBe(true);
+          expect(String(envelope.error.message)).toContain("are being changed by another process");
+          expect(String(envelope.error.message)).toContain("no saved login was removed and no session was revoked");
+          expect(String(envelope.error.suggestedAction)).toContain("run 'ravi logout' again in a moment");
+          expect(envelope.error.context.provider).toBe("local");
+          const text = await runLogoutProcess(false, { [STORE_WRITE_LOCK_WAIT_ENV]: "200" });
+          expect(text.code).toBe(1);
+          expect(text.stderr).toContain("SERVER_UNAVAILABLE: The saved logins of this machine are being changed");
+          for (const output of [json.stdout + json.stderr, text.stdout + text.stderr]) {
+            expect(output).not.toContain("Console service is unavailable");
+            expect(output).not.toContain("user-a");
+            expect(output).not.toContain(made.refreshToken);
+          }
+        } finally {
+          holder?.release();
+        }
+        // It never asked the Console, and nothing changed.
+        expect(sim.logouts).toHaveLength(0);
+        expect(sim.sessionOf(made).revoked).toBe(false);
+        expect(readCloudCredentialsForUser("user-a")?.refreshToken).toBe(made.refreshToken);
+        // The lock is free: the same command logs out and removes the login.
+        const free = await runLogoutProcess(true);
+        expect(free.code).toBe(0);
+        expect(JSON.parse(free.stdout.slice(free.stdout.indexOf("{")))).toMatchObject({
+          success: true,
+          localRemoval: "removed",
+          revoked: true,
+        });
+        expect(readCloudCredentialsForUser("user-a")).toBeNull();
+      } finally {
+        server.stop(true);
+      }
+    });
+  }, 120000);
+
+  it("COR-N1: a login saved before loginId existed whose own renewal the Console refuses (the refusal removes it) is removed, exit 0; the neighbouring account stays saved, selected and never revoked", async () => {
+    await withFileBackend("ravi-logout-cor-n1-", async () => {
+      const sim = new SimConsole();
+      const neighbour = await sim.login({ id: "user-c", email: "c@example.test" });
+      const { loginId: _neighbourName, ...neighbourLegacy } = neighbour;
+      writeCloudCredentials(neighbourLegacy as CloudCredentials);
+      const made = await sim.login(null);
+      const { loginId: _name, ...legacy } = made;
+      writeCloudCredentials(legacy as CloudCredentials);
+      // The Console revoked A's session: the logout request is answered with an expired session and the renewal is refused.
+      sim.sessionOf(made).revoked = true;
+      const result = await logout(sim);
+      expect(result).toMatchObject({ localRemoval: "removed", success: true, loggedOut: true });
+      expect(process.exitCode).toBe(0);
+      expect(readCloudCredentialsForUser("_legacy")).toBeNull();
+      // The neighbour is another account: never removed, never revoked, and it is the active login now.
+      expect(readCloudCredentialsForUser("user-c")?.refreshToken).toBe(neighbour.refreshToken);
+      expect(sim.sessionOf(neighbour).revoked).toBe(false);
+      expect(sim.logouts.some((entry) => entry.sessionId === sim.sessionOf(neighbour).id)).toBe(false);
+    });
+  });
+
+  it("COR-N1 control: the same refusal when another login with no name took the slot of A meanwhile: that login is never removed or revoked, and the logout does not say it removed it", async () => {
+    await withFileBackend("ravi-logout-cor-n1-control-", async () => {
+      const sim = new SimConsole();
+      const made = await sim.login(null);
+      const { loginId: _name, ...legacy } = made;
+      writeCloudCredentials(legacy as CloudCredentials);
+      sim.sessionOf(made).revoked = true;
+      // While the refusal is being answered another login with no name (B) takes the single legacy slot and the selection.
+      let other: CloudCredentials | null = null;
+      sim.onRefresh = async () => {
+        other = await sim.login(null);
+      };
+      const result = await logout(sim);
+      expect(other).not.toBeNull();
+      const b = other as unknown as CloudCredentials;
+      expect(sim.sessionOf(b).revoked).toBe(false);
+      expect(sim.logouts.some((entry) => entry.sessionId === sim.sessionOf(b).id)).toBe(false);
+      expect(readCloudCredentials()?.refreshToken).toBe(b.refreshToken);
+      // B is kept and the command says it could not tell (incomplete), never "removed" for a login that is not A's.
+      expect(result).toMatchObject({ localRemoval: "incomplete", success: false });
+      expect(process.exitCode).toBe(1);
     });
   });
 

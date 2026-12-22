@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { serve, spawn, spawnSync } from "bun";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runLogout } from "../cli/commands/cloud-auth.js";
+import { runLogout, runWhoami } from "../cli/commands/cloud-auth.js";
 import { ConsoleApiClient, RENEWAL_NOT_WRITTEN, refreshCredentialsForStore, savedRefreshTokens } from "./client.js";
 import { CloudAuthError, isConsoleRequestInterruptedError, keepsQueuedAttempt } from "./errors.js";
 import { readCloudLastIdentity, rememberCloudIdentity } from "./last-identity.js";
@@ -2407,6 +2407,145 @@ esac
         expect(readFileSync(join(shimDir, "store", "user-x"), "utf8")).toContain("refresh-a2");
         expect(readFileSync(join(shimDir, "store", "user-c"), "utf8")).toContain("refresh-c");
         expect(readCloudCredentials()?.refreshToken).toBe("refresh-c");
+      });
+
+      test("CDX-B20 (secret store without a list, the login HAS a loginId): its renewal learned the account and was saved in that account's slot, and a third account took the selection while the logout request was out: the name says what it is, not where: the logout never says nothing is left (incomplete, exit 1); the renewal and the third account are kept", async () => {
+        const accountA = { ...versioned("refresh-a", 1), user: undefined, loginId: "login-a" } as CloudCredentials;
+        const renewedA = {
+          ...versioned("refresh-a2", 2),
+          user: { id: "user-x", email: "x@example.test" },
+          loginId: "login-a",
+        } as CloudCredentials;
+        const accountC = {
+          ...versioned("refresh-c", 3),
+          user: { id: "user-c", email: "c@example.test" },
+          loginId: "login-c",
+        } as CloudCredentials;
+        writeCloudCredentials(accountA);
+        const exitBefore = process.exitCode;
+        const client = {
+          logout: async () => {
+            writeCloudCredentials(renewedA);
+            writeCloudCredentials(accountC);
+            throw new CloudAuthError("SERVER_UNAVAILABLE", "console down", { retryable: true });
+          },
+        } as unknown as ConsoleApiClient;
+        let result: Record<string, unknown> | null = null;
+        try {
+          result = (await runLogout({ json: true }, { client })) as unknown as Record<string, unknown>;
+        } finally {
+          const code = process.exitCode;
+          process.exitCode = exitBefore ?? 0;
+          expect(code).toBe(1);
+        }
+        expect(result).toMatchObject({
+          localRemoval: "incomplete",
+          success: false,
+          loggedOut: false,
+          incompleteReason: "may-be-renewal",
+        });
+        expect(readFileSync(join(shimDir, "store", "user-x"), "utf8")).toContain("refresh-a2");
+        expect(readFileSync(join(shimDir, "store", "user-c"), "utf8")).toContain("refresh-c");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-c");
+      });
+
+      test("CDX-B20 (secret store without a list, the real `ravi whoami`): A has a loginId and no account; while its logout request is out another terminal's `whoami` learns the account (a successful `me`, nothing rotated) and saves A under that account, and a third account takes the selection: the logout never says nothing is left: incomplete, exit 1, A's login under the account and the third account kept, no logout request carried the third account's session", async () => {
+        const accountA = { ...versioned("refresh-a", 1), user: undefined, loginId: "login-a" } as CloudCredentials;
+        const accountC = {
+          ...versioned("refresh-c", 3),
+          user: { id: "user-c", email: "c@example.test" },
+          loginId: "login-c",
+        } as CloudCredentials;
+        writeCloudCredentials(accountA);
+        const exitBefore = process.exitCode;
+        const sent: string[] = [];
+        const consoleForWhoami = {
+          me: async () => ({
+            user: { id: "user-x", email: "x@example.test" },
+            organization: { id: "org_1", name: "Acme" },
+            localInstallation: { id: "ins_machine" },
+            scopes: [],
+            accessTokenExpiresAt: accountA.accessTokenExpiresAt,
+          }),
+        } as unknown as ConsoleApiClient;
+        const client = {
+          logout: async (input: { refreshToken: string }) => {
+            sent.push(input.refreshToken);
+            // Another terminal runs `ravi whoami`: the Console tells the account and the login is saved under it (the
+            // store has no list to find it by), then another account logs in and takes the selection.
+            const log = console.log;
+            console.log = () => {};
+            try {
+              await runWhoami({ json: true }, { client: consoleForWhoami });
+            } finally {
+              console.log = log;
+            }
+            writeCloudCredentials(accountC);
+            throw new CloudAuthError("SERVER_UNAVAILABLE", "console down", { retryable: true });
+          },
+        } as unknown as ConsoleApiClient;
+        let result: Record<string, unknown> | null = null;
+        try {
+          result = (await runLogout({ json: true }, { client })) as unknown as Record<string, unknown>;
+        } finally {
+          const code = process.exitCode;
+          process.exitCode = exitBefore ?? 0;
+          expect(code).toBe(1);
+        }
+        expect(result).toMatchObject({
+          localRemoval: "incomplete",
+          success: false,
+          loggedOut: false,
+          incompleteReason: "may-be-renewal",
+        });
+        // A is saved under the account it learned, intact (its loginId carried), and the third account is selected.
+        const learned = readFileSync(join(shimDir, "store", "user-x"), "utf8");
+        expect(learned).toContain("refresh-a");
+        expect(learned).toContain("login-a");
+        expect(readFileSync(join(shimDir, "store", "user-c"), "utf8")).toContain("refresh-c");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-c");
+        expect(sent).toEqual(["refresh-a"]);
+      });
+
+      test("CDX-B20 control (secret store, loginId): nothing moved while the logout request was out: the login is removed, exit 0, and the neighbouring account stays", async () => {
+        const accountA = { ...versioned("refresh-a", 1), user: undefined, loginId: "login-a" } as CloudCredentials;
+        const accountC = {
+          ...versioned("refresh-c", 3),
+          user: { id: "user-c", email: "c@example.test" },
+          loginId: "login-c",
+        } as CloudCredentials;
+        writeCloudCredentials(accountC);
+        writeCloudCredentials(accountA, process.env, { activateIf: () => true });
+        const exitBefore = process.exitCode;
+        const client = { logout: async () => ({ success: true }) } as unknown as ConsoleApiClient;
+        let result: Record<string, unknown> | null = null;
+        try {
+          result = (await runLogout({ json: true }, { client })) as unknown as Record<string, unknown>;
+        } finally {
+          const code = process.exitCode;
+          process.exitCode = exitBefore ?? 0;
+          expect(code ?? 0).toBe(0);
+        }
+        expect(result).toMatchObject({ localRemoval: "removed", success: true, loggedOut: true });
+        expect(existsSync(join(shimDir, "store", "_legacy"))).toBe(false);
+        expect(readFileSync(join(shimDir, "store", "user-c"), "utf8")).toContain("refresh-c");
+      });
+
+      test("CDX-B20 (the slot could not be read when the logout began): the removal does not take it for empty of the login: unconfirmed, nothing removed", () => {
+        const accountC = {
+          ...versioned("refresh-c", 3),
+          user: { id: "user-c", email: "c@example.test" },
+          loginId: "login-c",
+        } as CloudCredentials;
+        writeCloudCredentials(accountC);
+        const outcome = deleteCloudCredentialsOfLogout({
+          refreshTokens: ["refresh-a"],
+          userId: undefined,
+          loginId: "login-a",
+          before: { slots: { _legacy: null } },
+        });
+        expect(outcome).toMatchObject({ removed: 0, ambiguousKept: true, ambiguousReason: "unconfirmed" });
+        expect(readFileSync(join(shimDir, "store", "user-c"), "utf8")).toContain("refresh-c");
       });
 
       test("COR-N2 (nameless): a login that names no account, saved but not active, is still removed by its logout from the legacy slot; the named active account stays", () => {

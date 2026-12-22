@@ -5,6 +5,7 @@ import {
   CLOUD_AUTH_ERROR_CODES,
   CloudAuthError,
   ConsoleRequestInterruptedError,
+  LocalLoginStoreError,
   isConnectorPolicyCode,
   isRetryableCloudAuthError,
   isAwaitingLoginError,
@@ -80,6 +81,7 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
   const turnRefusal = turnRefusalErrorCopy(error);
   const headline =
     interruptedCopy(error) ??
+    localLoginStoreCopy(error)?.message ??
     turnRefusal?.message ??
     turnLink?.message ??
     connectorTurn?.message ??
@@ -114,7 +116,7 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
           (refusal && consoleRefusalNextStep(refusal)) ??
           (error instanceof ConsoleRequestInterruptedError
             ? interruptedSuggestedAction(error)
-            : suggestedAction(error.code)),
+            : (localLoginStoreCopy(error)?.suggestedAction ?? suggestedAction(error.code))),
         ...(domainSetup ? { domainSetup } : {}),
         // The structured fact that the Console refused this (whatever reason it named): what a reader of the envelope
         // decides on, never a phrase in the message.
@@ -156,6 +158,13 @@ function cloudFailureDiagnostic(
       break;
     }
     seen.add(current);
+    const localSelection = localLoginStoreCopy(current);
+    if (localSelection) {
+      // Made here from a closed set of words: nothing of a response, a path or an id is in it.
+      messages.push(localSelection.message);
+      current = undefined;
+      break;
+    }
     if (current instanceof ConsoleRequestInterruptedError) {
       messages.push(interruptedCopy(current) ?? publicMessage(current.code, current.message));
       messages.push(current.causeSummary);
@@ -189,10 +198,20 @@ function cloudFailureDiagnostic(
   return errorDiagnostic(messages.join("\nCaused by: "), {
     ...inheritedContext,
     operation: op,
-    provider: "console",
+    provider: error instanceof LocalLoginStoreError ? "local" : "console",
     code: error.code,
     ...(error.status !== undefined ? { status: error.status } : {}),
   });
+}
+
+/**
+ * The saved selection of the active login could not be read (a {@link LocalLoginStoreError}): the words and the next step
+ * of what failed on THIS machine. The class is the mark, so a Console response never gets them; the catalog's "Console service
+ * is unavailable" for the same code would blame the Console for a local failure and, for a selection that cannot be read,
+ * offer a repeat that never helps.
+ */
+function localLoginStoreCopy(error: CloudAuthError): { message: string; suggestedAction: string } | null {
+  return error instanceof LocalLoginStoreError ? { message: error.message, suggestedAction: error.nextStep } : null;
 }
 
 /**

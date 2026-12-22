@@ -15,6 +15,7 @@ import {
   getCloudCredentialsPath,
   isSameLoginLineage,
   listCloudAuthUserIds,
+  localSelectionFailureOf,
   persistMeIntoCredentials,
   readActiveCloudAuthUserId,
   readCloudCredentials,
@@ -27,6 +28,30 @@ import {
 import type { CloudCredentials } from "./types.js";
 
 installCloudAuthTestState();
+
+describe("what kind of failure kept the selection from being read", () => {
+  const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
+
+  it("a selection that does not parse or names nobody is permanent until it is saved again", () => {
+    expect(localSelectionFailureOf(new SyntaxError("Unexpected token"))).toBe("unreadable");
+    expect(localSelectionFailureOf(new CloudAuthError("CREDENTIALS_INVALID", "not readable"))).toBe("unreadable");
+  });
+
+  it("a file this user cannot open is permanent until the access is restored", () => {
+    for (const code of ["EACCES", "EPERM", "EROFS", "EISDIR", "ELOOP", "ENAMETOOLONG"]) {
+      expect(localSelectionFailureOf(errno(code))).toBe("denied");
+    }
+  });
+
+  it("a read that failed for a reason that passes, and one of unknown kind, can be repeated (the logout changed nothing)", () => {
+    for (const code of ["EIO", "EAGAIN", "EBUSY", "EINTR", "ETIMEDOUT", "EMFILE", "ENFILE", "ENOMEM"]) {
+      expect(localSelectionFailureOf(errno(code))).toBe("transient");
+    }
+    expect(localSelectionFailureOf(errno("EWHATEVER"))).toBe("transient");
+    expect(localSelectionFailureOf(new Error("no code"))).toBe("transient");
+    expect(localSelectionFailureOf("a string")).toBe("transient");
+  });
+});
 
 it("restores the enclosing state and backend after a cloud auth fixture", () => {
   const outerDir = getCloudAuthDir();

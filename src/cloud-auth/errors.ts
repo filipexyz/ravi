@@ -274,6 +274,69 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
 }
 
 /**
+ * Why the file that names the active login (the selection) could not be told from absence when a logout read it.
+ * `unreadable`: it is there and does not parse or names nobody; permanent until it is saved again. `denied`: this user cannot
+ * open it (the access of the state directory); permanent until the access is restored. `transient`: the local read failed
+ * for a reason that passes (I/O, a busy descriptor); the same logout can be repeated. `busy`: another process held the store
+ * lock for the whole wait, so the saved logins could not be read as one; the same logout can be repeated. `lockfile`: the file
+ * of that lock cannot be opened by this user (permission, or something else in its place); permanent until that is fixed.
+ */
+export type LocalSelectionFailure = "unreadable" | "denied" | "transient" | "busy" | "lockfile";
+
+/**
+ * The saved login of THIS machine cannot be read (not the Console): a logout that stopped before it changed anything.
+ * The class is the mark: the CLI contract gives it its own words and next step instead of the catalog's "Console service is
+ * unavailable. retry when the provider is available", which blames the Console for a failure that is local and, for a
+ * selection that cannot be read, permanent. A Console response never builds one.
+ */
+export class LocalLoginStoreError extends CloudAuthError {
+  readonly failure: LocalSelectionFailure;
+
+  constructor(failure: LocalSelectionFailure) {
+    const passes = failure === "transient" || failure === "busy";
+    super(passes ? "SERVER_UNAVAILABLE" : "CREDENTIALS_INVALID", localSelectionMessage(failure), {
+      retryable: passes,
+    });
+    this.name = "LocalLoginStoreError";
+    this.failure = failure;
+  }
+
+  /** The next step the operator can take, said by what failed. Fixed words: no path, id, e-mail or token. */
+  get nextStep(): string {
+    return localSelectionNextStep(this.failure);
+  }
+}
+
+function localSelectionMessage(failure: LocalSelectionFailure): string {
+  if (failure === "lockfile")
+    return "The lock file of the saved logins on this machine cannot be opened with the access of this user, so the logout was not completed: no saved login was removed and no session was revoked.";
+  if (failure === "busy")
+    return "The saved logins of this machine are being changed by another process, so the logout was not completed: no saved login was removed and no session was revoked.";
+  const head =
+    failure === "unreadable"
+      ? "The saved selection of the active Ravi login on this machine cannot be read"
+      : failure === "denied"
+        ? "The saved selection of the active Ravi login on this machine cannot be opened with the access of this user"
+        : "The saved selection of the active Ravi login on this machine could not be read just now";
+  return `${head}, so the logout was not completed: no saved login was removed and no session was revoked.`;
+}
+
+function localSelectionNextStep(failure: LocalSelectionFailure): string {
+  switch (failure) {
+    case "unreadable":
+      return "repeating the logout does not help: run 'ravi login' to save the selection again, then run 'ravi logout'";
+    case "denied":
+      return "repeating the logout does not help: restore the access of this user to the Ravi cloud-auth directory in the state directory (readable and writable by this user only), then run 'ravi logout' again";
+    case "transient":
+      return "run 'ravi logout' again; if it keeps failing, check the disk and the state directory of this machine";
+    case "lockfile":
+      return "repeating the logout does not help: restore the access of this user to the Ravi cloud-auth directory in the state directory (readable and writable by this user only; if the lock file there is not a regular file, remove it), then run 'ravi logout' again";
+    case "busy":
+      return "run 'ravi logout' again in a moment; if it keeps failing, check that no other Ravi process is stuck changing the saved logins";
+  }
+}
+
+/**
  * The Console did not answer in time and the request that waited is known to have changed nothing (a read): for a
  * consumer with a local fallback, the same as "could not reach it". A wait that ended on a request that may have
  * changed state is not: the fallback would hide an uncertain write. A login renewal that did not finish is not either

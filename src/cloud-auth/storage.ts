@@ -13,7 +13,7 @@ import {
 import { dirname, join } from "node:path";
 import { logger } from "../utils/logger.js";
 import { getRaviStateDir } from "../utils/paths.js";
-import { CloudAuthError } from "./errors.js";
+import { CloudAuthError, LocalLoginStoreError, type LocalSelectionFailure } from "./errors.js";
 import { rememberCloudIdentity } from "./last-identity.js";
 import { clearCloudLoginLostOf, clearCloudLoginLostOfAccount, readCloudLoginLost } from "./login-lost.js";
 import { repairUnreadableUncertainRefresh } from "./refresh-uncertain.js";
@@ -529,6 +529,12 @@ export interface LoggedOutLogin {
    * renewal could carry, so a saved login with no name that is new or changed since then MAY be that renewal.
    */
   before?: SavedLoginsSnapshot | undefined;
+  /**
+   * Refresh tokens of saved logins this very command already removed before the removal runs (the refusal of its own renewal
+   * removes the login it refused): a slot that held one of them and is empty now was emptied by this command, not by another
+   * process, so it is no sign that the login moved.
+   */
+  removedMeanwhile?: string[] | undefined;
 }
 
 /** The refresh token of every login saved in the slots a logout looks at (null: the slot could not be read). */
@@ -539,14 +545,21 @@ export interface SavedLoginsSnapshot {
 /**
  * The login a logout is about and what is saved around it, read in one step under the store lock: a writer that saves a renewal
  * (its slot first, the selection after) holds the lock for both, so the logout sees the state before it or after it, never
- * between. When the lock does not come in its wait the login is read as before and there is no snapshot (the removal then takes
- * every saved login with no name as possibly new, which is the closed side).
+ * between. When the lock does not come in its wait the logout stops here, before it asks the Console for anything, with a
+ * retryable local error and nothing changed: a logout that read the login without the lock could not tell a renewal being saved
+ * from nothing left, and one that revoked the session but could not then remove the login would leave the two apart.
  */
 export function readCloudCredentialsWithSnapshot(env: NodeJS.ProcessEnv = process.env): {
   credentials: CloudCredentials | null;
   before: SavedLoginsSnapshot | undefined;
 } {
-  const lock = tryAcquireStoreWriteLock(env);
+  let lock: StoreWriteLock | null;
+  try {
+    lock = acquireStoreWriteLock(env);
+  } catch {
+    // no-cause: the lock file cannot be opened by this user (said apart from a lock another process holds, which passes).
+    throw new LocalLoginStoreError("lockfile");
+  }
   const readLogin = (): CloudCredentials | null => {
     const credentials = readCloudCredentials(env);
     if (credentials) return credentials;
@@ -555,15 +568,12 @@ export function readCloudCredentialsWithSnapshot(env: NodeJS.ProcessEnv = proces
     try {
       readPointerStrict(env);
     } catch (error) {
-      throw new CloudAuthError(
-        "SERVER_UNAVAILABLE",
-        "The saved selection of the active login cannot be read, so the logout cannot tell whether a login is saved; nothing was changed.",
-        { retryable: true, cause: error },
-      );
+      // A local failure told as one (never the Console's "unavailable"): the contract gives it its own words and next step.
+      throw new LocalLoginStoreError(localSelectionFailureOf(error));
     }
     return null;
   };
-  if (!lock) return { credentials: readLogin(), before: undefined };
+  if (!lock) throw new LocalLoginStoreError("busy");
   try {
     migrateLegacyCloudAuthStore(env, true);
     const before = snapshotSavedLogins(env);
@@ -710,10 +720,22 @@ export function deleteCloudCredentialsOfLogout(
       // remove and that no longer holds that token, was emptied or taken by another process: the login moved (a renewal that
       // learned the account is saved in the slot of that account, which a store that cannot list its logins does not show).
       // The logout cannot find it, so it says so instead of "nothing left".
-      // Only for a login with no `loginId`: a renewal of one that has it carries the name and is found wherever it is saved, and
-      // another login that took its slot is proven to be another login.
-      for (const [id, known] of Object.entries(login.loginId === undefined ? (login.before?.slots ?? {}) : {})) {
+      // A renewal of a login that has a `loginId` carries the name and is found wherever it is saved, but only where the saved
+      // logins can be listed: the files of the file store are all under the users directory, while a secret store has no list,
+      // so a renewal that learned the account and was saved in that account's slot is not seen (the name says WHAT it is, not
+      // WHERE). There the rule holds for a login with a `loginId` too, and another login that took the slot proves nothing about
+      // where the renewal went.
+      const listsEverything = resolveBackend(env).name === "file";
+      const looksForMoves = login.loginId === undefined || !listsEverything;
+      for (const [id, known] of Object.entries(looksForMoves ? (login.before?.slots ?? {}) : {})) {
+        // A slot that could not be read when the logout began may have held the login: it is not confirmed empty of it.
+        if (known === null && !removedSlots.has(id)) {
+          raise("unconfirmed");
+          continue;
+        }
         if (!known || !tokens.has(known) || removedSlots.has(id)) continue;
+        // This command removed it itself (the refusal of its own renewal): not a move.
+        if (login.removedMeanwhile?.includes(known)) continue;
         let now: CloudCredentials | null = null;
         try {
           now = readCloudCredentialsForUser(id, env);
@@ -906,6 +928,25 @@ function readPointer(env: NodeJS.ProcessEnv): CloudAuthStorePointer | null {
   } catch {
     return null;
   }
+}
+
+const TRANSIENT_FILE_ERRORS = new Set(["EIO", "EAGAIN", "EBUSY", "EINTR", "ETIMEDOUT", "EMFILE", "ENFILE", "ENOMEM"]);
+const DENIED_FILE_ERRORS = new Set(["EACCES", "EPERM", "EROFS", "EISDIR", "ELOOP", "ENAMETOOLONG"]);
+
+/**
+ * What kind of failure kept the selection file from being read: it does not parse or names nobody (permanent until it is
+ * saved again), this user cannot open it (permanent until the access is restored), or the read failed for a reason that
+ * passes. A failure of unknown kind counts as passing: repeating a logout that changed nothing is harmless.
+ */
+export function localSelectionFailureOf(error: unknown): LocalSelectionFailure {
+  if (error instanceof SyntaxError) return "unreadable";
+  if (error instanceof CloudAuthError) return "unreadable";
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (typeof code === "string") {
+    if (DENIED_FILE_ERRORS.has(code)) return "denied";
+    if (TRANSIENT_FILE_ERRORS.has(code)) return "transient";
+  }
+  return "transient";
 }
 
 /**

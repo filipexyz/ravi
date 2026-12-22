@@ -14,11 +14,13 @@ import {
   cloudAuthErrorFromUnknown,
   isCloudAuthError,
   isRetryableCloudAuthError,
+  LocalLoginStoreError,
 } from "../../cloud-auth/errors.js";
 import { readOrCreateInstallationKey } from "../../cloud-auth/installation-key.js";
 import { redactCloudAuthPayload } from "../../cloud-auth/redaction.js";
 import {
   deleteCloudCredentials,
+  deleteCloudCredentialsIfHolding,
   deleteCloudCredentialsOfLogout,
   isSameLoginLineage,
   persistMeIntoCredentials,
@@ -286,7 +288,9 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
     }
   } catch (error) {
     const cloudError = cloudAuthErrorFromUnknown(error);
-    if (cloudError.code !== "CREDENTIALS_INVALID") {
+    // A selection that exists and cannot be read is not "invalid credentials": nothing is removed on that evidence, the
+    // command stops with the error that says what to do (the code is the catalog's, the class is the mark).
+    if (cloudError.code !== "CREDENTIALS_INVALID" || cloudError instanceof LocalLoginStoreError) {
       throw cloudError;
     }
     del();
@@ -369,6 +373,17 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
   let revoked = false;
   let revokeError: ReturnType<typeof toSafeCloudLogoutError> | null = null;
   let logoutCredentials = credentials;
+  // Saved logins this command removed itself before the removal below runs: the refusal of its own renewal removes the login it
+  // refused. That is a removal made here, said as removed, and the empty slot it leaves is no sign that the login moved.
+  const removedByRefusal = new Set<string>();
+  const deleteIfHolding =
+    del === deleteCloudCredentials
+      ? (refreshToken: string) => {
+          const outcome = deleteCloudCredentialsIfHolding(refreshToken);
+          if (outcome === "removed" || outcome === "removed-inactive") removedByRefusal.add(refreshToken);
+          return outcome;
+        }
+      : undefined;
   let localRemoval: "removed" | "none-found" | "incomplete" = "removed";
   let incompleteReason: "names-nothing" | "may-be-renewal" | "unconfirmed" | null = null;
   try {
@@ -391,6 +406,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
           },
           write,
           delete: del,
+          ...(deleteIfHolding ? { deleteIfHolding } : {}),
           // The login is being logged out on purpose: its loss is not news for the owner, and no approval link is made for it.
           onLoginLost: () => {},
         });
@@ -419,8 +435,13 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
         userEmail: logoutCredentials.user?.email ?? credentials.user?.email,
         loginId: logoutCredentials.loginId ?? credentials.loginId,
         before: savedBefore,
+        removedMeanwhile: [...removedByRefusal],
       });
-      localRemoval = outcome.ambiguousKept ? "incomplete" : outcome.removed > 0 ? "removed" : "none-found";
+      localRemoval = outcome.ambiguousKept
+        ? "incomplete"
+        : outcome.removed > 0 || removedByRefusal.size > 0
+          ? "removed"
+          : "none-found";
       incompleteReason = outcome.ambiguousReason;
     } else {
       del();
