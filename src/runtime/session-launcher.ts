@@ -87,6 +87,7 @@ export interface FailedSuccessorTransfer {
   key: string;
   createdAt: number;
   messages: RuntimeUserMessage[];
+  attempted?: Set<string>;
 }
 
 export interface StartRuntimeSessionOptions {

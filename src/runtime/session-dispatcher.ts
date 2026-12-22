@@ -887,7 +887,7 @@ export class RuntimeSessionDispatcher {
   retryPausedSuccessors(): void {
     for (const batch of this.failedSuccessorTransfers) {
       try {
-        scheduleWorkSuccessors(batch.key, batch.messages, undefined, batch.createdAt);
+        scheduleWorkSuccessors(batch.key, batch.messages, batch.attempted, batch.createdAt);
         this.failedSuccessorTransfers.delete(batch);
       } catch (error) {
         log.error("Accepted successors still awaiting storage", {
@@ -1800,7 +1800,7 @@ export class RuntimeSessionDispatcher {
       // Copies of one restart can occupy different queues. Publish the new
       // arrays only after every claim and paused row has committed together.
       const transferQueues = () => {
-        const keep = (message: RuntimeUserMessage) => !holdPausedAtom(key, message, !!message.clientMessageId);
+        const keep = (message: RuntimeUserMessage) => !holdPausedAtom(key, message, stashedAttempted(message));
         const starts = deferred?.flatMap((start) => {
           if (!start.restartMessages) return holdPausedInput(key, start.prompt, { admitted: true }) ? [] : [start];
           const kept = start.restartMessages.filter(keep);
@@ -3222,15 +3222,19 @@ export class RuntimeSessionDispatcher {
   private holdPausedRecovery(name: string, prompt: RuntimeLaunchPrompt, key: string): boolean {
     if (!prompt._resumeStashedMessages || prompt._daemonRestartResume) return false;
     const messages = this.stashedMessages.get(name);
-    if (!messages?.some((m) => m.restartReceipt && !m.restartReceipt.committed) || !blockingPause(key, prompt))
+    if (
+      !messages?.some((m) => m.unhandedAfterFailure || (m.restartReceipt && !m.restartReceipt.committed)) ||
+      !blockingPause(key, prompt)
+    )
       return false;
     const target = prompt[recoveryTarget];
     const createdAt = target?.createdAt ?? getSession(key)?.createdAt;
     if (createdAt === undefined || (target && target.sessionKey !== key)) throw new RecoveryTargetChanged();
+    const attempted = new Set(messages.flatMap((m) => (m.pendingId && stashedAttempted(m) ? [m.pendingId] : [])));
     try {
-      scheduleWorkSuccessors(key, messages, undefined, createdAt);
+      scheduleWorkSuccessors(key, messages, attempted, createdAt);
     } catch (error) {
-      this.failedSuccessorTransfers.add({ key, messages, createdAt });
+      this.failedSuccessorTransfers.add({ key, messages, createdAt, attempted });
       log.warn("Paused recovery awaiting storage", { sessionRef: logRef(key), count: messages.length, error });
     }
     this.stashedMessages.delete(name);
@@ -5795,6 +5799,12 @@ function inferTaskIdFromDedicatedTaskSessionName(sessionName: string): string | 
   if (workIndex <= 0) return null;
   const taskId = sessionName.slice(0, workIndex);
   return taskId.startsWith("task-") ? taskId : null;
+}
+
+// Only the failed pre-handoff cohort disproves an ordinary prepared ID.
+// transferAtom checks the original snapshot decision for pending restart receipts.
+function stashedAttempted(message: RuntimeUserMessage): boolean {
+  return !!message.clientMessageId && !message.unhandedAfterFailure;
 }
 
 function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessage {

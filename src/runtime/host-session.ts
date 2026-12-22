@@ -85,6 +85,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   bootstrapInput?: BootstrapInput;
   /** Trusted snapshot fields. Transport prompts cannot specify these. */
   restartTarget?: { sessionKey: string; createdAt: number };
+  /** Stashed before the adapter could pull this input. Cleared at handoff. */
+  unhandedAfterFailure?: true;
   credentialDeadline?: number;
   restartReceipt?: { epoch: string; key: string; id: string; committed?: boolean; attempted?: boolean };
   /** The note texts are already in this atom. Keep their own history attribution through restart. */

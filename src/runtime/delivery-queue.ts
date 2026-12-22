@@ -267,13 +267,13 @@ export function prepareRuntimeInterruptSuccessor(
   if (session.currentTurnSuperseded || session.interrupted) return null;
   const activePendingIds = new Set(session.currentTurnPendingIds ?? []);
   if (activePendingIds.size === 0) return null;
-  // Supersession cannot fold a supplement or note carrier into another user's envelope.
-  // Keep both atoms in place until the provider acknowledges the first.
+  // Supersession cannot fold a supplement, note carrier or pending
+  // restart receipt into the successor before acknowledgement.
   if (
     session.currentTurnProviderAcknowledged !== true &&
     session.pendingMessages.some(
       (message) =>
-        (message.retainedSupplement || message.boundNotes?.length) &&
+        (message.retainedSupplement || message.boundNotes?.length || hasPendingRestartReceipt(message)) &&
         message.pendingId &&
         activePendingIds.has(message.pendingId),
     )
@@ -316,6 +316,9 @@ export function prepareRuntimeInterruptSuccessor(
   const prioritized = prioritizeHumanRuntimeMessages(eligible);
   const firstEligible = prioritized[0];
   if (!firstEligible) return null;
+  // A restored successor must keep its own envelope and therefore cannot
+  // carry an unacknowledged input forward. Leave both queued.
+  if (!session.currentTurnProviderAcknowledged && hasPendingRestartReceipt(firstEligible)) return null;
   const compatibilityKey =
     firstEligible.retainedSupplement || firstEligible.boundNotes
       ? null
@@ -424,6 +427,10 @@ function steeringActorIdentity(metadata: MessageActorMetadata) {
   };
 }
 
+function hasPendingRestartReceipt(message: RuntimeUserMessage): boolean {
+  return !!message.restartReceipt && !message.restartReceipt.committed;
+}
+
 function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | null {
   const prompt = message.launchPrompt;
   const backend = prompt?._channelBackend;
@@ -433,7 +440,7 @@ function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | 
   if (
     // A fold keeps only the newest envelope. Each pending restart receipt
     // must survive until its own pause transfer or provider handoff.
-    (message.restartReceipt && !message.restartReceipt.committed) ||
+    hasPendingRestartReceipt(message) ||
     !backend ||
     !source ||
     !context ||
@@ -1679,6 +1686,7 @@ export async function* createRuntimeMessageGenerator({
       };
       // Nothing asynchronous may separate this receipt from the first adapter pull.
       for (const message of deliverable) {
+        delete message.unhandedAfterFailure;
         const binding = message.launchPrompt?.[bootstrapBinding];
         if (!binding && !message.boundNotes) continue;
         binding?.onRestartYield?.();

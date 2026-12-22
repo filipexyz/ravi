@@ -5302,6 +5302,44 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  for (const path of ["control", "host", "retry"]) {
+    it(`SEC-N13 separates failed preparation from an unrelated client ID — ${path}`, () => {
+      const dispatcher = dispatcherForRecovery();
+      const attempted = createQueuedRuntimeUserMessage(steeringPrompt("prior"));
+      const prepared = createQueuedRuntimeUserMessage(steeringPrompt("prepared"));
+      attempted.clientMessageId = "prior-client";
+      prepared.clientMessageId = "prepared-client";
+      prepared.unhandedAfterFailure = true;
+      const restart = { prompt: "resume", _resumeStashedMessages: true };
+      try {
+        applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+        dispatcher.stashedMessages.set("main", [attempted]);
+        expect(dispatcher["holdPausedRecovery"]("main", restart, SESSION_KEY)).toBeFalse();
+        dispatcher.stashedMessages.set("main", [attempted, prepared]);
+        if (path === "retry") {
+          getDb().exec(`CREATE TEMP TRIGGER refuse_input BEFORE INSERT ON work_pause_inputs
+            WHEN NEW.state='waiting' BEGIN SELECT RAISE(ABORT,'database or disk is full'); END`);
+        }
+        if (path === "control") dispatcher.stopPausedWork([SESSION_KEY]);
+        else expect(dispatcher["holdPausedRecovery"]("main", restart, SESSION_KEY)).toBeTrue();
+        if (path === "retry") {
+          expect(dispatcher["failedSuccessorTransfers"].size).toBe(1);
+          expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([]);
+          clearPauseFaults();
+          dispatcher.retryPausedSuccessors();
+          dispatcher.retryPausedSuccessors();
+        }
+        const rows = getDb().query("SELECT state FROM work_pause_inputs ORDER BY rowid").all() as { state: string }[];
+        expect("attempts=" + rows.map((row) => row.state).join(",")).toBe("attempts=recorded,waiting");
+        expect(dispatcher.stashedMessages.size).toBe(0);
+        expect(dispatcher["failedSuccessorTransfers"].size).toBe(0);
+      } finally {
+        clearPauseFaults();
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
   for (const event of ["preparing", "unacknowledged", "acknowledged"]) {
     it(`CONC-N1 interrupt across restart receipts — ${event}`, () => {
       const active = createQueuedRuntimeUserMessage(steeringPrompt("active"));
@@ -5327,6 +5365,57 @@ describe("recovery admission under contention", () => {
       expect(session.currentTurnSuperseded).toBeFalsy();
     });
   }
+
+  it("CONC-N1 failed claim keeps the preparing input ahead of a fresh interrupt", async () => {
+    const { stashPendingRuntimeMessages } = await import("./host-session.js");
+    const { wake, epoch, id } = await publishedHold("reuse", false, true);
+    const dispatcher = dispatcherForRecovery();
+    const first = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const later = createQueuedRuntimeUserMessage(steeringPrompt("held-second"));
+    const session = existingConsumer([first]);
+    const { stashedMessages } = dispatcher;
+    let selected = "not checked";
+    const generator = createRuntimeMessageGenerator({
+      sessionName: "moved",
+      session,
+      stashedMessages,
+      transformTurnPrompt: ({ combinedPrompt }) => {
+        session.pendingMessages.push(later);
+        const next = prepareRuntimeInterruptSuccessor("moved", session);
+        selected = next ? "interrupt" : "defer";
+        // Reproduce the dispatcher's supersession decision before the final claim.
+        if (next) session.currentTurnSuperseded = true;
+        refuseClaim();
+        return combinedPrompt;
+      },
+    });
+    try {
+      await expect(generator.next()).rejects.toThrow("database or disk is full");
+      expect(session.durableTurnPreparationFailed).toBeTrue();
+      expect(claimed(epoch)).toEqual([]);
+      const kept = stashPendingRuntimeMessages("moved", session, stashedMessages);
+      expect(`claim failure: ${selected}, kept=${kept}`).toBe("claim failure: defer, kept=2");
+      expect(stashedMessages.get("moved")?.map((m) => m.pendingId)).toEqual([id, later.pendingId]);
+      clearPauseFaults();
+      const live = existingConsumer();
+      const retry = createRuntimeMessageGenerator({ sessionName: "moved", session: live, stashedMessages });
+      const bodies: string[] = [];
+      for (const expected of [id, later.pendingId]) {
+        bodies.push((await retry.next()).value?.message.content ?? "");
+        expect(live.currentTurnPendingIds).toEqual([expected!]);
+        live.onTurnComplete?.();
+      }
+      await retry.return(undefined);
+      expect(bodies.flatMap((body) => body.match(/held-original|held-second/g) ?? [])).toEqual([
+        "held-original",
+        "held-second",
+      ]);
+      expect(claimed(epoch)).toEqual([id]);
+    } finally {
+      clearPauseFaults();
+      dispatcher.shutdownAll();
+    }
+  });
 
   for (const order of ["restored first", "fresh first", "two restored", "two fresh"]) {
     const phases = order === "two fresh" ? ["healthy"] : ["healthy", "paused", "between pulls", "second preparation"];
@@ -5356,6 +5445,9 @@ describe("recovery admission under contention", () => {
         let control: Awaited<ReturnType<typeof pauseMoved>> | undefined;
         let starts = 0;
         const firstClaims = late && order !== "fresh first" ? ids.slice(0, 1) : [];
+        const owner = getDb()
+          .query("SELECT session_key, created_at AS session_created_at FROM sessions WHERE session_key=?")
+          .get(SESSION_KEY);
         const firstBody = order === "fresh first" ? "held-second" : "held-original";
         const markers = () => delivered.flatMap((body) => body.match(/held-original|held-second/g) ?? []);
         const pulls: string[][] = [];
@@ -5464,6 +5556,10 @@ describe("recovery admission under contention", () => {
             await sub["drainReleased"]();
             expect(markers()).toEqual(late ? [firstBody] : []);
             const waiting = rows();
+            const waitingOwners = getDb()
+              .query("SELECT session_key, session_created_at FROM work_pause_inputs WHERE state='waiting'")
+              .all();
+            const waitingClaims = claimed(held!.epoch);
             releaseMoved(now);
             await sub["drainReleased"]();
             await sub["drainReleased"]();
@@ -5475,6 +5571,8 @@ describe("recovery admission under contention", () => {
               expect(trace).toBe(
                 `successor pulls=2 bodies=${firstBody},${order === "fresh first" ? "held-original" : "held-second"} waiting=1`,
               );
+              expect(waitingOwners).toEqual([owner]);
+              expect(waitingClaims).toEqual(ids);
               expect(pulls[1]).toHaveLength(1);
               expect(pulls[1]).not.toEqual(pulls[0]);
             }
@@ -8496,7 +8594,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const summary = output
         .split("\n")
         .filter((line) =>
-          /\(pass\)|\(fail\)|Receipt trace|B11 (replacement snapshot|live transfer) count|error: expect|Expected:|Received:|\d+ (pass|fail)$/.test(
+          /receipt-comparison\.test\.ts:\d+:\d+|\(pass\)|\(fail\)|Receipt trace|B11 (replacement snapshot|live transfer) count|error: expect|Expected:|Received:|\d+ (pass|fail)$/.test(
             line,
           ),
         );
@@ -8526,6 +8624,32 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
         return testFile;
       };
+      const successorDir = mkdtempSync(join(import.meta.dir, "../../recovery-successor-"));
+      try {
+        const baseline = await historicalSuite(successorDir, "1eef4aa54a6c85fc038538f6249c4077e184e190");
+        for (const [filter, observed] of [
+          [
+            "SEC-N13 compatible inputs after ACK — restored first — between pulls",
+            "successor pulls=1 bodies=held-original waiting=0",
+          ],
+          [
+            "SEC-N13 compatible inputs after ACK — restored first — second preparation",
+            "successor pulls=1 bodies=held-original waiting=0",
+          ],
+          ["CONC-N1 interrupt across restart receipts — preparing", "interrupt selection=next"],
+          ["CONC-N1 interrupt across restart receipts — unacknowledged", "interrupt selection=next"],
+          [
+            "CONC-N1 failed claim keeps the preparing input ahead of a fresh interrupt",
+            "claim failure: interrupt, kept=1",
+          ],
+        ] as const) {
+          const label = "1eef4aa-" + filter;
+          check(successorDir, baseline, label, filter, `Received: "${observed}"`, false);
+          check(successorDir, import.meta.path, label, filter, "", true);
+        }
+      } finally {
+        rmSync(successorDir, { recursive: true, force: true });
+      }
       const steeringDir = mkdtempSync(join(import.meta.dir, "../../recovery-steering-"));
       try {
         const baseline = await historicalSuite(steeringDir, "068cbce2e38838beac6fb51d75d33a172c0eb008");
@@ -8751,9 +8875,49 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
       [
+        "prepared-attempt",
+        "session-dispatcher",
+        " && !message.unhandedAfterFailure",
+        "",
+        "SEC-N13 separates failed preparation from an unrelated client ID — control",
+        'Received: "attempts=recorded,recorded"',
+      ],
+      [
+        "attempted-sibling",
+        "session-dispatcher",
+        "batch.messages, batch.attempted, batch.createdAt",
+        "batch.messages, undefined, batch.createdAt",
+        "SEC-N13 separates failed preparation from an unrelated client ID — retry",
+        'Received: "attempts=waiting,waiting"',
+      ],
+      [
+        "unhanded-successor",
+        "session-dispatcher",
+        "m.unhandedAfterFailure || ",
+        "",
+        "SEC-N13 compatible inputs after ACK — restored first — second preparation",
+        'Received: "successor pulls=1 bodies=held-original waiting=0"',
+      ],
+      [
+        "interrupt-preparing",
+        "delivery-queue",
+        " || hasPendingRestartReceipt(message)",
+        "",
+        "CONC-N1 failed claim keeps the preparing input ahead of a fresh interrupt",
+        'Received: "claim failure: interrupt, kept=1"',
+      ],
+      [
+        "interrupt-unacknowledged",
+        "delivery-queue",
+        "if (!session.currentTurnProviderAcknowledged && hasPendingRestartReceipt(firstEligible)) return null;",
+        "",
+        "CONC-N1 interrupt across restart receipts — unacknowledged",
+        'Received: "interrupt selection=next"',
+      ],
+      [
         "steering-receipt",
         "delivery-queue",
-        "(message.restartReceipt && !message.restartReceipt.committed) ||",
+        "hasPendingRestartReceipt(message) ||",
         "",
         "SEC-N13 compatible inputs after ACK — restored first — paused",
         "toEqual",
@@ -8793,7 +8957,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "host-retry",
         "session-dispatcher",
-        "this.failedSuccessorTransfers.add({ key, messages, createdAt });",
+        "this.failedSuccessorTransfers.add({ key, messages, createdAt, attempted });",
         "",
         "SEC-N13 host recovers through an active pause after ACK — insert",
         "toEqual",
@@ -9518,8 +9682,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "successor-generation",
         "session-dispatcher",
-        "batch.messages, undefined, batch.createdAt",
-        "batch.messages",
+        "batch.messages, batch.attempted, batch.createdAt",
+        "batch.messages, batch.attempted",
         "COR-N10 rolls back a failed successor transfer — recreated",
         "toEqual",
       ],
