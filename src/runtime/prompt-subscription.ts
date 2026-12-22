@@ -38,6 +38,7 @@ import { admitTaskDispatch } from "../tasks/dispatch-admission.js";
 import { admitDecisionAnswer } from "../decisions/delivery.js";
 import { admitReviewBootstrap } from "../channels/slack/thread-review-admission.js";
 import { admitThreadAttention } from "../channels/slack/thread-attention-admission.js";
+import { admitThreadWaitBlocked } from "../threads/wait-blocked-admission.js";
 import {
   PendingRestartTransfer,
   completeWorkStop,
@@ -599,7 +600,7 @@ export class RuntimePromptSubscription {
     void dispatch;
   }
 
-  /** The same admission owners as live intake (thread attention, task, decision), then the session itself. */
+  /** The same admission owners as live intake (thread attention, blocked-wait reminder, task, decision), then the session itself. */
   private async admitAndRun(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
@@ -607,6 +608,7 @@ export class RuntimePromptSubscription {
   ): Promise<"accepted" | "superseded"> {
     if (
       !(await admitThreadAttention(sessionName, prompt, run)) &&
+      !(await admitThreadWaitBlocked(sessionName, prompt, run)) &&
       !(await admitTaskDispatch(sessionName, prompt, run)) &&
       !(await admitDecisionAnswer(sessionName, prompt, run))
     ) {

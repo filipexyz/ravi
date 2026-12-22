@@ -3,6 +3,7 @@ import type { CronRunAuthority } from "../cron/authority.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { TriggerRunAuthority } from "../triggers/authority.js";
 import type { ThreadHandoffPromptMetadata } from "../threads/types.js";
+import type { ThreadWaitBlockedPromptMeta } from "../threads/wait-blocked-event.js";
 import type { RuntimeEventMetadata } from "./types.js";
 import type { RuntimeProviderId } from "./types.js";
 
@@ -337,6 +338,10 @@ export interface PromptMessage {
   _jobId?: string;
   /** Durable identity of this admitted cron execution, distinct from its job. */
   _cronRunId?: string;
+  /** A reply session or visible surface was requested, even if no source could be derived. */
+  _cronReplyExpected?: boolean;
+  /** Explicit destination failed to resolve. The execution session is never a substitute. */
+  _cronReplyMissing?: boolean;
   /** Ownership fixed by the runner before dispatch, never rebuilt from a live job. */
   _cronAuthority?: CronRunAuthority;
   /** Trigger runner prompt marker. */
@@ -418,6 +423,11 @@ export interface PromptMessage {
   _channelBackend?: ChannelBackendPromptMetadata;
   /** Validated provenance asserted by a trusted internal producer; not a credential. */
   _turnOrigin?: RuntimeTurnOriginMetadata;
+  /**
+   * A blocked-wait reminder (core, channel-free): its delivery id, the waiting thread's opaque request id and the
+   * parent session key it is addressed to. The consumer recognises the reminder by this, never by a channel field.
+   */
+  _threadWaitBlocked?: ThreadWaitBlockedPromptMeta;
   /** Trusted Slack lifecycle provenance, used to batch lossless progress reports. */
   _slackThreadLifecycle?: {
     eventId?: string;
@@ -472,6 +482,16 @@ export function isThreadAttentionPrompt(prompt: RuntimeLaunchPrompt): boolean {
   return meta?.eventType === "thread.attention" || meta?.eventId?.startsWith("slack-thread-attention:") === true;
 }
 
+/**
+ * A blocked-wait reminder. Like thread attention it is a durable notice whose receipt is recorded at admission, so it
+ * never waits in a volatile debounce buffer: a flush that then fails would lose it. Anything that carries the
+ * reminder's own metadata leaves the buffer (the safe side); the admission, which records a receipt, accepts only
+ * what the producer emitted.
+ */
+export function isThreadWaitBlockedEventPrompt(prompt: RuntimeLaunchPrompt): boolean {
+  return Boolean(prompt._threadWaitBlocked);
+}
+
 export function assertThreadAttentionSession(
   prompt: RuntimeLaunchPrompt,
   session: { sessionKey: string; agentId: string } | null | undefined,
@@ -511,6 +531,8 @@ export type ResponseContentPart =
 
 /** Response message structure */
 export interface ResponseMessage {
+  /** Exact cron admission that registered this response before publication. */
+  _cronDelivery?: import("../cron/run-db.js").CronDeliveryRef;
   /** Canonical session_turns.turn_id, never a provider-native turn id. */
   traceTurnId?: string;
   response?: string;

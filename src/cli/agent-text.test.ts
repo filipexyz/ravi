@@ -147,6 +147,7 @@ const handoffs = sessionHandoffsReturnSchema.parse({
       status: "open",
       acknowledgedAt: null,
       ackReason: null,
+      decisionId: null,
     },
   ],
 });

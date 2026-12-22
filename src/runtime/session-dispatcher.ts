@@ -44,6 +44,7 @@ import {
   CancelledBootstrapInput,
   retainedSupplement,
   isThreadAttentionPrompt,
+  isThreadWaitBlockedEventPrompt,
   assertThreadAttentionSession,
 } from "./message-types.js";
 import {
@@ -1792,6 +1793,7 @@ export class RuntimeSessionDispatcher {
       !prompt[retainedSupplement] &&
       !prompt[bootstrapBinding] &&
       !isThreadAttentionPrompt(prompt) &&
+      !isThreadWaitBlockedEventPrompt(prompt) &&
       defer &&
       debounceMs &&
       debounceMs > 0 &&
@@ -3830,6 +3832,7 @@ export class RuntimeSessionDispatcher {
     prompt: RuntimeLaunchPrompt,
     sessionKey: string,
   ): void {
+    if (prompt._cronReplyMissing) return;
     const credential = session.currentRuntimeContextKey;
     const target = pendingApprovalHoldNoticeTarget({
       credential,

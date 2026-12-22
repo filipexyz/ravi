@@ -24,7 +24,8 @@ export type CronFailureJob = Pick<CronJob, "id" | "name" | "agentId" | "ownerPri
 
 export function classifyCronFailure(
   error: string,
-): "configuration" | "credential" | "timeout" | "interruption" | "execution" {
+): "configuration" | "credential" | "timeout" | "interruption" | "execution" | "delivery" {
+  if (error.startsWith("Response delivery ")) return "delivery";
   if (/model.*(?:does not belong|requires the|cannot run|not supported)|invalid.*model/i.test(error))
     return "configuration";
   if (/credential|auth|not logged in|api.?key|unauthorized|\b401\b/i.test(error)) return "credential";
@@ -39,6 +40,7 @@ const FAILURE_COPY = {
   timeout: "tempo de execução esgotado",
   interruption: "execução interrompida antes de concluir",
   execution: "erro de execução",
+  delivery: "turno concluído com entrega falha ou sem confirmação",
 } as const;
 
 /** The classified reason, never the raw provider text: it may reach a shared chat. */
@@ -263,6 +265,8 @@ export function prepareCronFailureReport(
 }
 
 function singleRunText(name: string, category: CronFailureReport["category"]): string {
+  if (category === "delivery")
+    return `O agendamento “${name}” concluiu o turno, mas a entrega da resposta falhou ou ficou sem confirmação. Confira os efeitos antes de repetir.`;
   return `O agendamento “${name}” falhou: ${FAILURE_COPY[category]}. O trabalho ficou pendente; revise a execução antes de repetir.`;
 }
 
@@ -285,6 +289,8 @@ export function cronFailureDigestText(reports: CronFailureReport[]): string {
   if (jobs.length === 1) {
     const { last, count } = jobs[0]!;
     if (count <= 1) return singleRunText(last.jobName, last.category);
+    if (last.category === "delivery")
+      return `O agendamento “${last.jobName}” falhou ${count} vezes. Na última, o turno terminou e a entrega falhou ou ficou sem confirmação. Confira os efeitos antes de repetir.`;
     return `O agendamento “${last.jobName}” falhou ${count} vezes; a última: ${FAILURE_COPY[last.category]}. O trabalho ficou pendente; revise a execução antes de repetir.`;
   }
   const sorted = jobs.sort((a, b) => b.count - a.count || a.last.jobName.localeCompare(b.last.jobName));
