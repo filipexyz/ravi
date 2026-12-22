@@ -4822,12 +4822,15 @@ describe("recovery admission under contention", () => {
         );
         return { runtimeRequest: {} } as never;
       });
-      const rows = () =>
-        getDb()
-          .query(
-            "SELECT state FROM work_pause_inputs WHERE admitted=1 AND json_extract(payload,'$.prompt')='held-original'",
-          )
-          .all();
+      const rows = () => {
+        // The launcher stores a separate notice. Check every admitted input,
+        // including its complete body after stripping the host context lines.
+        const inputs = getDb()
+          .query(`SELECT state, payload FROM work_pause_inputs
+            WHERE admitted=1 AND json_extract(payload,'$._daemonRestartResume') IS NULL`)
+          .all() as { state: string; payload: string }[];
+        return inputs.map(({ state, payload }) => ({ state, text: restoredInputText(JSON.parse(payload).prompt) }));
+      };
       try {
         await send(wake);
         expect(build).toHaveBeenCalledTimes(1);
@@ -4847,7 +4850,7 @@ describe("recovery admission under contention", () => {
         expect(msg.ack).toHaveBeenCalledTimes(1);
         expect(claimed(epoch)).toEqual([id]);
         const deliver = fault || phase === "prepared";
-        expect(rows()).toEqual([{ state: deliver ? "waiting" : "recorded" }]);
+        expect(rows()).toEqual([{ state: deliver ? "waiting" : "recorded", text: "held-original" }]);
         const pause = getDb()
           .query("SELECT id,surface FROM work_pauses WHERE root=? AND ended IS NULL")
           .get(SESSION_KEY) as { id: string; surface: string };
@@ -4859,7 +4862,7 @@ describe("recovery admission under contention", () => {
         msg.info.streamSequence++;
         await send(wake);
         expect(seen).toEqual(deliver ? ["moved/held-original"] : []);
-        expect(rows()).toEqual([{ state: deliver ? "accepted" : "recorded" }]);
+        expect(rows()).toEqual([{ state: deliver ? "accepted" : "recorded", text: "held-original" }]);
         expect(msg.ack).toHaveBeenCalledTimes(2);
         expect(msg.nak).not.toHaveBeenCalled();
       } finally {
@@ -5462,7 +5465,13 @@ describe("recovery admission under contention", () => {
     let now = deadline - 1;
     const dispatcher = dispatcherForRecovery({ now: () => now });
     try {
-      const expired = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages;
+      // Mirror the subscription's pending-only redirect. A continuation
+      // would be a third, unrelated input with no credential deadline.
+      const redirected: RuntimeLaunchPrompt = {
+        ...wake,
+        _daemonRestartResume: { ...wake._daemonRestartResume!, pendingOnly: true },
+      };
+      const expired = dispatcher["prepareDaemonRestartResumePrompt"]("moved", redirected, null)!.messages;
       expect(expired.map((m) => m.pendingId)).toEqual([id, badId]);
       const valid = createQueuedRuntimeUserMessage({ prompt: "valid sibling" });
       now = deadline;
@@ -6217,12 +6226,12 @@ describe("recovery admission under contention", () => {
               "SELECT status, json_extract(metadata_json, '$.error') AS reason FROM runtime_credential_attempts WHERE id=?",
             )
             .get(attemptId!);
-        const rows = () =>
-          getDb()
-            .query(
-              "SELECT state,session_created_at FROM work_pause_inputs WHERE admitted=1 AND json_extract(payload,'$.prompt')='paused original'",
-            )
-            .all();
+        const rows = () => {
+          const inputs = getDb()
+            .query("SELECT state,session_created_at,payload FROM work_pause_inputs WHERE admitted=1")
+            .all() as { state: string; session_created_at: number; payload: string }[];
+          return inputs.map(({ payload, ...row }) => ({ ...row, text: restoredInputText(JSON.parse(payload).prompt) }));
+        };
         spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
         spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
           spyOn(options.runtimeProvider, "startSession").mockImplementation(started);
@@ -6242,7 +6251,7 @@ describe("recovery admission under contention", () => {
           expect(dispatcher.streamingSessions.size).toBe(0);
           expect(dispatcher.startReservations.size).toBe(0);
           expect(dispatcher.stashedMessages.size).toBe(0);
-          expect(rows()).toEqual([{ state: "waiting", session_created_at: createdAt }]);
+          expect(rows()).toEqual([{ state: "waiting", session_created_at: createdAt, text: "paused original" }]);
           if (timing === "persistent") dispatcher.reclaimNonServingRuntimeSessions();
           expect(attempt()).toMatchObject({ status: "reserved" });
           getDb().exec("DROP TRIGGER refuse_abandon");
@@ -6254,7 +6263,7 @@ describe("recovery admission under contention", () => {
           await sub["drainReleased"]();
           await sub["drainReleased"]();
           expect(seen).toEqual(["main/paused original"]);
-          expect(rows()).toEqual([{ state: "accepted", session_created_at: createdAt }]);
+          expect(rows()).toEqual([{ state: "accepted", session_created_at: createdAt, text: "paused original" }]);
           expect(runtimeEvents.filter((e) => e.type === "turn.failed")).toEqual([]);
         } finally {
           getDb().exec("DROP TRIGGER IF EXISTS refuse_abandon");
