@@ -9391,6 +9391,116 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  // CDX-B26.3 of 6f17a10: the same two pauses, but W finds no credential again when its release starts, so it waits in
+  // the stash and the credential timer drops it at D. The decision reads the pause: E stays while S still waits behind
+  // P's pause and only E2 goes back, once, also on a later check. When P resumes, S either expires (E goes back once)
+  // or runs (E never goes back).
+  for (const sEnds of ["expires", "runs"] as const) {
+    it(`the credential timer keeps a restart's report another paused input owes — S ${sEnds}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+      const K = SESSION_KEY;
+      const P = "agent:main:relay-sender";
+      getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "timer-shared-epoch";
+      const E2 = "timer-w-only-epoch";
+      for (const [taskId, epoch] of [
+        ["lost-shared", E],
+        ["lost-w-only", E2],
+      ] as const)
+        recordSessionEvent({
+          sessionKey: K,
+          sessionName: "main",
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+        });
+      exhaustedClaudeCredential();
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 10_000;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        runtimeCredentialRecheckMs: 3_600_000,
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const record = (pendingId: string, epochs: string[], due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: epochs,
+      });
+      const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
+      expect(
+        holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", [E, E2], deadline) }),
+      ).toBeTrue();
+      expect(
+        holdPausedInput(K, {
+          prompt: "S",
+          source: { ...SOURCE, chatId: "C0RELAY" },
+          _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+          _workOriginal: record("wait-s", [E], deadline + 30_000),
+        }),
+      ).toBeTrue();
+      const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+      applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
+      const drain = async () => {
+        const released: RuntimeLaunchPrompt[] = [];
+        await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+        });
+        return released;
+      };
+      try {
+        const first = await drain();
+        expect(first.map((p) => p.prompt)).toEqual(["W"]);
+        // W's start finds no credential before D: it waits in the stash, owing E and E2, bound to K.
+        await dispatcher.handlePromptImmediate("main", first[0]!);
+        const waiting = dispatcher.stashedMessages.get("main") ?? [];
+        expect(waiting).toHaveLength(1);
+        expect(waiting[0]!.message.content.endsWith("\nW")).toBeTrue();
+        expect(waiting[0]?.credentialHeld).toBeTrue();
+        expect(waiting[0]?.restoredFor?.sessionKey).toBe(K);
+        // The timer drops W at D while S still waits behind P's pause: only E2 goes back.
+        now = deadline;
+        await dispatcher.credentialWaiter.check("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(dispatcher.stashedMessages.has("main")).toBeFalse();
+        // One notice of W (its ID after a new wait is CDX-N4, outside this case).
+        expect(responses.filter((r) => String(r._emitId).startsWith("credential-expired:"))).toHaveLength(1);
+        expect(reports).toEqual([["lost-w-only"]]);
+        // Another pass gives nothing again.
+        await dispatcher.credentialWaiter.check("main");
+        expect((await drain()).map((p) => p.prompt)).toEqual([]);
+        expect(reports).toEqual([["lost-w-only"]]);
+        applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
+        const second = await drain();
+        expect(second.map((p) => p.prompt)).toEqual(["S"]);
+        if (sEnds === "expires") {
+          now = deadline + 30_000;
+          expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
+          expect(reports).toEqual([["lost-w-only"], ["lost-shared"]]);
+          expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
+          expect(reports).toEqual([["lost-w-only"], ["lost-shared"]]);
+        } else {
+          // S runs before its deadline: the restart it owed is never given back.
+          now = deadline + 29_999;
+          expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeFalse();
+          expect(reports).toEqual([["lost-w-only"]]);
+        }
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
   // B25 of cddd9ab (Codex): E1's start is confirmed at C1, paused and released, so the launcher's atom carries C1.
   // E2 stops the daemon before that start's first pull and persists the queue. If a pause takes E2's resume before E2
   // confirms, the released wait has no confirmation of its own: C1 gives no grace. If E2 confirms at C2 first, the
@@ -9490,6 +9600,101 @@ describe("recovery admission under contention", () => {
           expect(due(c2! + 300_000)).toBeFalse();
           expect(due(c2! + 300_001)).toBeTrue();
           expect(createQueuedRuntimeUserMessage(released2).credentialAdmittedAt).toBe(c2);
+        }
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // N1 of 6f17a10 (Sonnet): E1 restores a held wait and confirms its start at C1, then a pause takes it before its first
+  // pull, so the pause record keeps C1. The daemon restarts (E2) while the pause stays, and the wait is released with no
+  // confirmation of E2's process. Without a restart the grace counts from C1, through C1+300000 and not a millisecond
+  // after; after the restart C1 gives no grace. Every step runs through the persisted queue, the pause and the release.
+  for (const releasedIn of ["the confirming process", "the process after a restart"] as const) {
+    it(`a paused record keeps its start confirmation only in ${releasedIn}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedAtom, drainReleasedWork, startNewDaemonProcessForWorkPauseTests } = await import(
+        "./work-pause.js"
+      );
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const deadline = Date.now() + 600_000;
+      const c1 = deadline - 60_000;
+      let now = deadline - 100_000;
+      const dispatcher = dispatcherForRecovery({ now: () => now, getConfigModel: () => "sonnet" });
+      const waiting = createQueuedRuntimeUserMessage({
+        prompt: "paused-across-restart",
+        source: SOURCE,
+        _agentId: "main",
+        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+        _workOriginal: {
+          agentId: "main",
+          queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: deadline,
+          pendingId: "wait-paused-across-restart",
+        },
+      });
+      expect(waiting.credentialAdmittedAt).toBeUndefined();
+      const e1 = { restartEpoch: "paused-across-e1", reason: "planned" };
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      try {
+        dispatcher.stashedMessages.set("main", [waiting]);
+        dbUpsertDaemonRestartEpoch({ ...e1, createdAt: Date.now() });
+        dispatcher.recordDaemonRestartSnapshot(e1);
+        dispatcher.stashedMessages.delete("main");
+        // E1 restores the queue and confirms its admission at C1; a pause then takes the atom before its first pull.
+        now = c1;
+        await dispatcher.handlePromptImmediate("main", {
+          prompt: "wake",
+          _agentId: "main",
+          _daemonRestartResume: {
+            restartEpoch: e1.restartEpoch,
+            sessionKey: SESSION_KEY,
+            destinationAgentId: "main",
+          },
+        });
+        const restored = [
+          ...(dispatcher.stashedMessages.get("main") ?? []),
+          ...(start.mock.calls[0]?.[0].restartMessages ?? []),
+        ].find((m) => m.message.content.includes("paused-across-restart"));
+        expect(restored?.credentialAdmittedAt).toBe(c1);
+        applyWorkControl(SESSION_KEY, "owner", "hold-after-e1", "!pause");
+        expect(holdPausedAtom(SESSION_KEY, restored!)).toBeTrue();
+        dispatcher.stashedMessages.delete("main");
+        const rows = getDb()
+          .query("SELECT payload, pause_id FROM work_pause_inputs WHERE session_key=? AND state='waiting'")
+          .all(SESSION_KEY) as Array<{ payload: string; pause_id: string }>;
+        const record = rows
+          .map((r) => JSON.parse(r.payload) as RuntimeLaunchPrompt)
+          .find((p) => (p._runtimePrompt ?? p.prompt).includes("paused-across-restart"));
+        expect(record?._workOriginal?.credentialAdmittedAt).toBe(c1);
+        if (releasedIn === "the process after a restart") {
+          // E2 stops the daemon while the pause stays: the record is not in the queue it persists.
+          const e2 = { restartEpoch: "paused-across-e2", reason: "planned" };
+          dbUpsertDaemonRestartEpoch({ ...e2, createdAt: Date.now() });
+          dispatcher.recordDaemonRestartSnapshot(e2);
+          expect(dbGetDaemonRestartPendingMessages(e2.restartEpoch, SESSION_KEY)).toEqual([]);
+          startNewDaemonProcessForWorkPauseTests();
+        }
+        applyWorkControl(SESSION_KEY, "owner", "release-paused-across", `!resume ${rows[0]!.pause_id}`);
+        const released: RuntimeLaunchPrompt[] = [];
+        await drainReleasedWork(async (_name, prompt, _admitted, key, created) => {
+          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt: created } });
+        });
+        const releasedWait = released.find((p) => (p._runtimePrompt ?? p.prompt).includes("paused-across-restart"))!;
+        const due = (at: number) => {
+          now = at;
+          return dispatcher.releasedWaitDue("main", releasedWait);
+        };
+        expect(due(deadline - 1)).toBeFalse();
+        if (releasedIn === "the confirming process") {
+          expect(due(c1 + 300_000)).toBeFalse();
+          expect(due(c1 + 300_001)).toBeTrue();
+          expect(createQueuedRuntimeUserMessage(releasedWait).credentialAdmittedAt).toBe(c1);
+        } else {
+          expect(due(deadline)).toBeTrue();
+          expect(due(c1 + 300_000)).toBeTrue();
+          expect(createQueuedRuntimeUserMessage(releasedWait).credentialAdmittedAt).toBeUndefined();
         }
       } finally {
         dispatcher.shutdownAll();
@@ -13475,8 +13680,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "pause-sibling",
         "session-dispatcher",
-        "const pausedOwed = pausedRestartEpochsOwed(sessionKey);",
-        "const pausedOwed: string[] = [];",
+        "        if (pausedOwes(sessionKey, epoch)) continue;\n",
+        "",
         "COR-N3 a released wait expiring beside a paused input that owes its restart keeps the report — owes",
         "toEqual",
       ],
@@ -13563,7 +13768,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "n2-paused-sibling-first-pull",
         "session-dispatcher",
-        "        ...pausedOwed,\n",
+        "        if (pausedOwes(sessionKey, epoch)) continue;\n",
         "",
         "B25 the first pull judges a released wait queued with the start — pausedSiblingOwesFirst",
         "toEqual",
@@ -13579,7 +13784,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "cdx-b26-3-two-pauses",
         "session-dispatcher",
-        "        ...pausedOwed,\n",
+        "        if (pausedOwes(sessionKey, epoch)) continue;\n",
         "",
         "keeps a restart's report while another paused input of the session owes it, through two independent pauses",
         "toEqual",
@@ -13591,6 +13796,38 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "          const message = stashed;\n",
         "a second restart never lends the first start's confirmation — unconfirmed",
         "toBeUndefined",
+      ],
+      [
+        "cdx-b26-3-timer",
+        "session-dispatcher",
+        "        if (pausedOwes(sessionKey, epoch)) continue;\n",
+        "",
+        "the credential timer keeps a restart's report another paused input owes — S expires",
+        "toEqual",
+      ],
+      [
+        "cor-n2a-snapshot-atom-confirmation",
+        "session-dispatcher",
+        "  const { credentialAdmittedAt: _admitted, ...rest } = message;\n",
+        "  const rest = message;\n",
+        "a second restart never lends the first start's confirmation — unconfirmed",
+        "toBeUndefined",
+      ],
+      [
+        "cor-n2a-snapshot-record-confirmation",
+        "session-dispatcher",
+        "  if (record?.credentialAdmittedAt === undefined) return rest;\n",
+        "  return rest;\n",
+        "a second restart never lends the first start's confirmation — unconfirmed",
+        "toBeUndefined",
+      ],
+      [
+        "cor-n1-paused-record-restart",
+        "work-pause",
+        "    const prompt = withoutForeignConfirmation(JSON.parse(row.payload) as RuntimeLaunchPrompt);\n",
+        "    const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;\n",
+        "a paused record keeps its start confirmation only in the process after a restart",
+        "toBeTrue",
       ],
       [
         "n1-launcher-first-pull",

@@ -665,7 +665,6 @@ export class RuntimeSessionDispatcher {
     // A released wait dropped at the first pull is settled as its release would settle it: the notice carries the
     // wait's own ID (N3 of c4f0ee1) and the restarts it owes go back for the session it was accepted for (B1 of
     // c4f0ee1, as settleReleasedWait).
-    const acceptedKeys = new Set<string>();
     for (const m of expired) {
       const held = m.launchPrompt?._workOriginal;
       if (!held) continue;
@@ -674,17 +673,8 @@ export class RuntimeSessionDispatcher {
       // the record names no agent (N1 of cddd9ab, as settleReleasedWait).
       const accepted = m.launchPrompt?.[recoveryTarget]?.sessionKey;
       if (!accepted) continue;
-      acceptedKeys.add(accepted);
       if (!m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId ?? "" };
     }
-    // Another input of that session still waiting in the pause owes its restarts too: their reports stay, as at the
-    // release (N2 of cddd9ab).
-    const pausedOwed = [...acceptedKeys].flatMap((sessionKey) => {
-      const owed = pausedRestartEpochsOwed(sessionKey);
-      return owed.length
-        ? [{ earlierRestartEpochs: owed, restoredFor: { sessionKey, agentId: "" } } as RuntimeUserMessage]
-        : [];
-    });
     const removed = new Set(expired);
     const kept = messages.filter((m) => !removed.has(m));
     const live = this.streamingSessions.get(name);
@@ -701,7 +691,6 @@ export class RuntimeSessionDispatcher {
         ...kept,
         ...stashed,
         ...(live && !live.done ? live.pendingMessages : []).filter((m) => !removed.has(m)),
-        ...pausedOwed,
       ],
     });
     return kept;
@@ -762,21 +751,12 @@ export class RuntimeSessionDispatcher {
     // when the record names no agent (COR-N3 of b3b94e5).
     const sessionKey = acceptedKey ?? sessionKeyForWork(sessionName);
     if (held.agentId) atom.restoredFor = { sessionKey, agentId: held.agentId };
-    // Another paused input of the session that owes the same restart keeps its report, as a stashed sibling does
-    // (COR-N3, Codex N4 of b3b94e5).
+    // Another paused input of the session that owes the same restart keeps its report: the decision itself reads the
+    // pause (releaseRestartsLeftEmpty).
     const live = this.streamingSessions.get(sessionName);
-    const pausedOwed = pausedRestartEpochsOwed(sessionKey);
     const survivors = [
       ...(this.stashedMessages.get(sessionName) ?? []),
       ...(live && !live.done ? live.pendingMessages : []),
-      ...(pausedOwed.length
-        ? [
-            {
-              earlierRestartEpochs: pausedOwed,
-              restoredFor: { sessionKey, agentId: held.agentId ?? "" },
-            } as RuntimeUserMessage,
-          ]
-        : []),
     ];
     this.settleExpiry({ name: sessionName, expired: [atom], notifiedChats: new Set(), sessionKey, survivors });
     return true;
@@ -1267,6 +1247,15 @@ export class RuntimeSessionDispatcher {
         restartEpochsOwedBy(m).map((epoch) => pair(m.restoredFor?.sessionKey ?? anyKey, epoch)),
       ),
     );
+    // Another input of the session still waiting in the pause owes its restarts too, whichever path dropped this one:
+    // the release, the first pull, a transfer or the credential timer after its notice (N2 of cddd9ab; CDX-B26.3 of
+    // 6f17a10). Read when the decision is taken, once per session.
+    const paused = new Map<string, Set<string>>();
+    const pausedOwes = (sessionKey: string, epoch: string) => {
+      let owed = paused.get(sessionKey);
+      if (!owed) paused.set(sessionKey, (owed = new Set(pausedRestartEpochsOwed(sessionKey))));
+      return owed.has(epoch);
+    };
     const done = new Set<string>();
     for (const message of expired) {
       const sessionKey = message.restoredFor?.sessionKey ?? options.sessionKey;
@@ -1274,6 +1263,7 @@ export class RuntimeSessionDispatcher {
       for (const epoch of epochsOf(message)) {
         if (left.has(pair(sessionKey, epoch)) || left.has(pair(anyKey, epoch)) || done.has(pair(sessionKey, epoch)))
           continue;
+        if (pausedOwes(sessionKey, epoch)) continue;
         if ((options.skip ?? []).includes(epoch)) continue;
         done.add(pair(sessionKey, epoch));
         this.releaseDroppedRestart(sessionName, {
@@ -6814,7 +6804,7 @@ function withoutStartConfirmation(message: RuntimeUserMessage): RuntimeUserMessa
   const { credentialAdmittedAt: _admitted, ...rest } = message;
   const record = rest.launchPrompt?._workOriginal;
   if (record?.credentialAdmittedAt === undefined) return rest;
-  const { credentialAdmittedAt: _recorded, ...kept } = record;
+  const { credentialAdmittedAt: _recorded, credentialAdmittedIn: _process, ...kept } = record;
   return { ...rest, launchPrompt: { ...rest.launchPrompt!, _workOriginal: kept } };
 }
 

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { restartLedgerDelivered } from "./start-admission-inbox.js";
 import { isRestartHandoffTaken, wasRestartEpochConfirmed } from "./restart-handoff.js";
 import { logger } from "../utils/logger.js";
@@ -652,12 +652,28 @@ type HeldInput = {
   payload: string;
   admitted: number;
 };
+// A start confirmation belongs to the daemon process that confirmed it. A pause record outlives its process: after
+// any restart, planned or not, the process that releases it never takes that grace (N1 of 6f17a10, Sonnet).
+let confirmingProcess = randomUUID();
+/** Test hook: the next release runs as another daemon process. */
+export function startNewDaemonProcessForWorkPauseTests(): void {
+  confirmingProcess = randomUUID();
+}
+function withoutForeignConfirmation(prompt: RuntimeLaunchPrompt): RuntimeLaunchPrompt {
+  const held = prompt._workOriginal;
+  if (held?.credentialAdmittedAt !== undefined && held.credentialAdmittedIn !== confirmingProcess) {
+    delete held.credentialAdmittedAt;
+    delete held.credentialAdmittedIn;
+  }
+  return prompt;
+}
+
 /** The session still runs the agent the paused input was accepted for (rows without a recorded agent: unchanged). */
 function credentialHold(
   from: RuntimeLaunchPrompt["_workOriginal"],
 ): Pick<
   NonNullable<RuntimeLaunchPrompt["_workOriginal"]>,
-  "credentialDeadline" | "credentialAdmittedAt" | "restartEpochs" | "pendingId"
+  "credentialDeadline" | "credentialAdmittedAt" | "credentialAdmittedIn" | "restartEpochs" | "pendingId"
 > {
   // An ordinary input restored by a restart keeps the restarts it owes too: while it waits in the pause it still owes
   // them, as it does in the stash, so a sibling wait that expires keeps their report (N8 of 52cfd84).
@@ -665,7 +681,14 @@ function credentialHold(
     return from?.restartEpochs?.length ? { restartEpochs: [...from.restartEpochs] } : {};
   return {
     credentialDeadline: from.credentialDeadline,
-    ...(from.credentialAdmittedAt !== undefined ? { credentialAdmittedAt: from.credentialAdmittedAt } : {}),
+    // A confirmation without its process is one this process made: an atom only carries a confirmation stamped
+    // here, or one a release kept because this process made it.
+    ...(from.credentialAdmittedAt !== undefined
+      ? {
+          credentialAdmittedAt: from.credentialAdmittedAt,
+          credentialAdmittedIn: from.credentialAdmittedIn ?? confirmingProcess,
+        }
+      : {}),
     ...(from.restartEpochs?.length ? { restartEpochs: [...from.restartEpochs] } : {}),
     ...(from.pendingId ? { pendingId: from.pendingId } : {}),
   };
@@ -742,7 +765,7 @@ export async function drainReleasedWork(
     if (cursor && (position < cursor.position || (position === cursor.position && id <= cursor.id))) continue;
     if (lane?.busy(name)) continue;
     const row = { ...(load.get(id) as Omit<HeldInput, "name">), name };
-    const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
+    const prompt = withoutForeignConfirmation(JSON.parse(row.payload) as RuntimeLaunchPrompt);
     if (blockingPause(row.session_key, prompt)) continue;
     // An input held for an agent the session no longer runs waits without taking a slot of the page, so a full page
     // of them never hides another session's released input (COR-N2 of 80a90e0).

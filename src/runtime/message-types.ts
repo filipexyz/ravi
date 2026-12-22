@@ -292,6 +292,8 @@ export interface PromptMessage {
     /** A held credential wait keeps its deadline, its confirmed admission and the restarts it owes (B25). */
     credentialDeadline?: number;
     credentialAdmittedAt?: number;
+    /** The daemon process that made that confirmation: a release in another process gives it no grace. */
+    credentialAdmittedIn?: string;
     restartEpochs?: string[];
     /** The wait's own ID: its expiry notice keeps the ID it would have had before the pause. */
     pendingId?: string;
