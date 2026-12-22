@@ -7772,6 +7772,8 @@ describe("recovery admission under contention", () => {
       }
       const [p, q] = saved.map((m) => m.pendingId!) as [string, string];
       expect(p).not.toBe(q);
+      const siblingPrompt = saved[1]!.launchPrompt!.prompt;
+      expect(restoredInputText(siblingPrompt)).toBe("independent sibling");
       const sent: RuntimeLaunchPrompt[] = [];
       await deliverDaemonRestartSessionEvent(
         {
@@ -7832,14 +7834,16 @@ describe("recovery admission under contention", () => {
             expect(claimed(restartEpoch)).toEqual([q]);
           }
           const waiting = rows().filter((row) => row.state === "waiting");
-          expect(waiting.map((row) => JSON.parse(row.payload).prompt)).toEqual(["independent sibling"]);
+          expect(waiting.map((row) => JSON.parse(row.payload).prompt)).toEqual([siblingPrompt]);
           expect(waiting[0]!.queue_binding).toBeNull();
           await resume(replay, pause.id!);
         }
         const live = replay.dispatcher.streamingSessions.get("main")!;
-        // Check the actual queue before the generator can bind and mask an extra copy.
-        expect(live.pendingMessages.map((m) => m.launchPrompt?.prompt)).toEqual(["independent sibling"]);
-        if (route === "direct") expect(live.pendingMessages[0]!.pendingId).toBe(q);
+        // A cold restart stages the saved atoms until the first pull. A pause
+        // release can start directly. Count both sources before either is filtered.
+        const staged = [...(replay.dispatcher.stashedMessages.get("main") ?? []), ...live.pendingMessages];
+        expect(staged.map((m) => restoredInputText(m.launchPrompt?.prompt))).toEqual(["independent sibling"]);
+        if (route === "direct") expect(staged[0]!.pendingId).toBe(q);
         const next = await replay.inputs.get("main")!.next();
         expect(next.value?.message.content).toContain("independent sibling");
         expect(next.value?.message.content).not.toContain("withheld request");
@@ -7857,7 +7861,7 @@ describe("recovery admission under contention", () => {
             .slice(2)
             .filter((row) => row.admitted || ["waiting", "claimed", "accepted"].includes(row.state))
             .map((row) => JSON.parse(row.payload).prompt),
-        ).toEqual(route === "direct" ? [] : ["independent sibling"]);
+        ).toEqual(route === "direct" ? [] : [siblingPrompt]);
         const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
         expect(notices).toHaveLength(1);
         expect(JSON.stringify(notices)).not.toContain("withheld request");
@@ -13430,16 +13434,21 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
                   : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
                     ? "prompt-subscription"
                     : undefined;
+      // A pause-store mutation must also reach the consumer under test.
       const bridges =
-        label === "live-receipt"
-          ? ["session-dispatcher", "session-launcher"]
-          : label.startsWith("reassigned-") && source === "work-pause"
-            ? ["session-dispatcher", "prompt-subscription"]
-            : source === "host-event-loop"
+        label === "cold-restore" || label === "split-target"
+          ? ["session-dispatcher"]
+          : label === "split-live-target"
+            ? ["delivery-queue"]
+            : label === "live-receipt"
               ? ["session-dispatcher", "session-launcher"]
-              : bridge
-                ? [bridge]
-                : [];
+              : label.startsWith("reassigned-") && source === "work-pause"
+                ? ["session-dispatcher", "prompt-subscription"]
+                : source === "host-event-loop"
+                  ? ["session-dispatcher", "session-launcher"]
+                  : bridge
+                    ? [bridge]
+                    : [];
       // Mirror just the path under test outside src. All other imports point at the
       // same real modules so spies, error identities and fixture state stay shared.
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));
