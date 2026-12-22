@@ -1,7 +1,7 @@
 import { dbBlockTask, dbCompleteTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import {
   canReleaseRuntimeDeliveryBarrier,
   createQueuedRuntimeUserMessage,
@@ -25,6 +25,7 @@ import {
 } from "./host-session.js";
 import type { RuntimeHostStreamingSession, RuntimeUserMessage } from "./host-session.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
+import * as inbox from "./start-admission-inbox.js";
 import { runtimeEventAcknowledgesTurn } from "./restart-notice.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import type { RuntimeSessionHandle } from "./types.js";
@@ -3437,6 +3438,84 @@ describe("runtime delivery queue", () => {
         }
       },
     );
+
+    it("N17 (review 03a4ec7): consumption seen in memory with a refused receipt write belongs to its own turn only", async () => {
+      const t = await fixture();
+      try {
+        // The retained input of a superseded turn goes alone: B waits behind it as its own turn.
+        const a = { ...createQueuedRuntimeUserMessage(channelPrompt("A text", "turn-n17a")), retainsInputCohort: true };
+        const b = createQueuedRuntimeUserMessage(channelPrompt("B text", "turn-n17b"));
+        const c = createQueuedRuntimeUserMessage(channelPrompt("C text", "turn-n17c"));
+        const session = makeStreamingSession({ pendingMessages: [a, b] });
+        for (const message of [a, b]) t.handoff.registerRestartHandoff(session.sessionKey, message.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        expect((await generator.next()).value?.message.content).toContain("A text");
+        expect(session.restartTurnTaken).toBe(false);
+        // The provider took A's turn but the ledger refused the write: consumption is a fact of this process only.
+        const refusing = spyOn(inbox, "commitRestartLedgerReceipts").mockImplementation(() => {
+          throw new Error("ledger write refused");
+        });
+        t.handoff.acknowledgeRestartHandoffs(session);
+        refusing.mockRestore();
+        expect(session.restartTurnTaken).toBe(true);
+        expect(t.delivered(session.sessionKey, a)).toBe(false);
+        session.currentTurnProviderAcknowledged = true;
+        // A's turn ends and B's begins: B's turn has not been taken by anything.
+        finish(session);
+        expect((await generator.next()).value?.message.content).toContain("B text");
+        expect(session.restartTurnTaken).toBe(false);
+        // B's provider only signalled its start. C interrupts: B is still owed and goes with the successor; A is not.
+        session.currentTurnProviderAcknowledged = true;
+        session.pushMessage = null;
+        session.pendingMessages.push(c);
+        expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+        session.currentTurnSuperseded = true;
+        const saved = getReplayablePendingRuntimeMessages(session)
+          .map((message) => message.message.content)
+          .join("|");
+        expect(saved).toContain("B text");
+        expect(saved).toContain("C text");
+        expect(saved).not.toContain("A text");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it("N17 (review 03a4ec7): a refused receipt write after consumption does not make the interruption repeat the input", async () => {
+      const t = await fixture();
+      try {
+        const a = createQueuedRuntimeUserMessage(channelPrompt("A text", "turn-n17ca"));
+        const c = createQueuedRuntimeUserMessage(channelPrompt("C text", "turn-n17cc"));
+        const session = makeStreamingSession({ pendingMessages: [a] });
+        t.handoff.registerRestartHandoff(session.sessionKey, a.pendingId!, "e1");
+        const generator = createRuntimeMessageGenerator({ sessionName: "dev", session, stashedMessages: new Map() });
+        expect((await generator.next()).value?.message.content).toContain("A text");
+        // The provider emitted text (consumption) but the ledger refused the write: the claim stays held.
+        const refusing = spyOn(inbox, "commitRestartLedgerReceipts").mockImplementation(() => {
+          throw new Error("ledger write refused");
+        });
+        t.handoff.acknowledgeRestartHandoffs(session);
+        refusing.mockRestore();
+        expect(t.delivered(session.sessionKey, a)).toBe(false);
+        session.currentTurnProviderAcknowledged = true;
+        session.pushMessage = null;
+        session.pendingMessages.push(c);
+        expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+        const successor = session.pendingMessages.find((message) => message.pendingId === c.pendingId)!;
+        // A was taken by the provider: the successor holds C alone, and what the next turn sends has no A.
+        expect(successor.message.content).not.toContain("A text");
+        session.currentTurnSuperseded = true;
+        session.interrupted = true;
+        finish(session);
+        const next = (await generator.next()).value?.message.content ?? "";
+        expect(next).toContain("C text");
+        expect(next).not.toContain("A text");
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
 
     it("CR 4996509106: the parts a composed atom gives back are fenced like the carrier when the hook is on", async () => {
       const { fenceRestoredMessages } = await import("./session-dispatcher.js");

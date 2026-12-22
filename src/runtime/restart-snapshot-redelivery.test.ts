@@ -16,6 +16,7 @@ import {
 import { getOrCreateSession, resolveSession } from "../router/sessions.js";
 import { acknowledgeRestartHandoffs, registerRestartHandoff, settleRestartHandoffs } from "./restart-handoff.js";
 import { runRuntimeEventLoop } from "./host-event-loop.js";
+import * as inbox from "./start-admission-inbox.js";
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeSessionHandle } from "./types.js";
 import { restartLedgerDelivered } from "./start-admission-inbox.js";
@@ -608,7 +609,7 @@ describe("B8: a restored input survives a start signal, an interruption and a se
     for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   });
 
-  const prompt = (text: string, id: string) => ({
+  const prompt = (text: string, id: string, sender = "user-a") => ({
     prompt: text,
     deliveryBarrier: "after_tool" as const,
     source: {
@@ -618,8 +619,8 @@ describe("B8: a restored input survives a start signal, an interruption and a se
       chatId: "conversation-a",
       canonicalChatId: "chat-a",
       actorType: "contact" as const,
-      contactId: "user-a",
-      normalizedSenderId: "user-a",
+      contactId: sender,
+      normalizedSenderId: sender,
       sourceMessageId: `message-${id}`,
     },
     context: {
@@ -630,12 +631,12 @@ describe("B8: a restored input survives a start signal, an interruption and a se
       chatId: "conversation-a",
       canonicalChatId: "chat-a",
       messageId: `message-${id}`,
-      senderId: "user-a",
+      senderId: sender,
       isGroup: true,
       timestamp: 1,
       actorType: "contact" as const,
-      contactId: "user-a",
-      normalizedSenderId: "user-a",
+      contactId: sender,
+      normalizedSenderId: sender,
     },
     _agentId: "agent-a",
     _channelBackend: {
@@ -683,17 +684,66 @@ describe("B8: a restored input survives a start signal, an interruption and a se
     session.onTurnComplete?.();
   };
 
-  it.each([
-    { order: "part then group" as const, taken: false },
-    { order: "group then part" as const, taken: false },
-    { order: "part then group" as const, taken: true },
-    { order: "group then part" as const, taken: true },
-  ])(
-    "$order, consumption confirmed before the interruption: $taken",
-    async ({ order, taken }) => {
+  // `consumption`: when the provider emits an event that proves it took the turn (text), relative to the interruption.
+  // `writeFails`: the ledger refuses the receipt write while the loop runs, so the consumption is only in memory.
+  // `active`: the turn the provider holds when C arrives: A alone (B waits behind it) or the group of A and B.
+  // `participant`: who sends C: the same contact, or another one of the conversation that cannot share the turn.
+  type Consumption = "none" | "before" | "late";
+  interface Scenario {
+    order: "part then group" | "group then part";
+    active: "grouped" | "isolated";
+    participant: "same" | "other";
+    consumption: Consumption;
+    writeFails: boolean;
+  }
+  const scenarios: Scenario[] = [];
+  const combos: Array<[Consumption, boolean]> = [
+    ["none", false],
+    ["before", false],
+    ["before", true],
+    ["late", false],
+    ["late", true],
+  ];
+  for (const [consumption, writeFails] of combos) {
+    for (const order of ["part then group", "group then part"] as const) {
+      scenarios.push({ order, active: "grouped", participant: "same", consumption, writeFails });
+    }
+    scenarios.push({
+      order: "part then group",
+      active: "isolated",
+      participant: "same",
+      consumption,
+      writeFails,
+    });
+  }
+  // Another participant of the conversation cannot share the turn: the interruption cannot carry the active input.
+  for (const [consumption, writeFails] of [
+    ["none", false],
+    ["before", false],
+    ["before", true],
+    ["late", false],
+  ] as Array<[Consumption, boolean]>) {
+    scenarios.push({ order: "part then group", active: "grouped", participant: "other", consumption, writeFails });
+  }
+
+  /** What E2 must send and which durable receipts must exist afterwards, from what the provider took. */
+  const expected = ({ active, consumption, writeFails }: Scenario) => {
+    const taken = consumption === "none" ? [] : active === "grouped" ? ["A", "B"] : ["A"];
+    const sends = ["A", "B", "C"].filter((letter) => !taken.includes(letter)).map((letter) => `${letter} text`);
+    const receiptsOf = (letter: string): Array<"e1" | "e2"> =>
+      taken.includes(letter) ? (writeFails ? [] : ["e1"]) : ["e1", "e2"];
+    return { sends, a: receiptsOf("A"), b: receiptsOf("B") };
+  };
+
+  it.each(scenarios)(
+    "$active active ($order), C from $participant participant, consumption $consumption, ledger write fails: $writeFails",
+    async (scenario) => {
+      const { order, active, participant, consumption, writeFails } = scenario;
+      const { sends, a: receiptsA, b: receiptsB } = expected(scenario);
       const now = Date.now();
-      const sessionKey = `agent:agent-a:custom:loop-b8-${order.replace(/ /g, "-")}-${taken}`;
-      const sessionName = `loop-b8-${order.replace(/ /g, "-")}-${taken}`;
+      const slug = `${order.replace(/ /g, "-")}-${active}-${participant}-${consumption}-${writeFails}`;
+      const sessionKey = `agent:agent-a:custom:loop-b8-${slug}`;
+      const sessionName = `loop-b8-${slug}`;
       getOrCreateSession(sessionKey, "agent-a", stateDir!, { name: sessionName });
       dbUpsertDaemonRestartEpoch({ restartEpoch: "e2", reason: "test", createdAt: now });
       const session = resolveSession(sessionKey)!;
@@ -701,7 +751,7 @@ describe("B8: a restored input survives a start signal, an interruption and a se
       const dispatcher = new RuntimeSessionDispatcher(options);
       const a = createQueuedRuntimeUserMessage(prompt("A text", "b8a"));
       const b = createQueuedRuntimeUserMessage(prompt("B text", "b8b"));
-      const c = createQueuedRuntimeUserMessage(prompt("C text", "b8c"));
+      const c = createQueuedRuntimeUserMessage(prompt("C text", "b8c", participant === "other" ? "user-b" : "user-a"));
       const copy = (message: RuntimeUserMessage): RuntimeUserMessage => JSON.parse(JSON.stringify(message));
 
       // The group G(A,B) is made by a real interruption of A by B, then restored for epoch e1 next to A.
@@ -719,9 +769,12 @@ describe("B8: a restored input survives a start signal, an interruption and a se
         restartEpoch: "e1",
         foldedFrom: message.foldedFrom?.map((part) => ({ ...part, restartEpoch: "e1" })),
       });
+      // An isolated A is the retained input of a superseded turn: it goes alone and B waits behind it.
+      const restoredA = (): RuntimeUserMessage =>
+        active === "isolated" ? { ...stamp(copy(a)), retainsInputCohort: true } : stamp(copy(a));
       const queue = appendUniqueRuntimeMessages(
         [],
-        order === "part then group" ? [stamp(copy(a)), stamp(group)] : [stamp(group), stamp(copy(a))],
+        order === "part then group" ? [restoredA(), stamp(group)] : [stamp(group), restoredA()],
       );
       const streaming = streamingFor(sessionKey, queue);
       dispatcher.streamingSessions.set(sessionName, streaming);
@@ -731,18 +784,21 @@ describe("B8: a restored input survives a start signal, an interruption and a se
         session: streaming,
         stashedMessages: dispatcher.stashedMessages,
       });
-      await generator.next();
+      const firstSend = ((await generator.next()).value as { message: { content: string } }).message.content;
+      expect(firstSend.includes("A text")).toBe(true);
+      expect(firstSend.includes("B text")).toBe(active === "grouped");
 
       // The provider: a start signal, then (control) text, then C arrives like the dispatcher does it, the
       // process stops while the interruption is pending, and the provider answers the interrupt.
       const providerEvents = (async function* () {
         yield { type: "provider.raw", rawEvent: { type: "system", subtype: "init" } } as const;
-        if (taken) yield { type: "text.delta", text: "working" } as const;
+        if (consumption === "before") yield { type: "text.delta", text: "working" } as const;
         streaming.pushMessage = null;
         streaming.pendingMessages.push(c);
         expect(prepareRuntimeInterruptSuccessor(sessionName, streaming)).not.toBeNull();
         streaming.currentTurnSuperseded = true;
         streaming.interrupted = true;
+        if (consumption === "late") yield { type: "text.delta", text: "late" } as const;
         dispatcher.recordDaemonRestartSnapshot({ restartEpoch: "e2", reason: "test", stoppedAt: Date.now() });
         yield {
           type: "turn.failed",
@@ -758,6 +814,11 @@ describe("B8: a restored input survives a start signal, an interruption and a se
         async close() {},
       };
       streaming.queryHandle = runtimeSession;
+      const refusing = writeFails
+        ? spyOn(inbox, "commitRestartLedgerReceipts").mockImplementation(() => {
+            throw new Error("ledger write refused");
+          })
+        : null;
       await runRuntimeEventLoop({
         runId: `run-b8-${sessionName}`,
         sessionName,
@@ -797,6 +858,7 @@ describe("B8: a restored input survives a start signal, an interruption and a se
         restartStashedSession: async () => {},
         drainPendingStarts() {},
       });
+      refusing?.mockRestore();
 
       // E2 restores from the snapshot the dispatcher recorded during the interruption.
       const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: "e2", now: now + 1_000 }).find(
@@ -815,6 +877,17 @@ describe("B8: a restored input survives a start signal, an interruption and a se
           resolveSource: () => undefined,
         },
       );
+      // The persisted snapshot, before anything hydrates it, holds exactly the inputs still owed: the ones the provider
+      // took (in memory or with a receipt) are not in it, and none is listed twice.
+      const letterOf = new Map([
+        [a.pendingId!, "A text"],
+        [b.pendingId!, "B text"],
+        [c.pendingId!, "C text"],
+      ]);
+      const persisted = (JSON.parse(snapshot?.pendingMessagesJson ?? "[]") as RuntimeUserMessage[]).flatMap((message) =>
+        (message.foldedFrom ?? [message]).map((part) => letterOf.get(part.pendingId!)),
+      );
+      expect([...persisted].sort()).toEqual([...sends].sort());
       const restore = () => {
         const restored = hydrate(new RuntimeSessionDispatcher(options), sessionName, published[0]!)?.messages ?? [];
         return restored.filter((message) =>
@@ -824,6 +897,13 @@ describe("B8: a restored input survives a start signal, an interruption and a se
         );
       };
       const restored = appendUniqueRuntimeMessages([], restore());
+      // No restored atom mixes participants: each one keeps the authority of its own sender.
+      for (const message of restored) {
+        const senders = new Set(
+          [message, ...(message.foldedFrom ?? [])].map((part) => part.launchPrompt?.source?.contactId),
+        );
+        expect(senders.size).toBe(1);
+      }
       const resumed = streamingFor(sessionKey, restored);
       const resumedGenerator = createRuntimeMessageGenerator({
         sessionName,
@@ -831,7 +911,7 @@ describe("B8: a restored input survives a start signal, an interruption and a se
         stashedMessages: new Map(),
       });
       const sent: string[] = [];
-      const wanted = taken ? ["C text"] : ["A text", "B text", "C text"];
+      const wanted = sends;
       for (let pulls = 0; pulls < 4 && !wanted.every((text) => sent.join("\n").includes(text)); pulls++) {
         const next = await Promise.race([
           resumedGenerator.next(),
@@ -846,13 +926,19 @@ describe("B8: a restored input survives a start signal, an interruption and a se
       const text = sent.join("\n");
       const count = (needle: string) => text.split(needle).length - 1;
       expect(count("C text")).toBe(1);
-      expect(count("A text")).toBe(taken ? 0 : 1);
-      expect(count("B text")).toBe(taken ? 0 : 1);
-      // A and B have a receipt: the provider took them in e1 (control) or the resumed turn took them in e2.
+      expect(count("A text")).toBe(sends.includes("A text") ? 1 : 0);
+      expect(count("B text")).toBe(sends.includes("B text") ? 1 : 0);
+      // Receipts are durable facts: a consumption seen only in memory (write refused) leaves none.
       const delivered = (message: RuntimeUserMessage, epoch: string) =>
         restartLedgerDelivered({ sessionKey, restartEpoch: epoch, pendingId: message.pendingId! });
       expect(delivered(c, "e2")).toBe(true);
-      for (const message of [a, b]) expect(delivered(message, taken ? "e1" : "e2")).toBe(true);
+      for (const [message, receipts] of [
+        [a, receiptsA],
+        [b, receiptsB],
+      ] as const) {
+        for (const each of ["e1", "e2"] as const) expect(delivered(message, each)).toBe(receipts.includes(each));
+      }
+      expect(delivered(c, "e1")).toBe(false);
       // The wake of e2 is redelivered after the drain: nothing of A, B or C is restored again.
       expect(restore()).toEqual([]);
     },

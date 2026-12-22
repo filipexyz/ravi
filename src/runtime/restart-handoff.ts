@@ -77,6 +77,25 @@ export function isRestartHandoffHeldBy(sessionKey: string, pendingId: string | u
   return entry?.claim === turn;
 }
 
+/** True when the provider took this input in the attempt that carried it: the ledger holds its receipt for the epoch
+ * the copy was restored for, or the attempt that handed it over was confirmed, or the turn that still holds it saw
+ * consumption in memory (the receipt write may have been refused: consumption is a fact of the running process, the
+ * receipt is only its record). Nothing else proves consumption: a held claim alone, a start signal and an attempt
+ * nobody confirmed leave the input owed. */
+export function isRestartInputConsumed(
+  sessionKey: string,
+  pendingId: string | undefined,
+  copy: { restartEpoch?: string; restartAttempt?: string },
+  turn: { restartTurnTaken?: boolean },
+): boolean {
+  const entry = pendingId ? pending.get(sessionKey)?.get(pendingId) : undefined;
+  if (!entry) return false;
+  if (copy.restartEpoch && entry.settledEpochs.has(copy.restartEpoch)) return true;
+  if (copy.restartAttempt === undefined || entry.attempt !== copy.restartAttempt) return false;
+  if (entry.attemptConfirmed) return true;
+  return entry.claim === turn && turn.restartTurnTaken === true;
+}
+
 /** The turn holds these inputs from the handoff until the provider's first event. */
 export function claimRestartHandoffs(
   sessionKey: string,
@@ -149,7 +168,10 @@ export function acknowledgeRestartHandoffs(session: {
   sessionKey: string;
   restartReceiptPendingIds?: (string | undefined)[];
   restartReceiptAttempt?: string;
+  restartTurnTaken?: boolean;
 }): void {
+  // The provider took the turn: that is a fact of the running process, whatever the ledger write does next.
+  session.restartTurnTaken = true;
   const ids = session.restartReceiptPendingIds;
   if (!ids) return;
   try {

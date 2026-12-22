@@ -3,6 +3,7 @@ import {
   claimRestartHandoffs,
   isRestartHandoffHeldBy,
   isRestartHandoffTaken,
+  isRestartInputConsumed,
   releaseRestartHandoffs,
 } from "./restart-handoff.js";
 import { getSessionByName } from "../router/sessions.js";
@@ -348,7 +349,10 @@ export function prepareRuntimeInterruptSuccessor(
   // proves consumption): any other event, like the start signal of the session, marks the turn acknowledged for
   // this decision but leaves the input without a receipt, and an input dropped from the successor then is in no
   // snapshot the next stop saves.
+  // The in-memory fact that the provider took the turn wins over a held claim: a refused receipt write leaves the
+  // claim in place, but the input is not owed to the provider again.
   const stillOwedToRestart = (message: RuntimeUserMessage) =>
+    session.restartTurnTaken !== true &&
     restartInputIds(message).some((id) => isRestartHandoffHeldBy(session.sessionKey, id, session));
   const unacknowledgedActive = !compatibilityKey
     ? []
@@ -1276,6 +1280,52 @@ function isRestartInputTaken(
   return ids.length > 0 && ids.every((id) => isRestartHandoffTaken(session.sessionKey, id, copy));
 }
 
+/**
+ * What a restart snapshot keeps of a live session whose turn was interrupted. The successors lose the restored
+ * inputs the provider already took (a late event can confirm them after the successor was composed, and the
+ * snapshot is written later), and the superseded active turn comes along for the restored inputs it still holds
+ * without consumption when no successor carries them: an interruption that cannot carry the active input (another
+ * participant of the conversation, a lot with notes) must not take its pending inputs out of the next start.
+ * Only the snapshot copy changes; the queue of the live session stays as it is.
+ */
+export function selectRestartSnapshotMessages(
+  session: RuntimeHostStreamingSession,
+  successors: readonly RuntimeUserMessage[],
+): RuntimeUserMessage[] {
+  const consumed = (message: RuntimeUserMessage) => {
+    const ids = restartInputIds(message);
+    return ids.length > 0 && ids.every((id) => isRestartInputConsumed(session.sessionKey, id, message, session));
+  };
+  const owedOf = (atom: RuntimeUserMessage): RuntimeUserMessage[] => {
+    const parts = atom.foldedFrom;
+    if (!parts?.length) return consumed(atom) ? [] : [atom];
+    const owed = parts.filter((part) => !consumed(part));
+    return owed.length === parts.length ? [atom] : owed;
+  };
+  const kept = successors.flatMap(owedOf);
+  if (!session.currentTurnSuperseded) return kept;
+  const represented = new Set(kept.flatMap(restartInputIds));
+  const activeIds = new Set(session.currentTurnPendingIds ?? []);
+  const heldHere = (id: string) => isRestartHandoffHeldBy(session.sessionKey, id, session);
+  const stillHeld = session.restartTurnTaken !== true;
+  const activeOwed = stillHeld
+    ? session.pendingMessages
+        .filter((message) => message.pendingId !== undefined && activeIds.has(message.pendingId))
+        .flatMap(owedOf)
+        .flatMap((atom) => {
+          const parts = atom.foldedFrom?.length ? atom.foldedFrom : undefined;
+          const own = (message: RuntimeUserMessage) => {
+            const ids = restartInputIds(message);
+            return ids.length > 0 && ids.some(heldHere) && !ids.some((id) => represented.has(id));
+          };
+          if (!parts) return own(atom) ? [atom] : [];
+          const owedParts = parts.filter(own);
+          return owedParts.length === parts.length ? [atom] : owedParts;
+        })
+    : [];
+  return [...activeOwed, ...kept];
+}
+
 /** What a queue holds that must not reach the provider again, by atom: an empty list drops the atom, otherwise the
  * inputs of a composed atom that are still owed take its place, in order. */
 function reconcileRestartInputs(
@@ -1837,6 +1887,7 @@ export async function* createRuntimeMessageGenerator({
       // restore them again, and nothing written here can fail the handoff or be left behind by it.
       session.restartReceiptPendingIds = deliverable.flatMap(restartInputIds);
       session.restartReceiptAttempt = restartAttempt;
+      session.restartTurnTaken = false;
       // The new attempt nonce replaces the old one only now: a failure before this point leaves the replay as it was.
       for (const message of deliverable) {
         message.restartAttempt = restartAttempt;

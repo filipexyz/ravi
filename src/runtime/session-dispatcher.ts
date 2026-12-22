@@ -43,6 +43,7 @@ import {
   mergeRuntimeSteeringCohort,
   restartInputIds,
   restartInputKeys,
+  selectRestartSnapshotMessages,
   turnHasOpenApprovalRequest,
 } from "./delivery-queue.js";
 import {
@@ -707,13 +708,17 @@ export class RuntimeSessionDispatcher {
       }
       const terminalTurnConsumed = session.currentCrashRecoveryTerminal !== undefined;
       const scheduledCapacityMessages = getScheduledCapacityRestartMessages(session, this.options.crashRecovery);
-      const pendingMessages = (
+      const snapshotBase =
         scheduledCapacityMessages ??
         (terminalTurnConsumed
           ? (session.currentTurnPendingIds?.length ?? 0) > 0
             ? getPendingRuntimeTurnSuccessors(session)
             : session.pendingMessages
-          : getCrashRecoveryReplayablePendingRuntimeMessages(session, this.options.crashRecovery))
+          : getCrashRecoveryReplayablePendingRuntimeMessages(session, this.options.crashRecovery));
+      const pendingMessages = (
+        scheduledCapacityMessages || terminalTurnConsumed
+          ? snapshotBase
+          : selectRestartSnapshotMessages(session, snapshotBase)
       ).map(cloneRuntimeUserMessage);
       const durableReplaySafety = getRuntimeTurnReplaySafety(session, this.options.crashRecovery);
       // A provider-terminal physical turn has already been consumed even when

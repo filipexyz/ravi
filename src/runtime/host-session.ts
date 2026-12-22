@@ -246,6 +246,9 @@ export interface RuntimeHostStreamingSession {
   restartReceiptPendingIds?: (string | undefined)[];
   /** The attempt nonce of the turn that holds `restartReceiptPendingIds`: only that attempt is confirmed by its ACK. */
   restartReceiptAttempt?: string;
+  /** The provider emitted an event that proves it took the current turn. Kept in memory, whether or not the receipt
+   * write succeeded: it is consumption, not a durable receipt. Cleared at every handoff. */
+  restartTurnTaken?: boolean;
   /** Set synchronously at the actual provider handoff, after asynchronous preparation. */
   currentTurnHandedOff?: boolean;
   /**
