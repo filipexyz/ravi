@@ -86,6 +86,24 @@ export function newHandoffId(): string {
   return `hof_${randomUUID()}`;
 }
 
+/** A newer wait of the same child was opened after the caller looked: the caller's wait is not written. */
+export class HandoffReplacedConcurrently extends Error {
+  readonly code = "HANDOFF_REPLACED_CONCURRENTLY";
+  constructor(readonly newerHandoffId: string) {
+    super(
+      `A newer wait of this thread (${newerHandoffId}) was opened while this report was being published; it stays, and this report's wait was not recorded.`,
+    );
+    this.name = "HandoffReplacedConcurrently";
+  }
+}
+
+/** Why a wait on this decision is recorded already closed, or null when the decision is open (or not a stored decision). */
+function settledDecisionReason(db: ReturnType<typeof getDb>, decisionId: string): string | null {
+  const row = db.prepare("SELECT status FROM decisions WHERE id = ?").get(decisionId) as { status: string } | undefined;
+  if (!row || row.status === "open") return null;
+  return row.status === "answered" ? `decision answered: ${decisionId}` : `decision retired: ${decisionId}`;
+}
+
 export function openHandoff(input: {
   id?: string;
   childSessionKey: string;
@@ -97,54 +115,69 @@ export function openHandoff(input: {
   decisionId?: string | null;
   /** Record the wait already handled (for example a review the runtime dispatched itself). */
   closedReason?: string | null | (() => string | null);
+  /**
+   * The child's open waits the caller saw before it published its report. When given, a wait opened since by another
+   * report of the same child is kept: this one is refused (`HANDOFF_REPLACED_CONCURRENTLY`) and nothing is written,
+   * so a late report never replaces, nor retires the decision of, the wait that already took its place.
+   */
+  observedOpen?: readonly string[];
   now: number;
 }): { handoff: Handoff; superseded: Handoff[] } {
   const id = input.id ?? newHandoffId();
   const ref = input.ref?.trim() || null;
   const note = input.note?.trim() ? input.note.trim().slice(0, NOTE_MAX) : null;
-  return executeWrite(
-    getDb(),
-    (db) => {
-      // Evaluate changing evidence after BEGIN IMMEDIATE, in the transaction that records the wait.
-      const closedReason = typeof input.closedReason === "function" ? input.closedReason() : input.closedReason;
-      const previous = (
-        db
-          .prepare("SELECT * FROM session_handoffs WHERE child_session_key = ? AND status = 'open'")
-          .all(input.childSessionKey) as HandoffRow[]
-      ).map(fromRow);
-      db.prepare(
-        `UPDATE session_handoffs SET status = 'superseded', acknowledged_at = ?, ack_reason = 'superseded', updated_at = ?
+  const write = (db: ReturnType<typeof getDb>) => {
+    // Evaluate changing evidence after BEGIN IMMEDIATE, in the transaction that records the wait.
+    const previous = (
+      db
+        .prepare("SELECT * FROM session_handoffs WHERE child_session_key = ? AND status = 'open'")
+        .all(input.childSessionKey) as HandoffRow[]
+    ).map(fromRow);
+    if (input.observedOpen) {
+      const seen = new Set(input.observedOpen);
+      const newer = previous.find((wait) => !seen.has(wait.id));
+      if (newer) throw new HandoffReplacedConcurrently(newer.id);
+    }
+    // A wait on a decision no longer open (answered or retired before this write; the command writes question and wait
+    // together, other callers may not) is recorded already closed instead of open on a settled decision.
+    const settled = input.decisionId ? settledDecisionReason(db, input.decisionId) : null;
+    const closedReason =
+      settled ?? (typeof input.closedReason === "function" ? input.closedReason() : input.closedReason);
+    db.prepare(
+      `UPDATE session_handoffs SET status = 'superseded', acknowledged_at = ?, ack_reason = 'superseded', updated_at = ?
          WHERE child_session_key = ? AND status = 'open'`,
-      ).run(input.now, input.now, input.childSessionKey);
-      db.prepare(
-        `INSERT INTO session_handoffs
+    ).run(input.now, input.now, input.childSessionKey);
+    db.prepare(
+      `INSERT INTO session_handoffs
           (id, child_session_key, parent_session_key, kind, ref, note, caller_context_id, status, created_at,
            acknowledged_at, ack_reason, updated_at, decision_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        input.childSessionKey,
-        input.parentSessionKey,
-        input.kind,
-        ref,
-        note,
-        input.callerContextId ?? null,
-        closedReason ? "acknowledged" : "open",
-        input.now,
-        closedReason ? input.now : null,
-        closedReason ?? null,
-        input.now,
-        input.decisionId ?? null,
-      );
-      const row = db.prepare("SELECT * FROM session_handoffs WHERE id = ?").get(id) as HandoffRow;
-      // A replaced decision wait retires its question, unless the new wait asks the same decision again.
-      for (const old of previous)
-        if (old.decisionId && old.decisionId !== (input.decisionId ?? null))
-          retireDecisionForWait(old.decisionId, `wait superseded by ${id}`, input.now, "replaced");
-      return { handoff: fromRow(row), superseded: previous };
-    },
-    { label: "handoff-open" },
-  );
+    ).run(
+      id,
+      input.childSessionKey,
+      input.parentSessionKey,
+      input.kind,
+      ref,
+      note,
+      input.callerContextId ?? null,
+      closedReason ? "acknowledged" : "open",
+      input.now,
+      closedReason ? input.now : null,
+      closedReason ?? null,
+      input.now,
+      input.decisionId ?? null,
+    );
+    const row = db.prepare("SELECT * FROM session_handoffs WHERE id = ?").get(id) as HandoffRow;
+    // A replaced decision wait retires its question, unless the new wait asks the same decision again.
+    for (const old of previous)
+      if (old.decisionId && old.decisionId !== (input.decisionId ?? null))
+        retireDecisionForWait(old.decisionId, `wait superseded by ${id}`, input.now, "replaced");
+    return { handoff: fromRow(row), superseded: previous };
+  };
+  // Inside a caller's write (a decision wait records its question and its wait in one transaction), it runs there:
+  // a refusal rolls the question back with it.
+  const db = getDb();
+  return db.inTransaction ? write(db) : executeWrite(db, write, { label: "handoff-open" });
 }
 
 /** Acknowledge every open handoff of a child (the parent acted on that child). */
@@ -186,7 +219,17 @@ export function acknowledgeHandoffsForChild(
 }
 
 /** Acknowledge one open handoff by id. Null when it does not exist or is no longer open. */
-export function acknowledgeHandoff(id: string, reason: string, now: number): Handoff | null {
+export function acknowledgeHandoff(
+  id: string,
+  reason: string,
+  now: number,
+  options: {
+    /** Checked inside the write, on the open wait read there; a throw closes nothing. */
+    guard?: (open: Handoff) => void;
+    /** Extra structured fields for the retired decision's history row (never shown as text). */
+    retirementDetail?: Record<string, string>;
+  } = {},
+): Handoff | null {
   return executeWrite(
     getDb(),
     (db) => {
@@ -194,12 +237,20 @@ export function acknowledgeHandoff(id: string, reason: string, now: number): Han
         | HandoffRow
         | undefined;
       if (!row) return null;
+      options.guard?.(fromRow(row));
       db.prepare(
         `UPDATE session_handoffs SET status = 'acknowledged', acknowledged_at = ?, ack_reason = ?, updated_at = ?
          WHERE id = ? AND status = 'open'`,
       ).run(now, reason, now, id);
       // An explicit acknowledgement without an answer retires the question so it stops blocking the thread.
-      if (row.decision_id) retireDecisionForWait(row.decision_id, `wait acknowledged: ${reason}`, now, "acknowledged");
+      if (row.decision_id)
+        retireDecisionForWait(
+          row.decision_id,
+          `wait acknowledged: ${reason}`,
+          now,
+          "acknowledged",
+          options.retirementDetail,
+        );
       return { ...fromRow(row), status: "acknowledged" as const, acknowledgedAt: now, ackReason: reason };
     },
     { label: "handoff-ack" },
