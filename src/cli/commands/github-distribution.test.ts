@@ -1367,15 +1367,44 @@ describe("return to a legacy global predecessor", () => {
   it("B22: a repair after B died never insists: the transaction is recovered as an ordinary interruption (back to A)", async () => {
     const { f, repairDeps } = await pathFailedHop();
     f.processes.splice(1); // B is gone; only the broker is left.
-    const repaired = finishFirstHopRepair(state, { ...repairDeps, relinkPath: () => "relinked" });
+    let relinks = 0;
+    const repaired = finishFirstHopRepair(state, {
+      ...repairDeps,
+      relinkPath: () => {
+        relinks++;
+        return "relinked";
+      },
+    });
     expect(repaired.ok).toBe(false);
     expect(repaired.ok ? "" : repaired.kind).toBe("b-lost");
+    expect(relinks).toBe(0); // the PATH is never touched for a B that is not confirmed
     expect(existsSync(join(state, "distribution/committed.json"))).toBe(false);
     // R goes on with the recovery of the same transaction: back to A, the mark dropped on leaving promoting.
     const back = await f.recover(true);
     expect(back.ok).toBe(true);
     expect(aUp(f.processes)).toBe(true);
     expect(pending(state)).toBeNull();
+  });
+
+  it("N16/N40: B lost between the first check and the close is caught on a fresh read; an unreadable PM2 decides nothing", async () => {
+    const { f, repairDeps } = await pathFailedHop();
+    let reads = 0;
+    const dying = finishFirstHopRepair(state, {
+      ...repairDeps,
+      getProcesses: () => (++reads === 1 ? f.processes : f.processes.slice(0, 1)),
+      relinkPath: () => "relinked",
+    });
+    expect(dying.ok ? "" : dying.kind).toBe("b-lost");
+    expect(existsSync(join(state, "distribution/committed.json"))).toBe(false);
+    expect(pending(state)?.pathPending).toBe(true);
+    const unread = finishFirstHopRepair(state, {
+      ...repairDeps,
+      getProcesses: () => {
+        throw new Error("pm2 unreadable");
+      },
+    });
+    expect(unread.ok ? "" : unread.kind).toBe("unconfirmed");
+    expect(pending(state)?.phase).toBe("promoting");
   });
 
   it("B22: a receipt written WITH the mark by an earlier build is read as a confirmed B and returns", async () => {

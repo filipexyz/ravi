@@ -37,8 +37,11 @@ export const SYSTEM_UNIT_DIRS = Object.freeze([
   "/usr/lib/systemd/system",
   "/lib/systemd/system",
 ]);
-const SYSTEM_PREFIXES = ["/etc/", "/run/", "/usr/", "/lib/"];
-const isSystemSource = (source: string) => SYSTEM_PREFIXES.some((prefix) => source.startsWith(prefix));
+/**
+ * B16 (Codex, 4th re-read): a source's class comes from the ROOT it was reached from, never from its path's
+ * prefix: a home under /usr (e.g. /usr/local/home/ana) is the user's. Only the enumerated system roots warn.
+ */
+type Origin = "user" | "system";
 
 const MAX_SOURCE_BYTES = 4 * 1024 ** 2;
 
@@ -160,14 +163,14 @@ export function maskedReference(line: string): string {
 
 export function legacyPathReferences(p: ReferenceProbe): LegacyReference[] {
   const found: LegacyReference[] = [];
-  const scan = (source: string, text: string | null | false) => {
+  const scan = (source: string, text: string | null | false, origin: Origin) => {
     // B16: a source that exists but cannot be read whole is reported, never treated as clean. A system file
     // (/etc) unreadable to this user is in the "needs root" class: reported to the operator, not a refusal.
     if (text === false) {
       found.push({
         where: source,
         path: "(não consegui ler este arquivo inteiro)",
-        ...(isSystemSource(source) ? { unreadableSystem: true as const } : {}),
+        ...(origin === "system" ? { unreadableSystem: true as const } : {}),
       });
       return;
     }
@@ -177,32 +180,39 @@ export function legacyPathReferences(p: ReferenceProbe): LegacyReference[] {
         found.push({ where: `${source}:${index + 1}`, path: maskedReference(line) });
     });
   };
-  const files = (dir: string, match: RegExp) => {
+  const files = (dir: string, match: RegExp, origin: Origin) => {
     const names = p.list(dir);
     if (names === false) {
       // B16: a directory that could not be listed is reported (a user's refuses; a system one warns).
-      scan(dir, false);
+      scan(dir, false, origin);
       return [];
     }
     return names.filter((name) => match.test(name)).map((name) => join(dir, name));
   };
-  scan("crontab", p.crontab());
-  scan("/etc/crontab", p.read("/etc/crontab"));
-  for (const file of files("/etc/cron.d", /^[^.]/)) scan(file, p.read(file));
-  const seenDirs = new Set<string>();
-  for (const units of [...SYSTEM_UNIT_DIRS, join(p.home, ".config/systemd/user")]) {
-    const real = p.realDir ? p.realDir(units) : units;
-    if (seenDirs.has(real)) continue;
-    seenDirs.add(real);
-    for (const file of files(units, /\.(service|timer|socket|path)$/)) scan(file, p.read(file));
+  scan("crontab", p.crontab(), "user");
+  scan("/etc/crontab", p.read("/etc/crontab"), "system");
+  for (const file of files("/etc/cron.d", /^[^.]/, "system")) scan(file, p.read(file), "system");
+  // Each unit directory once by its real path; a directory that is ALSO the user's counts as the user's.
+  const userUnits = join(p.home, ".config/systemd/user");
+  const real = (dir: string) => (p.realDir ? p.realDir(dir) : dir);
+  const seenDirs = new Set<string>([real(userUnits)]);
+  const unitRoots: Array<[string, Origin]> = [];
+  for (const dir of SYSTEM_UNIT_DIRS) {
+    if (seenDirs.has(real(dir))) continue;
+    seenDirs.add(real(dir));
+    unitRoots.push([dir, "system"]);
+  }
+  unitRoots.push([userUnits, "user"]);
+  for (const [units, origin] of unitRoots) {
+    for (const file of files(units, /\.(service|timer|socket|path)$/, origin)) scan(file, p.read(file), origin);
     // Drop-ins: <unit>.d/*.conf
-    for (const dir of files(units, /\.(service|timer|socket|path)\.d$/))
-      for (const file of files(dir, /\.conf$/)) scan(file, p.read(file));
+    for (const dir of files(units, /\.(service|timer|socket|path)\.d$/, origin))
+      for (const file of files(dir, /\.conf$/, origin)) scan(file, p.read(file), origin);
   }
   for (const name of ["ecosystem.config.js", "ecosystem.config.cjs", "ecosystem.config.json", "ecosystem.json"])
-    scan(join(p.home, name), p.read(join(p.home, name)));
+    scan(join(p.home, name), p.read(join(p.home, name)), "user");
   for (const name of [".bashrc", ".zshrc", ".profile", ".bash_profile", ".bash_aliases", ".zprofile"])
-    scan(join(p.home, name), p.read(join(p.home, name)));
+    scan(join(p.home, name), p.read(join(p.home, name)), "user");
   // PM2: the saved list in the hop's own PM2 root, and the live list. What an app runs is its program, its
   // arguments, its working directory AND its interpreter arguments (`node_args`, e.g. `sh -c "<command>"`).
   const apps = (source: string, entries: Array<Record<string, unknown>>) => {
@@ -255,11 +265,28 @@ export function legacyReferencesWarning(found: LegacyReference[]): string | null
 export function legacyReferencesRefusal(all: LegacyReference[]): string | null {
   const found = all.filter((ref) => !ref.unreadableSystem);
   if (!found.length) return null;
-  return [
-    "ravi: encontrei chamadas ao Ravi antigo pelo caminho do pacote (node_modules/ravi.bot/...). Depois da migração " +
-      "elas subiriam o Ravi antigo sobre os dados novos, e ele escreveria nos bancos. Nada foi mudado.",
-    ...found.map((ref) => `  ${ref.where}: ${ref.path}`),
-    'Troque cada uma por "ravi" (o comando do PATH) e rode a migração de novo. Confira também por conta própria o ' +
-      "que esta varredura não consegue ler sem root: o crontab do root e de outros usuários e unidades systemd deles.",
-  ].join("\n");
+  // N13 (Codex, 4th re-read): a call found and a source of the user's that could not be verified are different
+  // situations, told apart.
+  const unread = found.filter((ref) => ref.path.startsWith("(não consegui ler"));
+  const calls = found.filter((ref) => !ref.path.startsWith("(não consegui ler"));
+  const lines: string[] = [];
+  if (calls.length)
+    lines.push(
+      "ravi: encontrei chamadas ao Ravi antigo pelo caminho do pacote (node_modules/ravi.bot/...). Depois da migração " +
+        "elas subiriam o Ravi antigo sobre os dados novos, e ele escreveria nos bancos. Nada foi mudado.",
+      ...calls.map((ref) => `  ${ref.where}: ${ref.path}`),
+      'Troque cada uma por "ravi" (o comando do PATH).',
+    );
+  if (unread.length)
+    lines.push(
+      "ravi: não consegui verificar por inteiro estas fontes suas (podem chamar o Ravi antigo pelo caminho do " +
+        "pacote). Nada foi mudado.",
+      ...unread.map((ref) => `  ${ref.where}`),
+      "Deixe cada uma legível por inteiro (permissão, tamanho, `crontab -l` que responda) ou corrija-a.",
+    );
+  lines.push(
+    "Depois rode a migração de novo. Confira também por conta própria o que esta varredura não consegue ler sem " +
+      "root: o crontab do root e de outros usuários e unidades systemd deles.",
+  );
+  return lines.join("\n");
 }

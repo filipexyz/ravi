@@ -97,7 +97,7 @@ describe("recovery broker selection", () => {
 });
 
 describe("first hop refused before any effect (N16)", () => {
-  test("an ineligible installation is refused with no fetch, spawn, connection or write", () => {
+  test("an ineligible installation is refused with no fetch, connection or write, and no process but the account lookup", () => {
     const { state, run, attempts } = home();
     // A broker for this state, so the refusal is the eligibility's and not the broker preflight's.
     writeFileSync(join(state, ".env"), "NATS_URL=nats://127.0.0.1:14999\n");
@@ -107,7 +107,9 @@ describe("first hop refused before any effect (N16)", () => {
     // On a host without an operator anchor the refusal is the anchor's (B2), which also comes before any effect.
     expect(result.stderr).toContain(hostAnchor().ok ? "não pode migrar por aqui" : "não consegui ler a âncora de confiança");
     expect(result.stderr).toContain("Nada foi mudado");
+    // B28: the only process is the account lookup by UID (read only), counted apart and at most once.
     expect(attempts().filter((attempt) => !ACCOUNT_LOOKUP(attempt))).toEqual([]);
+    expect(attempts().filter(ACCOUNT_LOOKUP).length).toBeLessThanOrEqual(1);
     expect(readdirSync(state, { recursive: true }).sort()).toEqual(before);
   });
 });

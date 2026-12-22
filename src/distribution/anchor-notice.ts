@@ -63,8 +63,8 @@ export function anchorPolicyFor(selector: string): "refuse" | "warn" {
 }
 
 export const ANCHOR_RECOVERY_WARNING =
-  "ravi: aviso: âncora de confiança ilegível; a recuperação segue porque a volta ao A não usa a âncora; " +
-  "reinstale-a antes da próxima atualização.";
+  "ravi: aviso: âncora de confiança ilegível; a recuperação segue: a volta à instalação global não usa a âncora " +
+  "(outras recuperações ainda precisam dela); reinstale-a antes da próxima atualização.";
 
 /**
  * R's gate: prints the fingerprint, or, when the anchor cannot be read, the refusal (exit 1) or, for the

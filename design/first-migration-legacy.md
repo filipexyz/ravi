@@ -16,14 +16,16 @@ Only the form the lab rehearses migrates: Linux x64, a regular user, the Bun glo
 diverging RAVI_STATE_DIR, and a legacy version whose cleanup rules were read (today 3.261213.13).
 Anything else is refused in Portuguese, saying what to do, before the catalog is read and before any
 download, staging, stop or write (B15). The only processes R starts before such a refusal are READ probes,
-listed here: one `pm2 jlist`, and only when this user's PM2 daemon is alive (its pid file, `kill -0`, and N13: that pid's command line is
-PM2's "God Daemon" of this `PM2_HOME`, so a stale pid file with a reused pid is not a PM2:
-`first-hop-eligibility.test.ts` › "N13"; without it there is no Ravi to migrate and nothing is spawned); and, once eligible, the references scan's
-`crontab -l` and `pm2 jlist`. The `ravi` entry must be online with a pid (a stopped registration is refused),
+listed here (B28): the account lookup by UID that finds the trust anchor's home (`getent passwd <uid>` on Linux,
+`dscacheutil -q user -a uid <uid>` on macOS; read only, always run first); one `pm2 jlist`, and only when this user's
+PM2 daemon is alive (its pid file, `kill -0`, and N13: that pid's command line is PM2's "God Daemon" of this
+`PM2_HOME`, so a stale pid file with a reused pid is not a PM2: `first-hop-eligibility.test.ts` › "N13"); without a
+live daemon there are ZERO calls to PM2 and nothing else is started besides the account lookup; and, once
+eligible, the references scan's `crontab -l` and `pm2 jlist`. The `ravi` entry must be online with a pid (a stopped registration is refused),
 and the user's `ravi` must be a symlink into this package in a writable directory (B5: a regular wrapper or
 no link is refused, never moved silently).
 - `src/distribution/first-hop-eligibility.test.ts` › first-hop eligibility › "every other form is refused in Portuguese, with what to do", "macOS is refused before PM2 is even read".
-- `scripts/bootstrap-env.test.ts` › first hop refused before any effect (N16) › "an ineligible installation is refused with no fetch, spawn, connection or write".
+- `scripts/bootstrap-env.test.ts` › first hop refused before any effect (N16) › "an ineligible installation is refused with no fetch, connection or write, and no process but the account lookup" (the lookup is counted apart), and › "B15" (PM2 executions counted by a stand-in `pm2`: zero without a live daemon).
 - The supervisor refuses an ineligible legacy version and a version also pinned in the catalog
   (decided by the installation, never by the catalog): `github-distribution.test.ts` › "a global
   install of an eligible legacy version is the local record, and the same version pinned in the
@@ -55,7 +57,10 @@ closes; a return moves it back; a link the user changed is never overwritten in 
 temporary names are random and exclusive. A move that fails (no inode, no permission) does NOT commit the
 hop (B5): the journal stays `promoting` with `pathPending`, R says what to fix and that
 `bun ravi-bootstrap.js --recover --execute` finishes it, and that recovery finishes the move (or accepts a
-link the operator changed) and only then closes the hop. R says "managed" only after reading where the link
+link the operator changed) and only then closes the hop. B22: the recovery finishes B ONLY with B confirmed (and
+confirmed again right before the close); without B it tries the ordinary return to A (which may ask for the
+approval); with PM2 unreadable or not running it decides nothing. The preview (`bun ravi-bootstrap.js --recover`)
+says which of the three it will TRY, and never reads PM2 when its daemon is not running. R says "managed" only after reading where the link
 resolves. Tests: `legacy-path.test.ts` (settleFirstHopPath), `github-distribution.test.ts` › B5. Tests: `legacy-path.test.ts` (8 tests, including "B5:
 the link is recorded before the hop and moved by the supervisor; the return compensates" and "the
 link swap never removes or reuses a temporary name someone else created").
@@ -248,11 +253,14 @@ Each item is a known limit of the first release and a line in the hardening back
 11. R and the trust anchor (the old N3): o R e a âncora são ativos do release no repositório; a confiança
    inicial é a do repositório; o R imprime a impressão digital da âncora e o operador a confere com a que
    anotou na geração da chave (decisão do operador em 22/12: assinatura no CI com aprovação do Luís; o canal
-   autenticado público fica no backlog). Implemented in `src/distribution/anchor-fingerprint.ts`: at the
-   start of `--next`, `--stable` and `--recover`, before any effect, R prints "Âncora de confiança: impressão
+   autenticado público fica no backlog). Implemented in `src/distribution/anchor-fingerprint.ts` (the
+   fingerprint, shared with the signer and the key generator) and `src/distribution/anchor-notice.ts` (R's
+   notice and gate): at the start of `--next`, `--stable` and `--recover` that pass the environment's local check
+   (B28: `scripts/bootstrap-env.ts` may stop before, on a broker mismatch, with nothing done and nothing
+   authorized), before any effect, R prints "Âncora de confiança: impressão
    digital <hex>; confira com a que você anotou ao gerar a chave", with the 8 groups and the epoch. An
    anchor that cannot be read, is unsafe or holds no valid key refuses `--next` and `--stable` there;
-   `--recover` only warns ("a recuperação segue porque a volta ao A não usa a âncora") and goes on: the
+   `--recover` only warns ("a recuperação segue: a volta à instalação global não usa a âncora") and goes on: the
    return to A never depends on the anchor or the catalog (B6), so the customer's way out works with a
    lost or corrupted anchor (› "--recover: a missing, unreadable or loosely-moded anchor only warns"). Format: SHA-256 of the 32 raw bytes of
    the Ed25519 public key, lowercase hex (64), also in 8 groups of 8. Tests: `anchor-fingerprint.test.ts`,
@@ -278,3 +286,14 @@ Each item is a known limit of the first release and a line in the hardening back
    c. In the unit test of the PATH repair (B22), B's identity uses a stand-in (the fixture's PIDs are not real
    processes); the real check (the supervisor's own) ran on the VM (V6). If it refused a healthy B, the repair
    would not finish B and the recovery would return to A with nothing lost; the operator runs the update again.
+   N41: the named B22 tests prove the internal chain (the supervisor's close step, R's repair function, the
+   return from the receipt); which of R's two paths runs (finish B, or return to A) and the preview's wording
+   are proven by the VM rehearsal (`b5path.sh`), not by a named test of R's dispatch.
+14. Declared after the fourth Codex re-read (decided 22/12), with no code in this version:
+   a. N39: R's PATH repair confirms B by its identity, receipts, dump and topology, but NOT by the daemon's
+   `ready` phase as the supervisor does: right after a restart, B could be confirmed while it is still booting.
+   If B then fails to start, the receipt stays, and `bun ravi-bootstrap.js --recover` (preview, then
+   `--execute`) returns to A from it.
+   b. N42: narrow edits the tests would not catch (listed in the review): one of the two dump checks of the
+   repair, a looser B identity, the nonce re-read, R's dispatch to the repair, the `crontab -l` timeout alone,
+   and the three supervisor points of item 13. Hardening backlog.

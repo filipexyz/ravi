@@ -59,19 +59,34 @@ export function bNotConfirmed(
 
 export type FirstHopRepairOutcome =
   | { ok: true; outcome: "relinked" | "absent" | "changed" }
-  | { ok: false; kind: "b-lost" | "path"; reason: string };
+  | { ok: false; kind: "b-lost" | "path" | "unconfirmed"; reason: string };
 
 /** Finishes B, or says why it cannot. The caller holds the update lock. */
 export function finishFirstHopRepair(stateDir: string, deps: FirstHopRepairDeps): FirstHopRepairOutcome {
   const tx = pathRepairPending(stateDir);
   check(tx, "no PATH repair is pending");
-  const live = deps.getProcesses();
+  // N40: an unreadable PM2 decides nothing (neither finish nor return): "unconfirmed".
+  const read = (): Pm2Process[] | string => {
+    try {
+      return deps.getProcesses();
+    } catch (cause) {
+      // no-cause: reported to the operator as an unconfirmed B, with the reason.
+      return (cause as Error).message;
+    }
+  };
+  const live = read();
+  if (typeof live === "string") return { ok: false, kind: "unconfirmed", reason: live };
   const lost = bNotConfirmed(stateDir, tx, live, deps);
   if (lost) return { ok: false, kind: "b-lost", reason: lost };
   const settled = settleFirstHopPath(stateDir, deps.relinkPath);
   if (!settled.ok) return { ok: false, kind: "path", reason: settled.reason };
   const again = pathRepairPending(stateDir);
   check(again && again.nonce === tx.nonce, "the transaction changed during the PATH repair");
-  finish(stateDir, tx.pair.to, managedRuntimeSnapshot(live));
+  // N16 (security, 4th re-read): B is confirmed AGAIN right before the close, on a fresh read.
+  const now = read();
+  if (typeof now === "string") return { ok: false, kind: "unconfirmed", reason: now };
+  const lostNow = bNotConfirmed(stateDir, tx, now, deps);
+  if (lostNow) return { ok: false, kind: "b-lost", reason: lostNow };
+  finish(stateDir, tx.pair.to, managedRuntimeSnapshot(now));
   return { ok: true, outcome: settled.outcome };
 }

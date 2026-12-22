@@ -122,11 +122,11 @@ describe("V2/N10: callers of the legacy package by its absolute path, everywhere
   test("B16: a source of the user's own that exists but cannot be read whole is a refusal, never 'clean'", () => {
     expect(
       legacyReferencesRefusal(legacyPathReferences(probe({ "/home/u/.config/systemd/user/x.service": false }))),
-    ).toContain("não consegui ler");
+    ).toContain("não consegui verificar por inteiro");
     expect(sources({ "/home/u/.pm2/dump.pm2": "{not json" })).toEqual(["/home/u/.pm2/dump.pm2"]);
     expect(sources({}, null, null)).toEqual(["pm2 jlist"]);
     expect(legacyReferencesRefusal(legacyPathReferences(probe({ "/home/u/.bashrc": false })))).toContain(
-      "não consegui ler",
+      "não consegui verificar por inteiro",
     );
   });
   test("the user's shell startup files (aliases)", () => {
@@ -257,6 +257,55 @@ describe("B16 (Codex, 3rd re-read): the REAL adapter tells absent, read and fail
     } finally {
       h.done();
     }
+  });
+});
+
+describe("B16 (Codex, 4th re-read): a source's class is its ROOT's, never its path prefix", () => {
+  const home = "/usr/local/home/ana";
+  const underUsr = (files: Record<string, string | false>, unlistable: string[] = []): ReferenceProbe => ({
+    home,
+    pm2Home: `${home}/.pm2`,
+    jlist: () => [],
+    crontab: () => null,
+    read: (path) => (path in files ? files[path]! : null),
+    list: (dir) => {
+      if (unlistable.includes(dir)) return false;
+      const names = new Set<string>();
+      for (const path of Object.keys(files))
+        if (path.startsWith(dir + "/")) names.add(path.slice(dir.length + 1).split("/")[0]!);
+      return [...names];
+    },
+  });
+  test("a home under /usr: a ~/.bashrc too big to read, or a units folder that cannot be listed, REFUSES", () => {
+    const big = legacyPathReferences(underUsr({ [`${home}/.bashrc`]: false }));
+    expect(legacyReferencesRefusal(big)).toContain(`${home}/.bashrc`);
+    expect(legacyReferencesWarning(big)).toBeNull();
+    const units = `${home}/.config/systemd/user`;
+    const unlisted = legacyPathReferences(underUsr({}, [units]));
+    expect(legacyReferencesRefusal(unlisted)).toContain(units);
+    expect(legacyReferencesWarning(unlisted)).toBeNull();
+  });
+  test("/usr/lib/systemd/system unreadable is still a warning, in the same scan", () => {
+    const refs = legacyPathReferences(
+      underUsr({ [`${home}/.bashrc`]: false, "/usr/lib/systemd/system/x.service": false }),
+    );
+    expect(legacyReferencesWarning(refs)).toContain("/usr/lib/systemd/system/x.service");
+    expect(legacyReferencesRefusal(refs)).not.toContain("/usr/lib/systemd/system/x.service");
+  });
+  test("a system unit directory that IS the user's (same real path) counts as the user's", () => {
+    const units = `${home}/.config/systemd/user`;
+    // /run/systemd/system is the SAME directory as the user's (a link): listing and reading it reach the user's files.
+    const alias = (path: string) =>
+      path.startsWith("/run/systemd/system") ? units + path.slice("/run/systemd/system".length) : path;
+    const base = underUsr({ [`${units}/x.service`]: false });
+    const refs = legacyPathReferences({
+      ...base,
+      realDir: (dir) => alias(dir),
+      list: (dir) => base.list(alias(dir)),
+      read: (path) => base.read(alias(path)),
+    });
+    expect(legacyReferencesRefusal(refs)).toContain(`${units}/x.service`);
+    expect(legacyReferencesWarning(refs)).toBeNull();
   });
 });
 

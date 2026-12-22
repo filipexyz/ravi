@@ -27,7 +27,7 @@ import {
 } from "../src/update-snapshot.js";
 import { check } from "../src/distribution/artifact.js";
 import { choose, currentId, ReleaseStore } from "../src/distribution/releases.js";
-import { firstHopRefusal, hostEligibilityProbe } from "../src/distribution/first-hop-eligibility.js";
+import { firstHopRefusal, hostEligibilityProbe, pm2DaemonAlive } from "../src/distribution/first-hop-eligibility.js";
 import { anchorGate, anchorPolicyFor } from "../src/distribution/anchor-notice.js";
 import { bNotConfirmed, finishFirstHopRepair, pathRepairPending } from "../src/distribution/first-hop-repair.js";
 import { legacyTransaction } from "../src/distribution/legacy-transaction.js";
@@ -75,7 +75,8 @@ function legacyRecoveryMessage(
     );
   // B19: the transaction that motivated the refusal, pending or committed: the printed command is accepted.
   const tx = recoverable(store.stateDir);
-  const accept = tx ? ` --accept-discard=${approvalToken(tx)}` : " --accept-discard";
+  // R:78 (Codex, 4th re-read): never a bare flag; without a transaction there is nothing to approve.
+  const accept = tx ? ` --accept-discard=${approvalToken(tx)}` : "";
   if (!approved && /wrote the state before it stopped/.test(outcome.message))
     return (
       "ravi: a versão nova escreveu nos bancos enquanto parava. Ela já foi PARADA; nada foi restaurado nem descartado, " +
@@ -90,7 +91,8 @@ function legacyRecoveryMessage(
       `Nada foi mudado agora. Veja o que muda com: bun ravi-bootstrap.js --recover. Para aprovar a volta: ${RECOVER}${accept}`
     );
   return (
-    `ravi: a recuperação não terminou (${outcome.message}). Nenhum dado foi apagado. ` +
+    // N37: the technical reason goes in the JSON's `detail`, not into the operator's sentence.
+    "ravi: a recuperação não terminou. Nenhum dado foi apagado. " +
     `Rode de novo: ${RECOVER}${approved ? accept : ""}. Não rode "ravi daemon start", "ravi update" nem pm2 antes disso.`
   );
 }
@@ -212,26 +214,41 @@ if (import.meta.main) {
       if (!flags.has("--execute")) {
         const repair = pathRepairPending(stateDir);
         if (repair) {
-          // B22: the preview says which way the recovery goes: finish B (B confirmed, only the PATH is missing) or
-          // return to A (B not confirmed). Reading PM2 here is a read only.
-          let lost: string | null;
-          try {
-            lost = bNotConfirmed(stateDir, repair, getPm2Processes({ strict: true }), { bunPath: process.execPath, getProcesses: () => [] });
-          } catch (cause) {
-            // no-cause: an unreadable PM2 cannot confirm B; the preview says so.
-            lost = (cause as Error).message;
+          // B22: the preview says which way the recovery will TRY to go: finish B (B confirmed, only the PATH is
+          // missing) or return to A (B not confirmed). N40: PM2 is read only when its daemon is alive (no `pm2 jlist`
+          // that could start one), and an unreadable PM2 is "could not confirm", never a direction.
+          let lost: string | null = null;
+          let pm2Read: string | null = null;
+          if (!pm2DaemonAlive(process.env.PM2_HOME || join(homedir(), ".pm2"))) pm2Read = "o PM2 deste usuário não está no ar";
+          else
+            try {
+              lost = bNotConfirmed(stateDir, repair, getPm2Processes({ strict: true, once: true }), { bunPath: process.execPath, getProcesses: () => [] });
+            } catch (cause) {
+              // no-cause: an unreadable PM2 cannot confirm B; the preview says so.
+              pm2Read = `não consegui ler o PM2 (${(cause as Error).message})`;
+            }
+          if (pm2Read) {
+            console.error(
+              `ravi: a migração parou só na troca do "ravi" do PATH, e não consegui confirmar se a versão nova está no ar ` +
+                `(${pm2Read}). Nada foi mudado. Restabeleça o PM2 (rode "pm2 ping" e confira "pm2 jlist") e repita a prévia: ` +
+                "bun ravi-bootstrap.js --recover",
+            );
+            console.log(JSON.stringify({ action: "unconfirmed", pair: repair.pair, phase: repair.phase, dryRun: true }));
+            process.exit(3);
           }
           if (!lost) {
             console.error(
               `ravi: a migração parou só na troca do "ravi" do PATH e a versão nova está confirmada no ar. O próximo ` +
-                `"${RECOVER}" CONCLUI a migração (troca o "ravi" do PATH); nada é parado.`,
+                `"${RECOVER}" TENTA CONCLUIR a migração (troca o "ravi" do PATH; se a troca falhar de novo, nada muda); ` +
+                "nada é parado.",
             );
             console.log(JSON.stringify({ action: "finish-first-hop", pair: repair.pair, phase: repair.phase, dryRun: true }));
             process.exit(3);
           }
           console.error(
             `ravi: a migração parou só na troca do "ravi" do PATH, mas a versão nova não está confirmada no ar (${lost}). ` +
-              `O próximo "${RECOVER}" VOLTA para a instalação global:`,
+              `O próximo "${RECOVER}" TENTA VOLTAR para a instalação global (se a versão nova escreveu nos bancos, a ` +
+              "volta pede a aprovação abaixo):",
           );
         }
         console.error(legacyPreview(stateDir, tx, store));
@@ -263,6 +280,15 @@ if (import.meta.main) {
                 : 'ravi: a migração foi concluída: o "ravi" do PATH agora usa a versão nova.',
             );
             process.exit(0);
+          }
+          if (repaired.kind === "unconfirmed") {
+            // N40: without reading PM2 nothing is decided: no finish, no return.
+            console.error(
+              `ravi: não consegui ler o PM2 para confirmar a versão nova (${repaired.reason}). Nada foi mudado. ` +
+                'Restabeleça o PM2 (rode "pm2 ping" e confira "pm2 jlist"), veja a prévia com "bun ravi-bootstrap.js --recover" ' +
+                `e rode de novo: ${RECOVER}`,
+            );
+            process.exit(1);
           }
           if (repaired.kind === "path") {
             console.error(
@@ -374,7 +400,8 @@ if (import.meta.main) {
     // An interrupted first hop is resolved only by the recovery, never by a new update.
     console.error(
       "ravi: a atualização anterior foi interrompida e o Ravi pode estar parado. Nada foi apagado. " +
-        `Para voltar à instalação global, rode: ${RECOVER}`,
+        'Veja com "bun ravi-bootstrap.js --recover" (prévia) o que a recuperação vai fazer (concluir a migração ou ' +
+        `voltar à instalação global) e rode: ${RECOVER}`,
     );
     process.exit(1);
   }
