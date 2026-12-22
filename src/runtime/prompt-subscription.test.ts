@@ -329,6 +329,8 @@ describe("RuntimePromptSubscription", () => {
         taskBarrierTaskId: "task",
       },
       expect.stringMatching(/^runtime-start:/),
+      undefined,
+      expect.any(Function),
     );
     expect(message.nak).not.toHaveBeenCalled();
   });
@@ -794,6 +796,60 @@ describe("RuntimePromptSubscription", () => {
     },
   );
 
+  it("reaches release 101 behind a full page of capacity refusals", async () => {
+    const key = "agent:main:backlog";
+    getOrCreateSession(key, "main", "/tmp", { name: "backlog" });
+    const pause = applyWorkControl(key, "owner", "stop-101", "!pause");
+    for (let i = 0; i <= 100; i++) {
+      expect(holdPausedInput(key, { prompt: String(i) }, { admitted: true })).toBeTrue();
+    }
+    applyWorkControl(key, "owner", "release-101", `!resume ${pause.id}`);
+    const accepted: string[] = [];
+    let full = true;
+    const sub = subscriptionForLease(
+      () => true,
+      async (_, prompt) => {
+        if (full && prompt.prompt !== "100")
+          throw new RuntimeStartCapacityError({
+            lane: "background",
+            reason: "interactive_reserved_capacity",
+            active: 1,
+            reserved: 0,
+            max: 2,
+            backgroundLimit: 1,
+            queuePosition: null,
+            occupants: [],
+            largestConsumer: null,
+          });
+        accepted.push(prompt.prompt);
+      },
+    );
+    await sub["drainReleased"]();
+    expect(accepted).toEqual([]);
+    await sub["drainReleased"]();
+    expect(accepted).toEqual(["100"]);
+    // Refuse exactly the remaining page. With no item beyond the cursor,
+    // the next pass must wrap around, still respecting a busy lane.
+    await sub["drainReleased"]();
+    expect(sub["releaseCursor"].position).toBeGreaterThan(0);
+    full = false;
+    // At the wrap, 51 ready rows compete with 100 busy rows. Without
+    // skipping the busy lane during selection only 50 fit on the page.
+    const ready = "agent:main:ready";
+    getOrCreateSession(ready, "main", "/tmp", { name: "ready" });
+    const paused = applyWorkControl(ready, "owner", "stop-ready", "!pause");
+    const prompts = Array.from({ length: 51 }, (_, i) => "ready-" + i);
+    for (const prompt of prompts) expect(holdPausedInput(ready, { prompt }, { admitted: true })).toBeTrue();
+    applyWorkControl(ready, "owner", "release-ready", `!resume ${paused.id}`);
+    sub["scheduledReleaseLanes"].add("backlog");
+    await sub["drainReleased"]();
+    expect(accepted).toEqual(["100", ...prompts]);
+    expect(sub["releaseCursor"].position).toBe(0);
+    sub["scheduledReleaseLanes"].delete("backlog");
+    await sub["drainReleased"]();
+    expect(accepted).toEqual(["100", ...prompts, ...Array.from({ length: 100 }, (_, i) => String(i))]);
+  });
+
   it("rechecks ownership after the shared dispatch timer before claiming release nine", async () => {
     const clock = leaseClock();
     const accepted: string[] = [];
@@ -930,6 +986,8 @@ describe("RuntimePromptSubscription", () => {
         prompt: "continue",
       },
       expect.stringMatching(/^runtime-start:/),
+      undefined,
+      expect.any(Function),
     );
     expect(callOrder).toEqual(["dispatch", "ack"]);
     expect(subscription.promptsReceived).toBe(1);
@@ -961,6 +1019,8 @@ describe("RuntimePromptSubscription", () => {
         _skipTurn: true,
       },
       expect.stringMatching(/^runtime-start:/),
+      undefined,
+      expect.any(Function),
     );
     expect(subscription.promptsReceived).toBe(2);
     expect(
@@ -1032,6 +1092,8 @@ describe("RuntimePromptSubscription", () => {
         prompt: "interactive",
       },
       expect.stringMatching(/^runtime-start:/),
+      undefined,
+      expect.any(Function),
     );
     expect(background.nak).not.toHaveBeenCalled();
     expect(interactive.nak).not.toHaveBeenCalled();

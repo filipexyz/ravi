@@ -13,6 +13,13 @@
 import "../daemon-stdin.js";
 // Loads ~/.ravi/.env before other modules initialize
 import "./env.js";
+import { currentId } from "../distribution/releases.js";
+import { migratedPredecessor } from "../distribution/journal.js";
+import { BOOTSTRAP, RECOVERY_PROBE, recoveryAnswer, verifiedCli } from "../distribution/lifecycle.js";
+import { releaseId, ReleaseStore } from "../distribution/releases.js";
+import { check } from "../distribution/artifact.js";
+import { getRuntimeBootObservation } from "../runtime-process-identity.js";
+import { getRaviStateDir } from "../utils/paths.js";
 import { errorDiagnostic } from "../utils/error-diagnostic.js";
 
 import "reflect-metadata";
@@ -35,7 +42,7 @@ import {
   stateNotReadyToContractError,
   unexpectedErrorToContractError,
 } from "./agent-contract.js";
-import { runUpdateSupervisorEntry } from "../managed-runtime-rebind.js";
+import { decodeManagedRuntimeRebindRequest, runUpdateSupervisorEntry } from "../managed-runtime-rebind.js";
 import type { RaviUpdateOptions } from "./commands/update.js";
 import { emitCliAuditEvent, runWithCliAudit, wasContractErrorAudited } from "./audit.js";
 import { configureCliLogging } from "./logging.js";
@@ -167,11 +174,11 @@ program
 
 program
   .command("update")
-  .description("Update Ravi CLI to an exact release or configured npm channel")
+  .description("Update Ravi CLI to an authorized version or the saved release channel")
   .option("--version <version>", "Install one exact Ravi release")
   .option("--expected-integrity <sri>", "Require the npm sha512 SRI for an exact release")
-  .option("--next", "Switch to dev builds (npm @next tag)")
-  .option("--stable", "Switch to stable releases (npm @latest tag)")
+  .option("--next", "Switch to next (development builds from dev)")
+  .option("--stable", "Switch to latest (stable releases from main)")
   .option("--rollback", "Go back to the release before the last update, with its state (a preview; add --execute)")
   .option("--execute", "Apply --rollback")
   .option(
@@ -186,8 +193,8 @@ program
     // terminal command.
     if (runsForRuntimeContext() && !options.rollback && !options.execute) {
       const leaf = program.commands
-        .find((command) => command.name() === "daemon")
-        ?.commands.find((command) => command.name() === "update");
+        .find((command: Command) => command.name() === "daemon")
+        ?.commands.find((command: Command) => command.name() === "update");
       if (!leaf) throw new Error("ravi daemon update is not registered");
       await leaf.parseAsync(daemonUpdateArgs(options), { from: "user" });
       return;
@@ -296,8 +303,8 @@ for (const name of ["link", "unlink"] as const) {
     .option("--json", "Print raw JSON result")
     .action(async (options: { json?: boolean }) => {
       const leaf = program.commands
-        .find((command) => command.name() === "identity")
-        ?.commands.find((command) => command.name() === name);
+        .find((command: Command) => command.name() === "identity")
+        ?.commands.find((command: Command) => command.name() === name);
       if (!leaf) throw new Error(`ravi identity ${name} is not registered`);
       await leaf.parseAsync(options.json ? ["--json"] : [], { from: "user" });
     });
@@ -428,8 +435,53 @@ async function bootstrapCli(): Promise<void> {
       require("../threads/fence-adoption-live.js") as typeof import("../threads/fence-adoption-live.js");
     await adoptThreadFenceAtDaemonEntry();
   }
+  // A pre-distribution CLI cannot interpret this private invocation as a legacy update.
+  if ([BOOTSTRAP, RECOVERY_PROBE, "--ravi-github-probe-v1"].includes(process.argv[2])) {
+    refuseRootCommandInRuntimeSession("update");
+    const store = new ReleaseStore(getRaviStateDir());
+    const [operation, id, selector, mode, ...extra] = process.argv.slice(2);
+    check(releaseId(store.stateDir, projectRoot) === id && !extra.length, "unexpected bootstrap location");
+    const entry = verifiedCli(store, id, process.argv[1], getRuntimeBootObservation());
+    if (operation === RECOVERY_PROBE) {
+      check(!selector && !mode, "unexpected recovery probe arguments");
+      const target = { cwd: entry.cwd, bundlePath: entry.bundlePath, version: entry.version };
+      const decoded = decodeManagedRuntimeRebindRequest(
+        Buffer.from(
+          JSON.stringify({
+            schemaVersion: 3,
+            recoveryId: id,
+            previousProcesses: [],
+            target,
+          }),
+        ).toString("base64url"),
+      );
+      const hasRollback = program.commands.some(
+        (command: Command) =>
+          command.name() === "update" &&
+          command.options.some((option: { long?: string }) => option.long === "--rollback"),
+      );
+      check(hasRollback && decoded.recoveryId === id, "recovery protocol unavailable");
+      console.log(recoveryAnswer(id));
+      return;
+    }
+    if (operation !== BOOTSTRAP) {
+      check(!selector && !mode, "unexpected probe arguments");
+      console.log(id);
+      return;
+    }
+    check(
+      mode === "managed" &&
+        ["--stable", "--next"].includes(selector) &&
+        (!store.current() || migratedPredecessor(store.stateDir, currentId(store.stateDir))),
+      "invalid migration request",
+    );
+    await program.parseAsync(["update", selector], { from: "user" });
+    return;
+  }
   // The update supervisor starts in the package directory the update replaces: the entry leaves it first.
-  if (await runUpdateSupervisorEntry()) return;
+  // Its result and log are already written: end now. A connection a module opened on the
+  // way (NATS) must not keep a converged supervisor alive, and with it the caller that waits.
+  if (await runUpdateSupervisorEntry()) process.exit(process.exitCode ?? 0);
 
   // A runtime context never runs an app alias in-process: it goes through
   // `apps run`, which the gateway authorizes (command access, write-after-read).

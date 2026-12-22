@@ -1,17 +1,22 @@
 import { createHash, randomBytes } from "node:crypto";
+import { restartLedgerDelivered } from "./start-admission-inbox.js";
+import { isRestartHandoffTaken, wasRestartEpochConfirmed } from "./restart-handoff.js";
+import { logger } from "../utils/logger.js";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
-import { RuntimeStartCapacityError } from "./start-admission.js";
+import { RecoveryTargetChanged, isRetryableStartRefusal } from "./start-admission.js";
 import {
-  dbGetDaemonRestartPendingMessages,
-  dbGetDaemonRestartSessionSnapshot,
   getDb,
   dbListWorkSessionTree,
+  dbGetDaemonRestartSessionSnapshot,
+  dbGetDaemonRestartPendingMessages,
+  dbTryClaimRestartHeldInput,
 } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import type { RuntimeUserMessage } from "./host-session.js";
 import { bindRestartContact, restartContactMarker, runAtKey } from "../automation/run-admission.js";
-import { logger } from "../utils/logger.js";
 import {
+  isBoundToSessionName,
+  recoveryTarget,
   heldCommands,
   inheritedContact,
   type InheritedContact,
@@ -258,35 +263,164 @@ export function holdPausedInput(
   prompt: RuntimeLaunchPrompt,
   opts: { receipt?: string; attempted?: boolean; admitted?: boolean } = {},
 ): boolean {
+  const target = prompt[recoveryTarget];
+  if (target && key !== target.sessionKey) throw new RecoveryTargetChanged();
   const pause = blockingPause(key, prompt);
   if (!pause) return false;
-  reconcilePausedWake(key, prompt);
+  const wake = prompt._daemonRestartResume;
+  if (wake && !wake.noticeOnly && wake.sessionKey === key) {
+    // The publisher may already have marked the wake delivered before the
+    // owner paused. Transfer the actual inputs before acknowledging the wake.
+    try {
+      if (prompt._automationChildRunId === undefined || runAtKey(key)?.id === prompt._automationChildRunId)
+        transferPausedRestartInputs(wake.restartEpoch, key);
+    } catch (cause) {
+      throw new PendingRestartTransfer(wake.restartEpoch, key, cause);
+    }
+  }
   storeInput(key, prompt, pause.id, opts);
   return true;
 }
 
-// The pause can start after publication. Transfer the snapshot before
-// recording the transport receipt so a failed transfer remains retryable.
-function reconcilePausedWake(key: string, prompt: RuntimeLaunchPrompt): void {
-  const wake = prompt._daemonRestartResume;
-  if (!wake || wake.noticeOnly || wake.sessionKey !== key) return;
-  const run = runAtKey(key);
-  if (!run || run.surface === "headless") return;
-  if (prompt._automationChildRunId !== undefined && prompt._automationChildRunId !== run.id) return;
+// Publication is already marked in SQLite. The transport can expire before
+// space is available, so retain the transfer itself, never a new instruction.
+export class PendingRestartTransfer extends Error {
+  constructor(
+    readonly epoch: string,
+    readonly key: string,
+    cause: unknown,
+  ) {
+    super("Paused restart transfer awaiting storage", { cause });
+  }
+  retry(): void {
+    transferPausedRestartInputs(this.epoch, this.key);
+  }
+}
 
-  const snapshot = dbGetDaemonRestartSessionSnapshot(wake.restartEpoch, key);
-  if (!snapshot?.pendingMessageCount) return;
-  // A capture after closure records human continuation without a producer ID.
-  const metadata = snapshot.metadata;
-  const recorded = metadata?.automationChildRunId;
-  if (recorded === undefined ? metadata?.humanContinuation !== true : recorded !== run.id) return;
-  reconcilePausedSnapshot(
-    wake.restartEpoch,
-    key,
-    () => dbGetDaemonRestartPendingMessages(wake.restartEpoch, key),
-    metadata?.currentTurnPendingIds,
-    metadata?.currentTurnHandedOff,
-  );
+// A blocked restart can reach a planned snapshot without a live host. Use
+// the same per-input evidence there as in the in-memory pause transfer.
+export function stashedAttempted(message: RuntimeUserMessage): boolean {
+  return !!message.clientMessageId && !message.unhandedAfterFailure;
+}
+
+export function snapshotAttempted(atom: RuntimeUserMessage, current: boolean, handedOff: unknown): boolean {
+  return current ? handedOff !== false : stashedAttempted(atom);
+}
+
+function transferPausedRestartInputs(epoch: string, key: string): void {
+  const db = getDb();
+  db.transaction(() => {
+    const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, key);
+    if (!snapshot?.pendingMessageCount) return;
+    const run = runAtKey(key);
+    const recorded = snapshot.metadata?.automationChildRunId;
+    if (run || recorded !== undefined || snapshot.metadata?.humanContinuation === true) {
+      if (
+        !run ||
+        run.surface === "headless" ||
+        (recorded === undefined ? snapshot.metadata?.humanContinuation !== true : recorded !== run.id)
+      )
+        return;
+      // A boot pass may already own the snapshot. Roll back the marker together with the per-input claims.
+      if (
+        !db.query("INSERT OR IGNORE INTO work_pause_snapshots(restart_epoch,session_key) VALUES(?,?)").run(epoch, key)
+          .changes
+      )
+        return;
+    }
+    const session = db
+      .query("SELECT coalesce(name,session_key) AS name, created_at FROM sessions WHERE session_key=?")
+      .get(key) as { name: string; created_at: number } | null;
+    if (!session) return;
+    const current = snapshot.metadata?.currentTurnPendingIds;
+    const active = new Set(Array.isArray(current) ? current : []);
+    for (const raw of dbGetDaemonRestartPendingMessages(epoch, key)) {
+      const atom = raw as RuntimeUserMessage;
+      const id = atom?.pendingId;
+      if (
+        !id ||
+        !atom.launchPrompt ||
+        atom.restartTarget?.sessionKey !== key ||
+        atom.restartTarget.createdAt !== session.created_at ||
+        (snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt))
+      )
+        continue;
+      if (run && !atom.bootstrapInput?.dependency) bindRestartContact(atom, key, epoch);
+      // Ordinary inputs have no credential deadline. The publication is
+      // already durable, so transfer their ownership before the wake ACK.
+      // Bootstrap inputs have their own admission and validation protocol.
+      if (atom.credentialDeadline === undefined && !atom.restartReceipt) {
+        if (atom.bootstrapInput || atom.retainedSupplement) continue;
+        transferOrdinaryRestart(
+          key,
+          epoch,
+          atom,
+          snapshotAttempted(atom, active.has(id), snapshot.metadata?.currentTurnHandedOff),
+          atom.restartTarget.createdAt,
+          snapshot.sessionName !== session.name,
+        );
+        continue;
+      }
+      // The generator and pause must compete for the same uncommitted
+      // receipt even if another shutdown saved this copy in a later epoch.
+      if (!atom.restartReceipt || atom.restartReceipt.committed) atom.restartReceipt = { epoch, key, id };
+      transferAtom(
+        key,
+        atom,
+        snapshotAttempted(atom, active.has(atom.pendingId), snapshot.metadata?.currentTurnHandedOff),
+        "all",
+        undefined,
+        atom.restartTarget.createdAt,
+      );
+    }
+  }).immediate();
+}
+
+// Call under the same write transaction as storeInput. Transferring
+// ownership is not a provider event. A folded body can include inputs
+// already consumed by another copy, so keep only the original owed parts.
+function transferOrdinaryRestart(
+  key: string,
+  publishedEpoch: string | undefined,
+  carrier: RuntimeUserMessage,
+  attempted: boolean,
+  createdAt?: number,
+  renamed = false,
+): void {
+  for (const part of carrier.foldedFrom?.length ? carrier.foldedFrom : [carrier]) {
+    const id = part.pendingId;
+    const prompt = part.launchPrompt;
+    const target = prompt?.[recoveryTarget] ?? part.restartTarget;
+    if (
+      !id ||
+      !prompt ||
+      part.bootstrapInput ||
+      part.retainedSupplement ||
+      (target && (target.sessionKey !== key || (createdAt !== undefined && target.createdAt !== createdAt))) ||
+      (renamed && isBoundToSessionName(prompt))
+    )
+      continue;
+    // A new snapshot republishes all parts under one epoch. In a live
+    // fold the restored parts keep their own epochs and fresh ones have none.
+    const epoch = publishedEpoch ?? part.restartEpoch;
+    if (epoch) {
+      if (
+        isRestartHandoffTaken(key, id, { restartEpoch: epoch, replay: false, attempt: part.restartAttempt }) ||
+        wasRestartEpochConfirmed(key, id, epoch) ||
+        restartLedgerDelivered({ sessionKey: key, restartEpoch: epoch, pendingId: id })
+      )
+        continue;
+      if (!dbTryClaimRestartHeldInput({ epoch, key, id })) continue;
+    }
+    storeTransferredAtom(
+      key,
+      part,
+      attempted || !!carrier.replay || !!carrier.yieldedRequest || (part !== carrier && stashedAttempted(part)),
+      blockingPause(key, prompt)?.id ?? null,
+      undefined,
+      target?.createdAt ?? createdAt,
+    );
+  }
 }
 
 // An unblocked successor recovered from an otherwise paused snapshot has no pause id.
@@ -295,7 +429,7 @@ function storeInput(
   key: string,
   prompt: RuntimeLaunchPrompt,
   pauseId: string | null,
-  opts: { receipt?: string; attempted?: boolean; admitted?: boolean },
+  opts: { receipt?: string; attempted?: boolean; admitted?: boolean; originalCreatedAt?: number },
 ): void {
   const origin = prompt._turnOrigin;
   const notice =
@@ -352,7 +486,7 @@ function storeInput(
       .digest("hex");
   getDb()
     .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,inherited_run_id,session_created_at)
-    VALUES(?,?,?,?,?,?,?,(SELECT created_at FROM sessions WHERE session_key=?))`)
+    VALUES(?,?,?,?,?,?,?,coalesce(?,(SELECT created_at FROM sessions WHERE session_key=?)))`)
     .run(
       receipt,
       pauseId,
@@ -361,14 +495,28 @@ function storeInput(
       opts.attempted || (pauseId !== null && notice) ? "recorded" : "waiting",
       opts.admitted ? 1 : 0,
       live?.runId ?? null,
+      prompt[recoveryTarget]?.createdAt ?? opts.originalCreatedAt ?? null,
       key,
     );
 }
 
-// A retry schedule represents the next logical attempt. The previous client id
-// only groups its inputs and is replaced by the generator at provider handoff.
+function hasOrdinaryRestartInput(atom: RuntimeUserMessage): boolean {
+  return (
+    !atom.restartReceipt &&
+    !atom.bootstrapInput &&
+    !!atom.launchPrompt &&
+    !!atom.pendingId &&
+    (!!atom.restartEpoch || !!atom.foldedFrom?.some((part) => part.restartEpoch))
+  );
+}
+
 export function holdPausedAtom(key: string, atom: RuntimeUserMessage, attempted = false): boolean {
-  return transferAtom(key, atom, attempted, "blocked");
+  if (!hasOrdinaryRestartInput(atom) && (!atom.restartReceipt || atom.restartReceipt.committed))
+    return transferAtom(key, atom, attempted, "blocked");
+  if (!blockingPause(key, atom.launchPrompt ?? { prompt: atom.message.content })) return false;
+  return getDb()
+    .transaction(() => transferAtom(key, atom, attempted, "blocked"))
+    .immediate();
 }
 
 function transferAtom(
@@ -377,10 +525,46 @@ function transferAtom(
   attempted: boolean,
   mode: "blocked" | "all",
   fallback?: string,
+  originalCreatedAt?: number,
 ): boolean {
   const prompt = atom.launchPrompt ?? { prompt: atom.message.content };
   const pause = blockingPause(key, prompt);
   if (!pause && mode === "blocked") return false;
+  // The in-memory envelope may have refreshed notes. Payload equality is
+  // insufficient to identify it. All three callers own a write transaction.
+  const receipt = atom.restartReceipt;
+  if (receipt && !receipt.committed) {
+    if (receipt.key !== key || receipt.id !== atom.pendingId) throw new RecoveryTargetChanged();
+    if (!dbTryClaimRestartHeldInput(receipt)) return true;
+    // A client id can be allocated before provider handoff. Until a new
+    // handoff commits this receipt, the saved attempt classification wins.
+    attempted = receipt.attempted ?? attempted;
+  }
+  if (hasOrdinaryRestartInput(atom)) {
+    transferOrdinaryRestart(
+      key,
+      undefined,
+      atom,
+      attempted,
+      prompt[recoveryTarget]?.createdAt ?? atom.restartTarget?.createdAt ?? originalCreatedAt,
+    );
+    return true;
+  }
+  storeTransferredAtom(key, atom, attempted, pause?.id ?? null, fallback, originalCreatedAt);
+  return true;
+}
+
+function storeTransferredAtom(
+  key: string,
+  atom: RuntimeUserMessage,
+  attempted: boolean,
+  pauseId: string | null,
+  fallback?: string,
+  originalCreatedAt?: number,
+): void {
+  const prompt = atom.launchPrompt ?? { prompt: atom.message.content };
+  // A retry schedule represents the next logical attempt. The previous client id
+  // only groups its inputs and is replaced by the generator at provider handoff.
   const retry =
     atom.pendingId &&
     !atom.replay &&
@@ -390,12 +574,12 @@ function transferAtom(
       : undefined;
   const held = { ...prompt, [heldCommands]: atom.heldCommands ?? prompt[heldCommands] };
   if (atom[restartContact]) held[restartContact] = atom[restartContact];
-  storeInput(key, retry ? { ...held, _workRetry: retry } : held, pause?.id ?? null, {
+  storeInput(key, retry ? { ...held, _workRetry: retry } : held, pauseId, {
     admitted: true,
     attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
     receipt: atom.pendingId ?? fallback,
+    originalCreatedAt,
   });
-  return true;
 }
 
 // Transfer before releasing the slot. No later user prompt is needed to pick up
@@ -404,11 +588,13 @@ export function scheduleWorkSuccessors(
   key: string,
   messages: RuntimeUserMessage[],
   handedOff = new Set<string>(),
+  originalCreatedAt?: number,
 ): void {
   if (!messages.length) return;
   getDb()
     .transaction(() => {
-      for (const atom of messages) transferAtom(key, atom, !!atom.pendingId && handedOff.has(atom.pendingId), "all");
+      for (const atom of messages)
+        transferAtom(key, atom, !!atom.pendingId && handedOff.has(atom.pendingId), "all", undefined, originalCreatedAt);
     })
     .immediate();
 }
@@ -425,7 +611,8 @@ export function reconcilePausedSnapshot(
     return true;
   if (!hasPausedWork(key)) return false;
   const active = new Set(Array.isArray(current) ? current : []);
-  return db
+  let foreign = 0;
+  const reconciled = db
     .transaction(() => {
       if (
         !db.query("INSERT OR IGNORE INTO work_pause_snapshots(restart_epoch,session_key) VALUES(?,?)").run(epoch, key)
@@ -437,21 +624,27 @@ export function reconcilePausedSnapshot(
         const atom = raw as RuntimeUserMessage;
         if (atom?.type !== "user" || atom.message?.role !== "user" || typeof atom.message.content !== "string")
           throw new Error("Invalid pending restart message");
-        // Preparation assigns a client id before handoff. Only an explicit pre-handoff marker
-        // on this cohort can disprove an attempt when that id is present.
+        // JSON omits the host-only target symbol. A replacement session must
+        // never inherit a prepared input when the pause is reconciled at boot.
+        if (atom.restartTarget && atom.restartTarget.sessionKey !== key) {
+          foreign++;
+          continue;
+        }
         if (run && run.surface !== "headless" && !atom.bootstrapInput?.dependency) bindRestartContact(atom, key, epoch);
-        const inCurrent = active.has(atom.pendingId);
         transferAtom(
           key,
           atom,
-          inCurrent ? handedOff !== false : !!atom.clientMessageId,
+          snapshotAttempted(atom, active.has(atom.pendingId), handedOff),
           "all",
           JSON.stringify([epoch, index]),
+          atom.restartTarget?.createdAt,
         );
       }
       return true;
     })
     .immediate();
+  if (foreign) logger.warn("Skipped foreign inputs in paused restart snapshot", { count: foreign });
+  return reconciled;
 }
 
 // A terminal refusal is retained for inspection. Capacity and uncertain
@@ -467,6 +660,7 @@ export function isReleasedContact(prompt?: RuntimeLaunchPrompt) {
 }
 
 type HeldInput = {
+  session_created_at: number;
   receipt: string;
   session_key: string;
   name: string;
@@ -475,12 +669,13 @@ type HeldInput = {
   inherited_run_id: string | null;
 };
 export async function drainReleasedWork(
-  run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string) => Promise<void>,
+  run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string, createdAt: number) => Promise<void>,
   lane?: {
     inLane(name: string, work: () => Promise<void>): Promise<void>;
     busy(name: string): boolean;
     beforeNext(): Promise<void>;
     canClaim(name: string): boolean;
+    cursor?: { position: number; id: number };
   },
 ): Promise<void> {
   const db = getDb();
@@ -491,14 +686,19 @@ export async function drainReleasedWork(
     FROM work_pause_inputs i LEFT JOIN work_pauses p ON p.id=i.pause_id
     JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at
     WHERE (i.pause_id IS NULL OR p.ended IS NOT NULL) AND i.state='waiting'
-  ) SELECT id,name FROM ranked ORDER BY position,id`);
+  ) SELECT id,name,position FROM ranked ORDER BY position,id`);
   const load = db.query(
-    "SELECT receipt,session_key,payload,admitted,inherited_run_id FROM work_pause_inputs WHERE rowid=?",
+    "SELECT receipt,session_key,session_created_at,payload,admitted,inherited_run_id FROM work_pause_inputs WHERE rowid=?",
   );
   const selected: { row: HeldInput; prompt: RuntimeLaunchPrompt }[] = [];
   // Finish the read before scheduling any writes. Stream past paused inputs
   // without sorting the same backlog again for each page.
-  for (const { id, name } of ranked.iterate() as Iterable<{ id: number; name: string }>) {
+  // A full page of repeat refusals must not hide the next eligible turn forever.
+  // This cursor is only a scheduling hint. Ownership always comes from SQLite.
+  const cursor = lane?.cursor;
+  let last = { position: 0, id: 0 };
+  for (const { id, name, position } of ranked.iterate() as Iterable<{ id: number; name: string; position: number }>) {
+    if (cursor && (position < cursor.position || (position === cursor.position && id <= cursor.id))) continue;
     if (lane?.busy(name)) continue;
     const row = { ...(load.get(id) as Omit<HeldInput, "name">), name };
     const { savedRestartContact, savedInheritedContact, savedHeldCommands, ...prompt } = JSON.parse(
@@ -526,8 +726,14 @@ export async function drainReleasedWork(
     }
     if (blockingPause(row.session_key, prompt)) continue;
     selected.push({ row, prompt });
+    last = { position, id };
     if (selected.length === 100) break;
   }
+  if (cursor && !selected.length && cursor.position) {
+    Object.assign(cursor, { position: 0, id: 0 });
+    return drainReleasedWork(run, lane);
+  }
+  let refusals = 0;
   let stopped = false;
   const lostClaim = new Error("Released work lost ownership during claim");
   const batches = new Map<string, (() => Promise<void>)[]>();
@@ -583,7 +789,7 @@ export async function drainReleasedWork(
           // Its normal intake still strips the unverified task claim.
           if (row.admitted && run) Object.assign(prompt, { [unverifiedRelease]: true });
         }
-        await run(name, prompt, !!row.admitted, row.session_key);
+        await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at);
       } catch (error) {
         if (error instanceof ReleasedContactRejected) {
           logger.info("paused_contact_rejected", {
@@ -597,7 +803,8 @@ export async function drainReleasedWork(
           );
           return;
         }
-        if (!(error instanceof RuntimeStartCapacityError)) throw error;
+        if (!isRetryableStartRefusal(error)) throw error;
+        refusals++;
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         return;
       }
@@ -624,4 +831,6 @@ export async function drainReleasedWork(
       }),
     ),
   );
+  if (cursor && selected.length === 100 && refusals === selected.length) Object.assign(cursor, last);
+  else if (cursor && selected.length) Object.assign(cursor, { position: 0, id: 0 });
 }

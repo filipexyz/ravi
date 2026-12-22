@@ -172,6 +172,38 @@ const CLOSED_MODES = ["queued", "empty", "late", "stashOnly", "debounce"] as con
 const OPEN_MODES = ["live", "liveCron", "manual", "channel"] as const;
 type Mode = (typeof CLOSED_MODES)[number] | (typeof OPEN_MODES)[number];
 
+// Debounce now belongs to a live transport receipt. Exercise the subscription
+// so the timer, the lane and the acknowledgement stay attached to one input.
+async function bufferNotice(
+  dispatcher: RuntimeSessionDispatcherType,
+  name: string,
+  prompt: Parameters<RuntimeSessionDispatcherType["handlePrompt"]>[1],
+) {
+  const { RuntimePromptSubscription } = await import("../runtime/prompt-subscription.js");
+  const subscription = new RuntimePromptSubscription({
+    isRunning: () => true,
+    canAcceptPrompt: () => true,
+    getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+    markConsumerReady: () => {},
+    handlePrompt: (target, input, receipt, supplement, defer) =>
+      dispatcher.handlePrompt(target, { ...input, _workReceipt: receipt }, supplement, defer),
+  });
+  const events: string[] = [];
+  await (
+    subscription as unknown as {
+      dispatchPrompt(name: string, input: typeof prompt, msg: unknown): Promise<void>;
+    }
+  ).dispatchPrompt(name, prompt, {
+    info: { stream: "buffered", streamSequence: 1, timestampNanos: 1 },
+    subject: "ravi.session." + name + ".prompt",
+    ack: () => events.push("ack"),
+    nak: () => events.push("nak"),
+    working: () => {},
+  });
+  expect(events).toEqual([]);
+  return events;
+}
+
 async function scenario(mode: Mode, options: { stashAfterClose?: boolean } = {}) {
   const config = configStore.getConfig();
   const cfg = spyOn(configStore, "getConfig").mockReturnValue({
@@ -227,8 +259,9 @@ async function scenario(mode: Mode, options: { stashAfterClose?: boolean } = {})
       pendingMessages: before && mode !== "debounce" ? [createQueuedRuntimeUserMessage(before as never)] : [],
     });
     dispatcher.streamingSessions.set(name, live);
+    let buffered: string[] | undefined;
     if (mode === "debounce") {
-      await dispatcher.handlePrompt(name, before as never);
+      buffered = await bufferNotice(dispatcher, name, before as never);
       expect(dispatcher.debounceStates.get(name)?.messages.length).toBe(1);
     }
     if (mode === "stashOnly" || mode === "manual" || mode === "channel") {
@@ -287,6 +320,7 @@ async function scenario(mode: Mode, options: { stashAfterClose?: boolean } = {})
     if (mode === "debounce") {
       // B3: the buffer's own timer fires after the close.
       await dispatcher.flushDebounce(name);
+      expect(buffered).toEqual(["ack"]);
     }
     return { snapshots: snapshots.length, decisions, replayed, starts, jobId: job.id, key, restartEpoch };
   } finally {
@@ -1020,7 +1054,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         agents: { ...config.agents, main: { ...config.agents.main, debounceMs: 60000, groupDebounceMs: 60000 } },
       } as never);
       dispatcher.streamingSessions.set(name, busyRunSession({ sessionKey: run.childSessionKey, pendingMessages: [] }));
-      await dispatcher.handlePrompt(name, {
+      const buffered = await bufferNotice(dispatcher, name, {
         prompt: "obsolete outcome",
         _jobOutcome: { jobId: "note-job", status: "succeeded" },
       });
@@ -1041,6 +1075,7 @@ describe("admission follows execution identity through asynchronous boundaries",
       expect(dispatcher.debounceStates.get(name)?.messages).toHaveLength(1);
       if (timing === "before flush") await closeChildRun(run, null);
       await dispatcher.flushDebounce(name);
+      expect(buffered).toEqual(["ack"]);
       expect(starts).not.toHaveBeenCalled();
       if (timing !== "before flush") {
         const job = dispatcher.streamingSessions.get(name)!.pendingMessages;
@@ -1536,7 +1571,7 @@ describe("admission follows execution identity through asynchronous boundaries",
   }
 
   it("B5 verifies the paused wake and retries a failed transfer before acknowledging", async () => {
-    const { run, wake, dispatch, events, contact, dispatcher } = await mixedContactWake("paused-retry");
+    const { run, wake, dispatch, events, contact, dispatcher, subscription } = await mixedContactWake("paused-retry");
     const { applyWorkControl } = await import("../runtime/work-pause.js");
     const { getDb } = await import("../router/router-db.js");
     const key = run.childSessionKey;
@@ -1568,13 +1603,19 @@ describe("admission follows execution identity through asynchronous boundaries",
     } finally {
       db.exec("DROP TRIGGER fail_pause");
     }
-    expect(events.at(-1)).toBe("nak");
+    expect(events).toEqual(["ack", "ack", "ack"]);
     expect(claimed()).toBeNull();
     expect(pending()).toEqual([]);
     await closeChildRun(run, null);
+    // The subscription retains the original delivery across a storage failure.
+    subscription.retryPendingRestarts();
+    expect(events).toEqual(["ack", "ack", "ack", "ack"]);
+    expect(claimed()).toEqual({ claimed: 1 });
+    expect(pending()).toEqual([{ id: contact.pendingId }]);
     await dispatch();
     await dispatch(wake, 2);
-    expect(events.slice(-3)).toEqual(["nak", "ack", "ack"]);
+    expect(events).toHaveLength(6);
+    expect(events.every((event) => event === "ack")).toBe(true);
     expect(claimed()).toEqual({ claimed: 1 });
     expect(pending()).toEqual([{ id: contact.pendingId }]);
     expect(starts).not.toHaveBeenCalled();

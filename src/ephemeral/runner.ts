@@ -9,7 +9,12 @@
 import { nats } from "../nats.js";
 import { publishSessionPrompt } from "../omni/session-stream.js";
 import { logger } from "../utils/logger.js";
-import { expireEphemeralSession, getExpiringSessions, getExpiredSessions, listSessions } from "../router/sessions.js";
+import {
+  expireEphemeralSession,
+  getExpiringSessions,
+  getExpiredSessions,
+  listEphemeralSessionIdentities,
+} from "../router/sessions.js";
 import { dbCleanupMessageMeta, dbCleanupExpiredSessions, dbPruneStaleRows } from "../router/router-db.js";
 import { rollupDailyMetrics } from "../metrics/rollup.js";
 import { isTaskSessionName } from "../runtime/session-pool.js";
@@ -129,8 +134,7 @@ Sem ação = sessão será excluída automaticamente.`;
 
 function reapOrphanEphemeralTaskSessions(): number {
   let reaped = 0;
-  for (const session of listSessions()) {
-    if (session.ephemeral !== true) continue;
+  for (const session of listEphemeralSessionIdentities()) {
     const sessionName = session.name ?? session.sessionKey;
     if (!isTaskSessionName(sessionName)) continue;
     if (dbHasServingTaskForSession(sessionName)) continue;

@@ -7,7 +7,7 @@ import {
   isRestartInputConsumed,
   releaseRestartHandoffs,
 } from "./restart-handoff.js";
-import { getSessionByName } from "../router/sessions.js";
+import { getSession, getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
@@ -16,7 +16,13 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
 import { DEFAULT_DELIVERY_BARRIER, type DeliveryBarrier } from "../delivery-barriers.js";
-import { dbGetContext, dbGetContextByKey } from "../router/router-db.js";
+import {
+  dbGetContext,
+  dbGetContextByKey,
+  dbClaimRestartHeldInputs,
+  getDb,
+  dbRestartHeldInputClaimed,
+} from "../router/router-db.js";
 import { recordRuntimeTraceEvent, type RuntimeTraceTurnStartResult } from "../session-trace/runtime-trace.js";
 import { dbHasActiveTaskForSession } from "../tasks/task-db.js";
 import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
@@ -24,6 +30,7 @@ import { SESSION_CLONE_SEED_CONTEXT_KIND } from "../sessions/clone-seed-turn.js"
 import { logger } from "../utils/logger.js";
 import {
   getReplayablePendingRuntimeMessages,
+  markUnhandedAfterFailure,
   type RuntimeHostStreamingSession,
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
@@ -32,6 +39,7 @@ import {
   restartContact,
   inheritedContact,
   bootstrapBinding,
+  recoveryTarget,
   boundNotes,
   heldCommands,
   heldNoteId,
@@ -278,13 +286,13 @@ export function prepareRuntimeInterruptSuccessor(
   if (session.currentTurnSuperseded || session.interrupted) return null;
   const activePendingIds = new Set(session.currentTurnPendingIds ?? []);
   if (activePendingIds.size === 0) return null;
-  // Supersession cannot fold a supplement or note carrier into another user's envelope.
-  // Keep both atoms in place until the provider acknowledges the first.
+  // Supersession cannot fold a supplement, note carrier or pending
+  // restart receipt into the successor before acknowledgement.
   if (
     session.currentTurnProviderAcknowledged !== true &&
     session.pendingMessages.some(
       (message) =>
-        (message.retainedSupplement || message.boundNotes?.length) &&
+        (message.retainedSupplement || message.boundNotes?.length || hasPendingRestartReceipt(message)) &&
         message.pendingId &&
         activePendingIds.has(message.pendingId),
     )
@@ -328,6 +336,9 @@ export function prepareRuntimeInterruptSuccessor(
   const prioritized = prioritizeHumanRuntimeMessages(eligible);
   const firstEligible = prioritized[0];
   if (!firstEligible) return null;
+  // A restored successor must keep its own envelope and therefore cannot
+  // carry an unacknowledged input forward. Leave both queued.
+  if (!session.currentTurnProviderAcknowledged && hasPendingRestartReceipt(firstEligible)) return null;
   const compatibilityKey =
     firstEligible.retainedSupplement || firstEligible.boundNotes
       ? null
@@ -487,6 +498,10 @@ function steeringActorIdentity(metadata: MessageActorMetadata) {
   };
 }
 
+function hasPendingRestartReceipt(message: RuntimeUserMessage): boolean {
+  return !!message.restartReceipt && !message.restartReceipt.committed;
+}
+
 function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | null {
   // A folded steering input would lose the restored atom's receipt identity.
   if (message[restartContact]) return null;
@@ -496,6 +511,9 @@ function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | 
   const context = prompt?.context;
   const barrier = message.deliveryBarrier ?? DEFAULT_DELIVERY_BARRIER;
   if (
+    // A fold keeps only the newest envelope. Each pending restart receipt
+    // must survive until its own pause transfer or provider handoff.
+    hasPendingRestartReceipt(message) ||
     !backend ||
     !source ||
     !context ||
@@ -1134,6 +1152,7 @@ export interface RuntimeMessageGeneratorOptions {
   sessionName: string;
   session: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
+  beforeStashPull?: () => void;
   /** Notices of restarts that cut a turn, waiting for the first delivered turn of the cut surface. */
   restartNotices?: RuntimeRestartNotices;
   capacityRetryRuntime?: {
@@ -1301,7 +1320,21 @@ function isRestartInputTaken(
     ...restartReplayIdentity(message, attempt, carrier),
   };
   const ids = restartInputIds(message);
-  return ids.length > 0 && ids.every((id) => isRestartHandoffTaken(session.sessionKey, id, copy));
+  return (
+    ids.length > 0 &&
+    ids.every(
+      (id) =>
+        isRestartHandoffTaken(session.sessionKey, id, copy) || transferredToPause(session.sessionKey, id, message),
+    )
+  );
+}
+
+function transferredToPause(key: string, id: string, message: RuntimeUserMessage): boolean {
+  return (
+    !!message.restartEpoch &&
+    !message.restartReceipt &&
+    dbRestartHeldInputClaimed({ epoch: message.restartEpoch, key, id })
+  );
 }
 
 /** The restored inputs of these atoms the provider did not take, as atoms: a composed atom gives back its owed
@@ -1322,7 +1355,10 @@ export function owedRestartAtoms(sessionKey: string, atoms: readonly RuntimeUser
       restartAttempt: message.restartAttempt,
       ...(replay ? { replayAttempt: attempt, requireUnconfirmed } : {}),
     };
-    return ids.length > 0 && ids.every((id) => isRestartInputConsumed(sessionKey, id, copy));
+    return (
+      ids.length > 0 &&
+      ids.every((id) => isRestartInputConsumed(sessionKey, id, copy) || transferredToPause(sessionKey, id, message))
+    );
   };
   return atoms.flatMap((atom): RuntimeUserMessage[] => {
     const parts = atom.foldedFrom;
@@ -1508,6 +1544,7 @@ export async function* createRuntimeMessageGenerator({
   sessionName,
   session,
   stashedMessages,
+  beforeStashPull,
   restartNotices,
   capacityRetryRuntime,
   onCapacityRetryExhausted,
@@ -1519,14 +1556,24 @@ export async function* createRuntimeMessageGenerator({
   transformTurnPrompt,
   traceTurnStart,
 }: RuntimeMessageGeneratorOptions): AsyncGenerator<RuntimePromptMessage> {
+  beforeStashPull?.();
   const stashed = stashedMessages.get(sessionName);
   if (stashed && stashed.length > 0) {
     log.info("Re-injecting stashed messages", { sessionName, count: stashed.length });
-    // A recovery stash can hold a retained turn next to the group that folded the same input: it is sent once.
-    for (const message of withoutRepeatedRestartInputs(stashed).reverse()) {
+    // The envelope only proves the identity of the launching input. A
+    // credential waiter may still own other atoms under this reused name.
+    const current = stashed.some((m) => m.launchPrompt?.[recoveryTarget]) ? getSession(session.sessionKey) : undefined;
+    const deferred: RuntimeUserMessage[] = [];
+    const owned = stashed.filter((message) => {
+      const target = message.launchPrompt?.[recoveryTarget];
+      if (!target || (target.sessionKey === session.sessionKey && target.createdAt === current?.createdAt)) return true;
+      deferred.push(message);
+      return false;
+    });
+    for (const message of withoutRepeatedRestartInputs(owned).reverse())
       session.pendingMessages.unshift({ ...message });
-    }
-    stashedMessages.delete(sessionName);
+    if (deferred.length) stashedMessages.set(sessionName, deferred);
+    else stashedMessages.delete(sessionName);
   }
 
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
@@ -1552,13 +1599,46 @@ export async function* createRuntimeMessageGenerator({
     });
     return false;
   };
-  while (!session.done) {
-    session.pendingMessages = session.pendingMessages.filter(
-      (message) =>
-        acceptsRunInput(session.sessionKey ?? sessionName, message.launchPrompt) &&
-        isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) &&
-        !holdPausedAtom(session.sessionKey, message),
+  // Both checks precede provider handoff. A failed receipt read or paused-input
+  // transaction must leave the unyielded input available to the host finalizer.
+  const heldOrSettled = (message: RuntimeUserMessage) => {
+    const receipt = message.restartReceipt;
+    return (
+      (!!receipt && !receipt.committed && dbRestartHeldInputClaimed(receipt)) ||
+      holdPausedAtom(session.sessionKey, message)
     );
+  };
+  const checkOwnership = <T>(check: () => T, transform?: RuntimeTurnPromptTransform): T => {
+    try {
+      return check();
+    } catch (error) {
+      session.durableTurnPreparationFailed = true;
+      settlePromptTransform(sessionName, transform, "release", "restart ownership check failed");
+      throw error;
+    }
+  };
+  const filterQueue = (
+    messages: RuntimeUserMessage[],
+    keep: (message: RuntimeUserMessage) => boolean,
+    transform?: RuntimeTurnPromptTransform,
+  ) => {
+    // A later failed hold must not leave an earlier item in both queues.
+    // Defer the write lock until a paused input actually needs a row.
+    const filter = () => messages.filter(keep);
+    return checkOwnership(() => (messages.length > 1 ? getDb().transaction(filter).deferred() : filter()), transform);
+  };
+  while (!session.done) {
+    const seen = new Set<string>();
+    session.pendingMessages = filterQueue(session.pendingMessages, (message) => {
+      if (!acceptsRunInput(session.sessionKey ?? sessionName, message.launchPrompt)) return false;
+      if (!isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message)) return false;
+      const receipt = message.restartReceipt;
+      if (!receipt || receipt.committed) return true;
+      const identity = JSON.stringify([receipt.epoch, receipt.key, receipt.id]);
+      if (seen.has(identity)) return false;
+      seen.add(identity);
+      return true;
+    });
     // Prune before priority, task barriers and opening a thread in beforeTurnStart.
     if (
       session.pendingMessages.some((message) => message[restartContact] || message.launchPrompt?.[bootstrapBinding])
@@ -1573,7 +1653,7 @@ export async function* createRuntimeMessageGenerator({
         session.pendingMessages = unique;
     }
     // A restored input another turn holds is dropped before it can be composed with an independent one.
-    const takenInQueue = reconcileRestartInputs(session, session.pendingMessages);
+    const takenInQueue = checkOwnership(() => reconcileRestartInputs(session, session.pendingMessages));
     if (takenInQueue.size) {
       recordRestartInputDropped(session, sessionName, takenInQueue, "queue");
       session.pendingMessages = applyRestartReplacements(session.pendingMessages, takenInQueue);
@@ -1701,7 +1781,8 @@ export async function* createRuntimeMessageGenerator({
     const previousClientIds = deliverable.some((message) => message[restartContact])
       ? deliverable.map((message) => message.clientMessageId)
       : undefined;
-    const restoreClientIds = () => {
+    const restoreUnhanded = () => {
+      markUnhandedAfterFailure(session, deliverable);
       // An unyielded provisional ID looks like a completed attempt to a pause during cleanup.
       if (previousClientIds) {
         for (const [i, message] of deliverable.entries()) message.clientMessageId = previousClientIds[i];
@@ -1818,7 +1899,7 @@ export async function* createRuntimeMessageGenerator({
         }
       }
     } catch (error) {
-      restoreClientIds();
+      restoreUnhanded();
       endTurn();
       settlePromptTransform(sessionName, promptTransform, "release", "turn preparation failed");
       session.durableTurnPreparationFailed = true;
@@ -1879,12 +1960,13 @@ export async function* createRuntimeMessageGenerator({
         deliverable.filter((message) => !staleContacts.has(message) && !acceptsRunInput(key, message.launchPrompt)),
       );
       const held = new Set(
-        deliverable.filter(
-          (message) =>
-            staleContacts.has(message) ||
-            expiredInputs.has(message) ||
-            !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
-            holdPausedAtom(session.sessionKey, message),
+        filterQueue(
+          deliverable,
+          (message) => {
+            if (staleContacts.has(message) || expiredInputs.has(message)) return true;
+            return !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message);
+          },
+          promptTransform,
         ),
       );
       if (session.done || held.size > staleContacts.size) {
@@ -1926,7 +2008,9 @@ export async function* createRuntimeMessageGenerator({
       // A restored input the provider already took, or another turn holds, never goes out twice. A composed atom
       // gives back only the inputs still owed, in their order; the next pass composes them again. A replay the host
       // marked, with the attempt nonce of the turn that holds or took the input, is the same delivery.
-      const restartTaken = cancelled ? new Map() : reconcileRestartInputs(session, deliverable, arrivedAs);
+      const restartTaken = cancelled
+        ? new Map()
+        : checkOwnership(() => reconcileRestartInputs(session, deliverable, arrivedAs), promptTransform);
       if (restartTaken.size) {
         recordRestartInputDropped(session, sessionName, restartTaken, "handoff");
         session.pendingMessages = applyRestartReplacements(session.pendingMessages, restartTaken);
@@ -1987,21 +2071,33 @@ export async function* createRuntimeMessageGenerator({
           });
         }
       }
+      const claims = deliverable.flatMap((m) =>
+        m.restartReceipt && !m.restartReceipt.committed ? [m.restartReceipt] : [],
+      );
       try {
-        commitRestartContacts(deliverable, key, () => {
+        // A mixed cohort must commit its held inputs, contacts and notes together.
+        const transfer = () => {
+          if (claims.length) dbClaimRestartHeldInputs(claims);
           for (const message of deliverable) {
             if (message.boundNotes) transferBootstrapNotes(message.boundNotes);
           }
+        };
+        commitRestartContacts(deliverable, key, () => {
+          if (claims.length && deliverable.some((message) => message.boundNotes))
+            getDb().transaction(transfer).immediate();
+          else transfer();
         });
+        for (const claim of claims) claim.committed = true;
+        for (const message of deliverable) delete message.unhandedAfterFailure;
       } catch (error) {
         // Nothing reached the adapter. Keep the durable attempt attached for
         // terminalization, but let pre-yield recovery carry the whole queue.
         session.durableTurnPreparationFailed = true;
-        restoreClientIds();
+        restoreUnhanded();
         session.turnActive = false;
         session.currentTurnPendingIds = undefined;
         session.onTurnComplete = null;
-        settlePromptTransform(sessionName, promptTransform, "release", "restart contact claim failed");
+        settlePromptTransform(sessionName, promptTransform, "release", "restart claim failed");
         throw error;
       }
       for (const message of deliverable) {

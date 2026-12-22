@@ -15,6 +15,7 @@ import {
   expireEphemeralSession,
   findSessionByChatId,
   getExpiredSessions,
+  listEphemeralSessionIdentities,
   getOrCreateSession,
   getSession,
   getSessionByName,
@@ -53,6 +54,13 @@ describe("sessions store", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("projects only keys and names of temporary sessions during orphan cleanup", async () => {
+    getOrCreateSession("agent:dev:permanent", "dev", stateDir!, { name: "permanent" });
+    const entry = getOrCreateSession("agent:dev:temporary", "dev", stateDir!, { name: "temporary" });
+    setSessionEphemeral(entry.sessionKey, 60000);
+    expect(listEphemeralSessionIdentities()).toEqual([{ sessionKey: entry.sessionKey, name: "temporary" }]);
   });
 
   it("creates a session under a trigger's key for the trigger runner only", () => {

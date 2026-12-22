@@ -106,9 +106,11 @@ entered the session, and the feature spec `runtime/providers/realtime-voice` (ar
   - `_approvalSource: { channel: "voice", accountId: "voice", chatId: <callId> }`, so approvals for
     the turn come back to the call;
   - a `session-relay` turn origin built from the caller's context;
-  - `_interactiveWait: true`, which asks pool admission for the interactive lane (`runtime`
-    spec; the start is not left to the background limit). A `mock` call's turns carry it too: they use the lane
-    but never hold the session.
+  - `_interactiveWait: true`, which requests interactive capacity for a fresh utterance. Automatic
+    restart and stash resumes use the background lane even when they carry this marker.
+    A `mock` call also requests interactive capacity on first admission and never holds the session.
+    If the caller is still connected, the door's separate turn timeout (10 minutes by default)
+    ends the wait with `VOICE_TURN_TIMEOUT` and spoken feedback. This timeout does not discard the stash.
 - The prompt carries a voice surface line asking the session to open its reply with one spoken line
   (`🔊 …`, 1-3 sentences, no markdown). The door speaks that line; when it is missing, it speaks the
   first sentences of the reply with markdown removed. The full text goes to the screen.
