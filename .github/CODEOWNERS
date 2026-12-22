@@ -1,0 +1,12 @@
+# Human review (Luís) is required for everything that builds, signs or verifies a
+# release, for every file the signing job imports (the import closure of
+# release/signer/*.ts, checked by src/ci/release-signed-workflow.test.ts) and for
+# files Bun reads before running any script.
+/.github/workflows/          @filipexyz
+/.github/CODEOWNERS          @filipexyz
+/release/                    @filipexyz
+/scripts/release/            @filipexyz
+/src/distribution/           @filipexyz
+/src/fs/safe-realpath.ts     @filipexyz
+/src/utils/account-home.ts   @filipexyz
+/bunfig.toml                 @filipexyz

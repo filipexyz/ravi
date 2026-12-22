@@ -5,31 +5,27 @@ This guide covers building Ravi from source, running the checks CI runs, and sen
 ## Branches and releases
 
 - `dev` is the default branch. Branch from it and open pull requests against it.
-- After CI passes on a push to `dev`, the "Version And Publish" workflow bumps the version, tags it and publishes the package to npm as `ravi.bot@next` (when the push changed publishable files). Pushes to `main` publish `ravi.bot@latest`.
-- The version bump is a CI commit (`chore(version): bump to <version> [skip ci]`). Do not edit `version` in `package.json` yourself.
+- Merging into `dev` (or `main`) publishes nothing. The CLI is released by `.github/workflows/release-signed.yml`: a manual dispatch from `main` that builds the chosen commit, waits for one approval, signs the catalog and publishes a GitHub Release (`next` from a commit on `dev`, `stable` from a commit on `main`; runbook `design/release-ci-operator.md`). The CLI is no longer published to npm; `@ravi-os/sdk` and `@ravi-os/voice` keep their own npm workflows.
+- The CLI version is stamped into the package at release time and never committed back. Do not edit `version` in `package.json` yourself.
 
 ### npm trusted publishing setup (package owner)
 
 Both release workflows use GitHub-hosted runners, Node 24 and pinned npm 11.21.1.
 The publish job has `id-token: write`. Bun still installs and builds dependencies;
-`npm publish` publishes `ravi.bot`, `@ravi-os/sdk` and `@ravi-os/voice` with provenance.
+`npm publish` publishes `@ravi-os/sdk` and `@ravi-os/voice` with provenance (the CLI `ravi.bot` left npm).
 The SDK and voice manifests identify this repository and its package directory for provenance.
 
 **Manual prerequisite — Luís, or an npm maintainer who can change each package's
 settings, must configure each package on npmjs.com.** This is separate from
 merging a workflow change; no secret or package policy is changed by the PR.
 
-1. Open **Packages → ravi.bot → Settings → Trusted publishing → Add trusted publisher → GitHub Actions**.
-   Set **Organization or user** to `filipexyz`, **Repository** to `ravi`, and
-   **Workflow filename** to `version.yml` (filename only). Leave **Environment name**
-   empty; this workflow does not use a GitHub environment.
-2. Enable **Allow npm publish** and **Allow npm dist-tag**. New configurations allow
-   staged publishing by default; this workflow requires direct publication and
-   dist-tag management as separate allowed actions.
-3. Repeat for **Packages → @ravi-os/sdk → Settings → Trusted publishing** with the
-   same owner/repository, filename **`sdk-release.yml`**, no environment, and both
-   allowed actions enabled.
-   For **@ravi-os/voice**, the package does not exist on npm until its first publish,
+1. `ravi.bot` (the CLI) is no longer published to npm: its releases are GitHub Releases
+   signed in CI (`.github/workflows/release-signed.yml`, runbook `design/release-ci-operator.md`).
+   Remove the `version.yml` trusted publisher from **Packages → ravi.bot** if it still exists.
+2. Open **Packages → @ravi-os/sdk → Settings → Trusted publishing → Add trusted publisher → GitHub Actions**
+   with owner `filipexyz`, repository `ravi`, filename **`sdk-release.yml`**, no environment,
+   and enable **Allow npm publish** and **Allow npm dist-tag** (staged publishing is not used).
+3. For **@ravi-os/voice**, the package does not exist on npm until its first publish,
    so npm has no settings page for it yet. The first release of the voice kit
    authenticates with the `NPM_TOKEN` fallback (the token must be able to publish
    under the `@ravi-os` scope). Dispatch **Voice Release** on `dev`. Then add the
@@ -308,7 +304,7 @@ Read the spec that governs a file before changing it (its `applies_to` frontmatt
 
 ## Documentation
 
-The site [docs.ravi.bot](https://docs.ravi.bot) is built with Mintlify from `docs/`. `docs/docs.json` holds the navigation. Published pages are `.mdx` files with `title` and `description` frontmatter; plain `.md` files in `docs/` are internal notes kept off the site by `docs/.mintignore`. The docs describe the `dev` branch, which ships as `ravi.bot@next`.
+The site [docs.ravi.bot](https://docs.ravi.bot) is built with Mintlify from `docs/`. `docs/docs.json` holds the navigation. Published pages are `.mdx` files with `title` and `description` frontmatter; plain `.md` files in `docs/` are internal notes kept off the site by `docs/.mintignore`. The docs describe the `dev` branch, which ships through the `next` channel of the signed GitHub Releases (`ravi update --next`).
 
 ```bash
 bun run docs:dev            # regenerates docs/openapi.json, then starts the Mintlify dev server

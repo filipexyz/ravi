@@ -19,7 +19,8 @@ type Workflow = {
 };
 
 const releaseWorkflows = [
-  { file: "version.yml", job: "version-and-publish", packageName: "ravi.bot", tag: "next" },
+  // The CLI (ravi.bot) no longer publishes to npm: version.yml was retired and the CLI
+  // ships only through .github/workflows/release-signed.yml (GitHub Releases).
   { file: "sdk-release.yml", job: "release", packageName: "@ravi-os/sdk", tag: "latest" },
   { file: "voice-release.yml", job: "release", packageName: "@ravi-os/voice", tag: "latest" },
 ] as const;

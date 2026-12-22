@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { spawn } from "bun";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { acquireDaemonSchemaOwnership, markDaemonSchemaReady } from "../daemon-schema-owner.js";
+import { acquireDaemonSchemaOwnership, markDaemonSchemaReady, ownedDaemonStores } from "../daemon-schema-owner.js";
 import { acquireSchemaFileLock, SchemaLockBusyError, withSchemaMigrationLock } from "../schema-lock.js";
 
 const [mode, root, name, resource] = process.argv.slice(2);
@@ -190,6 +190,10 @@ if (mode === "hold" || mode === "try" || mode === "inherit") {
   db.query("INSERT INTO started VALUES (?)").run(process.pid);
   db.close();
   signal("owned");
+  const stores = ownedDaemonStores();
+  // The accessor hands out a copy: mutating it must not change what this process says it owns.
+  (stores as string[] | undefined)?.push("tampered");
+  signal("stores", JSON.stringify({ owned: ownedDaemonStores() ?? null, returned: stores ?? null }));
   waitFor(marker("ready-go"));
   markDaemonSchemaReady();
   signal("ready");

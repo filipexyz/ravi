@@ -1,6 +1,12 @@
 import { assertRuntimeMaintenanceInactive } from "../runtime-maintenance.js";
 import { TrackedWorkDrain, type WorkDrainProof, type WorkDrainStatus } from "../runtime/work-drain.js";
-import { recordManagedRuntimeBoot, retireManagedRuntimeBoot } from "../runtime-process-identity.js";
+import { monitorRunner } from "./runner-ready.js";
+import {
+  refreshRunnerReady,
+  recordManagedRuntimeBoot,
+  retireManagedRuntimeBoot,
+  runsFromManagedRelease,
+} from "../runtime-process-identity.js";
 import { closeAllRaviDbs } from "../db/close-all.js";
 import { canonicalStatePath, runAsSchemaConsumer } from "../db/state-boundary.js";
 import { getCredentialsDbPath } from "../credentials/store.js";
@@ -635,14 +641,21 @@ export async function pauseAfterRunnerStateRefusal(
   return true;
 }
 
+/** N7: how many times a failing boot record is retried while the runner is ready, with a growing gap between. */
+export const RUNNER_RECORD_RETRIES = 5;
+
 export async function runChannelRunnerFromEnv(): Promise<void> {
   assertRuntimeMaintenanceInactive();
   logger.setLevel(resolveChannelRunnerLogLevel());
-  if (!recordManagedRuntimeBoot("ravi-channels"))
-    log.warn("Could not record process boot identity; runtime alignment will remain unverified");
   // `stop` needs the runner and the runner's drift callback needs `stop`; the callback
   // cannot fire before the first reconcile passes have been refused, long after both exist.
   let stopRunner: ((signal: string, exitCode?: number) => Promise<void>) | null = null;
+  // Entry identifies a process that may need to be recovered even if startup never finishes.
+  let recorded = recordManagedRuntimeBoot("ravi-channels", false);
+  if (!recorded) log.warn("Could not record process boot identity; runtime alignment will remain unverified");
+  // N6: readiness is consumed only for a managed release; elsewhere (legacy global install, source checkout) the
+  // runner keeps the base behaviour: one receipt at entry, no poll and no rewrite.
+  const managedRelease = runsFromManagedRelease();
   let runner: ChannelRunner;
   try {
     runner = await startChannelRunner({
@@ -654,11 +667,43 @@ export async function runChannelRunnerFromEnv(): Promise<void> {
     await pauseAfterRunnerStateRefusal(cause);
     throw cause;
   }
+  // Consumer.start() is asynchronous. A status check immediately after start can be premature.
+  // N7: a record that keeps failing is retried with a growing gap (each try runs `pm2 jlist`, which blocks the event
+  // loop), at most RUNNER_RECORD_RETRIES times, and the operator is told once when it gives up.
+  let failures = 0;
+  let skip = 0;
+  const poll = monitorRunner(
+    () => runner.status(),
+    (ready) => {
+      if (recorded) return refreshRunnerReady(ready);
+      if (!ready || failures >= RUNNER_RECORD_RETRIES) return;
+      if (skip > 0) {
+        skip -= 1;
+        return;
+      }
+      recorded = recordManagedRuntimeBoot("ravi-channels", true);
+      if (recorded) return;
+      failures += 1;
+      skip = 2 ** failures - 1;
+      if (failures === RUNNER_RECORD_RETRIES)
+        log.warn("Gave up recording the channel runner's boot identity; runtime alignment will remain unverified", {
+          attempts: failures,
+        });
+    },
+  );
+  let readiness: ReturnType<typeof setInterval> | null = null;
+  if (managedRelease) {
+    poll();
+    readiness = setInterval(poll, 1_000);
+    readiness.unref();
+  }
 
   let stopping = false;
   const stop = async (signal: string, exitCode = 0) => {
     if (stopping) return;
     stopping = true;
+    if (readiness) clearInterval(readiness);
+    if (recorded && managedRelease) refreshRunnerReady(false);
     log.info("Received channel runner shutdown signal", { signal });
     if (exitCode !== 0) {
       await drainAndExitForRelaunch({
