@@ -5419,8 +5419,16 @@ describe("recovery admission under contention", () => {
 
   for (const order of ["restored first", "fresh first", "two restored", "two fresh"]) {
     const phases = order === "two fresh" ? ["healthy"] : ["healthy", "paused", "between pulls", "second preparation"];
-    for (const phase of phases) {
-      it(`SEC-N13 compatible inputs after ACK — ${order} — ${phase}`, async () => {
+    if (order === "restored first") phases.push("trace blocked", "boot prepared", "boot queued");
+    for (const scenario of phases) {
+      const traceFault = scenario === "trace blocked";
+      const reboot = scenario.startsWith("boot ");
+      const blocked = traceFault || reboot;
+      const phase = scenario === "boot queued" ? "between pulls" : blocked ? "second preparation" : scenario;
+      const label = blocked
+        ? `SEC-N18 occupied recovery slot — ${scenario}`
+        : `SEC-N13 compatible inputs after ACK — ${order} — ${phase}`;
+      it(label, async () => {
         const pause = phase !== "healthy";
         const late = phase === "between pulls" || phase === "second preparation";
         const freshOnly = order === "two fresh";
@@ -5434,8 +5442,12 @@ describe("recovery admission under contention", () => {
           : [];
         expect(ids.length).toBe(restoredOnly ? 2 : freshOnly ? 0 : 1);
         let now = Date.now();
-        const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet", now: () => now });
-        const { sub } = liveIntake(dispatcher);
+        const makeDispatcher = () => dispatcherForRecovery({ getConfigModel: () => "sonnet", now: () => now });
+        let dispatcher = makeDispatcher();
+        let { sub } = liveIntake(dispatcher);
+        let secondId: string | undefined;
+        let traceFailures = 0;
+        let savedSecond: RuntimeUserMessage | undefined;
         const loop = spyOn(hostLoop, "runRuntimeEventLoop");
         const delivered: string[] = [];
         const release = mock(() => {});
@@ -5465,13 +5477,44 @@ describe("recovery admission under contention", () => {
             session,
             stashedMessages: options.stashedMessages,
             beforeStashPull: options.beforeStashPull,
+            traceTurnStart: async ({ combinedPrompt, deliverableMessages }) => {
+              if (!traceFault || !original || delivered.length !== 1) return;
+              const { recordAdapterRequestTrace } = await import("../session-trace/runtime-trace.js");
+              const db = getDb();
+              db.exec(`CREATE TEMP TRIGGER reject_second_trace BEFORE INSERT ON session_turns
+                WHEN NEW.turn_id='refused-B' BEGIN SELECT RAISE(ABORT,'trace write refused'); END`);
+              try {
+                const trace = recordAdapterRequestTrace({
+                  sessionKey: SESSION_KEY,
+                  sessionName: "moved",
+                  turnId: "refused-B",
+                  prompt: combinedPrompt,
+                  systemPrompt: "fixture",
+                  cwd: stateDir!,
+                  resume: false,
+                  fork: false,
+                  hasHooks: false,
+                  pluginNames: [],
+                  mcpServerNames: [],
+                  hasRemoteSpawn: false,
+                  pendingIds: deliverableMessages.map((m) => m.pendingId!),
+                });
+                if (!trace) {
+                  traceFailures++;
+                  throw new Error("Failed to persist the adapter request for runtime turn refused-B");
+                }
+                return trace;
+              } finally {
+                db.exec("DROP TRIGGER reject_second_trace");
+              }
+            },
             transformTurnPrompt: async ({ combinedPrompt }) => {
               if (
                 original &&
                 !control &&
                 (phase === "paused" || (phase === "second preparation" && delivered.length === 1))
               ) {
-                await failWaiting();
+                if (!traceFault) await failWaiting();
                 return { prompt: combinedPrompt, release, commit };
               }
               return combinedPrompt;
@@ -5489,6 +5532,13 @@ describe("recovery admission under contention", () => {
                 delivered.push(next.value.message.content);
                 const turn = new Set(session.currentTurnPendingIds);
                 pulls.push([...turn]);
+                if (blocked && original && delivered.length === 1) {
+                  // A is running. Reserve the other slot through normal interactive admission.
+                  secondId = session.pendingMessages.find((m) => m.message.content.includes("held-second"))?.pendingId;
+                  expect(secondId).toBeTruthy();
+                  expect(await dispatcher["reserveRuntimeSessionStart"]("busy", steeringPrompt("busy"))).toBeTrue();
+                  expect(dispatcher["getRuntimeSessionPoolUsedSlots"]()).toBe(2);
+                }
                 if (original && phase === "between pulls" && delivered.length === 1) await failWaiting();
                 const last = session.pendingMessages.every((m) => m.pendingId && turn.has(m.pendingId));
                 session.onTurnComplete?.();
@@ -5531,12 +5581,28 @@ describe("recovery admission under contention", () => {
             await loop.mock.results[0]!.value;
           } catch (error) {
             if (!pause) throw error;
-            expect(String(error)).toContain("database or disk is full");
+            expect(String(error)).toContain(
+              traceFault ? "Failed to persist the adapter request" : "database or disk is full",
+            );
           }
           const rows = () =>
             getDb().query("SELECT state FROM work_pause_inputs WHERE state!='recorded' ORDER BY rowid").all();
           if (pause) {
-            expect(control?.nak).toHaveBeenCalledTimes(1);
+            if (blocked) {
+              expect(dispatcher.streamingSessions.size).toBe(0);
+              expect([...dispatcher.startReservations]).toEqual(["busy"]);
+              expect(dispatcher["capacityBlockedRestarts"].has("moved")).toBeTrue();
+              expect(dispatcher["failedSuccessorTransfers"].size).toBe(0);
+              const stash = dispatcher.stashedMessages.get("moved")!;
+              expect(stash.map((m) => m.pendingId)).toEqual([secondId!]);
+              expect(!!stash[0]!.clientMessageId).toBe(phase === "second preparation");
+              expect(traceFailures).toBe(traceFault ? 1 : 0);
+              if (traceFault) {
+                control = await pauseMoved(sub, now);
+                expect(control.ack).toHaveBeenCalledTimes(1);
+              }
+            }
+            expect(control?.nak).toHaveBeenCalledTimes(traceFault ? 0 : 1);
             expect(release).toHaveBeenCalledTimes(phase === "between pulls" ? 0 : 1);
             expect(commit).not.toHaveBeenCalled();
             expect(markers()).toEqual(late ? [firstBody] : []);
@@ -5546,13 +5612,55 @@ describe("recovery admission under contention", () => {
               expect(pulls[0]).toHaveLength(1);
               if (firstClaims.length) expect(pulls[0]).toEqual(firstClaims);
             }
-            expect(rows()).toEqual([]);
-            now += 61_000;
-            await sub["drainReleased"]();
-            await sub["drainReleased"]();
-            expect(rows()).toEqual([]);
-            expect(claimed(held!.epoch)).toEqual(firstClaims);
-            clearPauseFaults();
+            if (!traceFault) {
+              expect(rows()).toEqual([]);
+              now += 61_000;
+              await sub["drainReleased"]();
+              await sub["drainReleased"]();
+              expect(rows()).toEqual([]);
+              expect(claimed(held!.epoch)).toEqual(firstClaims);
+              clearPauseFaults();
+            }
+            if (blocked) dispatcher["releaseRuntimeSessionStartReservation"]("busy");
+            if (reboot) {
+              expect(dispatcher["capacityBlockedRestarts"].has("moved")).toBeTrue();
+              const restart = { restartEpoch: "blocked-boot", reason: "planned" };
+              dbUpsertDaemonRestartEpoch({ ...restart, createdAt: Date.now() });
+              dispatcher.stopPoolReclaimer();
+              expect(dispatcher.recordDaemonRestartSnapshot(restart)).toBe(1);
+              dispatcher.shutdownAll();
+              closeSessionStore();
+              closeRouterDb();
+              dispatcher = makeDispatcher();
+              sub = liveIntake(dispatcher).sub;
+              const snapshot = dbGetDaemonRestartSessionSnapshot(restart.restartEpoch, SESSION_KEY)!;
+              const saved = dbGetDaemonRestartPendingMessages(
+                restart.restartEpoch,
+                SESSION_KEY,
+              ) as RuntimeUserMessage[];
+              expect(saved.map((m) => m.pendingId)).toEqual([secondId!]);
+              savedSecond = saved[0]!;
+              expect(savedSecond.unhandedAfterFailure).toBeTrue();
+              expect(!!savedSecond.clientMessageId).toBe(phase === "second preparation");
+              expect(snapshot.metadata?.currentTurnPendingIds ?? []).toEqual([]);
+              const publish = mock(async () => {});
+              await deliverDaemonRestartSessionEvent(
+                { sessionName: "moved", sessionKey: SESSION_KEY, kind: "active", ...restart, snapshot },
+                {
+                  hasDelivery: dbHasDaemonRestartResumeDelivery,
+                  markDelivered: dbMarkDaemonRestartResumeDelivered,
+                  isTerminalTaskSession: () => false,
+                  resolveSource: () => undefined,
+                  publish,
+                },
+              );
+              expect(publish).not.toHaveBeenCalled();
+              expect(
+                getDb()
+                  .query("SELECT COUNT(*) AS n FROM work_pause_snapshots WHERE restart_epoch=?")
+                  .get(restart.restartEpoch),
+              ).toEqual({ n: 1 });
+            }
             await sub["drainReleased"]();
             expect(markers()).toEqual(late ? [firstBody] : []);
             const waiting = rows();
@@ -5560,12 +5668,31 @@ describe("recovery admission under contention", () => {
               .query("SELECT session_key, session_created_at FROM work_pause_inputs WHERE state='waiting'")
               .all();
             const waitingClaims = claimed(held!.epoch);
+            const secondRow = () =>
+              getDb()
+                .query(
+                  "SELECT state FROM work_pause_inputs WHERE json_extract(payload,'$.prompt') LIKE '%held-second%'",
+                )
+                .all() as { state: string }[];
+            const beforeRelease = blocked
+              ? secondRow()
+                  .map((row) => row.state)
+                  .join(",")
+              : "";
             releaseMoved(now);
             await sub["drainReleased"]();
             await sub["drainReleased"]();
             resumedPull.resolve();
             for (const result of loop.mock.results.slice(1)) await result.value;
             await sub["drainReleased"]();
+            if (blocked) {
+              const result = `B=${beforeRelease}->${secondRow()
+                .map((row) => row.state)
+                .join(",")} bodies=${markers().join(",")}`;
+              expect(result).toBe("B=waiting->accepted bodies=held-original,held-second");
+              expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
+              expect(dispatcher.pendingStartSessions.size).toBe(0);
+            }
             if (late) {
               const trace = `successor pulls=${pulls.length} bodies=${markers().join(",")} waiting=${waiting.length}`;
               expect(trace).toBe(
