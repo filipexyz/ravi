@@ -208,6 +208,7 @@ import {
 } from "../../threads/wait.js";
 import { reconcileThreadWaitRule } from "../../threads/wait-reconcile.js";
 import { reconcileThreadWaitBlocked } from "../../threads/wait-blocked.js";
+import { THREAD_WAIT_BLOCKED_EVENT_TYPE } from "../../threads/wait-blocked-event.js";
 import { RETAINED_REQUEST_TTL_MS } from "../../runtime/retained-request-expiry.js";
 import { threadCardStateKey } from "../../threads/card-state.js";
 import {
@@ -1536,7 +1537,7 @@ async function reconcileThreadBlockedWait(
               _suppressFailureNotice: true,
               _slackThreadLifecycle: {
                 eventId,
-                eventType: "thread.wait_blocked",
+                eventType: THREAD_WAIT_BLOCKED_EVENT_TYPE,
                 requestId: record.requestId,
                 parentSessionKey: record.parentSessionKey,
                 childSessionKey,

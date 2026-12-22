@@ -826,7 +826,7 @@ describe("RuntimeSessionDispatcher debounce", () => {
         expect(receipts()).toEqual([]);
         expect(listLocalInboxItems({ sourceDomain: "system" })).toHaveLength(1);
 
-        // The daemon restarted before the debounce timer would have fired: a new subscription resumes the saved one.
+        // The daemon restarted with the reminder saved (it never had a timer: it is not buffered): a new subscription resumes it.
         saturated = false;
         const restarted = create();
         expect((await restarted.resumeRetainedStarts()).map((d) => d.outcome)).toEqual(["resumed"]);

@@ -1,4 +1,5 @@
 import { executeWrite } from "../db/write-retry.js";
+import { THREAD_WAIT_BLOCKED_EVENT_PREFIX } from "./wait-blocked-event.js";
 import { getDb } from "../router/router-db.js";
 import {
   readThreadWait,
@@ -37,8 +38,8 @@ export const THREAD_WAIT_BLOCKED_FIRST_MS = 6 * 3_600_000;
 export const THREAD_WAIT_BLOCKED_MAX_NOTICES = 4;
 /** A reservation nobody confirmed or released for this long is resumed (its holder stopped). */
 export const THREAD_WAIT_BLOCKED_RESERVATION_LEASE_MS = 2 * 60_000;
-/** Event id prefix of the reminder. */
-export const THREAD_WAIT_BLOCKED_EVENT_PREFIX = "slack-thread-wait-blocked:";
+/** Event id prefix of the reminder (named in `wait-blocked-event.ts`). */
+export { THREAD_WAIT_BLOCKED_EVENT_PREFIX };
 
 /** The persisted episode: one failed turn blocking one wait. A new turn or a different wait starts another. */
 export interface ThreadWaitBlockedRecord {

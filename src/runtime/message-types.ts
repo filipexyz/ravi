@@ -3,6 +3,7 @@ import type { CronRunAuthority } from "../cron/authority.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { TriggerRunAuthority } from "../triggers/authority.js";
 import type { ThreadHandoffPromptMetadata } from "../threads/types.js";
+import { THREAD_WAIT_BLOCKED_EVENT_PREFIX, THREAD_WAIT_BLOCKED_EVENT_TYPE } from "../threads/wait-blocked-event.js";
 import type { RuntimeEventMetadata } from "./types.js";
 import type { RuntimeProviderId } from "./types.js";
 
@@ -479,10 +480,16 @@ export function isThreadAttentionPrompt(prompt: RuntimeLaunchPrompt): boolean {
 /**
  * A blocked-wait reminder (thread.wait_blocked). Like thread attention it is a durable notice whose receipt is
  * recorded at admission, so it never waits in a volatile debounce buffer: a flush that then fails would lose it.
+ * Wider than the consumer's own predicate on purpose (type OR id prefix, where the admission requires both): leaving
+ * the buffer is the safe side, so anything that looks like a reminder is not buffered; the admission, which records
+ * a receipt, accepts only what the producer built. Both read the names from one module.
  */
 export function isThreadWaitBlockedEventPrompt(prompt: RuntimeLaunchPrompt): boolean {
   const meta = prompt._slackThreadLifecycle;
-  return meta?.eventType === "thread.wait_blocked" || meta?.eventId?.startsWith("slack-thread-wait-blocked:") === true;
+  return (
+    meta?.eventType === THREAD_WAIT_BLOCKED_EVENT_TYPE ||
+    meta?.eventId?.startsWith(THREAD_WAIT_BLOCKED_EVENT_PREFIX) === true
+  );
 }
 
 export function assertThreadAttentionSession(

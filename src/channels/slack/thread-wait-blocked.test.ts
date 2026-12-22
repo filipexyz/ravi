@@ -430,6 +430,52 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     expect(admitted).toEqual([(options as { messageId: string }).messageId]);
   });
 
+  it("N2: an uncertain publication that the producer released, then retried under the same id, reaches the parent once", async () => {
+    await incident(100);
+    const admitted: string[] = [];
+    const consume = async (call: unknown[]) => {
+      const [target, payload] = call as [string, RuntimeLaunchPrompt];
+      return admitThreadWaitBlocked(target, payload, async (accepted) => {
+        admitted.push(String(accepted._slackThreadLifecycle?.eventId));
+      });
+    };
+    await tick(T0);
+    for (const call of blockedCalls()) await consume(call);
+    expect(admitted).toHaveLength(1);
+    // The 2nd is published, the broker stores it, and the call still reports a failure: the producer releases the
+    // reservation, so the row names only the 1st again.
+    publishPrompt.mockClear();
+    publishPrompt.mockImplementation(async (_target: unknown, payload: unknown) => {
+      const type = (payload as { _slackThreadLifecycle?: { eventType?: string } })._slackThreadLifecycle?.eventType;
+      if (type === "thread.wait_blocked") throw new Error("ack lost");
+    });
+    const failed = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      now: () => T0 + 12 * H,
+      probeCiWait: mock(async () => GREEN),
+      readRetainedStarts: () => retainedStarts,
+    });
+    expect(failed.failures).toBeGreaterThan(0);
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 1, pendingNotice: null });
+    const stored = blockedCalls().slice();
+    expect(stored).toHaveLength(1);
+    // The stored copy reaches the parent late (its lane was busy, or the parent was paused): admitted, with a receipt.
+    expect(await consume(stored[0]!)).toBe(true);
+    expect(admitted).toHaveLength(2);
+    // The producer retries under the same id once the transport answers: a new publication of the same id is consumed.
+    publishPrompt.mockReset();
+    publishPrompt.mockImplementation(async () => {});
+    await tick(T0 + 12 * H + 30_000);
+    expect(blockedCalls()).toHaveLength(1);
+    expect((blockedCalls()[0]![2] as { messageId: string }).messageId).toBe(
+      (stored[0]![2] as { messageId: string }).messageId,
+    );
+    await consume(blockedCalls()[0]!);
+    expect(admitted).toHaveLength(2);
+    expect(new Set(admitted).size).toBe(2);
+  });
+
   it("B1: a first reminder that was reserved and never published is told as the 1st, not the 2nd", async () => {
     await incident(100);
     const turnId = "t-failed";
@@ -648,7 +694,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     expect(getThreadWaitBlocked(requestId)).toBeNull();
   });
 
-  it("a saved start request, however old, keeps the reminder away; an unread or partial list does too (CodeRabbit)", async () => {
+  it("a saved start request keeps the reminder away (eligible, or claimed 20 min ago); an unread or partial list does too (CodeRabbit)", async () => {
     await incident(100);
     const saved = (eligibility: "eligible" | "claimed" | "closing") => ({
       itemId: "item-1",

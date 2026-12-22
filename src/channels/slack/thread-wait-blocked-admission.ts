@@ -3,7 +3,12 @@ import { getDb } from "../../router/router-db.js";
 import { resolveSession } from "../../router/sessions.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { isRetryableStartRefusal } from "../../runtime/start-admission.js";
-import { getThreadWaitBlocked, THREAD_WAIT_BLOCKED_EVENT_PREFIX } from "../../threads/wait-blocked.js";
+import {
+  getThreadWaitBlocked,
+  THREAD_WAIT_BLOCKED_EVENT_PREFIX,
+  THREAD_WAIT_BLOCKED_MAX_NOTICES,
+} from "../../threads/wait-blocked.js";
+import { THREAD_WAIT_BLOCKED_EVENT_TYPE } from "../../threads/wait-blocked-event.js";
 import { getSlackThreadLifecycle } from "./thread-lifecycle-store.js";
 
 /**
@@ -27,7 +32,8 @@ export const THREAD_WAIT_BLOCKED_RECEIPT_RETENTION_MS = 30 * 24 * 3_600_000;
 export function isThreadWaitBlockedPrompt(prompt: RuntimeLaunchPrompt): boolean {
   const meta = prompt._slackThreadLifecycle;
   return (
-    meta?.eventType === "thread.wait_blocked" && meta.eventId?.startsWith(THREAD_WAIT_BLOCKED_EVENT_PREFIX) === true
+    meta?.eventType === THREAD_WAIT_BLOCKED_EVENT_TYPE &&
+    meta.eventId?.startsWith(THREAD_WAIT_BLOCKED_EVENT_PREFIX) === true
   );
 }
 
@@ -42,7 +48,10 @@ function boundToProducer(requestId: string, parentSessionKey: string, eventId: s
   if (getSlackThreadLifecycle(requestId)?.parentSessionKey !== parentSessionKey) return false;
   const record = getThreadWaitBlocked(requestId);
   if (!record) return false;
-  const top = Math.max(record.notices, record.pendingNotice ?? 0);
+  // Up to the reserved or confirmed number, and the one after it: a publication whose outcome was unknown and whose
+  // reservation was then released (the transport failed after it had stored the message) names the next number, and
+  // its copy that arrives later is the same reminder the producer retries under that same id (22/12, N2).
+  const top = Math.min(Math.max(record.notices, record.pendingNotice ?? 0) + 1, THREAD_WAIT_BLOCKED_MAX_NOTICES);
   for (let n = 1; n <= top; n++) {
     if (
       eventId ===
