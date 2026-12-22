@@ -76,9 +76,12 @@ import {
   dbListEligibleDaemonRestartSessionSnapshots,
   dbMarkDaemonRestartResumeDelivered,
   dbRecordDaemonRestartSessionSnapshot,
+  dbListPendingRestartAcks,
   dbSavePendingRestartAck,
   dbUpsertDaemonRestartEpoch,
 } from "../router/router-db.js";
+import { restartLedgerDelivered } from "./start-admission-inbox.js";
+import { spawnSync } from "node:child_process";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { join } from "node:path";
 import { dbCreateJob, dbMarkJobRunning } from "../jobs/store.js";
@@ -8386,6 +8389,170 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         } finally {
           launch.mockRestore();
           emit.mockRestore();
+          setSystemTime();
+        }
+      });
+    });
+
+  // B26.4 with #1508: an earlier process handed the held input to a provider turn and
+  // was killed. The receipt is written only by the provider's confirmation
+  // (acknowledgeRestartHandoffs), never by the handoff itself, and only that receipt
+  // survives the kill. After the confirmation the redelivered copy, past its deadline,
+  // must not expire, be noticed or give the task report back; before it (handed, not
+  // confirmed) it is judged by the clock exactly like a hold that never left. Another
+  // legitimate input of the same epoch still resumes once.
+  for (const mode of [
+    "providerConfirmed",
+    "providerConfirmedAlone",
+    "handedNotConfirmed",
+    "handedNotConfirmedAlone",
+    "control",
+  ] as const)
+    it(`B26 judges a redelivered restart input by the persisted delivery ledger after a process restart (${mode})`, async () => {
+      await withTaskSession("ravi-cred-ledger-", async ({ sessionName }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const restartEpoch = `credential-ledger-${mode}`;
+        const now = 1_800_000_000_000;
+        setSystemTime(new Date(now));
+        const wakes: Array<{ name: string; taskIds: unknown }> = [];
+        try {
+          const stoppedAt = now - 2 * 60_000;
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
+          recordSessionEvent({
+            sessionKey,
+            sessionName,
+            agentId: "main",
+            eventType: "background_task.lost",
+            eventGroup: "session",
+            timestamp: stoppedAt + 1,
+            payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+          });
+          // Already past the 4 h deadline when the copy arrives (real expiry).
+          const held = {
+            ...createQueuedRuntimeUserMessage({
+              prompt: "held for a credential",
+              source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+            }),
+            credentialHeld: true as const,
+            queuedAt: now - 4 * 60 * 60_000 - 60_000,
+          };
+          const newer = createQueuedRuntimeUserMessage({ prompt: "newer input" });
+          const alone = mode.endsWith("Alone");
+          const confirmed = mode.startsWith("providerConfirmed");
+          dbRecordDaemonRestartSessionSnapshot({
+            restartEpoch,
+            sessionKey,
+            sessionName,
+            activity: "queued",
+            nonIdle: true,
+            lastActivityAt: stoppedAt,
+            stoppedAt,
+            pendingMessages: alone ? [held] : [held, newer],
+            metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+          });
+          dbSavePendingRestartAck({
+            restartEpoch,
+            sessionKey,
+            sessionName,
+            agentId: "main",
+            bootStartedAt: now,
+            deliveryKind: "resume",
+            decisionReason: "pending_only",
+            deliveredAt: 0,
+            orphan: false,
+            awaitingConfirmationSince: now,
+          });
+          // The earlier process, in its own memory: register the restored input, hand it
+          // to a turn and, when the provider confirmed, record that through the real
+          // acknowledgement. Then it dies by SIGKILL; only what it persisted survives.
+          if (mode !== "control") {
+            const child = spawnSync(
+              "bun",
+              [
+                "-e",
+                `const m = await import(process.env.B26_MODULE);
+                 const id = process.env.B26_ID, key = process.env.B26_KEY, attempt = "attempt-1";
+                 m.registerRestartHandoff(key, id, process.env.B26_EPOCH);
+                 m.claimRestartHandoffs(key, [id], {}, attempt);
+                 if (process.env.B26_CONFIRM === "1")
+                   m.acknowledgeRestartHandoffs({ sessionKey: key, restartReceiptPendingIds: [id], restartReceiptAttempt: attempt });
+                 process.kill(process.pid, "SIGKILL");`,
+              ],
+              {
+                env: {
+                  ...process.env,
+                  B26_MODULE: new URL("./restart-handoff.ts", import.meta.url).pathname,
+                  B26_KEY: sessionKey,
+                  B26_ID: held.pendingId!,
+                  B26_EPOCH: restartEpoch,
+                  B26_CONFIRM: confirmed ? "1" : "0",
+                },
+                stdio: "ignore",
+              },
+            );
+            expect(child.signal).toBe("SIGKILL");
+          }
+          expect(restartLedgerDelivered({ sessionKey, restartEpoch, pendingId: held.pendingId! })).toBe(confirmed);
+          const payload = buildDaemonRestartResumePrompt({
+            restartEpoch,
+            reason: "test",
+            sessionKey,
+            plannedUpdate: true,
+            mode: "pending_only",
+          });
+          if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
+          payload._daemonRestartResume.reservationOwner = "main";
+          const expired: unknown[] = [];
+          const responses: string[] = [];
+          spyOn(nats, "emit").mockImplementation(async (topic, data) => {
+            if (topic.endsWith(".runtime") && (data as { type?: string }).type === "dispatch.resume_expired")
+              expired.push(data);
+            const emitId = String((data as { _emitId?: unknown })._emitId ?? "");
+            if (topic.endsWith(".response") && emitId.startsWith("credential-expired:")) responses.push(emitId);
+          });
+          // A new process: nothing of the earlier dispatcher's memory survives.
+          const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+            now: () => now,
+            publishBackgroundWake: async (name, data) => {
+              wakes.push({ name, taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+            },
+          });
+          const live = createTaskBoundSession({ turnActive: false, sessionKey });
+          dispatcher.streamingSessions.set(sessionName, live);
+          const ackBefore = dbListPendingRestartAcks().filter((ack) => ack.restartEpoch === restartEpoch);
+          await dispatcher.handlePromptImmediate(sessionName, { ...payload, _agentId: "main" });
+          // The transport redelivers the same envelope.
+          await dispatcher.handlePromptImmediate(sessionName, { ...structuredClone(payload), _agentId: "main" });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          const ackAfter = dbListPendingRestartAcks().filter((ack) => ack.restartEpoch === restartEpoch);
+          expect(ackBefore.map((ack) => ack.deliveredAt)).toEqual([0]);
+          if (!confirmed) {
+            // Never confirmed by the provider: the clock judges it. One event and one
+            // notice across both copies; another input still resumes once.
+            expect(expired).toEqual([expect.objectContaining({ receipt: held.pendingId, cause: "credential" })]);
+            expect(responses).toEqual([`credential-expired:${held.pendingId}`]);
+            expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(alone ? [] : [newer.pendingId]);
+            if (alone) {
+              // The emptied pending-only turn gives its task report back once (B26).
+              expect(wakes).toEqual([{ name: sessionName, taskIds: ["lost-1"] }]);
+            } else {
+              expect(wakes).toEqual([]);
+              expect(ackAfter.map((ack) => [ack.deliveredAt, ack.awaitingConfirmationSince ?? null])).toEqual([
+                [now, null],
+              ]);
+            }
+          } else {
+            expect(expired).toEqual([]);
+            expect(responses).toEqual([]);
+            expect(wakes).toEqual([]);
+            expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(alone ? [] : [newer.pendingId]);
+            // The ACK settles as without the hold: confirmed once when another input resumes,
+            // left to #1508's already-delivered skip when the confirmed input was alone.
+            expect(ackAfter.map((ack) => [ack.deliveredAt, ack.awaitingConfirmationSince ?? null])).toEqual(
+              alone ? [[0, now]] : [[now, null]],
+            );
+          }
+        } finally {
           setSystemTime();
         }
       });

@@ -2934,7 +2934,25 @@ export class RuntimeSessionDispatcher {
     if (saved.some((message) => !matchesRestoredOwner(message, sessionEntry))) return null;
     // A credential hold keeps its own deadline from when the request queued,
     // not from the snapshot stop. Apply it on every restore, live or cold (B25).
-    const holds = this.takeExpiredRestartHolds(sessionName, saved);
+    // An input the per-input ledger records as taken by the provider in this epoch
+    // ran before the restart: it never expires, is never noticed and keeps the turn's
+    // task report. Only the provider's confirmation writes that receipt (#1508); a
+    // handoff the provider never confirmed is judged by the clock like any other hold.
+    // A composed input counts only when every input it carries was taken. The
+    // candidates filter below skips the delivered input.
+    const providerTook = (message: RuntimeUserMessage) => {
+      const ids = restartInputIds(message);
+      return (
+        ids.length > 0 &&
+        ids.every((pendingId) =>
+          restartLedgerDelivered({ sessionKey, restartEpoch: restartResume.restartEpoch, pendingId }),
+        )
+      );
+    };
+    const holds = this.takeExpiredRestartHolds(
+      sessionName,
+      saved.filter((message) => !providerTook(message)),
+    );
     // Any later drop of a restored hold can find its restart turn. The confirmation
     // instant is stamped only once the admission is confirmed (B26).
     for (const message of saved) {
