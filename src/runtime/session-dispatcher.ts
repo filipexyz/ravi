@@ -665,14 +665,26 @@ export class RuntimeSessionDispatcher {
     // A released wait dropped at the first pull is settled as its release would settle it: the notice carries the
     // wait's own ID (N3 of c4f0ee1) and the restarts it owes go back for the session it was accepted for (B1 of
     // c4f0ee1, as settleReleasedWait).
+    const acceptedKeys = new Set<string>();
     for (const m of expired) {
       const held = m.launchPrompt?._workOriginal;
       if (!held) continue;
       if (held.pendingId) m.pendingId = held.pendingId;
-      // The session it was accepted for is the one the release bound it to, never the name's current owner.
+      // The session it was accepted for is the one the release bound it to, never the name's current owner, also when
+      // the record names no agent (N1 of cddd9ab, as settleReleasedWait).
       const accepted = m.launchPrompt?.[recoveryTarget]?.sessionKey;
-      if (held.agentId && accepted && !m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId };
+      if (!accepted) continue;
+      acceptedKeys.add(accepted);
+      if (!m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId ?? "" };
     }
+    // Another input of that session still waiting in the pause owes its restarts too: their reports stay, as at the
+    // release (N2 of cddd9ab).
+    const pausedOwed = [...acceptedKeys].flatMap((sessionKey) => {
+      const owed = pausedRestartEpochsOwed(sessionKey);
+      return owed.length
+        ? [{ earlierRestartEpochs: owed, restoredFor: { sessionKey, agentId: "" } } as RuntimeUserMessage]
+        : [];
+    });
     const removed = new Set(expired);
     const kept = messages.filter((m) => !removed.has(m));
     const live = this.streamingSessions.get(name);
@@ -689,6 +701,7 @@ export class RuntimeSessionDispatcher {
         ...kept,
         ...stashed,
         ...(live && !live.done ? live.pendingMessages : []).filter((m) => !removed.has(m)),
+        ...pausedOwed,
       ],
     });
     return kept;
@@ -1682,7 +1695,10 @@ export class RuntimeSessionDispatcher {
         nonIdle: snapshot.nonIdle,
         lastActivityAt: snapshot.lastActivityAt,
         stoppedAt: snapshot.stoppedAt,
-        pendingMessages: snapshot.pendingMessages.map((message) => {
+        pendingMessages: snapshot.pendingMessages.map((stashed) => {
+          // A start confirmation belongs to the start that confirmed it: the next restart's admission confirms again,
+          // so neither the atom nor the pause record it carries keeps the earlier one (B25 of cddd9ab, Codex).
+          const message = withoutStartConfirmation(stashed);
           const target = message.launchPrompt?.[recoveryTarget];
           if (target) message.restartTarget = target;
           const binding = message.launchPrompt?.[bootstrapBinding];
@@ -6791,6 +6807,15 @@ function inferTaskIdFromDedicatedTaskSessionName(sessionName: string): string | 
   if (workIndex <= 0) return null;
   const taskId = sessionName.slice(0, workIndex);
   return taskId.startsWith("task-") ? taskId : null;
+}
+
+/** The atom without any start confirmation, on itself or on the pause record its prompt carries; symbols kept. */
+function withoutStartConfirmation(message: RuntimeUserMessage): RuntimeUserMessage {
+  const { credentialAdmittedAt: _admitted, ...rest } = message;
+  const record = rest.launchPrompt?._workOriginal;
+  if (record?.credentialAdmittedAt === undefined) return rest;
+  const { credentialAdmittedAt: _recorded, ...kept } = record;
+  return { ...rest, launchPrompt: { ...rest.launchPrompt!, _workOriginal: kept } };
 }
 
 function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessage {

@@ -9090,45 +9090,80 @@ describe("recovery admission under contention", () => {
   // B1 of c4f0ee1: the start's atom is the one the launcher builds from the released prompt, never a field set by
   // hand. A start confirmed before the deadline keeps its grace through C+300000 ms and loses it after; a dropped wait
   // gives back every restart it owes for the session the release bound it to, except one a queued sibling still owes.
-  const firstPullCases = [
-    { label: "unconfirmed", confirmed: false, at: "deadline", runs: false, epochs: ["first-pull-epoch"], sibling: [] },
-    { label: "confirmed", confirmed: true, at: "deadline", runs: true, epochs: ["first-pull-epoch"], sibling: [] },
-    { label: "graceEdge", confirmed: true, at: "graceEdge", runs: true, epochs: ["first-pull-epoch"], sibling: [] },
-    { label: "graceOver", confirmed: true, at: "graceOver", runs: false, epochs: ["first-pull-epoch"], sibling: [] },
+  interface FirstPullCase {
+    label: string;
+    confirmed: boolean;
+    at: "deadline" | "graceEdge" | "graceOver";
+    runs: boolean;
+    epochs: string[];
+    // Restarts a sibling queued with the start still owes.
+    sibling: string[];
+    // Restarts another input still waiting in the pause owes (N2 of cddd9ab).
+    pausedSibling?: string[];
+    // The pause record names no agent (N1 of cddd9ab).
+    unnamed?: boolean;
+    // The wait was accepted for a session whose name now belongs to another one (N3 of cddd9ab).
+    nameMoved?: boolean;
+  }
+  const E1 = "first-pull-epoch";
+  const E2 = "first-pull-epoch-2";
+  const firstPullCases: FirstPullCase[] = [
+    { label: "unconfirmed", confirmed: false, at: "deadline", runs: false, epochs: [E1], sibling: [] },
+    { label: "confirmed", confirmed: true, at: "deadline", runs: true, epochs: [E1], sibling: [] },
+    { label: "graceEdge", confirmed: true, at: "graceEdge", runs: true, epochs: [E1], sibling: [] },
+    { label: "graceOver", confirmed: true, at: "graceOver", runs: false, epochs: [E1], sibling: [] },
+    { label: "twoEpochs", confirmed: false, at: "deadline", runs: false, epochs: [E1, E2], sibling: [] },
+    { label: "siblingOwesFirst", confirmed: false, at: "deadline", runs: false, epochs: [E1, E2], sibling: [E1] },
     {
-      label: "twoEpochs",
+      label: "pausedSiblingOwesFirst",
       confirmed: false,
       at: "deadline",
       runs: false,
-      epochs: ["first-pull-epoch", "first-pull-epoch-2"],
+      epochs: [E1, E2],
       sibling: [],
+      pausedSibling: [E1],
     },
-    {
-      label: "siblingOwesFirst",
-      confirmed: false,
-      at: "deadline",
-      runs: false,
-      epochs: ["first-pull-epoch", "first-pull-epoch-2"],
-      sibling: ["first-pull-epoch"],
-    },
-  ] as const;
+    { label: "unnamed", confirmed: false, at: "deadline", runs: false, epochs: [E1], sibling: [], unnamed: true },
+    { label: "nameMoved", confirmed: false, at: "deadline", runs: false, epochs: [E1], sibling: [], nameMoved: true },
+  ];
   for (const c of firstPullCases) {
     it(`B25 the first pull judges a released wait queued with the start — ${c.label}`, async () => {
       const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput } = await import("./work-pause.js");
       const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      // The session the release bound the wait to; with nameMoved, another session that no longer owns "main".
+      const acceptedKey = c.nameMoved ? "agent:main:moved-away" : SESSION_KEY;
+      const accepted = c.nameMoved
+        ? getOrCreateSession(acceptedKey, "main", stateDir!, { name: "main-moved" })
+        : { createdAt };
       const deadline = Date.now() + 60_000;
       let now = deadline - 1;
       const admittedAt = deadline - 1;
-      for (const epoch of c.epochs)
+      const lost = (sessionKey: string, sessionName: string, taskId: string, restartEpoch: string) =>
         recordSessionEvent({
-          sessionKey: SESSION_KEY,
-          sessionName: "main",
+          sessionKey,
+          sessionName,
           agentId: "main",
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId: `lost-${epoch}`, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+          payloadJson: { taskId, restartEpoch, reason: "reported_by_restart_turn" },
         });
+      for (const epoch of c.epochs) lost(acceptedKey, c.nameMoved ? "main-moved" : "main", `lost-${epoch}`, epoch);
+      // The name's current owner has a report of the same restart: it is never the one given back.
+      if (c.nameMoved) lost(SESSION_KEY, "main", "lost-current-owner", E1);
+      if (c.pausedSibling) {
+        const pause = applyWorkControl(acceptedKey, "owner", "hold-first-pull", "!pause");
+        expect(
+          holdPausedInput(acceptedKey, {
+            prompt: "paused-sibling",
+            source: SOURCE,
+            _workOriginal: { agentId: "main", restartEpochs: [...c.pausedSibling] },
+          }),
+        ).toBeTrue();
+        // Released but not drained yet: it still waits in the pause.
+        applyWorkControl(acceptedKey, "owner", "release-first-pull", `!resume ${pause.id}`);
+      }
       const reports: unknown[] = [];
       const dispatcher = dispatcherForRecovery({
         now: () => now,
@@ -9143,9 +9178,9 @@ describe("recovery admission under contention", () => {
       const released = createQueuedRuntimeUserMessage({
         prompt: "released-first-pull",
         source: SOURCE,
-        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+        [recoveryTarget]: { sessionKey: acceptedKey, createdAt: accepted.createdAt },
         _workOriginal: {
-          agentId: "main",
+          ...(c.unnamed ? {} : { agentId: "main" }),
           queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
           credentialDeadline: deadline,
           pendingId: "wait-first-pull",
@@ -9204,13 +9239,259 @@ describe("recovery admission under contention", () => {
         } else {
           expect(expired).toHaveLength(1);
           // Each restart it alone owed goes back once; the dropped wait never counts as its own survivor.
-          const owed = c.epochs.filter((epoch) => !(c.sibling as readonly string[]).includes(epoch));
+          const owed = c.nameMoved
+            ? []
+            : c.epochs.filter((epoch) => !c.sibling.includes(epoch) && !(c.pausedSibling ?? []).includes(epoch));
           expect(reports).toEqual(owed.map((epoch) => [`lost-${epoch}`]));
         }
       } finally {
         session.done = true;
         await generator.return(undefined);
         dispatcher.streamingSessions.delete("main");
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // CDX-B26.3 of cddd9ab: W (a human request) and S (relayed into K from P) owe the same restart E; W alone owes E2.
+  // K and P are paused independently and only K resumes, so the release lets W go while S keeps waiting behind P's
+  // pause. W expires at the first pull: E2 goes back once, E stays while S still owes it, and goes back once when S
+  // expires in turn. Every step runs through the real pause, release and generator, for the session the release bound.
+  it("keeps a restart's report while another paused input of the session owes it, through two independent pauses", async () => {
+    const { recoveryTarget } = await import("./message-types.js");
+    const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+    const K = SESSION_KEY;
+    const P = "agent:main:relay-sender";
+    const k = getOrCreateSession(K, "main", stateDir!, { name: "main" });
+    getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+    const E = "shared-epoch";
+    const E2 = "w-only-epoch";
+    for (const [taskId, epoch] of [
+      ["lost-shared", E],
+      ["lost-w-only", E2],
+    ] as const)
+      recordSessionEvent({
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+      });
+    const deadline = Date.now() + 60_000;
+    let now = deadline - 1;
+    const reports: unknown[] = [];
+    const dispatcher = dispatcherForRecovery({
+      now: () => now,
+      getConfigModel: () => "sonnet",
+      publishBackgroundWake: async (_name, data) => {
+        reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+      },
+    });
+    const record = (pendingId: string, epochs: string[], due: number) => ({
+      agentId: "main",
+      queuedAt: due - RETAINED_REQUEST_TTL_MS,
+      credentialDeadline: due,
+      pendingId,
+      restartEpochs: epochs,
+    });
+    const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
+    expect(
+      holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", [E, E2], deadline) }),
+    ).toBeTrue();
+    expect(
+      holdPausedInput(K, {
+        prompt: "S",
+        // Its own conversation, so its notice is not folded into W's.
+        source: { ...SOURCE, chatId: "C0RELAY" },
+        _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+        _workOriginal: record("wait-s", [E], deadline + 30_000),
+      }),
+    ).toBeTrue();
+    const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+    applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
+    // The release, as prompt-subscription delivers it: bound to the session it was accepted for.
+    const boundKeys: string[] = [];
+    const drain = async () => {
+      const released: RuntimeLaunchPrompt[] = [];
+      await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+        boundKeys.push(key);
+        released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+      });
+      return released;
+    };
+    // The start's first pull, on the launcher's own atom for the released prompt.
+    const firstPull = async (prompt: RuntimeLaunchPrompt) => {
+      const session = {
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        traceRunId: "two-pauses",
+        currentModel: "sonnet",
+        queryHandle: { provider: "claude" },
+        pendingMessages: [
+          createQueuedRuntimeUserMessage(prompt),
+          createQueuedRuntimeUserMessage({ prompt: "valid", source: SOURCE }),
+        ],
+        starting: false,
+        done: false,
+        turnActive: false,
+        abortController: new AbortController(),
+        lastActivity: Date.now(),
+      } as unknown as RuntimeHostStreamingSession;
+      dispatcher.streamingSessions.set("main", session);
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session,
+        stashedMessages: dispatcher.stashedMessages,
+        judgeFirstPull: (messages) => dispatcher["readyForTransfer"]("main", messages),
+        traceTurnStart: async () => ({
+          turnId: "two-pauses",
+          startedAt: Date.now(),
+          crashRecoveryAttemptId: "attempt",
+          userPromptSha256: "user",
+          systemPromptSha256: "system",
+          requestBlobSha256: "blob",
+        }),
+      });
+      try {
+        await generator.next();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      } finally {
+        session.done = true;
+        await generator.return(undefined);
+        dispatcher.streamingSessions.delete("main");
+      }
+    };
+    try {
+      // Only W leaves: S waits behind P's pause, again on a second pass.
+      const first = await drain();
+      expect(first.map((p) => p.prompt)).toEqual(["W"]);
+      expect((await drain()).map((p) => p.prompt)).toEqual([]);
+      expect(boundKeys).toEqual([K]);
+      // W expires at its first pull: only the restart it alone owed goes back; S still owes E.
+      now = deadline;
+      await firstPull(first[0]!);
+      expect(responses.filter((r) => r._emitId === "credential-expired:wait-w")).toHaveLength(1);
+      expect(reports).toEqual([["lost-w-only"]]);
+      // P resumes; S leaves and expires at its own first pull: E goes back once, E2 never again.
+      applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
+      const second = await drain();
+      expect(second.map((p) => p.prompt)).toEqual(["S"]);
+      expect(boundKeys).toEqual([K, K]);
+      now = deadline + 30_000;
+      await firstPull(second[0]!);
+      // S came from a session relay: no notice of it lands in W's conversation.
+      expect(responses.filter((r) => r._emitId === "credential-expired:wait-s")).toHaveLength(0);
+      expect(reports).toEqual([["lost-w-only"], ["lost-shared"]]);
+      expect(k.createdAt).toBeDefined();
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  // B25 of cddd9ab (Codex): E1's start is confirmed at C1, paused and released, so the launcher's atom carries C1.
+  // E2 stops the daemon before that start's first pull and persists the queue. If a pause takes E2's resume before E2
+  // confirms, the released wait has no confirmation of its own: C1 gives no grace. If E2 confirms at C2 first, the
+  // grace counts from C2. Every step runs through the persisted queue, the pause and the release.
+  for (const secondStart of ["unconfirmed", "confirmed"] as const) {
+    it(`a second restart never lends the first start's confirmation — ${secondStart}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, holdPausedAtom, drainReleasedWork } = await import("./work-pause.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const deadline = Date.now() + 600_000;
+      const c1 = deadline - 120_000;
+      let now = deadline - 100_000;
+      const dispatcher = dispatcherForRecovery({ now: () => now, getConfigModel: () => "sonnet" });
+      const released1 = createQueuedRuntimeUserMessage({
+        prompt: "two-restarts",
+        source: SOURCE,
+        _agentId: "main",
+        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+        _workOriginal: {
+          agentId: "main",
+          queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: deadline,
+          pendingId: "wait-two-restarts",
+          credentialAdmittedAt: c1,
+        },
+      });
+      expect(released1.credentialAdmittedAt).toBe(c1);
+      const restart = { restartEpoch: `second-restart-${secondStart}`, reason: "planned" };
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      try {
+        dispatcher.stashedMessages.set("main", [released1]);
+        dbUpsertDaemonRestartEpoch({ ...restart, createdAt: Date.now() });
+        dispatcher.recordDaemonRestartSnapshot(restart);
+        const [persisted] = dbGetDaemonRestartPendingMessages(
+          restart.restartEpoch,
+          SESSION_KEY,
+        ) as RuntimeUserMessage[];
+        expect(persisted?.credentialAdmittedAt).toBeUndefined();
+        expect(persisted?.launchPrompt?._workOriginal?.credentialAdmittedAt).toBeUndefined();
+        dispatcher.stashedMessages.delete("main");
+        const resume = { restartEpoch: restart.restartEpoch, sessionKey: SESSION_KEY, reason: "planned" };
+        let c2: number | undefined;
+        if (secondStart === "unconfirmed") {
+          applyWorkControl(SESSION_KEY, "owner", "hold-e2", "!pause");
+          expect(
+            holdPausedInput(SESSION_KEY, {
+              prompt: "wake",
+              source: SOURCE,
+              _daemonRestartResume: resume,
+            } as RuntimeLaunchPrompt),
+          ).toBeTrue();
+        } else {
+          // E2 restores the queue and confirms its admission at C2, then a pause takes the atom.
+          c2 = deadline - 60_000;
+          now = c2;
+          await dispatcher.handlePromptImmediate("main", {
+            prompt: "wake",
+            _agentId: "main",
+            _daemonRestartResume: { ...resume, destinationAgentId: "main" },
+          });
+          const restored = [
+            ...(dispatcher.stashedMessages.get("main") ?? []),
+            ...(start.mock.calls[0]?.[0].restartMessages ?? []),
+          ].find((m) => m.message.content.includes("two-restarts"));
+          expect(restored?.credentialAdmittedAt).toBe(c2);
+          applyWorkControl(SESSION_KEY, "owner", "hold-after-e2", "!pause");
+          expect(holdPausedAtom(SESSION_KEY, restored!)).toBeTrue();
+          dispatcher.stashedMessages.delete("main");
+        }
+        const row = getDb()
+          .query("SELECT payload, pause_id FROM work_pause_inputs WHERE session_key=? AND state='waiting'")
+          .all(SESSION_KEY) as Array<{ payload: string; pause_id: string }>;
+        const record = row
+          .map((r) => JSON.parse(r.payload) as RuntimeLaunchPrompt)
+          .find((p) => (p._runtimePrompt ?? p.prompt).includes("two-restarts"));
+        expect(record?._workOriginal?.credentialDeadline).toBe(deadline);
+        expect(record?._workOriginal?.credentialAdmittedAt).toBe(c2);
+        applyWorkControl(SESSION_KEY, "owner", "release-e2", `!resume ${row[0]!.pause_id}`);
+        const released: RuntimeLaunchPrompt[] = [];
+        await drainReleasedWork(async (_name, prompt, _admitted, key, created) => {
+          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt: created } });
+        });
+        const released2 = released.find((p) => (p._runtimePrompt ?? p.prompt).includes("two-restarts"))!;
+        const due = (at: number) => {
+          now = at;
+          return dispatcher.releasedWaitDue("main", released2);
+        };
+        // The deadline itself: kept a millisecond before it.
+        expect(due(deadline - 1)).toBeFalse();
+        if (secondStart === "unconfirmed") {
+          // No confirmation of this start: due at the deadline, and C1's window gives nothing.
+          expect(due(deadline)).toBeTrue();
+          expect(due(c1 + 300_000)).toBeTrue();
+          expect(createQueuedRuntimeUserMessage(released2).credentialAdmittedAt).toBeUndefined();
+        } else {
+          // The grace counts from C2, through C2+300000 and not a millisecond after.
+          expect(due(c2! + 300_000)).toBeFalse();
+          expect(due(c2! + 300_001)).toBeTrue();
+          expect(createQueuedRuntimeUserMessage(released2).credentialAdmittedAt).toBe(c2);
+        }
+      } finally {
         dispatcher.shutdownAll();
       }
     });
@@ -13258,7 +13539,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "b1-first-pull-owed",
         "session-dispatcher",
-        "      if (held.agentId && accepted && !m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId };\n",
+        '      if (!m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId ?? "" };\n',
         "",
         "B25 the first pull judges a released wait queued with the start — graceOver",
         "toEqual",
@@ -13269,6 +13550,46 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "      if (message.launchPrompt?._workOriginal) delete message.launchPrompt._workOriginal.credentialAdmittedAt;\n",
         "",
         "a new credential wait clears the confirmation the released prompt carried",
+        "toBeUndefined",
+      ],
+      [
+        "n1-unnamed-first-pull",
+        "session-dispatcher",
+        '      if (!m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId ?? "" };\n',
+        "      if (held.agentId && !m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId };\n",
+        "B25 the first pull judges a released wait queued with the start — unnamed",
+        "toEqual",
+      ],
+      [
+        "n2-paused-sibling-first-pull",
+        "session-dispatcher",
+        "        ...pausedOwed,\n",
+        "",
+        "B25 the first pull judges a released wait queued with the start — pausedSiblingOwesFirst",
+        "toEqual",
+      ],
+      [
+        "n3-accepted-key-first-pull",
+        "session-dispatcher",
+        "      const accepted = m.launchPrompt?.[recoveryTarget]?.sessionKey;\n",
+        "      const accepted = sessionKeyForWork(name);\n",
+        "B25 the first pull judges a released wait queued with the start — nameMoved",
+        "toEqual",
+      ],
+      [
+        "cdx-b26-3-two-pauses",
+        "session-dispatcher",
+        "        ...pausedOwed,\n",
+        "",
+        "keeps a restart's report while another paused input of the session owes it, through two independent pauses",
+        "toEqual",
+      ],
+      [
+        "cdx-b25-second-restart",
+        "session-dispatcher",
+        "          const message = withoutStartConfirmation(stashed);\n",
+        "          const message = stashed;\n",
+        "a second restart never lends the first start's confirmation — unconfirmed",
         "toBeUndefined",
       ],
       [
