@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 4c3b64a4a..9f6107c7f 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -3330,7 +3330,7 @@ export class RuntimeSessionDispatcher {
+         // Every input this restart restored counts, held or not: an ordinary input restored next to an expired hold
+         // keeps the turn (B26.1). A held input carries `restoredRestartEpoch`, an ordinary one `restartEpoch`.
+         const restoredHere = (m: RuntimeUserMessage) =>
+-          m.restoredRestartEpoch === restart.restartEpoch || m.restartEpoch === restart.restartEpoch;
++          m.restoredRestartEpoch === restart.restartEpoch;
+         const ownRestored = () =>
+           (this.stashedMessages.get(sessionName) ?? []).filter(
+             (m) => restoredHere(m) || (m.foldedFrom ?? []).some(restoredHere),

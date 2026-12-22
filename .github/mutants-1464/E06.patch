@@ -1,0 +1,13 @@
+diff --git a/src/runtime/restart-background-tasks.ts b/src/runtime/restart-background-tasks.ts
+index 3f982324b..abbf47476 100644
+--- a/src/runtime/restart-background-tasks.ts
++++ b/src/runtime/restart-background-tasks.ts
+@@ -455,7 +455,7 @@ export function markRestartTaskReportDelivered(input: {
+       }
+       if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return false;
+       const own = [...new Set(ids as string[])].sort();
+-      return own.length === wanted.length && own.every((id, index) => id === wanted[index]);
++      return true;
+     });
+     if (!match) return false;
+     db.prepare(`UPDATE session_events SET status = 'delivered' WHERE id = ?`).run(match.id);

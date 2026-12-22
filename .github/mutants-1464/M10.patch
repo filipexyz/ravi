@@ -1,0 +1,13 @@
+diff --git a/src/runtime/planned-update.ts b/src/runtime/planned-update.ts
+index df96df84b..18f172cbe 100644
+--- a/src/runtime/planned-update.ts
++++ b/src/runtime/planned-update.ts
+@@ -82,7 +82,7 @@ export function plannedUpdatePredecessor(
+   if (
+     !launchEpoch ||
+     !/^update_[0-9a-f-]{36}$/.test(launchEpoch) ||
+-    record.restartEpoch !== launchEpoch ||
++
+     record.reason !== "supervised_restart" ||
+     record.sessionName !== undefined ||
+     !Number.isSafeInteger(record.createdAt) ||

@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 89215e944..c67b1a4de 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -958,7 +958,7 @@ export class RuntimeSessionDispatcher {
+     restart: { restartEpoch: string; sessionKey?: string } | undefined,
+   ) {
+     const sessionKey = restart?.sessionKey ?? getSessionByName(sessionName)?.sessionKey;
+-    if (!restart || !sessionKey) return;
++    return;
+     // The provider took an input of this restart: its turn ran and delivered the report (B26.3).
+     if (restartEpochTakenByProvider(sessionKey, restart.restartEpoch)) return;
+     // Checked here, right before the claim: an earlier await may have let the name

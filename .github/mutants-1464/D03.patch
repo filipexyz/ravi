@@ -1,0 +1,13 @@
+diff --git a/src/managed-runtime-rebind.ts b/src/managed-runtime-rebind.ts
+index 840425d12..d68370541 100644
+--- a/src/managed-runtime-rebind.ts
++++ b/src/managed-runtime-rebind.ts
+@@ -978,7 +978,7 @@ export async function rebindManagedRuntimeProcesses(
+       try {
+         intakeStopped = await stopIntake(removedPredecessors);
+       } catch (error) {
+-        await restoreIntake();
++        void 0;
+         throw error;
+       }
+       if (intakeStopped !== 0) {

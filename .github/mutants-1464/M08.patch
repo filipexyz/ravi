@@ -1,0 +1,13 @@
+diff --git a/src/runtime/restart-boot.ts b/src/runtime/restart-boot.ts
+index 87feb1c1d..70a296d90 100644
+--- a/src/runtime/restart-boot.ts
++++ b/src/runtime/restart-boot.ts
+@@ -146,7 +146,7 @@ export async function recoverDaemonRestart(input: {
+         ? "withdrawn"
+         : dbReconcileRestartPublication(
+             ack,
+-            refuse ? "refuse" : now() - ack.awaitingConfirmationSince >= RESTART_RESUME_WINDOW_MS ? "expire" : "poll",
++            refuse ? "refuse" : "poll",
+           );
+       if (state === "waiting") return false;
+       if (state === "withdrawn") {

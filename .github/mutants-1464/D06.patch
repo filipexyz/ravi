@@ -1,0 +1,13 @@
+diff --git a/src/runtime/restart-background-tasks.ts b/src/runtime/restart-background-tasks.ts
+index f7145da7c..5e244f75f 100644
+--- a/src/runtime/restart-background-tasks.ts
++++ b/src/runtime/restart-background-tasks.ts
+@@ -120,7 +120,7 @@ export async function recoverLostBackgroundTasks(
+     if (input.onlySessionKeys && !input.onlySessionKeys.has(sessionKey)) continue;
+     // A restart turn of this epoch already emptied before its receipt (every input expired, B26.2): neither its
+     // delivery nor its transaction will report these tasks, so they wake natively here.
+-    const emptied = restartTurnDecision(sessionKey, input.restartEpoch) === "emptied";
++    const emptied = false;
+     if (!emptied && input.deferredSessionKeys?.has(sessionKey)) continue;
+     // A previous owner may have left a task under the same key.
+     const sessionTasks = candidates.filter((task) => deps.resolveSessionName(task) !== null);
