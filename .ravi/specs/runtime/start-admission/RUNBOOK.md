@@ -91,10 +91,10 @@ Compare the original epoch and session generation in `daemon_restart_session_sna
 When the log says `Restart inputs require fresh admission after agent change`, compare the number of successors with the number newly recorded. The latter excludes repeated receipts, attempted work and invalid targets. Count records on an authorized read-only copy without printing message bodies.
 
 ```sql
-SELECT count(*) AS awaiting_fresh_admission
+SELECT count(*) AS historical_agent_change_records
 FROM work_pause_inputs
 WHERE state = 'recorded' AND admitted = 0 AND pause_id IS NULL
   AND json_extract(payload, '$.reason') = 'agent_changed'
 ```
 
-These records have no automatic release. Preserve the original key, creation time and receipt for investigation. Verify the intended agent and ask the sender for fresh admission through the normal route. Never promote the row to waiting or forward a stored prompt, context or authorization.
+This is a historical count. A fresh admission leaves the existing record intact, so the count cannot tell how many requests still need admission. These records have no automatic release. Preserve the original key, creation time and receipt for investigation. Verify the intended agent and ask the sender for fresh admission through the normal route. Never promote the row to waiting or forward a stored prompt, context or authorization.

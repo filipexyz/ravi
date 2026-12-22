@@ -7301,10 +7301,9 @@ describe("recovery admission under contention", () => {
         expect(queued.launchPrompt?.source?.sourceMessageId).toBe("message-queued");
         expect(live.currentTurnPendingIds).not.toContain(queued.pendingId!);
         const types = await import("./message-types.js");
-        expect(queued.launchPrompt?.[types.recoveryTarget]).toEqual({
-          sessionKey: SESSION_KEY,
-          createdAt: getSession(SESSION_KEY)!.createdAt,
-        });
+        const { createdAt } = getSession(SESSION_KEY)!;
+        expect(live.sessionCreatedAt).toBe(createdAt);
+        expect(queued.launchPrompt?.[types.recoveryTarget]).toEqual({ sessionKey: SESSION_KEY, createdAt });
         expect(queued.clientMessageId).toBeUndefined();
         const id = queued.pendingId!;
         expect(id).toBeTruthy();
@@ -7338,7 +7337,7 @@ describe("recovery admission under contention", () => {
         expect(rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) }))).toEqual([
           {
             session_key: SESSION_KEY,
-            session_created_at: live.sessionCreatedAt,
+            session_created_at: createdAt,
             state: "recorded",
             admitted: 0,
             payload: { reason: "agent_changed", originalAgentId: "main", pendingId: id, request: "queued" },
