@@ -341,6 +341,7 @@ export interface RuntimeStartRequestBuildOptions {
   approvalSource?: RuntimeMessageTarget;
   streamingSession: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
+  beforeStashPull?: () => void;
   restartNotices?: RuntimeRestartNotices;
   defaultRuntimeProviderId: RuntimeProviderId;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
@@ -1372,6 +1373,7 @@ async function buildRuntimeStartRequestInternal(
     sessionName,
     session: streamingSession,
     stashedMessages,
+    beforeStashPull: options.beforeStashPull,
     restartNotices: options.restartNotices,
     onCapacityRetryExhausted: options.onCapacityRetryExhausted,
     onCapacityRetryCancelled: options.onCapacityRetryCancelled,

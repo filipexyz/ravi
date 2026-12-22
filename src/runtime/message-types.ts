@@ -229,6 +229,8 @@ export type RuntimeTurnOriginMetadata =
 /** Only the local resume coordinator can attach this queue constraint. Never read it from transport JSON. */
 export const retainedSupplement = Symbol("retainedSupplement");
 
+/** Host-only. A recovered input may run only in the generation recorded before buffering. */
+export const recoveryTarget = Symbol("recoveryTarget");
 /** Kept off the wire. Validate the original envelope, before host decoration. */
 export const bootstrapBinding = Symbol("bootstrapBinding");
 
@@ -255,6 +257,7 @@ export class CancelledBootstrapInput extends Error {
 
 /** Prompt message structure */
 export interface PromptMessage {
+  [recoveryTarget]?: { sessionKey: string; createdAt: number };
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
   [boundNotes]?: {
@@ -541,4 +544,16 @@ export interface ResponseMessage {
     input_tokens: number;
     output_tokens: number;
   };
+}
+
+/** Prompts whose admission owner checks the frozen target name: they are never moved to another name. */
+export function isBoundToSessionName(prompt: RuntimeLaunchPrompt): boolean {
+  const bound = prompt as RuntimeLaunchPrompt & {
+    _taskAssignmentId?: unknown;
+    _decisionDeliveryId?: unknown;
+    _slackThreadLifecycle?: unknown;
+  };
+  return Boolean(
+    bound._taskAssignmentId || bound._taskAssigneeInput || bound._decisionDeliveryId || bound._slackThreadLifecycle,
+  );
 }

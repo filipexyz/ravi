@@ -35,7 +35,7 @@ import { classifyRuntimeSessionStartLane } from "../../runtime/session-pool.js";
 import { classifyTurnProvenance } from "../../runtime/turn-provenance.js";
 import { createQueuedRuntimeUserMessage } from "../../runtime/delivery-queue.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "../../runtime/turn-origin.js";
-import { bootstrapBinding, type RuntimeLaunchPrompt } from "../../runtime/message-types.js";
+import { bootstrapBinding, recoveryTarget, type RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import type { PublishSessionPromptOptions } from "../../omni/session-stream.js";
 import { channelOutboundRequestFingerprint, type ChannelOutboundJob } from "../outbound-stream.js";
 import { deleteSession, getOrCreateSession, getSession, listSessionSubscriptions } from "../../router/index.js";
@@ -1001,13 +1001,14 @@ describe("Slack thread lifecycle", () => {
         };
         const ack = mock(() => {});
         await (subscription as any).dispatchPrompt(name, fresh, { ack, info: { streamSequence: 2 } });
-        expect(ran).toEqual([...previous, fresh]);
+        const delivered = { ...fresh, [recoveryTarget]: { sessionKey: key, createdAt: getSession(key)!.createdAt } };
+        expect(ran).toEqual([...previous, delivered]);
         await subscription.resumeRetainedStarts();
         await (subscription as any).dispatchPrompt(name, root, { ack, info: { streamSequence: 3 } });
         await subscription.resumeRetainedStarts();
         expect(ack).toHaveBeenCalledTimes(2);
         if (old) expect(peekLocalInboxItem(old.id)?.status).toBe("archived");
-        expect(ran).toEqual([...previous, fresh]);
+        expect(ran).toEqual([...previous, delivered]);
         if (pending) expect(peekLocalInboxItem(saved.id)?.status).toBe("archived");
       } finally {
         events.mockRestore();
@@ -1058,7 +1059,12 @@ describe("Slack thread lifecycle", () => {
       await (subscription as any).dispatchPrompt(name, root, { ack, info: { streamSequence: 2 } });
       await subscription.resumeRetainedStarts();
       expect(ack).toHaveBeenCalledTimes(2);
-      expect(ran).toEqual([fresh]);
+      expect(ran).toEqual([
+        {
+          ...fresh,
+          [recoveryTarget]: { sessionKey: childSessionKey, createdAt: getSession(childSessionKey)!.createdAt },
+        },
+      ]);
     } finally {
       events.mockRestore();
     }

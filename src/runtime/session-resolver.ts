@@ -16,6 +16,7 @@ import type { RuntimeProviderId } from "./types.js";
 import { resolveRuntimeDefaults } from "./runtime-defaults.js";
 import { isExplicitRuntimeProviderSource, resolveRequestedRuntimeProvider } from "./runtime-selection.js";
 import { resolveStoredRuntimeProvider } from "./host-session.js";
+import { assertRecoveryTarget } from "./debounce-store.js";
 import { isThreadAttentionPrompt, assertThreadAttentionSession, type RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeCapabilities, SessionRuntimeProvider } from "./types.js";
 import { validateRuntimeSessionState, type RuntimeSessionStateInvalidReason } from "./session-state.js";
@@ -222,6 +223,7 @@ export function resolveRuntimeSessionIdentity(options: {
 }): RuntimeSessionIdentity | null {
   const routerConfig = configStore.getConfig();
   const sessionEntry = getSessionByName(options.sessionName);
+  assertRecoveryTarget(options.prompt, options.sessionName, sessionEntry?.sessionKey);
   assertThreadAttentionSession(options.prompt, sessionEntry);
   if (
     options.prompt._daemonRestartResume &&

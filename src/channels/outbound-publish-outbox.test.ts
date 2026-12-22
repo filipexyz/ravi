@@ -7,6 +7,7 @@ import {
   type ChannelOutboundPublishResult,
   channelOutboundPublishRequestFingerprint,
   getChannelOutboundPublishJob,
+  getChannelOutboundPublishOutboxSummary,
   markChannelOutboundPublishJobPublished,
   markChannelOutboundPublishJobSuppressed,
   markChannelOutboundPublishJobSuperseded,
@@ -51,6 +52,14 @@ afterEach(async () => {
 });
 
 describe("channel outbound publish outbox retention", () => {
+  it("includes a prior publication even after suppression and without pending jobs", () => {
+    const key = "published-before-suppression";
+    saveChannelOutboundPublishJob(makeJob(key, "summary"), 100);
+    markChannelOutboundPublishJobPublished(key, 101);
+    markChannelOutboundPublishJobSuppressed(key, "policy", 102);
+    expect(getChannelOutboundPublishOutboxSummary()).toEqual({ pendingCount: 0, lastPublishedAt: 101 });
+  });
+
   it("channels refuses an unprepared publication schema without creating or rebuilding tables", () => {
     const database = getDb();
     const before = database.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all();

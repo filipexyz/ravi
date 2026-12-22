@@ -100,6 +100,12 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   retainedSupplement?: true;
   /** Trusted restart snapshot only. The transport never supplies queue atoms. */
   bootstrapInput?: BootstrapInput;
+  /** Trusted snapshot fields. Transport prompts cannot specify these. */
+  restartTarget?: { sessionKey: string; createdAt: number };
+  /** Stashed before the adapter could pull this input. Cleared at handoff. */
+  unhandedAfterFailure?: true;
+  credentialDeadline?: number;
+  restartReceipt?: { epoch: string; key: string; id: string; committed?: boolean; attempted?: boolean };
   /** The note texts are already in this atom. Keep their own history attribution through restart. */
   boundNotes?: (RuntimeLaunchPrompt & { inboxId?: string; rootReceipt?: string })[];
   /** Ordered composition before decoration. Each null consumes one bound note, the final string is the carrier. */
@@ -403,6 +409,21 @@ export interface RuntimeMessageStashOptions {
    * deliveries of their own, as the restart snapshot keeps them.
    */
   owedSupersededInputs?: (successors: RuntimeUserMessage[]) => RuntimeUserMessage[];
+}
+
+// A client ID is allocated before the adapter can pull the turn. Capture the
+// exact group while its IDs still exist. A later stash may have no live turn.
+export function markUnhandedAfterFailure(
+  session: Pick<RuntimeHostStreamingSession, "currentTurnPendingIds" | "currentTurnHandedOff">,
+  messages: readonly RuntimeUserMessage[],
+): void {
+  const current = new Set(session.currentTurnPendingIds);
+  for (const atom of messages) {
+    if (!atom.launchPrompt || atom.replay || atom.yieldedRequest || atom.restartReceipt?.committed) continue;
+    const prepared = session.currentTurnHandedOff === false && atom.pendingId && current.has(atom.pendingId);
+    if (atom.clientMessageId && !prepared) continue;
+    atom.unhandedAfterFailure = true;
+  }
 }
 
 export function stashPendingRuntimeMessages(

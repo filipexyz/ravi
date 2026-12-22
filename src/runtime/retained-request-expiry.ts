@@ -41,8 +41,8 @@ export async function notifyRetainedRequestExpired(
     prompt: RuntimeLaunchPrompt;
     receipt: string;
     cause: RetainedRequestCause;
-    /** False when this person's conversation was already told: only the runtime event. */
-    respond?: boolean;
+    /** True when this person's conversation was already told: only the runtime event. */
+    suppressNotice?: boolean;
   },
 ): Promise<{ notified: boolean }> {
   const { sessionName, prompt, receipt, cause } = input;
@@ -54,7 +54,7 @@ export async function notifyRetainedRequestExpired(
     timestamp: new Date().toISOString(),
   }).catch((error) => log.warn("Failed to emit retained request expiry event", { sessionName, error }));
   // Only a person waits for this; automation turns have no one to tell.
-  if (input.respond === false || !failureNoticeSource(prompt)) return { notified: false };
+  if (input.suppressNotice || !failureNoticeSource(prompt)) return { notified: false };
   try {
     await emit(`ravi.session.${sessionName}.response`, {
       response: formatRetainedRequestExpiredNotice(receipt, cause),
@@ -109,8 +109,9 @@ export async function notifyExpiredRetainedMessages(
   sessionName: string,
   messages: Array<{ pendingId?: string; launchPrompt?: RuntimeLaunchPrompt; message: { content: string } }>,
   fallbackReceipt: () => string,
+  /** Shared across one recheck, so a sibling expiring later in it does not tell the same person again. */
+  told = new Set<string>(),
 ): Promise<void> {
-  const told = new Set<string>();
   for (const message of messages) {
     const prompt = message.launchPrompt ?? { prompt: message.message.content };
     const person = failureNoticeSource(prompt);
@@ -126,7 +127,7 @@ export async function notifyExpiredRetainedMessages(
       prompt,
       receipt: message.pendingId ?? fallbackReceipt(),
       cause: "credential",
-      respond: !chat || !told.has(chat),
+      suppressNotice: chat !== undefined && told.has(chat),
     });
     if (notified && chat) told.add(chat);
   }

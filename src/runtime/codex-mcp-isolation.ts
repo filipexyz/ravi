@@ -756,14 +756,26 @@ export async function verifyCodexMcpServersDisabled(
 ): Promise<void> {
   const active: string[] = [];
   let cursor: string | null = null;
+  let retried = false;
   for (let page = 0; page < CODEX_MCP_STATUS_MAX_PAGES; page++) {
     let response: Record<string, unknown>;
     try {
-      response = await request(
-        "mcpServerStatus/list",
-        { threadId, detail: "toolsAndAuthOnly", ...(cursor ? { cursor } : {}) },
-        { timeoutMs: options.timeoutMs ?? CODEX_MCP_STATUS_TIMEOUT_MS },
-      );
+      const readPage = () =>
+        request(
+          "mcpServerStatus/list",
+          { threadId, detail: "toolsAndAuthOnly", ...(cursor ? { cursor } : {}) },
+          { timeoutMs: options.timeoutMs ?? CODEX_MCP_STATUS_TIMEOUT_MS },
+        );
+      // Only the unanswered read is repeatable. Keep prior pages, the thread
+      // and the single retry budget, before the first turn/start.
+      try {
+        response = await readPage();
+      } catch (error) {
+        if (retried || !(error instanceof CodexAppServerRequestTimeoutError) || error.method !== "mcpServerStatus/list")
+          throw error;
+        retried = true;
+        response = await readPage();
+      }
     } catch (error) {
       // Only a request that timed out is transient (it got no answer and may
       // pass if the person sends the message again); a JSON-RPC refusal, a

@@ -15,9 +15,10 @@ function harness(overrides: Partial<RuntimeCredentialWaitDeps> = {}) {
   const expiries: Array<{ cutoff: number; holdSince: number }> = [];
   const deps: RuntimeCredentialWaitDeps = {
     hasHeldMessages: () => (heldAt ? heldAt.length > 0 : held),
-    expireHeldMessages: async (_sessionName, input) => {
+    expireHeldMessages: (_sessionName, input) => {
       expiries.push(input);
       if (heldAt) heldAt = heldAt.filter((at) => at >= input.cutoff);
+      return undefined;
     },
     isSessionBusy: () => busy,
     isCredentialAvailable: async () => available,
@@ -226,6 +227,37 @@ describe("RuntimeCredentialWaiter", () => {
     });
   }
 
+  it("COR-B1 schedules another timer when the busy owner takes nothing", async () => {
+    const h = harness({ transferToBusySession: () => {} });
+    h.setAvailable(true);
+    h.setBusy(true);
+    h.waiter.arm("s1", SELECTION);
+    h.timers[0]!.callback();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.timers.filter((t) => !t.cleared)).toHaveLength(1);
+    expect(h.timers[0]!.cleared).toBeTrue();
+    expect(h.resumed).toEqual([]);
+    h.setBusy(false);
+    h.timers[1]!.callback();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.resumed).toEqual(["s1"]);
+    expect(h.waiter.has("s1")).toBeFalse();
+  });
+
+  it("keeps the original deadline after a pre-handoff target refusal", async () => {
+    let attempts = 0;
+    const h = harness({ resume: async () => (++attempts === 1 ? "target_changed" : "started") });
+    h.setAvailable(true);
+    h.waiter.arm("s1", SELECTION);
+    const since = h.now();
+    h.advance(65_000);
+    expect(await h.waiter.check("s1")).toBe("waiting");
+    expect(h.waiter.snapshot()).toEqual([{ sessionName: "s1", since, selection: SELECTION }]);
+    expect(await h.waiter.check("s1")).toBe("resumed");
+    expect(await h.waiter.check("s1")).toBe("released");
+    expect(attempts).toBe(2);
+  });
+
   it("expires held messages past the deadline even when another start owns the session", async () => {
     const h = harness();
     h.holdAt([h.now()]);
@@ -236,6 +268,23 @@ describe("RuntimeCredentialWaiter", () => {
     expect(h.heldAt()).toEqual([]);
   });
 
+  it("ignores both a replaced timer and a cancelled hold's timer", async () => {
+    const h = harness();
+    h.waiter.arm("s1", SELECTION);
+    await h.waiter.check("s1");
+    h.setAvailable(true);
+    h.timers[0]!.callback();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.resumed).toEqual([]);
+    h.waiter.cancel("s1");
+    h.waiter.arm("s1", SELECTION);
+    h.timers[1]!.callback();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.resumed).toEqual([]);
+    h.timers[2]!.callback();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.resumed).toEqual(["s1"]);
+  });
   it("runs the recheck from its own timer", async () => {
     const h = harness();
     h.waiter.arm("s1", SELECTION);
@@ -244,4 +293,50 @@ describe("RuntimeCredentialWaiter", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(h.resumed).toEqual(["s1"]);
   });
+});
+
+it("rechecks message expiry and selection after a slow account read", async () => {
+  const h = harness({
+    ttlMs: 100,
+    isCredentialAvailable: async () => {
+      h.advance(101);
+      return true;
+    },
+  });
+  h.holdAt([h.now()]);
+  h.waiter.arm("s", SELECTION);
+  expect(await h.waiter.check("s")).toBe("released");
+  expect(h.resumed).toEqual([]);
+  const later = harness({
+    isCredentialAvailable: async () => {
+      later.waiter.arm("s", { ...SELECTION, model: "other" });
+      return true;
+    },
+  });
+  later.waiter.arm("s", SELECTION);
+  expect(await later.waiter.check("s")).toBe("waiting");
+  expect(later.resumed).toEqual([]);
+});
+
+it("expires a sibling that reaches its deadline during the first expiry notice", async () => {
+  const deadlines = [1000001, 1000002];
+  const sent: number[] = [];
+  const h = harness({
+    hasHeldMessages: () => deadlines.length > 0,
+    isCredentialAvailable: async () => {
+      h.advance(1);
+      return true;
+    },
+    expireHeldMessages: (): Promise<void> | undefined => {
+      if (!deadlines.length || deadlines[0] > h.now()) return;
+      sent.push(deadlines.shift()!);
+      return Promise.resolve().then(() => {
+        h.advance(1);
+      });
+    },
+  });
+  h.waiter.arm("s", SELECTION);
+  expect(await h.waiter.check("s")).toBe("released");
+  expect(sent).toEqual([1000001, 1000002]);
+  expect(h.resumed).toEqual([]);
 });
