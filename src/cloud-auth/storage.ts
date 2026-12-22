@@ -654,7 +654,13 @@ export function deleteCloudCredentialsOfLogout(
   const isIt = (saved: CloudCredentials): boolean => {
     if (tokens.has(saved.refreshToken)) return true;
     const savedId = saved.user?.id?.trim() ? sanitizeUserId(saved.user.id.trim()) : null;
-    if (accountId) return savedId === accountId;
+    // A login that names an account is also the one whose copy still has no account (a copy a promotion left behind: it carries
+    // the `loginId` of the lineage, and only that proves it is the same login).
+    if (accountId) {
+      return (
+        savedId === accountId || (savedId === null && login.loginId !== undefined && saved.loginId === login.loginId)
+      );
+    }
     // The login names no account id: a saved login is it when it is a renewal of it (the same `loginId`, even if the renewal
     // learned the id) or, with no id, carries the same e-mail. Another login (another e-mail, or a new login with none) is
     // never removed by this logout: the installation and `createdAt` prove nothing, a new login of the machine copies both.
@@ -662,6 +668,9 @@ export function deleteCloudCredentialsOfLogout(
     const savedEmail = saved.user?.email?.trim().toLowerCase() || null;
     return savedId === null && email !== null && savedEmail === email;
   };
+  // The legacy position is always looked at: a copy of the login that never learned its account (or one a promotion left) lives
+  // there, and a secret store has no directory that would list it.
+  const slotsOf = (): string[] => [...new Set([...slotsToLookAt(env, accountSlot), LEGACY_CLOUD_AUTH_USER_ID])];
   return underStoreLock(env, "nothing was removed.", (lock) => {
     migrateLegacyCloudAuthStore(env, true);
     let removed = 0;
@@ -674,10 +683,10 @@ export function deleteCloudCredentialsOfLogout(
     const removedLoginIds = new Set<string>();
     // Where the selection was before anything is removed (removing the active login moves it).
     const activeBefore = readPointer(env)?.activeUserId ?? null;
-    for (const id of slotsToLookAt(env, accountSlot)) {
-      let saved: CloudCredentials | null = null;
+    for (const id of slotsOf()) {
+      let copies: LoginCopy[] = [];
       try {
-        saved = readCloudCredentialsForUser(id, env);
+        copies = copiesOfSlot(id, env);
       } catch (error) {
         // A slot that cannot be read cannot be told from another account's, unless it is this account's own slot.
         if (accountId && id === accountId) {
@@ -690,24 +699,33 @@ export function deleteCloudCredentialsOfLogout(
         if (!accountId) unconfirmed = true;
         continue;
       }
-      if (saved && isIt(saved)) {
-        deleteCloudCredentialsForUserLocked(id, env, lock);
-        removed += 1;
-        removedSlots.add(id);
-        removedTokens.add(saved.refreshToken);
-        if (saved.loginId) removedLoginIds.add(saved.loginId);
+      // Each store is judged by its OWN copy: a slot can hold this login in one store and another login in the other (the
+      // fallback of a refused write), and only the copies of this login go.
+      const matched = copies.filter((copy) => isIt(copy.saved));
+      if (matched.length === 0) continue;
+      if (matched.length === copies.length) deleteCloudCredentialsForUserLocked(id, env, lock);
+      else
+        removeCopiesOf(
+          id,
+          matched.map((copy) => copy.store),
+        );
+      removed += 1;
+      removedSlots.add(id);
+      for (const copy of matched) {
+        removedTokens.add(copy.saved.refreshToken);
+        if (copy.saved.loginId) removedLoginIds.add(copy.saved.loginId);
       }
     }
-    for (const id of slotsToLookAt(env, accountSlot)) {
-      let saved: CloudCredentials | null = null;
+    for (const id of slotsOf()) {
+      let copies: LoginCopy[] = [];
       try {
-        saved = readCloudCredentialsForUser(id, env);
+        copies = copiesOfSlot(id, env);
       } catch {
         // no-cause: a slot that cannot be read is not shown to be this account's; the pass above removed what it could tell.
         if (!accountId) unconfirmed = true;
         continue;
       }
-      if (saved && isIt(saved)) {
+      if (copies.some((copy) => isIt(copy.saved))) {
         throw new CloudAuthError(
           "SERVER_UNAVAILABLE",
           "The login to remove is still saved after the removal; the logout is not complete. Try again.",
@@ -743,18 +761,19 @@ export function deleteCloudCredentialsOfLogout(
       ) {
         raise("may-be-renewal");
       }
-      for (const id of slotsToLookAt(env, accountSlot)) {
+      for (const id of slotsOf()) {
         try {
-          const saved = readCloudCredentialsForUser(id, env);
-          if (!saved || isIt(saved)) continue;
-          const namesNothing = email === null && !saved.user?.id?.trim() && !saved.user?.email?.trim();
-          const known = login.before?.slots[id];
-          const mayBeRenewal =
-            login.loginId === undefined &&
-            saved.loginId === undefined &&
-            (login.before === undefined || known !== saved.refreshToken);
-          if (namesNothing) raise("names-nothing");
-          else if (mayBeRenewal) raise("may-be-renewal");
+          for (const { saved } of copiesOfSlot(id, env)) {
+            if (isIt(saved)) continue;
+            const namesNothing = email === null && !saved.user?.id?.trim() && !saved.user?.email?.trim();
+            const known = login.before?.slots[id];
+            const mayBeRenewal =
+              login.loginId === undefined &&
+              saved.loginId === undefined &&
+              (login.before === undefined || known !== saved.refreshToken);
+            if (namesNothing) raise("names-nothing");
+            else if (mayBeRenewal) raise("may-be-renewal");
+          }
         } catch {
           // no-cause: a slot that cannot be read is not shown to be an ambiguous login; the logout says it cannot confirm.
           raise("unconfirmed");
@@ -783,19 +802,65 @@ export function deleteCloudCredentialsOfLogout(
         if (removedTokens.has(known)) continue;
         // The same, renewed on the way (a new token, the same `loginId`): this removal found it where it went.
         if (login.loginId !== undefined && removedLoginIds.has(login.loginId)) continue;
-        let now: CloudCredentials | null = null;
+        let held = false;
         try {
-          now = readCloudCredentialsForUser(id, env);
+          held = copiesOfSlot(id, env).some((copy) => copy.saved.refreshToken === known);
         } catch {
           // no-cause: a slot that cannot be read is not confirmed to still hold the login; the logout says it cannot confirm.
           raise("unconfirmed");
           continue;
         }
-        if (!now || now.refreshToken !== known) raise("may-be-renewal");
+        if (!held) raise("may-be-renewal");
       }
     }
     return { removed, ambiguousKept: ambiguousReason !== null, ambiguousReason };
   });
+}
+
+/** One store's own copy of a saved login (the secret store's and the file store's can differ). */
+interface LoginCopy {
+  store: CloudAuthSecretBackend;
+  saved: CloudCredentials;
+}
+
+/** The copy EACH store holds in a slot, parsed; throws like a read does when a copy cannot be read. */
+function copiesOfSlot(userId: string, env: NodeJS.ProcessEnv): LoginCopy[] {
+  const id = sanitizeUserId(userId);
+  const path = getCloudUserCredentialsPath(getCloudAuthUsersDir(env), id);
+  const primary = resolveBackend(env);
+  const stores = primary.name === "file" ? [primary] : [primary, resolveBackend(env, "file")];
+  const copies: LoginCopy[] = [];
+  for (const store of stores) {
+    let raw: string | null = null;
+    try {
+      raw = store.read(id);
+    } catch (error) {
+      // A concurrent secret-store write removes the file copy between the existence check and the read: absent, not a failure.
+      if (store.name === "file" && (error as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+      throw error;
+    }
+    if (raw == null) continue;
+    copies.push({ store, saved: parseStoredCredentials(raw, store.name === "file" ? path : "") });
+  }
+  return copies;
+}
+
+/**
+ * Removes the copies a logout proved to be its login from the stores that hold them, and leaves what the slot holds in another
+ * store (another login) where it is. A store that did not remove its copy is a retryable error, never a success.
+ */
+function removeCopiesOf(userId: string, stores: CloudAuthSecretBackend[]): void {
+  const id = sanitizeUserId(userId);
+  for (const store of stores) {
+    store.delete(id);
+    if (store.read(id) != null) {
+      throw new CloudAuthError(
+        "SERVER_UNAVAILABLE",
+        `The ${store.name} store did not remove the saved login; the logout is not complete. Try again.`,
+        { retryable: true },
+      );
+    }
+  }
 }
 
 export function deleteCloudCredentialsForUser(userId: string, env: NodeJS.ProcessEnv = process.env): void {

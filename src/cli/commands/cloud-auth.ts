@@ -253,7 +253,13 @@ export async function runWhoami(options: CloudWhoamiOptions = {}, deps: CloudAut
   });
   const hydrated = persistMeIntoCredentials(result.credentials, result.me);
   if (shouldPersistHydratedIdentity(result.credentials, hydrated)) {
-    write(hydrated);
+    // The identified login takes the selection only while the active login is still THIS one (the one read at the start, or its
+    // renewal): a new login another terminal made the active one meanwhile keeps the selection, and this login is saved under its
+    // account without taking it (nothing of the other login is touched).
+    write(hydrated, process.env, {
+      activateIf: (active) =>
+        active !== null && (isSameLoginLineage(active, credentials) || isSameLoginLineage(active, result.credentials)),
+    });
   }
   const session = mergeMeIntoSession(hydrated, result.me);
   const payload = { success: true, authenticated: true, session };
