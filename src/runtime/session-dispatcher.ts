@@ -14,9 +14,11 @@ import {
   type BackgroundWakePublisher,
 } from "./background-work.js";
 import { ensureLocalInboxSchema } from "../inbox/local-db.js";
+import { registerRestartHandoff } from "./restart-handoff.js";
 import {
   holdBootstrapNote,
   restartInputReceipt,
+  restartLedgerDelivered,
   isBootstrap,
   isHeldNoteAvailable,
   retainedBootstrap,
@@ -37,7 +39,14 @@ import {
   isThreadAttentionPrompt,
   assertThreadAttentionSession,
 } from "./message-types.js";
-import { turnHasOpenApprovalRequest } from "./delivery-queue.js";
+import {
+  mergeRuntimeSteeringCohort,
+  owedRestartAtoms,
+  restartInputIds,
+  restartInputKeys,
+  selectRestartSnapshotMessages,
+  turnHasOpenApprovalRequest,
+} from "./delivery-queue.js";
 import {
   scheduleWorkSuccessors,
   hasPausedWork,
@@ -706,13 +715,15 @@ export class RuntimeSessionDispatcher {
       }
       const terminalTurnConsumed = session.currentCrashRecoveryTerminal !== undefined;
       const scheduledCapacityMessages = getScheduledCapacityRestartMessages(session, this.options.crashRecovery);
-      const pendingMessages = (
+      const snapshotBase =
         scheduledCapacityMessages ??
         (terminalTurnConsumed
           ? (session.currentTurnPendingIds?.length ?? 0) > 0
             ? getPendingRuntimeTurnSuccessors(session)
             : session.pendingMessages
-          : getCrashRecoveryReplayablePendingRuntimeMessages(session, this.options.crashRecovery))
+          : getCrashRecoveryReplayablePendingRuntimeMessages(session, this.options.crashRecovery));
+      const pendingMessages = (
+        scheduledCapacityMessages ? snapshotBase : selectRestartSnapshotMessages(session, snapshotBase)
       ).map(cloneRuntimeUserMessage);
       const durableReplaySafety = getRuntimeTurnReplaySafety(session, this.options.crashRecovery);
       // A provider-terminal physical turn has already been consumed even when
@@ -792,7 +803,12 @@ export class RuntimeSessionDispatcher {
         lastActivityAt: newestRuntimeMessageQueuedAt(messages, stoppedAt),
         metadata: { stashed: true },
       });
-      appendRestartPendingMessages(snapshot, messages.map(cloneRuntimeUserMessage));
+      // A queue handed to the next session (the recovery of an interrupted turn) holds successors that can carry
+      // inputs the provider already took: they stay out of the snapshot, by the attempt that consumed them.
+      appendRestartPendingMessages(
+        snapshot,
+        owedRestartAtoms(snapshot.sessionKey, messages).map(cloneRuntimeUserMessage),
+      );
     }
 
     for (const [sessionName, state] of this.debounceStates) {
@@ -2601,7 +2617,29 @@ export class RuntimeSessionDispatcher {
     const live = this.streamingSessions.get(sessionName);
     let alreadyDelivered = 0;
     const deferred = this.deferredAfterTaskStarts.get(sessionName);
-    const restored = candidates.filter((message) => {
+    // A composed atom whose inputs were partly delivered gives back the ones still owed, each as an input of its own.
+    const restoredInputs = new Set(pendingMessages);
+    const owedCandidates = candidates.flatMap((message) => {
+      const parts =
+        restoredInputs.has(message) && !message.launchPrompt?.[bootstrapBinding] ? message.foldedFrom : undefined;
+      if (!parts?.length) return [message];
+      const delivered = (part: RuntimeUserMessage) =>
+        restartInputIds(part).every((pendingId) =>
+          restartLedgerDelivered({ sessionKey, restartEpoch: restartResume.restartEpoch, pendingId }),
+        );
+      const owed = parts.filter((part) => !delivered(part));
+      if (owed.length === parts.length) return [message];
+      if (!owed.length) {
+        alreadyDelivered++;
+        return [];
+      }
+      return owed.map((part) => {
+        const separate = cloneRuntimeUserMessage(part);
+        restoredInputs.add(separate);
+        return separate;
+      });
+    });
+    const restored = owedCandidates.filter((message) => {
       if (!message.pendingId) return true;
       const sameInput = (other: RuntimeUserMessage) => other.pendingId === message.pendingId;
       // An accepted task wait owns even ordinary successors for this epoch.
@@ -2615,7 +2653,26 @@ export class RuntimeSessionDispatcher {
       )
         return false;
       const binding = message.launchPrompt?.[bootstrapBinding];
-      if (!binding?.dependency) return true;
+      if (!binding?.dependency) {
+        // The wake itself is not a restored input, and a first instruction with its own receipt keeps it.
+        if (binding || !restoredInputs.has(message)) return true;
+        // An ordinary successor has no root of its own, but a redelivered
+        // snapshot restores it all the same once it has been drained. Its
+        // handoff is recorded per session, epoch and pending ID.
+        // A composed atom stands for several inputs: it is delivered only when every one of them was.
+        const ids = restartInputIds(message);
+        const restartEpoch = restartResume.restartEpoch;
+        if (ids.every((pendingId) => restartLedgerDelivered({ sessionKey, restartEpoch, pendingId }))) {
+          alreadyDelivered++;
+          return false;
+        }
+        for (const pendingId of ids) registerRestartHandoff(sessionKey, pendingId, restartEpoch);
+        message.restartEpoch = restartEpoch;
+        // Every input of a composed atom is restored for this epoch, the parts the same as the carrier: a part kept
+        // under the epoch it was saved with would be owed, and judged, in an epoch that no longer applies.
+        for (const part of message.foldedFrom ?? []) part.restartEpoch = restartEpoch;
+        return true;
+      }
       if (
         this.stashedMessages.get(sessionName)?.some(sameInput) ||
         (live && !live.done && live.pendingMessages.some(sameInput))
@@ -4862,18 +4919,40 @@ export function stashPromptForStartingSession(
   return queued;
 }
 
-function appendUniqueRuntimeMessages(
+export function appendUniqueRuntimeMessages(
   queued: RuntimeUserMessage[],
   messages: RuntimeUserMessage[],
 ): RuntimeUserMessage[] {
-  const seenPendingIds = new Set(queued.map((message) => message.pendingId).filter(Boolean));
+  // An input folded into a queued atom is queued: its own copy is the same input. A copy restored for another
+  // restart epoch is another delivery of it and is not the same copy. The parts of a composed atom keep the epoch
+  // they were restored for, not the carrier's.
+  const key = (input: { id: string; epoch: string | undefined }) => `${input.id}\u0000${input.epoch ?? ""}`;
+  const seen = new Set(queued.flatMap((message) => restartInputKeys(message).map(key)));
   for (const message of messages) {
-    if (message.pendingId && seenPendingIds.has(message.pendingId)) {
+    const keys = restartInputKeys(message).map(key);
+    if (keys.length > 0 && keys.every((one) => seen.has(one))) {
       continue;
     }
-    queued.push(cloneRuntimeUserMessage(message));
-    if (message.pendingId) {
-      seenPendingIds.add(message.pendingId);
+    // A group that overlaps what is queued brings only the inputs that are not queued: putting it back whole would
+    // send the text of an input already queued a second time.
+    const parts = message.foldedFrom ?? [];
+    const owed = parts.filter(
+      (part) => !restartInputIds(part).every((id) => seen.has(key({ id, epoch: part.restartEpoch }))),
+    );
+    const entering =
+      owed.length === 0 || owed.length === parts.length
+        ? [message]
+        : owed.length === 1
+          ? [{ ...owed[0]!, foldedFrom: undefined, foldedPendingIds: undefined }]
+          : [
+              mergeRuntimeSteeringCohort(
+                owed.map((part) => cloneRuntimeUserMessage(part)),
+                owed[owed.length - 1]!,
+              ),
+            ];
+    for (const one of entering) {
+      queued.push(cloneRuntimeUserMessage(one));
+      for (const each of restartInputKeys(one)) seen.add(key(each));
     }
   }
   return queued;
@@ -4914,6 +4993,15 @@ export function fenceRestoredMessages(messages: RuntimeUserMessage[]): RuntimeUs
   return messages.map((message) => ({
     ...message,
     message: { ...message.message, content: fenceRestoredTurnText(message.message.content, nonce) },
+    // The parts of a composed atom may be given back one by one: they carry the same header.
+    ...(message.foldedFrom
+      ? {
+          foldedFrom: message.foldedFrom.map((part) => ({
+            ...part,
+            message: { ...part.message, content: fenceRestoredTurnText(part.message.content, nonce) },
+          })),
+        }
+      : {}),
   }));
 }
 
