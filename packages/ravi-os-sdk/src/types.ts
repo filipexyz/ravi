@@ -22764,6 +22764,7 @@ export type SessionsHandoffsReturn = {
     ackReason: string | null;
     acknowledgedAt: number | null;
     ageMin: number;
+    decisionId: string | null;
     id: string;
     kind: "review" | "decision" | "merge" | "dispatch" | "instruction";
     note: string | null;

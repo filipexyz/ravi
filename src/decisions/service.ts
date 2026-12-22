@@ -1067,12 +1067,13 @@ export async function askDecisionForWait(
   const origin = resolveDecisionOrigin(undefined, childSessionKey);
   // Checked again here, at the write: a decision answered or asked between the report's check and this call is
   // refused, and the report keeps its wait without a decision (`decisionError`).
-  const { key } = resolveDecisionWaitRef(childSessionKey, ref, origin);
+  const { key, decisionId } = resolveDecisionWaitRef(childSessionKey, ref, origin);
   const owners = [...new Set((deps.ownerContactIds ?? defaultOwnerContactIds)())];
   const owner =
     owners.length === 1 ? { ownerType: "human" as const, ownerId: owners[0]! } : { ownerType: "unassigned" as const };
   const { decision } = await askDecision(origin, {
     key,
+    ...(decisionId ? { expectDecisionId: decisionId } : {}),
     ask: question,
     choice: ownerConfirmsEveryOption(deps.choice ?? null),
     blocks: true,

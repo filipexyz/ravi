@@ -790,6 +790,32 @@ describe("a decision wait whose ref names a decision (Console #220, 22/12)", () 
     expect(getDecision(first.decision.id)?.status).toBe("open");
   });
 
+  it("the write itself refuses a named decision answered and replaced under the same key after the check", async () => {
+    const origin = await thread();
+    const first = await waitOnDecision(origin, "k", "Pergunta k?");
+    // The check before publishing accepted `first`; then, before the write, it is answered and the parent asks again
+    // under the same key (CodeRabbit on 2dc5f8e: the open decision is looked up by key only).
+    await runWithContext(caller(PARENT), () => answerDecision(first.decision.id, "Sim"));
+    const replacement = await parentAsks(origin, "k", "Pergunta k de novo?");
+    const refused = await refusal(() =>
+      runWithContext(caller(origin.sessionKey!), () =>
+        askDecision(origin, {
+          key: "k",
+          ask: "Pergunta k reescrita?",
+          ownerType: "human",
+          ownerId: OWNER,
+          blocks: true,
+          expectDecisionId: first.decision.id,
+        }),
+      ),
+    );
+    expect(refused.code).toBe("DECISION_REF_NOT_OPEN");
+    const after = getDecision(replacement.id)!;
+    expect(after.revision).toBe(replacement.revision);
+    expect(after.ask).toBe("Pergunta k de novo?");
+    expect(after.ownerType).toBe("unassigned");
+  });
+
   it("a ref naming an answered, retired, missing or other thread's decision is refused with one text", async () => {
     const origin = await thread();
     const other = await thread("2");

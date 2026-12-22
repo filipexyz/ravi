@@ -73,4 +73,9 @@ export interface DecisionAsk {
   actor?: string;
   /** Proposed scope; the answer settles it. */
   scope?: DecisionScope;
+  /**
+   * Set by a wait whose `--ref` names a decision: inside the write, the open decision under `key` must be exactly this
+   * one, or the ask is refused (`DECISION_REF_NOT_OPEN`) and nothing changes.
+   */
+  expectDecisionId?: string;
 }

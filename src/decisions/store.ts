@@ -161,6 +161,13 @@ export function askDecisionRecord(origin: DecisionOrigin, raw: DecisionAsk): { d
   const input = validateDecisionAsk(raw);
   return decisionWrite((db) => {
     const existing = listDecisions(origin, true).find((d) => d.key === input.key);
+    // A wait that named a decision updates that decision only: answered or replaced since the check, it is refused here.
+    if (input.expectDecisionId !== undefined && existing?.id !== input.expectDecisionId)
+      throw new DecisionError(
+        "DECISION_REF_NOT_OPEN",
+        `--ref names ${input.expectDecisionId}, which is not an open decision of this thread.`,
+        { exitCode: 2 },
+      );
     if (existing && (existing.origin.chatId !== origin.chatId || existing.origin.sessionKey !== origin.sessionKey))
       throw new DecisionError("DECISION_ORIGIN_MISMATCH", "Decision origin changed.");
     const now = Date.now();
