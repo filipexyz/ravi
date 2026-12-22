@@ -3,8 +3,13 @@
 - `bun test src/lib/auth` verifies code+PKCE request, expected state/nonce, issuer,
   audience, expiry and RSA signature with isolated fixtures, plus transaction JWE
   binding/expiry and verified-email policy. Fixtures are NOT real IdP acceptance.
-- `bun test src/server/console/platform-operator.test.ts` verifies OIDC claims and
-  dev allowlists cannot create central platform-operator grants.
+- `bun test src/server/console/operators.db.test.ts`, with `PLATFORM_TEST_DATABASE_URL`
+  and `DATABASE_URL` on a migrated disposable database, signs in through the open
+  composition: an identity carrying the operator metadata key, an OIDC ID token with
+  operator claims (it opens a browser session that reads back) and an email and user
+  id on the dev allowlist in development each sign in, and none of them leaves a
+  `platform_operators` row, a `platform_operator.*` audit event or
+  `isPlatformOperator` true.
 - `bun scripts/bootstrap-single-tenant.ts <manifest.json>` requires explicit
   DATABASE_URL and bootstrap flag; only coordinator runs it against disposable
   staging. Re-run must preserve IDs/status/roles, fail on subject reassignment,

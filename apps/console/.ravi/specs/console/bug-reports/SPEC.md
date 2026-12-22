@@ -370,7 +370,7 @@ module of the global `/manage` area, not organization or project navigation.
 
 - Pages: `/manage/bugs` (inbox) and `/manage/bugs/:id` (detail). `/admin/bugs*` MUST redirect to `/manage/bugs*`.
 - Session BFF: `/api/console/manage/bugs` list/get/status/apply-triage/delete, and optional store of a `ravi.bug_triage/v1` document on `POST .../triage`. `/api/console/admin/bugs*` MAY remain as an alias gated the same way.
-- Access: Ravi `platform_operators` mirror. WorkOS user metadata `ravi_platform_operator=true` is the v0 assignment signal. See `console/platform-operators`.
+- Access: Ravi `platform_operators` mirror, written only by a platform module (`core/platform-operators` in `console/modules`). This tree ships none, so nobody reaches this surface.
 - Organization entitlements, including any leftover `console.bugs_ops` row, MUST NOT unlock this surface. Selected organization and org role MUST NOT affect access.
 - Grant path: set WorkOS user metadata. Do not grant via `entitlements` + `organizationRef`. The browser MUST NEVER receive `RAVI_ADMIN_TOKEN`. The staff UI uses the WorkOS/console session, then the same server functions as `/api/internal/admin/bugs*`.
 - Navigation: `/manage` is visible only to platform operators. Users without the Ravi mirror MUST receive a 404 on `/manage*` and `/admin/bugs*`. The BFF MUST 403 and MUST NOT return other reporters' bugs.

@@ -105,7 +105,8 @@ through this file:
   identity: adds what the grant reads, the identity provider's user metadata,
   and says whether it was resolved), `mirror` (after it stored the user: grants,
   keeps or revokes the role; an unresolved lookup keeps an existing grant) and
-  `isOperator`. The platform module implements it from `platform_operators`.
+  `isOperator`. A platform module implements it from `platform_operators`;
+  this tree ships none.
   Without the module, the default makes nobody an operator, adds nothing to the
   identity and mirrors nothing, so the manage pages answer 404 and the manage
   APIs 403 for everyone. The guards (`manage-page.ts`, `isConsoleManageBugsPath`)

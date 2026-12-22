@@ -48,10 +48,10 @@ The application MUST store provider mappings separately:
 - `auth_identities`
 - `auth_organization_links`
 - `auth_membership_links`
-- `platform_operators` for global Console management, mirrored from WorkOS
-  User Management metadata `ravi_platform_operator` (see
-  `console/platform-operators`). AuthKit session user objects are not a
-  reliable metadata source.
+- `platform_operators` for global Console management. Only a platform module
+  writes it (see `core/platform-operators` in `console/modules`); this tree
+  ships none, so the table stays empty and nobody is an operator, whatever the
+  identity provider sends.
 
 Internal code MUST use Ravi-owned IDs:
 

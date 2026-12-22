@@ -33,7 +33,7 @@ Layers, from the outside in. "Source" is where the decision reads its facts.
 | Object shares | `access/grants.ts`: `access_grants` tuples in OpenFGA format, `viewer` on `page_site`, `page_route`, `meeting` | `access_grants` | Viewing one page or meeting |
 | Pages visibility | Route visibility (public, private, protected_link, password), viewer sessions, viewer assertions | Pages tables | Who reaches a route |
 | Feature gates | `feature-access.ts` catalog: roles × entitlements × plans per feature | Organization role + `feature_entitlements` | Whether a product area exists for the caller |
-| Platform operators | `platform-operator.ts`: WorkOS user metadata `ravi_platform_operator` or dev env allowlist; manage routes, billing manage, catalog admin | WorkOS metadata | Internal operations, cross-org |
+| Platform operators | `operators.ts` (`core/platform-operators`): decided by a platform module; this tree ships none, so nobody is an operator; manage routes | Platform module (none in this tree) | Internal operations, cross-org |
 | CLI token scopes | `server/cli/config.ts` `DEFAULT_CLI_SCOPES`, `requireScope` in CLI routes and `cli/mcp.ts` | CLI session scopes | Ceiling for what a token may call |
 | Delegation (`ravi link`) | `server/cli/actor.ts`: `x-ravi-actor-contact` → active binding → linked human; effective role = `lesserRole(installation owner, human)` | `ravi_actor_bindings`, memberships | Acting for a person |
 | UI | `src/features/**` shows or hides controls by role | Workspace payload | Display only |
