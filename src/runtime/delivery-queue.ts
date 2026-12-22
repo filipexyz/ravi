@@ -394,13 +394,24 @@ function hostReplayMarks(message: RuntimeUserMessage): Partial<RuntimeUserMessag
   };
 }
 
-function mergeRuntimeSteeringCohort(
+export function mergeRuntimeSteeringCohort(
   cohort: RuntimeUserMessage[],
   interrupting: RuntimeUserMessage,
 ): RuntimeUserMessage {
   if (cohort.length <= 1) return interrupting;
 
-  const content = cohort.map((message) => message.message.content).join("\n\n");
+  // An input is in the composition once. The carried-forward active input can also be a part of a queued group that
+  // folded it before (the group it was interrupted into), and listing both would send its text twice.
+  const atoms = cohort.flatMap((message) => (message.foldedFrom?.length ? message.foldedFrom : [message]));
+  const taken = new Set<string>();
+  const distinct = atoms.filter((atom) => {
+    if (!atom.pendingId) return true;
+    if (taken.has(atom.pendingId)) return false;
+    taken.add(atom.pendingId);
+    return true;
+  });
+  const overlapped = distinct.length < atoms.length;
+  const content = (overlapped ? distinct : cohort).map((message) => message.message.content).join("\n\n");
   const folded = cohort
     .filter((message) => message !== interrupting)
     .flatMap((message) => [message.pendingId, ...(message.foldedPendingIds ?? [])])
@@ -408,11 +419,19 @@ function mergeRuntimeSteeringCohort(
   // Keep the parts: a composed text cannot be split, but its inputs can be put back one by one.
   // A host replay marks the carrier; once its parts are folded under a new carrier the mark must stay on them,
   // or each part would be judged as a first delivery of the old attempt.
-  const foldedFrom = cohort.flatMap((message) =>
-    message.foldedFrom
-      ? message.foldedFrom.map((part) => ({ ...part, ...hostReplayMarks(message) }))
-      : [{ ...message, foldedPendingIds: undefined }],
-  );
+  const listed = new Set<string>();
+  const foldedFrom = cohort
+    .flatMap((message) =>
+      message.foldedFrom
+        ? message.foldedFrom.map((part) => ({ ...part, ...hostReplayMarks(message) }))
+        : [{ ...message, foldedPendingIds: undefined }],
+    )
+    .filter((part) => {
+      if (!part.pendingId) return true;
+      if (listed.has(part.pendingId)) return false;
+      listed.add(part.pendingId);
+      return true;
+    });
   return {
     ...interrupting,
     foldedFrom,

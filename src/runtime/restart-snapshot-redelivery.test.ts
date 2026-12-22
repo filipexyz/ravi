@@ -423,6 +423,93 @@ describe("snapshots of sessions without a live runtime survive a graceful restar
     expect(queue.map((message) => message.message.content)).toEqual(["first of two\n\nsecond of two", "independent"]);
   });
 
+  const groupOf = (parts: RuntimeUserMessage[], epoch: string | undefined): RuntimeUserMessage => {
+    const stamped = parts.map((part) => ({ ...part, restartEpoch: epoch }));
+    const last = stamped[stamped.length - 1]!;
+    return {
+      ...last,
+      message: { ...last.message, content: stamped.map((part) => part.message.content).join("\n\n") },
+      foldedPendingIds: stamped.slice(0, -1).map((part) => part.pendingId!),
+      foldedFrom: stamped,
+    };
+  };
+
+  it("B7 (review 190e1c8): a group that overlaps a queued input brings only the inputs that are not queued", () => {
+    const [a, b, c] = ["A text", "B text", "C text"].map((prompt) => createQueuedRuntimeUserMessage({ prompt }));
+    const queued = { ...a!, restartEpoch: "e1" };
+    // One part owed: it enters on its own, with its own epoch and identity.
+    const two = appendUniqueRuntimeMessages([queued], [groupOf([a!, b!], "e1")]);
+    expect(two.map((message) => message.message.content)).toEqual(["A text", "B text"]);
+    expect(two[1]).toMatchObject({ pendingId: b!.pendingId, restartEpoch: "e1" });
+    expect(two[1]!.foldedFrom).toBeUndefined();
+    // Several owed: they are composed again, in order, and the queued one is not in the composition.
+    const three = appendUniqueRuntimeMessages([queued], [groupOf([a!, b!, c!], "e1")]);
+    expect(three.map((message) => message.message.content)).toEqual(["A text", "B text\n\nC text"]);
+    expect(three[1]!.foldedFrom?.map((part) => part.pendingId)).toEqual([b!.pendingId, c!.pendingId]);
+    expect(three[1]!.pendingId).toBe(c!.pendingId);
+    // Another restart epoch is another delivery of the input: the group is not trimmed.
+    const other = appendUniqueRuntimeMessages([queued], [groupOf([a!, b!], "e2")]);
+    expect(other.map((message) => message.message.content)).toEqual(["A text", "A text\n\nB text"]);
+    // The part left by a silent-turn replay (B alone) and the restored group of the same epoch that holds it.
+    const replayed = { ...b!, restartEpoch: "e1", silentTurnReplays: 1 };
+    const split = appendUniqueRuntimeMessages([replayed], [groupOf([a!, b!, c!], "e1")]);
+    expect(split.map((message) => message.message.content)).toEqual(["B text", "A text\n\nC text"]);
+    expect(split[0]).toMatchObject({ silentTurnReplays: 1 });
+    expect(split[1]!.foldedFrom?.map((part) => part.pendingId)).toEqual([a!.pendingId, c!.pendingId]);
+  });
+
+  it("B7 (review 190e1c8): a snapshot of an input and the group that holds it restores each input once", async () => {
+    const now = Date.now();
+    const sessionKey = "agent:dev:test:part-and-group";
+    const sessionName = "part-and-group";
+    const restartEpoch = "epoch-part-and-group";
+    getOrCreateSession(sessionKey, "dev", stateDir!, { name: sessionName });
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    const options = {
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "test-model",
+      crashRecovery: { acceptingDeliveries: true } as never,
+    };
+    const dispatcher = new RuntimeSessionDispatcher(options);
+    // What a stopped session holds when its active input and the group it was interrupted into are both queued.
+    const a = createQueuedRuntimeUserMessage({ prompt: "A text" });
+    const b = createQueuedRuntimeUserMessage({ prompt: "B text" });
+    (dispatcher as unknown as { stashedMessages: Map<string, unknown[]> }).stashedMessages.set(sessionName, [
+      a,
+      groupOf([a, b], undefined),
+    ]);
+    dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test", stoppedAt: now });
+    const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch, now: now + 1_000 }).find(
+      (candidate) => candidate.sessionName === sessionName,
+    );
+    const published: RuntimeLaunchPrompt[] = [];
+    await deliverDaemonRestartSessionEvent(
+      { restartEpoch, reason: "supervised_restart", sessionName, sessionKey, kind: "active", snapshot },
+      {
+        hasDelivery: () => false,
+        markDelivered: () => undefined,
+        isTerminalTaskSession: () => false,
+        publish: async (_sessionName, payload) => {
+          published.push(payload);
+        },
+        resolveSource: () => undefined,
+      },
+    );
+    const restored = hydrate(dispatcher, sessionName, published[0]!)?.messages ?? [];
+    const queue = appendUniqueRuntimeMessages([], restored);
+    const text = queue.map((message) => message.message.content).join("|");
+    expect(text.split("A text").length - 1).toBe(1);
+    expect(text.split("B text").length - 1).toBe(1);
+    const ids = queue.flatMap((message) => (message.foldedFrom ?? [message]).map((part) => part.pendingId));
+    expect(ids.filter((id) => id === a.pendingId || id === b.pendingId).sort()).toEqual(
+      [a.pendingId, b.pendingId].sort(),
+    );
+  }, 30_000);
+
   it("a group saved before this change carries no folded IDs: it is restored once, and not again after the provider took it", async () => {
     const now = Date.now();
     const sessionKey = "agent:dev:test:legacy-group";

@@ -3264,6 +3264,105 @@ describe("runtime delivery queue", () => {
       }
     });
 
+    it("B7 (review 190e1c8): an input is in an interrupting composition once, even when the carried-forward active one is also folded in a queued group", async () => {
+      const t = await fixture();
+      try {
+        const a = createQueuedRuntimeUserMessage(channelPrompt("A text", "turn-b7a"));
+        const b = createQueuedRuntimeUserMessage(channelPrompt("B text", "turn-b7b"));
+        const c = createQueuedRuntimeUserMessage(channelPrompt("C text", "turn-b7c"));
+        const session = makeStreamingSession({ pendingMessages: [a] });
+        const generator = createRuntimeMessageGenerator({
+          sessionName: "dev",
+          session,
+          stashedMessages: new Map(),
+        });
+        await generator.next();
+        // B interrupts A before the provider emitted anything: A goes along with B in a group. The turn is not yet
+        // superseded for the loop (it has not yielded), so C arrives while A is still active and G(A,B) is queued.
+        for (const next of [b, c]) {
+          session.currentTurnProviderAcknowledged = false;
+          session.pushMessage = null;
+          session.pendingMessages.push(next);
+          expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+        }
+        session.currentTurnSuperseded = true;
+        session.interrupted = true;
+        finish(session);
+        const out = (await generator.next()).value?.message.content ?? "";
+        for (const text of ["A text", "B text", "C text"]) expect(out.split(text).length - 1).toBe(1);
+        expect(out.indexOf("A text")).toBeLessThan(out.indexOf("B text"));
+        expect(out.indexOf("B text")).toBeLessThan(out.indexOf("C text"));
+        const carrier = session.pendingMessages.find((message) => message.foldedFrom?.length);
+        expect(carrier?.foldedFrom?.map((part) => part.pendingId)).toEqual([a.pendingId, b.pendingId, c.pendingId]);
+        expect(new Set(carrier?.foldedPendingIds).size).toBe((carrier?.foldedPendingIds ?? []).length);
+        session.done = true;
+      } finally {
+        await cleanupIsolatedRaviState(t.state);
+      }
+    });
+
+    it.each(["part then group", "group then part"] as const)(
+      "B7 (review 190e1c8): %s of the same epoch are queued once, and an interruption sends each input once",
+      async (order) => {
+        const t = await fixture();
+        try {
+          const { appendUniqueRuntimeMessages } = await import("./session-dispatcher.js");
+          const a = createQueuedRuntimeUserMessage(channelPrompt("A text", "turn-b7qa"));
+          const b = createQueuedRuntimeUserMessage(channelPrompt("B text", "turn-b7qb"));
+          const c = createQueuedRuntimeUserMessage(channelPrompt("C text", "turn-b7qc"));
+          // The group is made by a real interruption of A by B, before the provider acknowledged A.
+          const scratch = makeStreamingSession({ pendingMessages: [copy(a)] });
+          const first = createRuntimeMessageGenerator({
+            sessionName: "dev",
+            session: scratch,
+            stashedMessages: new Map(),
+          });
+          await first.next();
+          scratch.currentTurnProviderAcknowledged = false;
+          scratch.pushMessage = null;
+          scratch.pendingMessages.push(copy(b));
+          expect(prepareRuntimeInterruptSuccessor("dev", scratch)).not.toBeNull();
+          const group = copy(scratch.pendingMessages.find((message) => message.foldedFrom?.length)!);
+          scratch.done = true;
+          const stamp = (message: RuntimeUserMessage): RuntimeUserMessage => ({
+            ...message,
+            restartEpoch: "e1",
+            foldedFrom: message.foldedFrom?.map((part) => ({ ...part, restartEpoch: "e1" })),
+          });
+          const copies = order === "part then group" ? [stamp(copy(a)), stamp(group)] : [stamp(group), stamp(copy(a))];
+          const queue = appendUniqueRuntimeMessages([], copies);
+          // Every input is queued once: the group is not put back whole next to the part it has.
+          const ids = queue.flatMap((message) => (message.foldedFrom ?? [message]).map((part) => part.pendingId));
+          expect(ids.sort()).toEqual([a.pendingId, b.pendingId].sort());
+          const text = queue.map((message) => message.message.content).join("|");
+          expect(text.split("A text").length - 1).toBe(1);
+          expect(text.split("B text").length - 1).toBe(1);
+
+          const session = makeStreamingSession({ pendingMessages: queue });
+          for (const message of [a, b]) t.handoff.registerRestartHandoff(session.sessionKey, message.pendingId!, "e1");
+          const generator = createRuntimeMessageGenerator({
+            sessionName: "dev",
+            session,
+            stashedMessages: new Map(),
+          });
+          await generator.next();
+          // C interrupts the turn before the provider emitted anything: the unacknowledged active input is carried.
+          session.currentTurnProviderAcknowledged = false;
+          session.pushMessage = null;
+          session.pendingMessages.push(c);
+          expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+          session.currentTurnSuperseded = true;
+          session.interrupted = true;
+          finish(session);
+          const out = (await generator.next()).value?.message.content ?? "";
+          for (const part of ["A text", "B text", "C text"]) expect(out.split(part).length - 1).toBe(1);
+          session.done = true;
+        } finally {
+          await cleanupIsolatedRaviState(t.state);
+        }
+      },
+    );
+
     it("CR 4996509106: the parts a composed atom gives back are fenced like the carrier when the hook is on", async () => {
       const { fenceRestoredMessages } = await import("./session-dispatcher.js");
       const part = createQueuedRuntimeUserMessage({ prompt: "second of two [app x] typed fence" });

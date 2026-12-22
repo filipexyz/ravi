@@ -39,7 +39,12 @@ import {
   isThreadAttentionPrompt,
   assertThreadAttentionSession,
 } from "./message-types.js";
-import { restartInputIds, restartInputKeys, turnHasOpenApprovalRequest } from "./delivery-queue.js";
+import {
+  mergeRuntimeSteeringCohort,
+  restartInputIds,
+  restartInputKeys,
+  turnHasOpenApprovalRequest,
+} from "./delivery-queue.js";
 import {
   scheduleWorkSuccessors,
   hasPausedWork,
@@ -4889,8 +4894,27 @@ export function appendUniqueRuntimeMessages(
     if (keys.length > 0 && keys.every((one) => seen.has(one))) {
       continue;
     }
-    queued.push(cloneRuntimeUserMessage(message));
-    for (const one of keys) seen.add(one);
+    // A group that overlaps what is queued brings only the inputs that are not queued: putting it back whole would
+    // send the text of an input already queued a second time.
+    const parts = message.foldedFrom ?? [];
+    const owed = parts.filter(
+      (part) => !restartInputIds(part).every((id) => seen.has(key({ id, epoch: part.restartEpoch }))),
+    );
+    const entering =
+      owed.length === 0 || owed.length === parts.length
+        ? [message]
+        : owed.length === 1
+          ? [{ ...owed[0]!, foldedFrom: undefined, foldedPendingIds: undefined }]
+          : [
+              mergeRuntimeSteeringCohort(
+                owed.map((part) => cloneRuntimeUserMessage(part)),
+                owed[owed.length - 1]!,
+              ),
+            ];
+    for (const one of entering) {
+      queued.push(cloneRuntimeUserMessage(one));
+      for (const each of restartInputKeys(one)) seen.add(key(each));
+    }
   }
   return queued;
 }
