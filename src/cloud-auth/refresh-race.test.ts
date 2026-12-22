@@ -1160,6 +1160,153 @@ describe("one Console login refresh per machine", () => {
       expect(tombstones()).toHaveLength(1);
     });
 
+    describe("a secret store (macOS keychain, Secret Service) written under the lock", () => {
+      const SHIM = `#!/bin/sh
+# Stands in for the macOS "security" and the libsecret "secret-tool", so a prompt that is answered late, or never, can be
+# reproduced: the mode file says what the next write does (ok, fail, or hang for a few seconds and then store).
+dir="$RAVI_TEST_SHIM_DIR"
+mode=$(cat "$dir/mode" 2>/dev/null || echo ok)
+name=$(basename "$0")
+cmd="$1"; shift
+account=""; payload=""; has_payload=0
+if [ "$name" = security ]; then
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -a) account="$2"; shift 2;;
+      -w) if [ "$cmd" = add-generic-password ]; then payload="$2"; has_payload=1; shift 2; else shift; fi;;
+      *) shift;;
+    esac
+  done
+else
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      account) account="$2"; shift 2;;
+      *) shift;;
+    esac
+  done
+  if [ "$cmd" = store ]; then payload=$(cat); has_payload=1; fi
+fi
+mkdir -p "$dir/store"
+case "$cmd" in
+  find-generic-password|lookup) [ -f "$dir/store/$account" ] || exit 44; cat "$dir/store/$account";;
+  delete-generic-password|clear) rm -f "$dir/store/$account";;
+  add-generic-password|store)
+    if [ "$mode" = fail ]; then echo "user cancelled" >&2; exit 1; fi
+    if [ "$mode" = hang ]; then echo $$ > "$dir/hang-pid"; sleep 4; touch "$dir/late-write"; fi
+    printf '%s\n' "$payload" > "$dir/store/$account";;
+esac
+`;
+      let shimDir = "";
+      const saved: Record<string, string | undefined> = {};
+      const secretStoreEnv = () => ({
+        PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+        RAVI_CLOUD_AUTH_BACKEND: process.platform === "darwin" ? "keychain" : "libsecret",
+        RAVI_TEST_SHIM_DIR: shimDir,
+      });
+      const setMode = (mode: "ok" | "fail" | "hang") => writeFileSync(join(shimDir, "mode"), mode);
+      const versioned = (refreshToken: string, minute: number): CloudCredentials => ({
+        ...login("https://console.example.test", refreshToken),
+        updatedAt: new Date(Date.UTC(2026, 11, 22, 0, minute, 0)).toISOString(),
+      });
+
+      beforeEach(() => {
+        shimDir = join(stateDir, "shim");
+        mkdirSync(shimDir, { recursive: true });
+        for (const name of ["security", "secret-tool"]) {
+          writeFileSync(join(shimDir, name), SHIM, { mode: 0o755 });
+        }
+        setMode("ok");
+        for (const [key, value] of Object.entries(secretStoreEnv())) {
+          saved[key] = process.env[key];
+          process.env[key] = value;
+        }
+        // Never the real secret store: the helper these tests reach must be the stand-in of this directory, or the test stops
+        // before anything is written (a real `security` would prompt for, and could change, the operator's keychain).
+        const helper = process.platform === "darwin" ? "security" : "secret-tool";
+        const found = spawnSync(["which", helper], { env: process.env }).stdout.toString().trim();
+        if (found !== join(shimDir, helper)) {
+          for (const [key, value] of Object.entries(saved)) {
+            if (value === undefined) delete process.env[key];
+            else process.env[key] = value;
+          }
+          throw new Error(`the stand-in ${helper} is not the one found first: ${found}`);
+        }
+      });
+      afterEach(() => {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      });
+
+      test("a write the secret store refuses (the prompt is cancelled) is not a lost login: the renewed login is kept and read back, and a logout clears both stores", () => {
+        writeCloudCredentials(versioned("refresh-1", 1));
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-1");
+        setMode("fail");
+        // The renewal comes back while the prompt is cancelled: the portable file store takes it, and it is the saved login.
+        writeCloudCredentials(versioned("refresh-2", 2));
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-2");
+        deleteCloudCredentials();
+        expect(readCloudCredentials()).toBeNull();
+        expect(existsSync(join(getCloudAuthDir(), "users", "user-1"))).toBe(false);
+      });
+
+      test("after a cancelled write the next try stores in the secret store again and the newest login wins", () => {
+        writeCloudCredentials(versioned("refresh-1", 1));
+        setMode("fail");
+        writeCloudCredentials(versioned("refresh-2", 2));
+        setMode("ok");
+        writeCloudCredentials(versioned("refresh-3", 3));
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-3");
+        // The older copy the file store kept never wins over a newer one in the secret store.
+        setMode("fail");
+        writeCloudCredentials(versioned("refresh-4", 4));
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-4");
+      });
+
+      test("the process that holds the lock dies while the secret store still waits on its prompt: the next writer ends that helper first, and its late answer cannot write over the newer login", async () => {
+        writeCloudCredentials(versioned("refresh-0", 0));
+        setMode("hang");
+        const holder = spawnChild("B", versioned("refresh-1", 1), secretStoreEnv());
+        await waitForFile(join(shimDir, "hang-pid"));
+        const helper = Number(readFileSync(join(shimDir, "hang-pid"), "utf8").trim());
+        // The holder is gone mid-write; the helper (the open prompt) outlives it.
+        holder.kill("SIGKILL");
+        await holder.exited;
+        expect(() => process.kill(helper, 0)).not.toThrow();
+
+        // The next writer finds a dead holder, ends the helper it left, and stores the newer login.
+        setMode("ok");
+        writeCloudCredentials(versioned("refresh-2", 2));
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(() => process.kill(helper, 0)).toThrow();
+        // Long enough for the late answer to have landed had the helper lived.
+        await new Promise((resolve) => setTimeout(resolve, 4_500));
+        expect(existsSync(join(shimDir, "late-write"))).toBe(false);
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-2");
+      });
+
+      test("a prompt that stays open keeps the lock while its process lives: a competitor waits its limit and fails without writing", async () => {
+        writeCloudCredentials(versioned("refresh-0", 0));
+        setMode("hang");
+        const holder = spawnChild("B", versioned("refresh-1", 1), secretStoreEnv());
+        await waitForFile(join(shimDir, "hang-pid"));
+        const started = Date.now();
+        const competitor = spawnChild("B", versioned("refresh-2", 2), {
+          ...secretStoreEnv(),
+          [STORE_WRITE_LOCK_WAIT_ENV]: "500",
+        });
+        await waitForFile(mark("B-error"));
+        expect(readFileSync(mark("B-error"), "utf8")).toContain("Try again");
+        expect(Date.now() - started).toBeLessThan(4_000);
+        await competitor.exited;
+        // The competitor wrote nothing; the first writer's answer arrives and its login is the stored one.
+        await holder.exited;
+        expect(existsSync(join(shimDir, "late-write"))).toBe(true);
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-1");
+      });
+    });
+
     test("B11: a pid that now belongs to another process (it started at another time) is not a holder; the same process is", async () => {
       const startedHere = Math.round(Date.now() - process.uptime() * 1000);
       const leave = (startedAt: number) => {

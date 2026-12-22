@@ -21,6 +21,7 @@ import {
   CLOUD_AUTH_BACKEND_ENV,
   getCloudUserCredentialsPath,
   selectCloudAuthBackend,
+  withBackendChildPidFile,
   writeUserOnlyFile,
   type CloudAuthBackendDeps,
   type CloudAuthSecretBackend,
@@ -84,9 +85,17 @@ export function readCloudCredentialsForUser(
 ): CloudCredentials | null {
   migrateLegacyCloudAuthStore(env);
   const backend = resolveBackend(env);
-  const raw = backend.read(sanitizeUserId(userId));
-  if (raw == null) return null;
-  return parseStoredCredentials(raw, getCloudUserCredentialsPath(getCloudAuthUsersDir(env), sanitizeUserId(userId)));
+  const id = sanitizeUserId(userId);
+  const path = getCloudUserCredentialsPath(getCloudAuthUsersDir(env), id);
+  const preferred = backend.read(id);
+  if (backend.name === "file") return preferred == null ? null : parseStoredCredentials(preferred, path);
+  // A keychain or libsecret that could not take a write left that login in the file store (the portable fallback): the
+  // newer of the two is the saved login, so a renewed login is never hidden behind an older item the secret store kept.
+  const fallback = resolveBackend(env, "file").read(id);
+  const first = preferred == null ? null : parseStoredCredentials(preferred, path);
+  const second = fallback == null ? null : parseStoredCredentials(fallback, path);
+  if (!first || !second) return first ?? second;
+  return Date.parse(second.updatedAt) > Date.parse(first.updatedAt) ? second : first;
 }
 
 export interface WriteCloudCredentialsOptions {
@@ -210,17 +219,17 @@ function holderIsAlive(owner: StoreLockOwner): boolean {
 }
 
 /** Whether a lock that is in the way may be broken, and what the observer saw (so only that lock is broken). */
-function breakableStoreLock(lockDir: string): { breakable: boolean; nonce: string | null } {
+function breakableStoreLock(lockDir: string): { breakable: boolean; nonce: string | null; at: number } {
   const owner = readLockOwner(lockDir);
-  if (owner) return { breakable: !holderIsAlive(owner), nonce: owner.nonce };
+  if (owner) return { breakable: !holderIsAlive(owner), nonce: owner.nonce, at: owner.at };
   let age = 0;
   try {
     age = Date.now() - statSync(lockDir).mtimeMs;
   } catch {
     // no-cause: the lock went away while it was looked at; nothing is in the way any more.
-    return { breakable: false, nonce: null };
+    return { breakable: false, nonce: null, at: 0 };
   }
-  return { breakable: age > STORE_WRITE_LOCK_ORPHAN_MS, nonce: null };
+  return { breakable: age > STORE_WRITE_LOCK_ORPHAN_MS, nonce: null, at: 0 };
 }
 
 /**
@@ -235,6 +244,27 @@ function breakStoreLock(lockDir: string, observedNonce: string | null): boolean 
   } catch {
     // no-cause: somebody else broke or released it first (or it cannot be moved): the caller looks again, within its deadline.
     return false;
+  }
+}
+
+/**
+ * Ends the helper a dead holder left running (a keychain or Secret Service write that was waiting for a prompt): it would
+ * store its payload later, over a login written since. Only a process that is a secret helper and started after the lock
+ * was taken is touched (a pid reused by something else is left alone).
+ */
+function endOrphanedBackendChild(childFile: string, lockTakenAt: number): void {
+  try {
+    const pid = Number(readFileSync(childFile, "utf8").trim());
+    if (!Number.isInteger(pid) || pid <= 1 || !processIsAlive(pid)) return;
+    const command =
+      spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).stdout ?? "";
+    if (!/\b(security|secret-tool)\b/.test(command)) return;
+    const startedAt = processStartedAt(pid);
+    if (startedAt !== null && startedAt < lockTakenAt - PROCESS_START_TOLERANCE_MS) return;
+    process.kill(pid, "SIGKILL");
+    sleepSync(50);
+  } catch {
+    // no-cause: no helper was left (no file, or it already ended); nothing to end.
   }
 }
 
@@ -322,7 +352,10 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
       const inTheWay = breakableStoreLock(lockDir);
       // A lock that is in the way and cannot be broken (or whose break did not go through) is waited for until the
       // deadline: a failing break never turns the loop into a spin.
-      if (inTheWay.breakable && breakStoreLock(lockDir, inTheWay.nonce)) continue;
+      if (inTheWay.breakable && breakStoreLock(lockDir, inTheWay.nonce)) {
+        if (inTheWay.nonce) endOrphanedBackendChild(join(`${lockDir}.dead.${inTheWay.nonce}`, "child"), inTheWay.at);
+        continue;
+      }
       if (Date.now() >= deadline) return null;
       sleepSync(15);
       continue;
@@ -388,8 +421,9 @@ function writeCloudCredentialsLocked(
 
   ensureStoreDirs(env);
   assertStillOwner(lock);
+  const childPidFile = join(getCloudAuthDir(env), STORE_WRITE_LOCK, "child");
   try {
-    backend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`);
+    withBackendChildPidFile(childPidFile, () => backend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`));
   } catch (error) {
     if (backend.name !== "file") {
       const fileBackend = resolveBackend({ ...env, [CLOUD_AUTH_BACKEND_ENV]: "file" }, "file");
@@ -500,7 +534,7 @@ function deleteCloudCredentialsLocked(env: NodeJS.ProcessEnv, lock?: StoreWriteL
   const activeUserId = pointer?.activeUserId;
   if (activeUserId) {
     clearLossOfDeletedUser(activeUserId, env);
-    resolveBackend(env).delete(sanitizeUserId(activeUserId));
+    removeFromEveryStore(sanitizeUserId(activeUserId), env);
   }
   rmSync(getCloudCredentialsPath(env), { force: true });
 
@@ -553,7 +587,7 @@ function deleteCloudCredentialsForUserLocked(userId: string, env: NodeJS.Process
   if (lock) assertStillOwner(lock);
   const sanitized = sanitizeUserId(userId);
   clearLossOfDeletedUser(userId, env);
-  resolveBackend(env).delete(sanitized);
+  removeFromEveryStore(sanitized, env);
   const pointer = readPointer(env);
   if (pointer?.activeUserId === sanitized) {
     const remaining = listCloudAuthUserIds(env);
@@ -670,6 +704,13 @@ function maybeDeletePromotedLegacy(userId: string, previousActive: string | null
 
 function removeLegacyCredentialsFile(env: NodeJS.ProcessEnv): void {
   rmSync(getCloudCredentialsPath(env), { force: true });
+}
+
+/** A login lives in the secret store, or in the file store when that one could not take it: a removal clears both. */
+function removeFromEveryStore(userId: string, env: NodeJS.ProcessEnv): void {
+  const backend = resolveBackend(env);
+  backend.delete(userId);
+  if (backend.name !== "file") resolveBackend(env, "file").delete(userId);
 }
 
 function resolveBackend(env: NodeJS.ProcessEnv, forceName?: CloudAuthBackendName): CloudAuthSecretBackend {

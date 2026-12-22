@@ -32,7 +32,7 @@ export interface CloudAuthBackendDeps {
   env?: NodeJS.ProcessEnv;
   usersDir: string;
   commandExists?: (command: string) => boolean;
-  runCommand?: (command: string, args: string[], options?: { input?: string }) => CommandResult;
+  runCommand?: (command: string, args: string[], options?: { input?: string; track?: boolean }) => CommandResult;
 }
 
 export interface CommandResult {
@@ -156,7 +156,7 @@ function createLibsecretBackend(deps: CloudAuthBackendDeps): CloudAuthSecretBack
       const result = runCommand(
         "secret-tool",
         ["store", "--label", `Ravi Cloud ${userId}`, "service", LIBSECRET_SERVICE, "account", userId],
-        { input: payload },
+        { input: payload, track: true },
       );
       if (result.status !== 0) {
         throw new CloudAuthError(
@@ -188,16 +188,11 @@ function createKeychainBackend(deps: CloudAuthBackendDeps): CloudAuthSecretBacke
       return payload || null;
     },
     write(userId, payload) {
-      const result = runCommand("security", [
-        "add-generic-password",
-        "-a",
-        userId,
-        "-s",
-        KEYCHAIN_SERVICE,
-        "-w",
-        payload,
-        "-U",
-      ]);
+      const result = runCommand(
+        "security",
+        ["add-generic-password", "-a", userId, "-s", KEYCHAIN_SERVICE, "-w", payload, "-U"],
+        { track: true },
+      );
       if (result.status !== 0) {
         throw new CloudAuthError(
           "CREDENTIALS_INVALID",
@@ -214,15 +209,43 @@ function createKeychainBackend(deps: CloudAuthBackendDeps): CloudAuthSecretBacke
 
 function defaultCommandExists(command: string): boolean {
   const lookup = process.platform === "win32" ? "where" : "which";
-  const result = spawnSync(lookup, [command], { encoding: "utf8" });
+  // The environment is passed on as it is NOW (a PATH changed after this process started counts).
+  const result = spawnSync(lookup, [command], { encoding: "utf8", env: process.env });
   return result.status === 0;
 }
 
-function defaultRunCommand(command: string, args: string[], options: { input?: string } = {}): CommandResult {
-  const result = spawnSync(command, args, {
-    encoding: "utf8",
-    input: options.input,
-  });
+/**
+ * Where the pid of the helper that writes a secret is recorded while a change of the saved logins holds the store lock.
+ * If the process that holds the lock dies in the middle of a write (a keychain prompt still open), the helper outlives it
+ * and would store its payload later, over a newer login: whoever breaks the dead holder's lock reads this file and ends
+ * that helper first.
+ */
+let backendChildPidFile: string | null = null;
+
+export function withBackendChildPidFile<T>(pidFile: string, run: () => T): T {
+  const previous = backendChildPidFile;
+  backendChildPidFile = pidFile;
+  try {
+    return run();
+  } finally {
+    backendChildPidFile = previous;
+  }
+}
+
+function defaultRunCommand(
+  command: string,
+  args: string[],
+  options: { input?: string; track?: boolean } = {},
+): CommandResult {
+  const pidFile = options.track ? backendChildPidFile : null;
+  // The shell writes its own pid and then BECOMES the helper (exec), so the pid recorded is the helper's.
+  const result = pidFile
+    ? spawnSync("sh", ["-c", 'printf %s "$$" > "$1" 2>/dev/null; shift; exec "$@"', "sh", pidFile, command, ...args], {
+        encoding: "utf8",
+        input: options.input,
+        env: process.env,
+      })
+    : spawnSync(command, args, { encoding: "utf8", input: options.input, env: process.env });
   return {
     status: result.status,
     stdout: result.stdout ?? "",
