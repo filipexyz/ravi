@@ -68,6 +68,7 @@ References: [npm trusted publishers](https://docs.npmjs.com/trusted-publishers/)
 
 - [Bun](https://bun.sh) (CI uses 1.3.11). Use Bun for every package operation: `bun install`, `bun add`, `bun remove`.
 - git.
+- For the supervised test scripts, Linux or macOS and Python 3.9+ with `waitid` or `kqueue` and descriptor-based `shutil.rmtree` (standard library only).
 - For isolated foreground development: a dedicated development machine/container and a separate NATS server with JetStream. Installed services use PM2, as described in [Install Ravi](https://docs.ravi.bot/start/install).
 - Optional: a Swift toolchain for `bun run test:swift-sdk`, which CI also runs.
 
@@ -137,16 +138,23 @@ This also applies to authors. Even one inherited turn marker, including an empty
 
 ```bash
 bun run test          # the suite CI runs
-bun test <path>       # one focused file or directory
+python3 scripts/supervise-tests.py bun test <path>  # one focused file or directory
 make quality          # lint + typecheck, no auto-fix (make lint, make typecheck)
 bun run lint:fix      # apply Biome fixes in src/
 ```
 
 - `bun run test` runs a curated list of suites and then checks generated code against the live command registry: the TypeScript SDK, `docs/openapi.json`, `openapi.json`, and the Swift and Dart SDKs. A plain `bun test` with no path runs every test file, which is not what CI runs: CI runs only the files its commands select, and a test file that no command selects fails `src/ci/test-discovery.test.ts`.
 - Other entry points: `bun run test:cli-commands`, `bun run test:sdk`, `bun run test:agent-contract`, `bun run test:swift-sdk` (needs Swift), and `bun run test:live` (sets `RAVI_LIVE_TESTS=1` and calls real providers).
+- Package scripts and direct Bun tests in CI use `python3 scripts/supervise-tests.py bun test ...`. Use the same prefix on focused Bun commands in checklists. The supervisor preserves streams, state selection and test status. It resets inherited `SIGCHLD` handling before launch. A cleanup failure is reported separately.
+- The supervisor observes leader exit without reaping it, reserving the group ID for up to two seconds while helpers may remain. An interruption during the run or this final wait goes to the original group. If the group may still be active two seconds after forwarding, the supervisor sends it `SIGKILL` even if the leader exited first. It never signals the group after collecting the leader's status. The caller receives the original interruption.
+- On Linux the supervisor registers as a child subreaper before creating a private temporary directory. Cleanup requires confirmation that no children remain, including descendants that started another session. Cancellation allows up to two additional seconds for physical exit after escalation. Helpers outside the group receive no signals. If any remain or exit cannot be confirmed, the supervisor reports why and leaves the tree alone. A replaced directory is also retained. Keep evidence outside the disposable directory.
+- Without a subreaper (including macOS), the supervisor warns and keeps the caller's temporary storage. Use a private temporary directory per run. Fixture teardown still runs on ordinary exit. Only an owner that can establish the end of all users can clean up after interruption.
+- The environment and CA tests keep their files inside an independent private PM2 home. Its owner checks the socket and manager identity, the stop result and process exits before removal. If the owner is killed or shutdown cannot be verified, the path in the fixture diagnostic is retained. Do not run these tests against a live installation.
+- The fixture lock coordinates users of the same temporary directory. Independently launched tests have separate fixture state. Shared database schema locks follow the database path across temporary directories.
+- A bare `bun test` has no such supervisor. Neither a killed supervisor nor an unsupervised process can guarantee cleanup after SIGKILL. No later run scavenges abandoned state. The trusted review sandbox and the two retained-evidence runners keep their own lifecycle.
 - Tests that touch Ravi's SQLite state must isolate it with `createIsolatedRaviState()` and `cleanupIsolatedRaviState()` from `src/test/ravi-state.ts`, which point `RAVI_STATE_DIR` at a temporary directory.
 - A launcher-level `RAVI_STATE_DIR` must survive fixture cleanup: later tests may open storage after the fixture closes. Run source checks with an explicit temporary state directory; on a production host also block production SQLite opens before imports. An environment override alone is not a storage access guard. `src/test/ravi-state.test.ts` covers restoration of the outer sandbox.
-- Run the session-dispatcher regression with `bun test --timeout 20000 --preload ./src/test/isolated-runtime-preload.ts src/runtime/session-dispatcher.test.ts`. This dedicated test process creates the outer sandbox, blocks SQLite opens under the operator's `~/.ravi` (including path aliases), and fails even when a recovery path catches the blocked-open exception. `test:runtime-host` uses this command; the preload is not a runtime storage policy.
+- Run the session-dispatcher regression with `python3 scripts/supervise-tests.py bun test --timeout 20000 --preload ./src/test/isolated-runtime-preload.ts src/runtime/session-dispatcher.test.ts`. This dedicated test process creates the outer sandbox, blocks SQLite opens under the operator's `~/.ravi` (including path aliases), and fails even when a recovery path catches the blocked-open exception. `test:runtime-host` uses this command; the preload is not a runtime storage policy.
 - `src/cli/execute-consumers.test.ts` checks exact command strings in `README.md`, `AGENTS.md`, skills and docs. If you change whether a command needs `--execute`, update that test and the files it checks.
 
 ## Git hooks
