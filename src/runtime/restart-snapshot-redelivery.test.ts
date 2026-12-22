@@ -4,6 +4,7 @@
 // restart snapshot: after a graceful restart they must still be redelivered, with their text.
 import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { configStore } from "../config-store.js";
 import * as pricing from "../costs/pricing-catalog.js";
 import { nats } from "../nats.js";
 import {
@@ -597,6 +598,7 @@ describe("B8: a restored input survives a start signal, an interruption and a se
 
   beforeEach(() => {
     dbCreateAgent({ id: "agent-a", name: "Agent A", cwd: stateDir! });
+    configStore.refresh();
     const emit = spyOn(nats, "emit").mockImplementation(async () => {});
     const prewarm = spyOn(pricing, "prewarmPricingCatalog").mockImplementation(() => {});
     cleanups.push(

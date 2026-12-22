@@ -7263,26 +7263,34 @@ describe("recovery admission under contention", () => {
     }
   });
 
-  it("REV-N1 fences the old fallback when its configured agent returns", async () => {
-    getOrCreateSession(SESSION_KEY, "removed", stateDir!);
-    const { dispatcher, enter, close } = snapshotHost();
-    const restartEpoch = "returned";
-    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
-    try {
-      await enter("main", "prepared", "prepared", { prompt: "prepared", deliveryBarrier: "after_response" });
-      const live = dispatcher.streamingSessions.get("main")!;
+  for (const returning of [true, false]) {
+    const scenario = returning
+      ? "the old fallback when its configured agent returns"
+      : "the old executor when its agent disappears";
+    it(`REV-N1 fences ${scenario}`, async () => {
       const config = configStore.getConfig();
       const removed = { ...config.agents.main!, id: "removed" };
-      spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: { ...config.agents, removed } });
-      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
-      expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
-      expect(
-        getDb().query("SELECT json_extract(payload, '$.pendingId') AS id,state FROM work_pause_inputs").all(),
-      ).toEqual([{ id: live.pendingMessages[0]!.pendingId, state: "recorded" }]);
-    } finally {
-      await close();
-    }
-  });
+      const withAgent = { ...config, agents: { ...config.agents, removed } };
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(returning ? config : withAgent);
+      getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "executor-changed";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      try {
+        await enter("main", "prepared", "prepared", { prompt: "prepared", deliveryBarrier: "after_response" });
+        const live = dispatcher.streamingSessions.get("main")!;
+        expect(live.agentId).toBe(returning ? "main" : "removed");
+        configured.mockReturnValue(returning ? withAgent : config);
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+        expect(
+          getDb().query("SELECT json_extract(payload, '$.pendingId') AS id,state FROM work_pause_inputs").all(),
+        ).toEqual([{ id: live.pendingMessages[0]!.pendingId, state: "recorded" }]);
+      } finally {
+        await close();
+      }
+    });
+  }
 
   it("REV-N2 finishes unrelated snapshots before reporting a retention write failure", async () => {
     const { dispatcher, enter, send, close } = snapshotHost();
@@ -7317,6 +7325,7 @@ describe("recovery admission under contention", () => {
         try {
           expect(dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" })).toBe(0);
           expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+          expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([]);
         } finally {
           dispatcher.streamingSessions.set("main", live);
         }
@@ -7397,12 +7406,62 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  it("REV-N2 only the fresh admission reaches the new live executor and its next snapshot", async () => {
+    const config = configStore.getConfig();
+    const other = { ...config.agents.main!, id: "other" };
+    spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: { ...config.agents, other } });
+    const { dispatcher, enter, send, close } = snapshotHost();
+    const restartEpoch = "after-retirement";
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+    try {
+      await enter("main", "old", "sent");
+      await send("main", {
+        ...steeringPrompt("queued"),
+        deliveryBarrier: "after_response",
+        _approvalSource: steeringPrompt("previous").source,
+      });
+      const old = dispatcher.streamingSessions.get("main")!;
+      const queuedId = old.pendingMessages[1]!.pendingId;
+      dispatcher.heldSkipTurnMessages.set("main", ["previous note"]);
+      getOrCreateSession(SESSION_KEY, "other", stateDir!);
+      await enter("main", "fresh", "prepared", {
+        prompt: "fresh",
+        _agentId: "other",
+        deliveryBarrier: "after_response",
+      });
+      const next = dispatcher.streamingSessions.get("main")!;
+      expect(next.agentId).toBe("other");
+      expect(next.pendingMessages).toHaveLength(1);
+      const fresh = next.pendingMessages[0]!;
+      expect(fresh.pendingId).not.toBe(queuedId);
+      expect(fresh.launchPrompt?.prompt).toContain("fresh");
+      expect(fresh.launchPrompt?.prompt).not.toContain("queued");
+      expect(fresh.launchPrompt?.context).toBeUndefined();
+      expect(fresh.launchPrompt?._approvalSource).toBeUndefined();
+      expect(fresh.message.content).not.toContain("previous note");
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+      const saved = dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
+      expect(saved.map((m) => m.pendingId)).toEqual([fresh.pendingId!]);
+      expect(
+        getDb().query("SELECT json_extract(payload,'$.pendingId') AS id,state FROM work_pause_inputs").all(),
+      ).toEqual([{ id: queuedId, state: "recorded" }]);
+    } finally {
+      await close();
+    }
+  });
+
   // Seed the queue boundary with a real admitted grant for the destination.
   // A plain producer-supplied agent ID never constitutes such a grant.
-  for (const mode of ["allowed", "denied", "absent", "attempted", "revoked", "changed text"]) {
+  for (const mode of ["allowed", "denied", "absent", "attempted", "revoked", "changed text", "missing executor"]) {
     it(`REV-N2 revalidates only the successor's own admitted assignment — ${mode}`, async () => {
       const { prepareTaskDispatch, admitTaskDispatch } = await import("../tasks/dispatch-admission.js");
       const types = await import("./message-types.js");
+      const config = configStore.getConfig();
+      const other = { ...config.agents.main!, id: "other" };
+      const configured = spyOn(configStore, "getConfig").mockReturnValue({
+        ...config,
+        agents: { ...config.agents, other },
+      });
       const { task } = dbCreateTask({ title: "Reassignment", instructions: "compute" });
       const key = "agent:other:thread:" + task.threadId;
       const name = "assignment";
@@ -7443,6 +7502,7 @@ describe("recovery admission under contention", () => {
           expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, key)).toBeNull();
         }
         if (mode === "revoked") dbCompleteTask(task.id, { message: "terminal" });
+        if (mode === "missing executor") configured.mockReturnValue(config);
         await sub["drainReleased"]();
         await sub["drainReleased"]();
         expect(seen).toEqual(mode === "allowed" ? [{ ...frozen, [types.recoveryTarget]: target }] : []);
@@ -7474,11 +7534,11 @@ describe("recovery admission under contention", () => {
       bound("last"),
     ];
     expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [{ ...carrier, clientMessageId: "sent" }])).toBe(0);
-    expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [carrier])).toBe(2);
+    expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [carrier])).toBe(3);
     expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [carrier])).toBe(0);
     expect(
       getDb().query("SELECT json_extract(payload, '$.request') AS request FROM work_pause_inputs ORDER BY rowid").all(),
-    ).toEqual([{ request: "owned" }, { request: "last" }]);
+    ).toEqual([{ request: "owned" }, { request: "unbound" }, { request: "last" }]);
   });
 
   for (const peer of ["foreign", "idle"]) {
@@ -10168,12 +10228,44 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
       [
+        "reassigned-grant",
+        "work-pause",
+        "target && admittedSuccessor(key, prompt)",
+        "undefined",
+        "REV-N2 revalidates only the successor's own admitted assignment — allowed",
+        "toEqual",
+      ],
+      [
+        "reassigned-revoked",
+        "work-pause",
+        "if (!admittedSuccessor(row.session_key, prompt))",
+        "if (false)",
+        "REV-N2 revalidates only the successor's own admitted assignment — revoked",
+        "toEqual",
+      ],
+      [
+        "live-agent-stash",
+        "session-dispatcher",
+        "this.retainReassignedQueue(live);",
+        "stashPendingRuntimeMessages(sessionName, live, this.stashedMessages);",
+        "REV-N2 preserves an unattempted successor across agent reassignment — live",
+        "toEqual",
+      ],
+      [
         "snapshot-reassigned-input",
         "session-dispatcher",
-        "owedRestartAtoms(session.sessionKey, successors),",
+        "owedRestartAtoms(sessionKey, unattempted),",
         "[],",
         "REV-N2 preserves an unattempted successor across agent reassignment — snapshot",
-        "toEqual",
+        "toHaveLength",
+      ],
+      [
+        "snapshot-returned-agent",
+        "session-dispatcher",
+        "executor?.id !== session.agentId",
+        "false",
+        "REV-N1 fences the old fallback when its configured agent returns",
+        "toBeNull",
       ],
       [
         "snapshot-persisted-agent",
@@ -11393,8 +11485,13 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
                   : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
                     ? "prompt-subscription"
                     : undefined;
-      const bridges =
-        source === "host-event-loop" ? ["session-dispatcher", "session-launcher"] : bridge ? [bridge] : [];
+      const bridges = label.startsWith("reassigned-")
+        ? ["session-dispatcher", "prompt-subscription"]
+        : source === "host-event-loop"
+          ? ["session-dispatcher", "session-launcher"]
+          : bridge
+            ? [bridge]
+            : [];
       // Mirror just the path under test outside src. All other imports point at the
       // same real modules so spies, error identities and fixture state stay shared.
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));

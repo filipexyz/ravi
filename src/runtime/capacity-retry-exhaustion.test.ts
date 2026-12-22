@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { configStore } from "../config-store.js";
 import * as channelRuntime from "../channels/runtime-events.js";
 import {
   acceptChannelIngress,
@@ -8,6 +9,8 @@ import {
 } from "../channels/backend.js";
 import { attachChatToSession, getOrCreateSession } from "../router/index.js";
 import {
+  dbCreateAgent,
+  dbGetAgent,
   dbGetChannelBackendRuntimeState,
   dbGetDaemonRestartPendingMessages,
   dbUpsertChat,
@@ -537,6 +540,8 @@ describe("restored capacity cancellation delivery", () => {
     retry.providerCapacityRetry = { startedAt, retries: 2, notBefore: startedAt + 12_000 };
     h.streaming.pendingMessages = [retry];
     h.streaming.currentChannelBackend = metadata;
+    if (!dbGetAgent("main")) dbCreateAgent({ id: "main", cwd: stateDir! });
+    configStore.refresh();
     const dispatcher = new RuntimeSessionDispatcher({
       instanceId: "handoff-test",
       maxConcurrentSessions: 1,

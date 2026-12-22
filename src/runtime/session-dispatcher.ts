@@ -56,6 +56,7 @@ import {
 } from "./delivery-queue.js";
 import {
   recordReassignedInputs,
+  reassignedInputAttempted,
   scheduleWorkSuccessors,
   blockingPause,
   hasPausedWork,
@@ -371,7 +372,11 @@ class HeldTurnNotes {
 
   private key(name: string, target?: StartTarget) {
     const owner = target ?? getSessionByName(name) ?? getSession(name);
-    return owner ? JSON.stringify([owner.sessionKey, owner.createdAt]) : JSON.stringify([name]);
+    if (!owner) return JSON.stringify([name]);
+    const agentId = "agentId" in owner ? owner.agentId : getSession(owner.sessionKey)?.agentId;
+    const config = configStore.getConfig();
+    const executor = (agentId && config.agents[agentId]) || config.agents[config.defaultAgent];
+    return JSON.stringify([owner.sessionKey, owner.createdAt, agentId, executor?.id]);
   }
 
   get size() {
@@ -949,10 +954,41 @@ export class RuntimeSessionDispatcher {
     return this.getRuntimeSessionPoolUsedSlots() - reclaimable < limit;
   }
 
+  private retainReassignedQueue(session: RuntimeHostStreamingSession): void {
+    const { sessionKey, sessionAgentId, sessionCreatedAt } = session;
+    const owner = getSession(sessionKey);
+    if (!owner || owner.createdAt !== sessionCreatedAt || !sessionAgentId) return;
+    // Exclude the previous turn, including its approval and continuation. A
+    // prepared but unsent input stays a record, never a cross-agent replay.
+    const successors = new Set(getPendingRuntimeTurnSuccessors(session));
+    const current = new Set(session.currentTurnPendingIds);
+    const candidates =
+      session.currentTurnPendingIds?.length || session.turnActive
+        ? session.pendingMessages.filter(
+            (atom) =>
+              successors.has(atom) ||
+              (session.currentTurnHandedOff === false && atom.pendingId && current.has(atom.pendingId)),
+          )
+        : session.pendingMessages;
+    // The marker changes only the carrier. Keep the host-only bindings of
+    // every folded part and reject spent carriers before splitting them.
+    const copies = candidates.map((atom) => ({ ...atom }));
+    markUnhandedAfterFailure(session, copies);
+    const unattempted = copies.filter((atom) => !reassignedInputAttempted(atom));
+    const recorded = recordReassignedInputs(
+      sessionKey,
+      sessionCreatedAt,
+      sessionAgentId,
+      owedRestartAtoms(sessionKey, unattempted),
+    );
+    log.warn("Session agent changed during delivery", { count: candidates.length, recorded });
+  }
+
   recordDaemonRestartSnapshot(options: DaemonRestartSnapshotOptions): number {
     this.captureCredentialDeadlines();
     const stoppedAt = options.stoppedAt ?? Date.now();
     const snapshots = new Map<string, RestartSnapshotAccumulator>();
+    const retentionFailures: unknown[] = [];
 
     const getAccumulator = (sessionName: string, overrides: Partial<RestartSnapshotAccumulator> = {}) => {
       const sessionEntry = overrides.sessionKey
@@ -1042,23 +1078,12 @@ export class RuntimeSessionDispatcher {
       }
       const config = configStore.getConfig();
       const executor = config.agents[liveOwner.agentId] ?? config.agents[config.defaultAgent];
-      if (
-        liveOwner.agentId !== session.sessionAgentId ||
-        (session.agentId !== session.sessionAgentId && executor?.id !== session.agentId)
-      ) {
-        // Recheck the persisted owner before any live authority enters the
-        // accumulator. The old turn cannot authorize a successor for this agent.
-        const successors =
-          session.currentTurnPendingIds?.length || session.turnActive
-            ? getPendingRuntimeTurnSuccessors(session)
-            : session.pendingMessages;
-        const recorded = recordReassignedInputs(
-          session.sessionKey,
-          liveOwner.createdAt,
-          session.sessionAgentId,
-          owedRestartAtoms(session.sessionKey, successors),
-        );
-        log.warn("Restart inputs require fresh admission after agent change", { count: successors.length, recorded });
+      if (liveOwner.agentId !== session.sessionAgentId || executor?.id !== session.agentId) {
+        try {
+          this.retainReassignedQueue(session);
+        } catch (error) {
+          retentionFailures.push(error);
+        }
         continue;
       }
       if (shouldSkipDaemonRestartTaskSessionSnapshot(sessionName, session)) {
@@ -1260,6 +1285,7 @@ export class RuntimeSessionDispatcher {
       recorded++;
     }
 
+    if (retentionFailures.length) throw new AggregateError(retentionFailures, "Failed to retain reassigned inputs");
     if (recorded > 0) {
       log.info("Recorded daemon restart session snapshots", {
         restartEpoch: options.restartEpoch,
@@ -2042,12 +2068,12 @@ export class RuntimeSessionDispatcher {
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
     const consumedNotes: { index: number; note: HeldNote }[] = [];
-    const target =
-      prompt[recoveryTarget] ??
-      (sessionKeyOverride
-        ? getSession(sessionKeyOverride)
-        : (getSessionByName(sessionName) ?? getSession(sessionName))) ??
-      undefined;
+    const binding = prompt[recoveryTarget];
+    const target = binding
+      ? { ...binding, agentId: getSession(binding.sessionKey)?.agentId }
+      : ((sessionKeyOverride
+          ? getSession(sessionKeyOverride)
+          : (getSessionByName(sessionName) ?? getSession(sessionName))) ?? undefined);
     try {
       await this.dispatchImmediate(
         sessionName,
@@ -2206,7 +2232,12 @@ export class RuntimeSessionDispatcher {
     };
     const startForPrompt = (retainReleasedSlot: boolean) =>
       startWithStagedInputs(retainReleasedSlot).catch((error) => restoreOnCapacityRefusal(error));
-    prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt, consumedNotes, noteOwner);
+    if (
+      (!sessionEntry || sessionEntry.agentId === agentId) &&
+      (!noteOwner || !("agentId" in noteOwner) || noteOwner.agentId === agentId)
+    ) {
+      prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt, consumedNotes, noteOwner);
+    }
     // After held `!!` text joins the turn, so the Knowledge line sits right
     // under the surface hint, above everything the model reads this turn.
     prompt = withKnowledgePreamble(prompt, { agentId: agent.id, sessionName });
@@ -2255,6 +2286,10 @@ export class RuntimeSessionDispatcher {
       }
       requestedProvider = resolveSelectedProvider();
     };
+    const agentChanged = (live: RuntimeHostStreamingSession) =>
+      live.agentId !== agent.id ||
+      (live.sessionAgentId !== undefined &&
+        (live.sessionAgentId !== agentId || live.sessionAgentId !== sessionEntry?.agentId));
     const shouldDeferSavedProviderChange = (live: RuntimeHostStreamingSession): boolean => {
       const barrier = getRuntimePromptDeliveryBarrier(prompt);
       // Saved configuration changes the next provider turn. Preserve the exact
@@ -2265,7 +2300,7 @@ export class RuntimeSessionDispatcher {
       // override still switch mid-turn.
       return (
         !live.done &&
-        live.agentId === agent.id &&
+        !agentChanged(live) &&
         !modelBrokerPlan &&
         !prompt._runtimeProviderId &&
         (sessionEntry?.runtimeProviderConfigRevision ?? 0) !== (live.runtimeProviderConfigRevision ?? 0) &&
@@ -2329,7 +2364,8 @@ export class RuntimeSessionDispatcher {
     if (
       existing &&
       (shouldDeferSavedProviderChange(existing) ||
-        (!idleQuotaSlot(existing) &&
+        (!agentChanged(existing) &&
+          !idleQuotaSlot(existing) &&
           shouldQueuePromptOnLiveSession(sessionName, existing, prompt, agent.id, sessionRuntimeProviderOverride, {
             provider: requestedProvider,
             revision: sessionEntry?.runtimeProviderConfigRevision ?? 0,
@@ -2380,8 +2416,9 @@ export class RuntimeSessionDispatcher {
       }
       const retireForRuntimeIdentityChange = (live: RuntimeHostStreamingSession): boolean => {
         if (this.streamingSessions.get(sessionName) !== live || live.done) return false;
-        let restartReason = live.agentId !== agent.id ? "agent_change" : "provider_change";
-        if (live.agentId === agent.id && live.queryHandle.provider === requestedProvider) {
+        const reassigned = agentChanged(live);
+        let restartReason = reassigned ? "agent_change" : "provider_change";
+        if (!reassigned && live.queryHandle.provider === requestedProvider) {
           // A sibling session can use up a shared account. Retire only a fully
           // idle handle; active input, approvals and in-flight tools keep ownership.
           const slot = idleQuotaSlot(live);
@@ -2405,7 +2442,9 @@ export class RuntimeSessionDispatcher {
           queueSize: live.pendingMessages.length,
         });
 
-        if (live.pendingMessages.length > 0) {
+        if (reassigned) {
+          this.retainReassignedQueue(live);
+        } else if (live.pendingMessages.length > 0) {
           stashPendingRuntimeMessages(sessionName, live, this.stashedMessages, {
             crashRecovery: this.options.crashRecovery,
           });
