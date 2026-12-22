@@ -7,9 +7,10 @@
 // `~/.bun/install/global/node_modules/ravi.bot`; PM2 with one `ravi` (and at most one
 // `ravi-channels`, at most one `ravi-nats`) run by that package; the default state `~/.ravi`, a real
 // directory, selected without RAVI_STATE_DIR pointing elsewhere.
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 /** Legacy versions whose cleanup rules were read (design/first-migration-legacy.md). */
 export const ELIGIBLE_LEGACY_VERSIONS = Object.freeze(["3.261213.13"]);
@@ -59,7 +60,7 @@ export function hostEligibilityProbe(
     processes,
     resolveReal: (path) => {
       try {
-        return realpathSync(path);
+        return safeRealpathSync(path);
       } catch {
         // no-cause: an unresolvable path is compared as written, and so never matches a resolved link.
         return path;
@@ -75,7 +76,7 @@ export function hostEligibilityProbe(
     },
     isRealDirectory: (path) => {
       try {
-        return lstatSync(path).isDirectory() && realpathSync(path) === path;
+        return lstatSync(path).isDirectory() && safeRealpathSync(path) === path;
       } catch {
         // no-cause: a missing or unreadable state is not the exercised form.
         return false;

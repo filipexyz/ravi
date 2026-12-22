@@ -15,9 +15,10 @@
 // line is ever printed, logged or returned except where it is (`source:line`) and the deep path
 // itself, cut right after `ravi.bot/` plus at most the next path segments, never an argument.
 import { spawnSync } from "node:child_process";
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pm2ReadEnv } from "../pm2-env-allowlist.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 /**
  * `where`: "<source>:<line number>"; `path`: only the deep path, masked (N9). `unreadableSystem`: a system file
@@ -69,7 +70,7 @@ export function readSource(path: string): string | null | false {
     }
     if (info.isCharacterDevice()) {
       try {
-        if (realpathSync(path) === "/dev/null") return null;
+        if (safeRealpathSync(path) === "/dev/null") return null;
       } catch {
         // no-cause: a target that cannot be resolved is an incomplete scan.
         return false;
@@ -132,7 +133,7 @@ export function hostReferenceProbe(home: string): ReferenceProbe {
     read: readSource,
     realDir: (dir) => {
       try {
-        return realpathSync(dir);
+        return safeRealpathSync(dir);
       } catch {
         // no-cause: a directory that cannot be resolved is compared as written.
         return dir;
