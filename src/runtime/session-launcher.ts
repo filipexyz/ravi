@@ -696,7 +696,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
         // and preserve the original typed refusal for the admission owner.
         failedTransfer = { key: dbSessionKey, createdAt: session.createdAt, messages: successors };
         log.error("Could not persist accepted successors after a refused start", {
-          sessionKey: dbSessionKey,
+          sessionRef: logRef(dbSessionKey),
           count: successors.length,
           error,
         });

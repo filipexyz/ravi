@@ -1,3 +1,4 @@
+import { logRef } from "../channels/log-ref.js";
 import { resolveRetainedStartTarget } from "./start-admission-resume.js";
 import type { DeferredPromptDelivery } from "./prompt-subscription.js";
 import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
@@ -822,7 +823,7 @@ export class RuntimeSessionDispatcher {
         this.failedSuccessorTransfers.delete(batch);
       } catch (error) {
         log.error("Accepted successors still awaiting storage", {
-          sessionKey: batch.key,
+          sessionRef: logRef(batch.key),
           count: batch.messages.length,
           error,
         });

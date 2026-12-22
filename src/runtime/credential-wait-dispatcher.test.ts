@@ -4758,7 +4758,7 @@ describe("recovery admission under contention", () => {
         try {
           expect((await generator.next()).value?.message.content).toBe("already-running");
           live.onTurnComplete?.();
-          const waiting = generator.next();
+          let waiting = generator.next();
           await new Promise<void>((resolve) => setImmediate(resolve));
           expect(typeof live.pushMessage).toBe("function");
           dispatcher.streamingSessions.set("moved", live);
@@ -4785,8 +4785,11 @@ describe("recovery admission under contention", () => {
           if (offset < 0) {
             expect(restoredInputText((await waiting).value?.message.content)).toBe("held-original");
             live.onTurnComplete?.();
+            // The generator only removes the yielded input when the consumer resumes it.
+            waiting = generator.next();
           }
           await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(live.pendingMessages).toHaveLength(0);
           expect(dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)?.metadata?.claimedHeldInputs).toEqual([id]);
           await intake.send(wake);
           expect(intake.msg.ack).toHaveBeenCalledTimes(2);
@@ -4794,7 +4797,7 @@ describe("recovery admission under contention", () => {
           expect(live.pendingMessages).toHaveLength(0);
           live.done = true;
           live.pushMessage?.(null);
-          expect((await (offset < 0 ? generator.next() : waiting)).done).toBeTrue();
+          expect((await waiting).done).toBeTrue();
         } finally {
           live.done = true;
           live.onTurnComplete?.();
