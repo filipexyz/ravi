@@ -430,7 +430,7 @@ export function holdPausedInput(
     // The publisher may already have marked the wake delivered before the
     // owner paused. Transfer the actual inputs before acknowledging the wake.
     try {
-      transferPausedRestartInputs(wake.restartEpoch, key);
+      if (transferPausedRestartInputs(wake.restartEpoch, key)) return true;
     } catch (cause) {
       throw new PendingRestartTransfer(wake.restartEpoch, key, cause);
     }
@@ -464,58 +464,61 @@ export function snapshotAttempted(atom: RuntimeUserMessage, current: boolean, ha
   return current ? handedOff !== false : stashedAttempted(atom);
 }
 
-function transferPausedRestartInputs(epoch: string, key: string): void {
+function transferPausedRestartInputs(epoch: string, key: string): boolean {
   const db = getDb();
-  db.transaction(() => {
-    const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, key);
-    if (!snapshot) return;
-    if (retainReassignedSnapshot(epoch, key, snapshot.metadata)) return;
-    const session = db
-      .query("SELECT coalesce(name,session_key) AS name, created_at FROM sessions WHERE session_key=?")
-      .get(key) as { name: string; created_at: number } | null;
-    if (!session) return;
-    const current = snapshot.metadata?.currentTurnPendingIds;
-    const active = new Set(Array.isArray(current) ? current : []);
-    for (const raw of dbGetDaemonRestartPendingMessages(epoch, key)) {
-      const atom = raw as RuntimeUserMessage;
-      const id = atom?.pendingId;
-      if (
-        !id ||
-        !atom.launchPrompt ||
-        atom.restartTarget?.sessionKey !== key ||
-        atom.restartTarget.createdAt !== session.created_at ||
-        (snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt))
-      )
-        continue;
-      if (retainChangedOwner(atom)) continue;
-      // Ordinary inputs have no credential deadline. The publication is
-      // already durable, so transfer their ownership before the wake ACK.
-      // Bootstrap inputs have their own admission and validation protocol.
-      if (atom.credentialDeadline === undefined && !atom.restartReceipt) {
-        if (atom.bootstrapInput || atom.retainedSupplement) continue;
-        transferOrdinaryRestart(
+  const retained = db
+    .transaction(() => {
+      const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, key);
+      if (!snapshot) return;
+      if (retainReassignedSnapshot(epoch, key, snapshot.metadata)) return true;
+      const session = db
+        .query("SELECT coalesce(name,session_key) AS name, created_at FROM sessions WHERE session_key=?")
+        .get(key) as { name: string; created_at: number } | null;
+      if (!session) return;
+      const current = snapshot.metadata?.currentTurnPendingIds;
+      const active = new Set(Array.isArray(current) ? current : []);
+      for (const raw of dbGetDaemonRestartPendingMessages(epoch, key)) {
+        const atom = raw as RuntimeUserMessage;
+        const id = atom?.pendingId;
+        if (
+          !id ||
+          !atom.launchPrompt ||
+          atom.restartTarget?.sessionKey !== key ||
+          atom.restartTarget.createdAt !== session.created_at ||
+          (snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt))
+        )
+          continue;
+        if (retainChangedOwner(atom)) continue;
+        // Ordinary inputs have no credential deadline. The publication is
+        // already durable, so transfer their ownership before the wake ACK.
+        // Bootstrap inputs have their own admission and validation protocol.
+        if (atom.credentialDeadline === undefined && !atom.restartReceipt) {
+          if (atom.bootstrapInput || atom.retainedSupplement) continue;
+          transferOrdinaryRestart(
+            key,
+            epoch,
+            atom,
+            snapshotAttempted(atom, active.has(id), snapshot.metadata?.currentTurnHandedOff),
+            atom.restartTarget.createdAt,
+            snapshot.sessionName !== session.name,
+          );
+          continue;
+        }
+        // The generator and pause must compete for the same uncommitted
+        // receipt even if another shutdown saved this copy in a later epoch.
+        if (!atom.restartReceipt || atom.restartReceipt.committed) atom.restartReceipt = { epoch, key, id };
+        transferAtom(
           key,
-          epoch,
           atom,
-          snapshotAttempted(atom, active.has(id), snapshot.metadata?.currentTurnHandedOff),
+          snapshotAttempted(atom, active.has(atom.pendingId), snapshot.metadata?.currentTurnHandedOff),
+          "all",
+          undefined,
           atom.restartTarget.createdAt,
-          snapshot.sessionName !== session.name,
         );
-        continue;
       }
-      // The generator and pause must compete for the same uncommitted
-      // receipt even if another shutdown saved this copy in a later epoch.
-      if (!atom.restartReceipt || atom.restartReceipt.committed) atom.restartReceipt = { epoch, key, id };
-      transferAtom(
-        key,
-        atom,
-        snapshotAttempted(atom, active.has(atom.pendingId), snapshot.metadata?.currentTurnHandedOff),
-        "all",
-        undefined,
-        atom.restartTarget.createdAt,
-      );
-    }
-  }).immediate();
+    })
+    .immediate();
+  return retained === true;
 }
 
 // Call under the same write transaction as storeInput. Transferring

@@ -4648,6 +4648,45 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  it("B11 rejects a stale input target inside a current snapshot", () => {
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    const queueOwner = { sessionKey: SESSION_KEY, createdAt, agentId: "main", executorId: "main" };
+    const dispatcher = dispatcherForRecovery();
+    try {
+      // Keep both owner bindings current. Only the input target changes.
+      for (const stale of [false, true]) {
+        const restartEpoch = stale ? "old-target" : "current-target";
+        const now = Date.now();
+        const input = createQueuedRuntimeUserMessage({ prompt: "held-original" });
+        input.queueOwner = queueOwner;
+        input.restartTarget = { sessionKey: SESSION_KEY, createdAt: stale ? createdAt - 1 : createdAt };
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+        dbRecordDaemonRestartSessionSnapshot({
+          restartEpoch,
+          sessionName: "main",
+          sessionKey: SESSION_KEY,
+          activity: "running",
+          nonIdle: true,
+          stoppedAt: now,
+          lastActivityAt: now,
+          metadata: { queueOwner },
+          pendingMessages: [input],
+        });
+        const wake = buildDaemonRestartResumePrompt({
+          restartEpoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "pending_only",
+        });
+        const prepared = dispatcher["prepareDaemonRestartResumePrompt"]("main", wake, null);
+        if (stale) expect(prepared).toBeNull();
+        else expect(prepared?.messages.map((m) => m.pendingId)).toEqual([input.pendingId]);
+      }
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
   for (const change of ["stable", "vacant", "reuse", "recreate", "recreate after snapshot", "expired"]) {
     it(`B11 stopped waiter restores only the saved generation — ${change}`, async () => {
       const credential = exhaustedClaudeCredential();
@@ -6391,10 +6430,12 @@ describe("recovery admission under contention", () => {
               expect(stash.map((m) => m.pendingId)).toEqual([secondId!]);
               const types = await import("./message-types.js");
               blockedTarget = stash[0]!.launchPrompt?.[types.recoveryTarget];
-              // The final pause filter failed, outside the generator's trace catch.
-              // Only the host can mark and bind the freshly queued second input here.
-              if (scenario === "boot missing target") {
+              // A prepared copy can already be marked by the stash helper. The queued
+              // input has no client ID, so only the host finalizer can mark it here.
+              if (scenario === "boot queued" || scenario === "boot missing target") {
                 expect(stash[0]!.unhandedAfterFailure ? "host marked" : "host unmarked").toBe("host marked");
+              }
+              if (scenario === "boot missing target") {
                 const bound =
                   blockedTarget?.sessionKey === owner.session_key &&
                   blockedTarget.createdAt === owner.session_created_at;
@@ -7292,6 +7333,75 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  for (const phase of ["before publication", "after publication", "paused after publication"]) {
+    it(`REV-B2 fences the prepared fallback when its configured executor returns — ${phase}`, async () => {
+      getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+      const restoreAgent = () =>
+        configured.mockReturnValue({
+          ...config,
+          agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+        });
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "fallback-stop";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      let id: string;
+      try {
+        await enter("main", "held", "prepared", { prompt: "held", deliveryBarrier: "after_response" });
+        const live = dispatcher.streamingSessions.get("main")!;
+        expect(live.agentId).toBe("main");
+        expect(live.sessionAgentId).toBe("removed");
+        id = live.pendingMessages[0]!.pendingId!;
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+      } finally {
+        await close();
+      }
+      closeSessionStore();
+      closeRouterDb();
+      const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const { sub } = liveIntake(next);
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      start.mockClear();
+      try {
+        const snapshot = dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)!;
+        expect(snapshot.metadata?.live).toBeTrue();
+        const published: RuntimeLaunchPrompt[] = [];
+        if (phase === "before publication") restoreAgent();
+        await deliverDaemonRestartSessionEvent(
+          { restartEpoch, reason: "test", sessionName: "main", sessionKey: SESSION_KEY, kind: "active", snapshot },
+          {
+            hasDelivery: dbHasDaemonRestartResumeDelivery,
+            markDelivered: dbMarkDaemonRestartResumeDelivered,
+            isTerminalTaskSession: () => false,
+            resolveSource: () => undefined,
+            publish: async (_name, wake) => {
+              published.push(wake);
+            },
+          },
+        );
+        expect(published).toHaveLength(phase === "before publication" ? 0 : 1);
+        restoreAgent();
+        const pause =
+          phase === "paused after publication" ? applyWorkControl(SESSION_KEY, "owner", "hold", "!pause") : undefined;
+        for (const wake of published) await next.handlePromptImmediate("main", structuredClone(wake));
+        if (pause) expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
+        // Even reverting configuration cannot resurrect a retained epoch.
+        configured.mockReturnValue(config);
+        for (const wake of published) await next.handlePromptImmediate("main", structuredClone(wake));
+        await sub["drainReleased"]();
+        expect(start).not.toHaveBeenCalled();
+        expect(
+          getDb().query("SELECT state,admitted,json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs").all(),
+        ).toEqual([{ state: "recorded", admitted: 0, id }]);
+        const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+        expect(notices.map((item) => item.assignedToAgentId)).toEqual(["removed"]);
+      } finally {
+        next.shutdownAll();
+      }
+    });
+  }
+
   it("REV-N2 finishes unrelated snapshots before reporting a retention write failure", async () => {
     const { dispatcher, enter, send, close } = snapshotHost();
     const restartEpoch = "retention-failure";
@@ -7361,7 +7471,10 @@ describe("recovery admission under contention", () => {
         getOrCreateSession(SESSION_KEY, "other", stateDir!);
         if (path === "live") {
           const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+          // A later owner check could drain a wrongly published stash before we inspect it.
+          const stashed = spyOn(dispatcher.stashedMessages, "set");
           await dispatcher.handlePromptImmediate("main", { prompt: "new route", _agentId: "other" });
+          expect(stashed.mock.calls.flatMap(([, messages]) => messages.map((m) => m.pendingId))).not.toContain(id);
           expect(start).toHaveBeenCalledTimes(1);
           expect(dispatcher.stashedMessages.get("main") ?? []).toEqual([]);
           expect(start.mock.calls[0]![0].prompt.context).toBeUndefined();
@@ -7460,7 +7573,6 @@ describe("recovery admission under contention", () => {
     "snapshot write failure",
   ]) {
     it(`REV-N2 keeps one private input through two cold restarts — ${path}`, async () => {
-      const { stashPendingRuntimeMessages, shutdownRuntimeStreamingSession } = await import("./host-session.js");
       const config = configStore.getConfig();
       const other = { ...config.agents.main!, id: "other" };
       spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: { ...config.agents, other } });
@@ -7481,10 +7593,9 @@ describe("recovery admission under contention", () => {
         expect(id).toBeTruthy();
         expect(original.launchPrompt?.context?.messageId).toBe("message-retained");
         if (path.startsWith("stash") || path === "after stop") {
-          stashPendingRuntimeMessages("main", live, dispatcher.stashedMessages);
+          expect(dispatcher.abortSession("main")).toBeTrue();
           expect(dispatcher.stashedMessages.get("main")?.some((m) => m.pendingId === id)).toBeTrue();
-          dispatcher.streamingSessions.delete("main");
-          shutdownRuntimeStreamingSession(live);
+          expect(dispatcher.streamingSessions.has("main")).toBeFalse();
         }
         if (path !== "after stop") getOrCreateSession(SESSION_KEY, "other", stateDir!);
         if (path.endsWith("write failure")) {
@@ -10498,12 +10609,20 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "toBeNull",
       ],
       [
+        "reassigned-publication",
+        "daemon-restart-resume",
+        "retainReassignedSnapshot(restartEpoch, sessionKey, snapshot.metadata)",
+        "false",
+        "REV-B2 fences the prepared fallback when its configured executor returns — before publication",
+        "toHaveLength",
+      ],
+      [
         "live-agent-stash",
         "session-dispatcher",
         "this.retainReassignedQueue(live);",
         "stashPendingRuntimeMessages(sessionName, live, this.stashedMessages);",
         "REV-N2 preserves an unattempted successor across agent reassignment — live",
-        "toEqual",
+        "toContain",
       ],
       [
         "snapshot-reassigned-input",
@@ -10711,7 +10830,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "host-event-loop",
         "markUnhandedAfterFailure(streaming, stash);",
         "",
-        "SEC-N18 occupied recovery slot — boot missing target",
+        "SEC-N18 occupied recovery slot — boot queued",
         'Received: "host unmarked"',
       ],
       [
@@ -11205,7 +11324,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "paused-wake",
         "work-pause",
-        "transferPausedRestartInputs(wake.restartEpoch, key);",
+        "if (transferPausedRestartInputs(wake.restartEpoch, key)) return true;",
         "",
         "B11 pause after publication — intake — offset -1 ms",
         "toEqual",
@@ -11287,7 +11406,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "session-dispatcher",
         "current?.createdAt !== target.createdAt ||",
         "!current ||",
-        "B11 stopped waiter restores only the saved generation — recreate after snapshot",
+        "B11 rejects a stale input target inside a current snapshot",
         "toBeNull",
       ],
       [
