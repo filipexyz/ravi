@@ -1,6 +1,12 @@
 import { claimQuotaSwitch, markQuotaHeld } from "./credential-episode.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { PendingRestartTransfer, holdPausedAtom, holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
+import {
+  PendingRestartTransfer,
+  retainReleasedInput,
+  holdPausedAtom,
+  holdPausedInput,
+  scheduleWorkSuccessors,
+} from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -261,6 +267,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const runId = createSessionTraceRunId();
   const resumeStashedMessages = prompt._resumeStashedMessages === true;
 
+  if (retainReleasedInput(prompt)) return;
   const sessionIdentity = resolveRuntimeSessionIdentity({ sessionName, prompt });
   if (!sessionIdentity) {
     // The agent disappeared between dispatch and launch. Permanent, so record
@@ -583,6 +590,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     const staleTask = !isCurrentTaskDispatch(dbSessionKey, prompt);
     if (
       staleTask ||
+      retainReleasedInput(prompt) ||
       (launchAtom
         ? holdPausedAtom(dbSessionKey, launchAtom)
         : options.holdPausedRecovery?.(dbSessionKey) || holdPausedInput(dbSessionKey, prompt, { admitted: true }))

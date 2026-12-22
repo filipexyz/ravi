@@ -7333,6 +7333,211 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  function expectOnlyRetained(id: string) {
+    expect(
+      getDb().query("SELECT state,admitted,json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs").all(),
+    ).toEqual([{ state: "recorded", admitted: 0, id }]);
+    const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+    expect(notices.map((item) => item.assignedToAgentId)).toEqual(["removed"]);
+  }
+
+  for (const path of ["restart", "stop", "stable"]) {
+    it(`REV-B1 terminal successor keeps the launch owner — ${path}`, async () => {
+      getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+      const { dispatcher, enter, send, close } = snapshotHost();
+      const epoch = "terminal-stop";
+      dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+      try {
+        await enter("main", "first", "sent", { prompt: "first", deliveryBarrier: "after_response" });
+        await send("main", { prompt: "terminal-successor", deliveryBarrier: "after_response" });
+        const live = dispatcher.streamingSessions.get("main")!;
+        const next = live.pendingMessages[1]!;
+        const id = next.pendingId!;
+        expect(live.agentId).toBe("main");
+        if (path !== "stable")
+          configured.mockReturnValue({
+            ...config,
+            agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+          });
+        const copies = hostLoop.copyTerminalQueue(live, [next]);
+        expect(copies[0]?.queueOwner).toEqual({
+          sessionKey: SESSION_KEY,
+          createdAt: getSession(SESSION_KEY)!.createdAt,
+          agentId: "removed",
+          executorId: "main",
+        });
+        dispatcher.stashedMessages.set("main", copies);
+        live.done = true;
+        dispatcher.streamingSessions.delete("main");
+        const delivered: string[] = [];
+        const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async (opts) => {
+          delivered.push(await deliveredText(opts));
+        });
+        start.mockClear();
+        if (path === "stop") {
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+          expect(dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)).toBeNull();
+        } else {
+          await dispatcher["restartStashedSession"]("main", "provider_change");
+        }
+        if (path === "stable") {
+          expect(delivered).toEqual([expect.stringContaining("terminal-successor")]);
+          expect(getDb().query("SELECT receipt FROM work_pause_inputs").all()).toEqual([]);
+        } else {
+          expect(start).not.toHaveBeenCalled();
+          expectOnlyRetained(id);
+        }
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  it("REV-N3 a free former name cannot retire a renamed handle", async () => {
+    const { dispatcher, enter, send, close } = snapshotHost();
+    try {
+      await enter("main", "first", "sent");
+      await send("main", { prompt: "successor", deliveryBarrier: "after_response" });
+      const live = dispatcher.streamingSessions.get("main")!;
+      const ids = live.pendingMessages.map((m) => m.pendingId);
+      renameSessionName(SESSION_KEY, "moved");
+      await expect(dispatcher.handlePromptImmediate("main", { prompt: "late" })).rejects.toThrow();
+      expect(dispatcher.streamingSessions.get("main")).toBe(live);
+      expect(live.done).toBeFalse();
+      expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(ids);
+      expect(getDb().query("SELECT receipt FROM work_pause_inputs").all()).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("REV-B2 a late executor change converts each claimed part just once", async () => {
+    const { drainReleasedWork, retainReleasedInput, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const config = configStore.getConfig();
+    const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "removed", executorId: "main" };
+    const parts = ["left", "right"].map((pendingId) => ({
+      ...createQueuedRuntimeUserMessage({ prompt: pendingId }),
+      pendingId,
+    }));
+    scheduleWorkSuccessors(SESSION_KEY, [{ ...parts[1]!, queueOwner: owner, foldedFrom: parts }], new Set(), createdAt);
+    const seen: string[] = [];
+    const drain = () =>
+      drainReleasedWork(async (_name, prompt) => {
+        configured.mockReturnValue({
+          ...config,
+          agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+        });
+        if (!retainReleasedInput(prompt)) seen.push(prompt.prompt);
+        configured.mockReturnValue(config);
+      });
+    await drain();
+    await drain();
+    expect(seen).toEqual([]);
+    expect(
+      getDb()
+        .query(
+          "SELECT json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs WHERE state='recorded' AND admitted=0 ORDER BY rowid",
+        )
+        .all(),
+    ).toEqual([{ id: "left" }, { id: "right" }]);
+    expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(2);
+  });
+
+  for (const ingress of ["boot", "published"])
+    for (const change of ["return", "stable"]) {
+      it(`REV-B2 rechecks a transferred pause — ${ingress} — ${change}`, async () => {
+        getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+        const config = configStore.getConfig();
+        const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+        const restoreAgent = () =>
+          configured.mockReturnValue({
+            ...config,
+            agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+          });
+        const { dispatcher, enter, close } = snapshotHost();
+        const restartEpoch = "fallback-stop";
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+        let id: string;
+        try {
+          await enter("main", "held", "prepared", { prompt: "held", deliveryBarrier: "after_response" });
+          const live = dispatcher.streamingSessions.get("main")!;
+          expect(live.agentId).toBe("main");
+          expect(live.sessionAgentId).toBe("removed");
+          id = live.pendingMessages[0]!.pendingId!;
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        } finally {
+          await close();
+        }
+        closeSessionStore();
+        closeRouterDb();
+        const snapshot = dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)!;
+        const published: RuntimeLaunchPrompt[] = [];
+        const pause = () => applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+        let held = ingress === "boot" ? pause() : undefined;
+        await deliverDaemonRestartSessionEvent(
+          { restartEpoch, reason: "test", sessionName: "main", sessionKey: SESSION_KEY, kind: "active", snapshot },
+          {
+            hasDelivery: dbHasDaemonRestartResumeDelivery,
+            markDelivered: dbMarkDaemonRestartResumeDelivered,
+            isTerminalTaskSession: () => false,
+            resolveSource: () => undefined,
+            publish: async (_name, wake) => {
+              published.push(wake);
+            },
+          },
+        );
+        expect(published).toHaveLength(ingress === "boot" ? 0 : 1);
+        held ??= pause();
+        const receiver = dispatcherForRecovery();
+        try {
+          for (const wake of published) await receiver.handlePromptImmediate("main", structuredClone(wake));
+        } finally {
+          receiver.shutdownAll();
+        }
+        expect(
+          getDb()
+            .query(
+              "SELECT state,admitted,json_extract(queue_binding,'$.pendingId') AS id FROM work_pause_inputs WHERE state='waiting'",
+            )
+            .all(),
+        ).toEqual([{ state: "waiting", admitted: 1, id }]);
+        closeSessionStore();
+        closeRouterDb();
+        if (change === "return") restoreAgent();
+        expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + held.id).resumed).toBeTrue();
+        const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const { sub } = liveIntake(next);
+        const seen: string[] = [];
+        const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async (opts) => {
+          if (change === "return") return;
+          expect(createQueuedRuntimeUserMessage(opts.prompt).pendingId).toBe(id);
+          seen.push(await deliveredText(opts));
+        });
+        start.mockClear();
+        try {
+          await sub["drainReleased"]();
+          await sub["drainReleased"]();
+          configured.mockReturnValue(config);
+          closeSessionStore();
+          closeRouterDb();
+          await sub["drainReleased"]();
+          if (change === "return") {
+            expect(start).not.toHaveBeenCalled();
+            expectOnlyRetained(id);
+          } else {
+            expect(seen).toEqual([expect.stringContaining("held")]);
+            expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(0);
+          }
+        } finally {
+          next.shutdownAll();
+        }
+      });
+    }
+
   for (const phase of ["before publication", "after publication", "paused after publication"]) {
     it(`REV-B2 fences the prepared fallback when its configured executor returns — ${phase}`, async () => {
       getOrCreateSession(SESSION_KEY, "removed", stateDir!);
@@ -10584,6 +10789,38 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "reassigned-fold",
+        "work-pause",
+        "part.queueOwner || !carrier.queueOwner ? part : { ...part, queueOwner: carrier.queueOwner }",
+        "part",
+        "REV-B2 a late executor change converts each claimed part just once",
+        "toEqual",
+      ],
+      [
+        "terminal-owner",
+        "host-event-loop",
+        "return bindQueueOwner(streaming, copies);",
+        "return copies;",
+        "REV-B1 terminal successor keeps the launch owner — restart",
+        "toEqual",
+      ],
+      [
+        "reassigned-pause-storage",
+        "work-pause",
+        "const binding = opts.binding ?? prompt[releasedInput];",
+        "const binding = undefined;",
+        "REV-B2 rechecks a transferred pause — published — return",
+        "toEqual",
+      ],
+      [
+        "reassigned-pause-executor",
+        "work-pause",
+        "executor?.id === owner.executorId",
+        "true",
+        "REV-B2 rechecks a transferred pause — boot — return",
+        "toHaveBeenCalled",
+      ],
       [
         "reassigned-record",
         "work-pause",

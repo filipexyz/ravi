@@ -221,6 +221,13 @@ export const retainedSupplement = Symbol("retainedSupplement");
 
 /** Host-only. A recovered input may run only in the generation recorded before buffering. */
 export const recoveryTarget = Symbol("recoveryTarget");
+/** Only the pause reader restores this host-owned binding. */
+export const releasedInput = Symbol("releasedInput");
+export type ReleasedInput = {
+  owner: { sessionKey: string; createdAt: number; agentId: string; executorId: string };
+  pendingId: string;
+  receipt: string;
+};
 /** Kept off the wire. Validate the original envelope, before host decoration. */
 export const bootstrapBinding = Symbol("bootstrapBinding");
 
@@ -248,6 +255,7 @@ export class CancelledBootstrapInput extends Error {
 /** Prompt message structure */
 export interface PromptMessage {
   [recoveryTarget]?: { sessionKey: string; createdAt: number };
+  [releasedInput]?: ReleasedInput;
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
   [boundNotes]?: {

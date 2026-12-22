@@ -88,6 +88,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   restartTarget?: { sessionKey: string; createdAt: number };
   /** Host binding of the queue, independent of the prompt's requested agent. */
   queueOwner?: { sessionKey: string; createdAt: number; agentId: string; executorId: string };
+  /** Generated recovery context is never a user request to retain. */
+  recoveryNotice?: true;
   /** Stashed before the adapter could pull this input. Cleared at handoff. */
   unhandedAfterFailure?: true;
   credentialDeadline?: number;
@@ -424,6 +426,12 @@ export function bindQueueOwner(
   if (sessionCreatedAt === undefined || !sessionAgentId) return messages;
   for (const message of messages) {
     message.queueOwner ??= { sessionKey, createdAt: sessionCreatedAt, agentId: sessionAgentId, executorId: agentId };
+    if (message.foldedFrom) {
+      message.foldedFrom = message.foldedFrom.map((part) => ({
+        ...part,
+        queueOwner: part.queueOwner ?? message.queueOwner,
+      }));
+    }
   }
   return messages;
 }

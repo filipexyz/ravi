@@ -92,6 +92,8 @@ The local inbox item `runtime_agent_changed` explains why the original owner mus
 
 In `Session agent changed during delivery`, `count` measures candidate queue entries. A single folded entry may contain several inputs. `recorded` counts newly inserted inputs, including retained task inputs. Repeated receipts, attempts and invalid targets add no rows. These numbers can differ in either direction.
 
+A host-transferred waiting row carries its pending ID and launch identity in `queue_binding`. The daemon adds this nullable column when preparing the database. Existing unbound rows and ordinary paused intake have no recorded launch identity. Keep previous workers stopped while bound work remains pending. Older workers cannot enforce the check. An already handed-off turn is interrupted on reassignment without a new retained request or inbox notice. Check terminal traces for the original attempt.
+
 Count only historical, non-executable records on an authorized read-only copy without printing message bodies.
 
 ```sql
@@ -106,5 +108,7 @@ This is a historical count. A fresh admission leaves the existing record intact,
 ### Retention write failure
 
 A failed live retirement leaves the queue with the original owner. Restore storage before retrying the change. On graceful shutdown a failed database write leaves a private recovery copy in `pending-agent-change-records` in the state directory. This directory contains request text. Do not inspect, export or replay its contents. Keep it with the database and restrict access to the runtime owner. The next boot retries only the record and inbox notice. It removes each recovery copy after the transaction commits.
+
+For `Invalid pending agent change record`, `Invalid retained input`, malformed JSON or a failed commit, boot stops before subscription and before loading restart pointers. Stop competing writers and preserve the private directory together with SQLite, WAL and SHM. Check storage health, mounts, space and permissions without opening the requests. Repair storage and retry with the same version. For corruption, keep intake stopped and escalate for restoration from a consistent backup. Do not move aside, delete, edit or replay individual records. Verify the retry by counts alone. A successful commit removes its copy, and duplicate receipts do not create another notice.
 
 Before downgrade, stop intake and verify after shutdown that no pending copies remain. An older worker cannot settle them. If the check fails, keep older workers stopped and restore storage for recovery by this version. If both the database and private storage fail, no durable copy is guaranteed. Escalate the shutdown error and preserve the original process and state where possible.

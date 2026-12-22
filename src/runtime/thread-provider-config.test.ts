@@ -1805,6 +1805,14 @@ async function withGeneratedClaudeTurn(
         const owner = dispatcher.streamingSessions.get(sessionName)!;
         const pending = owner.pendingMessages.find((message) => String(message.message.content).includes(NEXT_PROMPT))!;
         expect(pending).toBeDefined();
+        if (restarts.includes("provider_change")) {
+          expect(pending.queueOwner).toEqual({
+            sessionKey: child.sessionKey,
+            createdAt: child.createdAt,
+            agentId: child.agentId,
+            executorId: AGENT_ID,
+          });
+        }
         const attempt = getRuntimeTurnAttempt(owner.currentCrashRecoveryAttemptId!)!;
         expect(attempt).toMatchObject({
           status: "running",

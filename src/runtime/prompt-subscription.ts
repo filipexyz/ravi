@@ -45,6 +45,7 @@ import {
   holdPausedInput,
   sessionKeyForWork,
   recoverReassignedInputs,
+  retainReleasedInput,
   workInputRecorded,
 } from "./work-pause.js";
 import { consumeWorkControl } from "./work-control.js";
@@ -62,6 +63,7 @@ import { logger } from "../utils/logger.js";
 import {
   bootstrapBinding,
   recoveryTarget,
+  releasedInput,
   heldNoteId,
   isThreadAttentionPrompt,
   isBoundToSessionName,
@@ -428,12 +430,15 @@ export class RuntimePromptSubscription {
     return drainReleasedWork(
       async (name, prompt, admitted, sessionKey, createdAt) => {
         // This queue owns the next retry. Never wait out live intake backoff.
-        const run = (accepted: RuntimeLaunchPrompt) =>
-          this.options.handlePrompt(name, {
+        const run = async (accepted: RuntimeLaunchPrompt) => {
+          if (retainReleasedInput(prompt)) return;
+          await this.options.handlePrompt(name, {
             ...accepted,
+            ...(prompt[releasedInput] && { [releasedInput]: prompt[releasedInput] }),
             ...(prompt._workRetry ? { _workRetry: prompt._workRetry } : {}),
             [recoveryTarget]: { sessionKey, createdAt },
           });
+        };
         if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
         else if (admitted) await run(prompt);
         else await this.admitAndRun(name, prompt, run);

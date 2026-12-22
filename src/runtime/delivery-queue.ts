@@ -10,7 +10,7 @@ import { getSession, getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { holdPausedAtom } from "./work-pause.js";
+import { holdPausedAtom, retainReleasedInput } from "./work-pause.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
@@ -37,6 +37,7 @@ import {
 import {
   bootstrapBinding,
   recoveryTarget,
+  releasedInput,
   boundNotes,
   heldNoteId,
   CancelledBootstrapInput,
@@ -133,7 +134,9 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
         }
       : {}),
     ...(prompt[retainedSupplement] ? { retainedSupplement: true as const } : {}),
+    ...(prompt[releasedInput] && { queueOwner: prompt[releasedInput].owner }),
     pendingId:
+      prompt[releasedInput]?.pendingId ??
       prompt[bootstrapBinding]?.receipt ??
       prompt._workRetry?.pendingId ??
       // The restart handoff ledger keys on this ID, so it must not repeat inside a session.
@@ -1590,6 +1593,7 @@ export async function* createRuntimeMessageGenerator({
     const receipt = message.restartReceipt;
     return (
       (!!receipt && !receipt.committed && dbRestartHeldInputClaimed(receipt)) ||
+      retainReleasedInput(message.launchPrompt) ||
       holdPausedAtom(session.sessionKey, message)
     );
   };

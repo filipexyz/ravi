@@ -3276,6 +3276,11 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   // has not been added yet (notably claim_expires_at).
   ensureChannelOutboundReceiptSchema(db);
 
+  // Queue metadata is local. Never read a binding from the serialized transport prompt.
+  if (!db.query("SELECT 1 FROM pragma_table_info('work_pause_inputs') WHERE name='queue_binding'").get()) {
+    db.exec("ALTER TABLE work_pause_inputs ADD COLUMN queue_binding TEXT");
+  }
+
   // Migration: add matrix_account column to agents if not exists
   const agentColumns = db.prepare("PRAGMA table_info(agents)").all() as Array<{
     name: string;
