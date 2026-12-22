@@ -10,7 +10,13 @@ import { getSession, getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { holdPausedAtom, remainingQueueParts, retainChangedOwner, retainReleasedInput } from "./work-pause.js";
+import {
+  holdPausedAtom,
+  remainingQueueParts,
+  restoreQueuePart,
+  retainChangedOwner,
+  retainReleasedInput,
+} from "./work-pause.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
@@ -1631,7 +1637,11 @@ export async function* createRuntimeMessageGenerator({
             (part) => !(part.pauseReceipt ? retainReleasedInput(part.launchPrompt) : retainChangedOwner(part)),
           );
           if (owed.length === parts.length) return false;
-          if (owed.length) replacements.set(message, owed);
+          if (owed.length)
+            replacements.set(
+              message,
+              owed.map((part) => restoreQueuePart(message, part)),
+            );
           return true;
         })
         .deferred();
@@ -1999,10 +2009,16 @@ export async function* createRuntimeMessageGenerator({
         endTurn();
         session.turnActive = false;
         session.onTurnComplete = null;
-        if (split && !session.done && !session.currentCrashRecoveryAttemptId) {
-          session.currentTurnPendingIds = undefined;
-          session.currentTurnSuperseded = false;
-          continue;
+        if (split && !session.done) {
+          if (!session.currentCrashRecoveryAttemptId) {
+            session.currentTurnPendingIds = undefined;
+            session.currentTurnSuperseded = false;
+            continue;
+          }
+          // The traced request never reached the provider. A survivor can
+          // share its ID with the carrier. Stash it as unhanded, even when
+          // this provider cannot safely replay an interrupted attempt.
+          session.durableTurnPreparationFailed = true;
         }
         return;
       }

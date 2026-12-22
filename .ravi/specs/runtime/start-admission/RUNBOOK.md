@@ -100,13 +100,15 @@ In `Session agent changed during delivery`, `count` measures candidate queue ent
 
 A host-transferred waiting row carries its pending ID and launch identity in `queue_binding`. The daemon adds this nullable column when preparing the database. Existing unbound rows and ordinary paused intake have no recorded launch identity. Keep previous workers stopped while bound work remains pending. Older workers cannot enforce the check. An already handed-off turn is interrupted on reassignment without a new retained request or inbox notice. Check terminal traces for the original attempt.
 
+The host writes `retained_pending_id` only when it records an agent change. The migration leaves existing rows unmarked because ordinary envelopes can contain the same fields. Do not reconstruct this ID from the payload.
+
 Count only historical, non-executable records on an authorized read-only copy without printing message bodies.
 
 ```sql
 SELECT count(*) AS historical_agent_change_records
 FROM work_pause_inputs
 WHERE state = 'recorded' AND admitted = 0 AND pause_id IS NULL
-  AND json_extract(payload, '$.reason') = 'agent_changed'
+  AND retained_pending_id IS NOT NULL
 ```
 
 This is a historical count. A fresh admission leaves the existing record intact, so the count cannot tell how many requests still need admission. These records have no automatic release. An authorized new intake follows normal admission with a separate receipt, even for identical text. The old record never becomes executable. Preserve the original key, creation time and receipt for investigation. Verify the intended agent and ask the sender for fresh admission through the normal route. Never promote the row to waiting or forward a stored prompt, context or authorization.

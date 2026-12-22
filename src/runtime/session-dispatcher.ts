@@ -3161,8 +3161,22 @@ export class RuntimeSessionDispatcher {
       : undefined;
     for (const message of saved.flatMap((carrier) => {
       const remaining = remainingQueueParts(carrier);
-      if (remaining) rejected = true;
-      return remaining ?? [carrier];
+      if (!remaining) return [carrier];
+      rejected = true;
+      // A part cannot override the snapshot's destination. Refuse conflicting
+      // identities, even if one of them happens to resolve to the current name.
+      const target = carrier.restartTarget;
+      return remaining.filter((part) => {
+        const own = part.restartTarget;
+        if (target && (own?.sessionKey !== target.sessionKey || own.createdAt !== target.createdAt)) return false;
+        const owner = part.queueOwner;
+        if (owner && (owner.sessionKey !== sessionKey || (own && owner.createdAt !== own.createdAt))) return false;
+        if (own) return true;
+        const current = getSession(sessionKey);
+        return (
+          !!owner && current?.createdAt === owner.createdAt && (current.name ?? current.sessionKey) === sessionName
+        );
+      });
     })) {
       const target = message.restartTarget;
       if (savedName && savedName !== sessionName) {

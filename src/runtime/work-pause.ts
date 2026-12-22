@@ -289,8 +289,8 @@ function notifyReassigned(receipt: string, owner: string): void {
 function isRetainedInput(key: string, createdAt: number, id: string): boolean {
   return !!getDb()
     .query(`SELECT 1 FROM work_pause_inputs
-    WHERE state='recorded' AND admitted=0 AND json_extract(payload,'$.reason')='agent_changed'
-      AND session_key=? AND session_created_at=? AND json_extract(payload,'$.pendingId')=?`)
+    WHERE state='recorded' AND admitted=0
+      AND session_key=? AND session_created_at=? AND retained_pending_id=?`)
     .get(key, createdAt, id);
 }
 
@@ -299,15 +299,28 @@ function isRetainedInput(key: string, createdAt: number, id: string): boolean {
 export function remainingQueueParts(carrier: RuntimeUserMessage): RuntimeUserMessage[] | undefined {
   const parts = carrier.foldedFrom?.length ? carrier.foldedFrom : [carrier];
   const remaining = parts.filter((part) => {
-    const owner = part.queueOwner ?? carrier.queueOwner;
+    // A deferred cold start already has a generation, but no executor.
+    // Its saved target identifies a terminal decision without granting a launch.
+    const owner = part.queueOwner ?? carrier.queueOwner ?? part.restartTarget ?? carrier.restartTarget;
     return !owner || !part.pendingId || !isRetainedInput(owner.sessionKey, owner.createdAt, part.pendingId);
   });
   if (remaining.length === parts.length) return;
-  return remaining.map((part) => ({
+  return remaining.map((part) => restoreQueuePart(carrier, part));
+}
+
+// A snapshot stores the destination on its carrier. After the dispatcher
+// validates it, only the carrier has the in-memory target needed by a new host.
+export function restoreQueuePart(carrier: RuntimeUserMessage, part: RuntimeUserMessage): RuntimeUserMessage {
+  const target = carrier.launchPrompt?.[recoveryTarget];
+  return {
     ...part,
     queueOwner: part.queueOwner ?? carrier.queueOwner,
     restartEpoch: part.restartEpoch ?? carrier.restartEpoch,
-  }));
+    restartTarget: part.restartTarget ?? carrier.restartTarget,
+    ...(target && part.launchPrompt && !part.launchPrompt[recoveryTarget]
+      ? { launchPrompt: { ...part.launchPrompt, [recoveryTarget]: target } }
+      : {}),
+  };
 }
 
 // No launch envelope, executable state or permission survives reassignment.
@@ -318,8 +331,8 @@ function commitRetainedInputs(inputs: ReassignedInput[]): number {
   return db
     .transaction(() => {
       const insert = db.query(`INSERT INTO work_pause_inputs
-      (receipt,session_key,session_created_at,payload,state,admitted)
-      VALUES (?,?,?,?,'recorded',0) ON CONFLICT(receipt) DO NOTHING`);
+      (receipt,session_key,session_created_at,payload,retained_pending_id,state,admitted)
+      VALUES (?,?,?,?,?,'recorded',0) ON CONFLICT(receipt) DO NOTHING`);
       let count = 0;
       for (const { receipt, key, createdAt, originalAgentId, pendingId, request } of inputs) {
         if (isRetainedInput(key, createdAt, pendingId)) continue;
@@ -327,11 +340,11 @@ function commitRetainedInputs(inputs: ReassignedInput[]): number {
         // A pause release keeps its own receipt. Convert that very row, even
         // when the dispatcher has already accepted it for a later handoff.
         const converted = db
-          .query(`UPDATE work_pause_inputs SET payload=?,state='recorded',admitted=0,
+          .query(`UPDATE work_pause_inputs SET payload=?,retained_pending_id=?,state='recorded',admitted=0,
           pause_id=NULL,queue_binding=NULL WHERE receipt=? AND session_key=? AND session_created_at=?
           AND state IN ('waiting','claimed','accepted') AND json_extract(queue_binding,'$.pendingId')=?`)
-          .run(payload, receipt, key, createdAt, pendingId).changes;
-        if (!converted && !insert.run(receipt, key, createdAt, payload).changes) continue;
+          .run(payload, pendingId, receipt, key, createdAt, pendingId).changes;
+        if (!converted && !insert.run(receipt, key, createdAt, payload, pendingId).changes) continue;
         notifyReassigned(receipt, originalAgentId);
         count++;
       }
@@ -460,10 +473,11 @@ export function retainReleasedInput(prompt?: RuntimeLaunchPrompt): boolean {
   if (matchesQueueOwner(owner, current.agentId)) return false;
   if (binding.recoveryNotice) {
     getDb()
-      .query(`UPDATE work_pause_inputs SET state='recorded', admitted=0, queue_binding=NULL, pause_id=NULL, payload=?
+      .query(`UPDATE work_pause_inputs SET state='recorded', admitted=0, queue_binding=NULL, pause_id=NULL, retained_pending_id=?, payload=?
       WHERE receipt=? AND session_key=? AND session_created_at=? AND state IN ('claimed','accepted')
       AND json_extract(queue_binding,'$.pendingId')=?`)
       .run(
+        pendingId,
         JSON.stringify({ reason: "agent_changed", pendingId, recoveryNotice: true }),
         binding.receipt,
         owner.sessionKey,
@@ -629,6 +643,10 @@ function transferOrdinaryRestart(
       (renamed && isBoundToSessionName(prompt))
     )
       continue;
+    // The validated carrier can be the only source of a generation after
+    // serialization. Filter each ID before claiming the epoch for the pause.
+    const generation = target?.createdAt ?? createdAt;
+    if (generation !== undefined && isRetainedInput(key, generation, id)) continue;
     // A new snapshot republishes all parts under one epoch. In a live
     // fold the restored parts keep their own epochs and fresh ones have none.
     const epoch = publishedEpoch ?? part.restartEpoch;
@@ -647,7 +665,7 @@ function transferOrdinaryRestart(
       attempted || !!carrier.replay || !!carrier.yieldedRequest || (part !== carrier && stashedAttempted(part)),
       blockingPause(key, prompt)?.id ?? null,
       undefined,
-      target?.createdAt ?? createdAt,
+      generation,
     );
   }
 }
@@ -762,7 +780,9 @@ function hasOrdinaryRestartInput(atom: RuntimeUserMessage): boolean {
     !!atom.pendingId &&
     (!!atom.restartEpoch ||
       !!atom.foldedFrom?.some((part) => part.restartEpoch) ||
-      (!!atom.queueOwner && !!atom.foldedFrom?.length && !isScheduledProviderCapacityRetry(atom.providerCapacityRetry)))
+      (!!(atom.queueOwner ?? atom.restartTarget) &&
+        !!atom.foldedFrom?.length &&
+        !isScheduledProviderCapacityRetry(atom.providerCapacityRetry)))
   );
 }
 
@@ -789,6 +809,18 @@ function transferAtom(
   // The in-memory envelope may have refreshed notes. Payload equality is
   // insufficient to identify it. All three callers own a write transaction.
   const receipt = atom.restartReceipt;
+  const generation = prompt[recoveryTarget]?.createdAt ?? atom.restartTarget?.createdAt ?? originalCreatedAt;
+  const ordinary = hasOrdinaryRestartInput(atom);
+  // A boot reconciliation can transfer a cold snapshot without an epoch on
+  // the atom. Keep the original ID until the terminal lookup has run.
+  if (
+    !atom.queueOwner &&
+    atom.pendingId &&
+    generation !== undefined &&
+    !ordinary &&
+    isRetainedInput(key, generation, atom.pendingId)
+  )
+    return true;
   if (receipt && !receipt.committed) {
     if (receipt.key !== key || receipt.id !== atom.pendingId) throw new RecoveryTargetChanged();
     if (!dbTryClaimRestartHeldInput(receipt)) return true;
@@ -796,14 +828,8 @@ function transferAtom(
     // handoff commits this receipt, the saved attempt classification wins.
     attempted = receipt.attempted ?? attempted;
   }
-  if (hasOrdinaryRestartInput(atom)) {
-    transferOrdinaryRestart(
-      key,
-      undefined,
-      atom,
-      attempted,
-      prompt[recoveryTarget]?.createdAt ?? atom.restartTarget?.createdAt ?? originalCreatedAt,
-    );
+  if (ordinary) {
+    transferOrdinaryRestart(key, undefined, atom, attempted, generation);
     return true;
   }
   storeTransferredAtom(key, atom, attempted, pause?.id ?? null, fallback, originalCreatedAt);

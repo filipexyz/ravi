@@ -150,7 +150,7 @@ describe("daemon restart delivery ledger", () => {
     closeRouterDb();
     expect(
       getDb()
-        .query(`SELECT receipt, session_created_at, payload, admitted, state, queue_binding
+        .query(`SELECT receipt, session_created_at, payload, admitted, state, queue_binding, retained_pending_id
       FROM work_pause_inputs ORDER BY rowid`)
         .all(),
     ).toEqual([
@@ -160,6 +160,7 @@ describe("daemon restart delivery ledger", () => {
         payload: '{"prompt":"old"}',
         admitted: 1,
         state: "waiting",
+        retained_pending_id: null,
         queue_binding: null,
       },
       {
@@ -168,6 +169,7 @@ describe("daemon restart delivery ledger", () => {
         payload: '{"prompt":"new"}',
         admitted: 1,
         state: "waiting",
+        retained_pending_id: null,
         queue_binding: binding,
       },
     ]);

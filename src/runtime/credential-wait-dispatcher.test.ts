@@ -7201,8 +7201,20 @@ describe("recovery admission under contention", () => {
 
   // Freeze only the adapter boundary. Both handles must be registered by the
   // launcher, with queue IDs and host targets assigned by real intake.
-  function snapshotHost(onPrepare?: () => void, sequence = 0) {
-    const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+  function snapshotHost(onPrepare?: () => void, sequence = 0, fence?: RuntimeHostStreamingSession["toolEffectFence"]) {
+    const recovery = fence
+      ? new RuntimeCrashRecoveryCoordinator({
+          instanceId: "test",
+          setInterval: () => ({}),
+          clearInterval: () => {},
+        })
+      : undefined;
+    recovery?.start();
+    const firstExit = Promise.withResolvers<void>();
+    const dispatcher = dispatcherForRecovery({
+      getConfigModel: () => "sonnet",
+      crashRecovery: recovery ?? crashRecoveryStub,
+    });
     const { sub } = liveIntake(dispatcher);
     const loop = spyOn(hostLoop, "runRuntimeEventLoop");
     const finish = Promise.withResolvers<void>();
@@ -7212,9 +7224,48 @@ describe("recovery admission under contention", () => {
     spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
     spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
       const session = options.streamingSession;
+      const first = recovery && inputs.size === 0;
       inputs.set(
         options.sessionName,
         createRuntimeMessageGenerator({
+          traceTurnStart: first
+            ? async ({ combinedPrompt, deliverableMessages }) => {
+                const { recordAdapterRequestTrace } = await import("../session-trace/runtime-trace.js");
+                const pendingIds = deliverableMessages.map((m) => m.pendingId!);
+                const identity = {
+                  sessionKey: session.sessionKey,
+                  sessionName: options.sessionName,
+                  agentId: session.agentId,
+                  runId: session.traceRunId!,
+                  provider: "claude",
+                  model: "sonnet",
+                  pendingIds,
+                };
+                const trace = recordAdapterRequestTrace({
+                  ...identity,
+                  turnId: "split-before-handoff",
+                  prompt: combinedPrompt,
+                  systemPrompt: "fixture",
+                  cwd: stateDir!,
+                  resume: false,
+                  fork: false,
+                  hasHooks: false,
+                  pluginNames: [],
+                  mcpServerNames: [],
+                  hasRemoteSpawn: false,
+                })!;
+                const attempt = recovery.startTurnAttempt({
+                  ...identity,
+                  turnId: trace.turnId,
+                  startedAt: trace.startedAt,
+                  requestBlobSha256: trace.requestBlobSha256,
+                  originKind: "human",
+                  deliveryBarrier: "after_response",
+                });
+                session.toolEffectFence = fence;
+                return { ...trace, crashRecoveryAttemptId: attempt.attemptId };
+              }
+            : undefined,
           sessionName: options.sessionName,
           session,
           stashedMessages: options.stashedMessages,
@@ -7236,7 +7287,7 @@ describe("recovery admission under contention", () => {
         provider: "claude",
         interrupt: async () => {},
         events: (async function* () {
-          await finish.promise;
+          await (first ? firstExit.promise : finish.promise);
           yield* [];
         })(),
       });
@@ -7283,12 +7334,19 @@ describe("recovery admission under contention", () => {
     };
     const close = async () => {
       dispatcher.shutdownAll();
+      firstExit.resolve();
       finish.resolve();
       await Promise.all(pulls);
       for (const input of inputs.values()) await input.return(undefined);
       await Promise.all(loop.mock.results.map((result) => result.value));
+      if (recovery?.acceptingDeliveries) recovery.stopGracefully("fixture_finished");
     };
-    return { dispatcher, enter, send, close, inputs, sub };
+    const endFirst = async () => {
+      const firstLoop = loop.mock.results[0]!.value;
+      firstExit.resolve();
+      await firstLoop;
+    };
+    return { dispatcher, enter, send, close, inputs, sub, endFirst };
   }
 
   for (const phase of ["direct", "occupied", "repause", "handoff", "stable", "busy stable", "prepared"]) {
@@ -7502,6 +7560,366 @@ describe("recovery admission under contention", () => {
       }
     });
   }
+
+  for (const scenario of [
+    "reuse",
+    "movable",
+    "stable",
+    "stale",
+    "foreign",
+    "conflict",
+    "frozen part",
+    "provider_event_only",
+    "host_write_ahead",
+  ] as const) {
+    it(`SEG-N7 restores a split input only to its original session — ${scenario}`, async () => {
+      const { recordReassignedInputs } = await import("./work-pause.js");
+      const types = await import("./message-types.js");
+      const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+      const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
+      const owner = { ...target, agentId: "main", executorId: "main" };
+      const pending = (text: string, frozen: boolean): RuntimeUserMessage => ({
+        ...createQueuedRuntimeUserMessage({
+          ...steeringPrompt(text),
+          [types.recoveryTarget]: target,
+          ...(frozen && { _decisionDeliveryId: "fixed" }),
+        }),
+        queueOwner: owner,
+      });
+      const owed = pending("surviving request", scenario === "frozen part");
+      const retained = pending("terminal request", scenario === "reuse");
+      if (scenario === "conflict") owed.restartTarget = target;
+      // Construct the saved shape directly. Only the top-level target is normally
+      // persisted, and the newest envelope determines whether the wake can move.
+      const fence = scenario === "host_write_ahead" || scenario === "provider_event_only" ? scenario : undefined;
+      // In the traced case the surviving part shares the prepared carrier's ID.
+      const group = fence
+        ? mergeRuntimeSteeringCohort([retained, owed], owed)
+        : mergeRuntimeSteeringCohort([owed, retained], retained);
+      group.restartTarget = {
+        sessionKey: scenario === "foreign" ? "agent:main:other" : SESSION_KEY,
+        createdAt: target.createdAt + (scenario === "stale" || scenario === "conflict" ? 1 : 0),
+      };
+      const restartEpoch = "split-" + scenario;
+      const now = Date.now();
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch,
+        sessionName: "main",
+        sessionKey: SESSION_KEY,
+        agentId: "main",
+        activity: "running",
+        nonIdle: true,
+        stoppedAt: now,
+        lastActivityAt: now,
+        metadata: { queueOwner: owner },
+        pendingMessages: [group],
+      });
+      const retain = () => expect(recordReassignedInputs(SESSION_KEY, target.createdAt, "main", [retained])).toBe(1);
+      if (!fence) retain();
+      const rename = !!fence || ["reuse", "movable", "frozen part"].includes(scenario);
+      if (rename) changeOwner("reuse");
+      closeSessionStore();
+      closeRouterDb();
+      let preparing = !!fence;
+      const host = snapshotHost(
+        () => {
+          if (preparing) retain();
+          preparing = false;
+        },
+        0,
+        fence,
+      );
+      try {
+        const wake = buildDaemonRestartResumePrompt({
+          restartEpoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "pending_only",
+        });
+        await host.send("main", wake);
+        if (rename) expect(host.inputs.has("main")).toBeFalse();
+        if (fence) {
+          const first = host.inputs.get("moved")!;
+          const live = host.dispatcher.streamingSessions.get("moved")!;
+          expect((await first.next()).done).toBeTrue();
+          expect(live.currentCrashRecoveryAttemptId).toBeTruthy();
+          expect(live.currentTurnHandedOff).toBeFalse();
+          expect(live.pendingMessages.map((m) => m.pendingId)).toEqual([owed.pendingId]);
+          expect(live.pendingMessages[0]?.launchPrompt?.[types.recoveryTarget]).toEqual(target);
+          await host.endFirst();
+          expect(host.inputs.get("moved") !== first).toBeTrue();
+          expect(host.inputs.has("main")).toBeFalse();
+        }
+        if (fence || scenario === "movable" || scenario === "stable") {
+          const name = rename ? "moved" : "main";
+          expect(host.inputs.size).toBe(1);
+          const next = await host.inputs.get(name)!.next();
+          expect(next.value?.message.content).toContain("surviving request");
+          expect(next.value?.message.content).not.toContain("terminal request");
+          const live = host.dispatcher.streamingSessions.get(name)!;
+          expect(live.sessionKey).toBe(SESSION_KEY);
+          expect(live.currentTurnPendingIds).toEqual([owed.pendingId!]);
+          expect(live.pendingMessages[0]?.launchPrompt?.[types.recoveryTarget]).toEqual(target);
+          if (fence) {
+            acknowledgeRestartHandoffs(live);
+            const delivered = (pendingId: string) =>
+              restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch, pendingId });
+            expect(delivered(retained.pendingId!)).toBeFalse();
+            expect(delivered(owed.pendingId!)).toBeTrue();
+            expect(host.dispatcher.stashedMessages.has(name)).toBeFalse();
+          }
+          live.onTurnComplete!();
+        } else expect(host.inputs.size).toBe(0);
+        expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+      } finally {
+        await host.close();
+      }
+    });
+  }
+
+  it("COR-N1 separates mixed executors without pause receipts", async () => {
+    const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+    const types = await import("./message-types.js");
+    const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
+    const owner = { ...target, agentId: "main", executorId: "main" };
+    const old = {
+      ...createQueuedRuntimeUserMessage({ prompt: "old" }),
+      queueOwner: { ...owner, executorId: "previous" },
+    };
+    const due = { ...createQueuedRuntimeUserMessage({ prompt: "due" }), queueOwner: owner };
+    const group = mergeRuntimeSteeringCohort([old, due], due);
+    group.restartEpoch = "mixed";
+    group.restartTarget = target;
+    group.launchPrompt = { ...group.launchPrompt!, [types.recoveryTarget]: target };
+    const session = existingConsumer([group]);
+    const input = createRuntimeMessageGenerator({ sessionName: "main", session, stashedMessages: new Map() });
+    try {
+      expect((await input.next()).value?.message.content).toBe("due");
+      expect(session.pendingMessages[0]?.restartEpoch).toBe("mixed");
+      expect(session.pendingMessages[0]?.launchPrompt?.[types.recoveryTarget]).toEqual(target);
+      expect(session.currentTurnPendingIds).toEqual([due.pendingId!]);
+      expect(getDb().query("SELECT retained_pending_id AS id FROM work_pause_inputs").all()).toEqual([
+        { id: old.pendingId },
+      ]);
+      expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+      session.onTurnComplete!();
+    } finally {
+      await input.return(undefined);
+    }
+  });
+
+  for (const route of ["direct", "paused", "boot"]) {
+    it(`REV-B2 prelaunch snapshot keeps late retention terminal — ${route}`, async () => {
+      const { reconcilePausedSnapshot } = await import("./work-pause.js");
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+      const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
+      const restartEpoch = "cold-" + route;
+      const before = snapshotHost(undefined, 100);
+      const read = () => dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
+      const rows = () =>
+        getDb()
+          .query(
+            "SELECT state,admitted,receipt,payload,queue_binding,retained_pending_id FROM work_pause_inputs ORDER BY rowid",
+          )
+          .all() as {
+          state: string;
+          admitted: number;
+          receipt: string;
+          payload: string;
+          queue_binding: string | null;
+          retained_pending_id: string | null;
+        }[];
+      const resume = async (host: ReturnType<typeof snapshotHost>, id: string) => {
+        expect(applyWorkControl(SESSION_KEY, "owner", "resume-" + id, "!resume " + id).resumed).toBeTrue();
+        await host.sub["drainReleased"]();
+        await host.sub["drainReleased"]();
+      };
+      try {
+        const first = applyWorkControl(SESSION_KEY, "owner", "first", "!pause");
+        for (const text of ["withheld request", "independent sibling"]) {
+          // Separate turns. Neither input has been assigned to a host.
+          const prompt = steeringPrompt(text);
+          delete prompt._agentId;
+          await before.send("main", { ...prompt, deliveryBarrier: "after_task" });
+        }
+        expect(rows().map((row) => [row.state, row.queue_binding])).toEqual([
+          ["waiting", null],
+          ["waiting", null],
+        ]);
+        const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+        const blocker = dbCreateTask({ title: "Blocker", instructions: "Finish" }).task;
+        dbDispatchTask(blocker.id, assignment);
+        await resume(before, first.id!);
+        expect(before.inputs.size).toBe(0);
+        expect(before.dispatcher.deferredAfterTaskStarts.get("main")).toHaveLength(2);
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+        before.dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        expect(rows().map((row) => row.state)).toEqual(["accepted", "accepted"]);
+        dbCompleteTask(blocker.id, { ...assignment, message: "done" });
+      } finally {
+        await before.close();
+      }
+      const originals = rows();
+      const saved = read();
+      expect(saved).toHaveLength(2);
+      for (const atom of saved) {
+        expect(atom.restartTarget).toEqual(target);
+        expect(atom.queueOwner).toBeUndefined();
+        expect(atom.pauseReceipt).toBeUndefined();
+        expect(atom.pendingId).toBeTruthy();
+      }
+      const [p, q] = saved.map((m) => m.pendingId!) as [string, string];
+      expect(p).not.toBe(q);
+      const sent: RuntimeLaunchPrompt[] = [];
+      await deliverDaemonRestartSessionEvent(
+        {
+          sessionName: "main",
+          sessionKey: SESSION_KEY,
+          kind: "active",
+          restartEpoch,
+          reason: "test",
+          snapshot: dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)!,
+        },
+        {
+          hasDelivery: dbHasDaemonRestartResumeDelivery,
+          markDelivered: dbMarkDaemonRestartResumeDelivered,
+          isTerminalTaskSession: () => false,
+          resolveSource: () => undefined,
+          publish: async (_name, payload) => {
+            sent.push(payload);
+          },
+        },
+      );
+      expect(sent).toHaveLength(1);
+      const wake = sent[0]!;
+      const first = snapshotHost(
+        () =>
+          configured.mockReturnValue({
+            ...config,
+            agents: { ...config.agents, main: { ...config.agents.main!, id: "other" } },
+          }),
+        200,
+      );
+      try {
+        await first.send("main", structuredClone(wake));
+        const live = first.dispatcher.streamingSessions.get("main")!;
+        expect((await first.inputs.get("main")!.next()).done).toBeTrue();
+        expect(live.pendingMessages.some((m) => m.pendingId === q)).toBeTrue();
+        expect(
+          rows()
+            .filter((row) => row.retained_pending_id)
+            .map((row) => row.retained_pending_id),
+        ).toEqual([p]);
+        expect(read()[0]!.queueOwner).toBeUndefined();
+      } finally {
+        configured.mockReturnValue(config);
+        await first.close();
+      }
+      closeSessionStore();
+      closeRouterDb();
+      const replay = snapshotHost(undefined, 200);
+      try {
+        if (route === "direct") {
+          await replay.send("main", structuredClone(wake));
+        } else {
+          const pause = applyWorkControl(SESSION_KEY, "owner", "again", "!pause");
+          if (route === "boot") {
+            expect(reconcilePausedSnapshot(restartEpoch, SESSION_KEY, read, undefined, undefined)).toBeTrue();
+          } else {
+            await replay.send("main", structuredClone(wake));
+            expect(claimed(restartEpoch)).toEqual([q]);
+          }
+          const waiting = rows().filter((row) => row.state === "waiting");
+          expect(waiting.map((row) => JSON.parse(row.payload).prompt)).toEqual(["independent sibling"]);
+          expect(waiting[0]!.queue_binding).toBeNull();
+          await resume(replay, pause.id!);
+        }
+        const live = replay.dispatcher.streamingSessions.get("main")!;
+        // Check the actual queue before the generator can bind and mask an extra copy.
+        expect(live.pendingMessages.map((m) => m.launchPrompt?.prompt)).toEqual(["independent sibling"]);
+        if (route === "direct") expect(live.pendingMessages[0]!.pendingId).toBe(q);
+        const next = await replay.inputs.get("main")!.next();
+        expect(next.value?.message.content).toContain("independent sibling");
+        expect(next.value?.message.content).not.toContain("withheld request");
+        expect(live.currentTurnPendingIds).toHaveLength(1);
+        acknowledgeRestartHandoffs(live);
+        live.onTurnComplete!();
+        expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch, pendingId: p })).toBeFalse();
+        const all = rows();
+        expect(all.slice(0, 2)).toEqual(originals);
+        expect(
+          all.filter((row) => row.retained_pending_id).map((row) => [row.retained_pending_id, row.state, row.admitted]),
+        ).toEqual([[p, "recorded", 0]]);
+        expect(
+          all
+            .slice(2)
+            .filter((row) => row.admitted || ["waiting", "claimed", "accepted"].includes(row.state))
+            .map((row) => JSON.parse(row.payload).prompt),
+        ).toEqual(route === "direct" ? [] : ["independent sibling"]);
+        const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+        expect(notices).toHaveLength(1);
+        expect(JSON.stringify(notices)).not.toContain("withheld request");
+      } finally {
+        await replay.close();
+      }
+    }, 20000);
+  }
+
+  it("REV-B2 checks the prelaunch generation and ID per folded part", async () => {
+    const { remainingQueueParts, recordReassignedInputs, holdPausedAtom } = await import("./work-pause.js");
+    const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+    const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
+    const p = createQueuedRuntimeUserMessage({ prompt: "same request" });
+    const q = createQueuedRuntimeUserMessage({ prompt: "same request" });
+    expect(recordReassignedInputs(SESSION_KEY, target.createdAt, "main", [p])).toBe(1);
+    expect(
+      remainingQueueParts({ ...p, restartTarget: { ...target, createdAt: target.createdAt + 1 } }),
+    ).toBeUndefined();
+    expect(remainingQueueParts({ ...q, restartTarget: target })).toBeUndefined();
+    const group = { ...mergeRuntimeSteeringCohort([p, q], q), restartTarget: target };
+    expect(remainingQueueParts(group)?.map((m) => m.pendingId)).toEqual([q.pendingId]);
+    applyWorkControl(SESSION_KEY, "owner", "folded", "!pause");
+    expect(holdPausedAtom(SESSION_KEY, group)).toBeTrue();
+    expect(getDb().query("SELECT count(*) AS n FROM work_pause_inputs WHERE state='waiting'").get()).toEqual({ n: 1 });
+    expect(
+      getDb()
+        .query("SELECT json_extract(payload,'$.prompt') AS text FROM work_pause_inputs WHERE state='waiting'")
+        .get(),
+    ).toEqual({ text: "same request" });
+  });
+
+  it("SEG-N8 ignores terminal-looking fields on an ordinary recorded envelope", async () => {
+    const { holdPausedInput, remainingQueueParts, recordReassignedInputs } = await import("./work-pause.js");
+    const owner = {
+      sessionKey: SESSION_KEY,
+      createdAt: getSession(SESSION_KEY)!.createdAt,
+      agentId: "main",
+      executorId: "main",
+    };
+    const atom = { ...createQueuedRuntimeUserMessage({ prompt: "independent request" }), queueOwner: owner };
+    const notice = { prompt: "synthetic", reason: "agent_changed", pendingId: atom.pendingId };
+    applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+    expect(holdPausedInput(SESSION_KEY, notice, { attempted: true })).toBeTrue();
+    closeSessionStore();
+    closeRouterDb();
+    const records = () =>
+      getDb()
+        .query(
+          "SELECT retained_pending_id AS id FROM work_pause_inputs WHERE state='recorded' AND admitted=0 ORDER BY rowid",
+        )
+        .all();
+    expect(records()).toEqual([{ id: null }]);
+    expect(remainingQueueParts(atom)).toBeUndefined();
+    expect(recordReassignedInputs(SESSION_KEY, owner.createdAt, "main", [atom])).toBe(1);
+    closeSessionStore();
+    closeRouterDb();
+    expect(records()).toEqual([{ id: null }, { id: atom.pendingId }]);
+    expect(remainingQueueParts(atom)).toEqual([]);
+    expect(remainingQueueParts({ ...atom, queueOwner: { ...owner, createdAt: owner.createdAt + 1 } })).toBeUndefined();
+    expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+  });
 
   for (const mode of ["paused", "ordinary", "stable", "siblings paused", "siblings ordinary"]) {
     it(`REV-B2 a late retention survives transport redelivery — ${mode}`, async () => {
@@ -11514,6 +11932,86 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "toHaveLength",
       ],
       [
+        "cold-restore",
+        "work-pause",
+        "part.queueOwner ?? carrier.queueOwner ?? part.restartTarget ?? carrier.restartTarget",
+        "part.queueOwner ?? carrier.queueOwner",
+        "REV-B2 prelaunch snapshot keeps late retention terminal — direct",
+        "toEqual",
+      ],
+      [
+        "cold-pause",
+        "work-pause",
+        "if (generation !== undefined && isRetainedInput(key, generation, id)) continue;",
+        "",
+        "REV-B2 prelaunch snapshot keeps late retention terminal — paused",
+        "toEqual",
+      ],
+      [
+        "cold-boot",
+        "work-pause",
+        "isRetainedInput(key, generation, atom.pendingId)",
+        "false",
+        "REV-B2 prelaunch snapshot keeps late retention terminal — boot",
+        "toEqual",
+      ],
+      [
+        "traced-split",
+        "delivery-queue",
+        "session.durableTurnPreparationFailed = true;\n        }\n        return;",
+        "}\n        return;",
+        "SEG-N7 restores a split input only to its original session — provider_event_only",
+        "toBeTrue",
+      ],
+      [
+        "split-live-target",
+        "work-pause",
+        "const target = carrier.launchPrompt?.[recoveryTarget];",
+        "const target = undefined;",
+        "SEG-N7 restores a split input only to its original session — host_write_ahead",
+        "toEqual",
+      ],
+      [
+        "mixed-executors",
+        "delivery-queue",
+        "mixedOwners || parts.some((part) => part.pauseReceipt)",
+        "parts.some((part) => part.pauseReceipt)",
+        "COR-N1 separates mixed executors without pause receipts",
+        "toBe",
+      ],
+      [
+        "mixed-inherit",
+        "delivery-queue",
+        "owed.map((part) => restoreQueuePart(message, part))",
+        "owed",
+        "COR-N1 separates mixed executors without pause receipts",
+        "toBe",
+      ],
+      [
+        "split-target",
+        "work-pause",
+        "restartTarget: part.restartTarget ?? carrier.restartTarget,",
+        "restartTarget: part.restartTarget,",
+        "SEG-N7 restores a split input only to its original session — movable",
+        "toBe",
+      ],
+      [
+        "split-conflict",
+        "session-dispatcher",
+        "if (target && (own?.sessionKey !== target.sessionKey || own.createdAt !== target.createdAt)) return false;",
+        "",
+        "SEG-N7 restores a split input only to its original session — conflict",
+        "toBe",
+      ],
+      [
+        "retention-source",
+        "work-pause",
+        "AND retained_pending_id=?",
+        "AND json_extract(payload,'$.reason')='agent_changed' AND json_extract(payload,'$.pendingId')=?",
+        "SEG-N8 ignores terminal-looking fields on an ordinary recorded envelope",
+        "toBeUndefined",
+      ],
+      [
         "late-restore",
         "session-dispatcher",
         "const remaining = remainingQueueParts(carrier);",
@@ -11660,8 +12158,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "reassigned-record",
         "work-pause",
-        "VALUES (?,?,?,?,'recorded',0)",
-        "VALUES (?,?,?,?,'waiting',1)",
+        "VALUES (?,?,?,?,?,'recorded',0)",
+        "VALUES (?,?,?,?,?,'waiting',1)",
         "REV-N2 never releases retained task input — allowed",
         "toEqual",
       ],
