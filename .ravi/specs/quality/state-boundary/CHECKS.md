@@ -10,28 +10,38 @@ normative: true
 
 # Regression checks
 
+In the descriptions below, prefix every ordinary `bun test` example with `python3 scripts/supervise-tests.py` as in the commands here. The two retained-evidence scripts have their own lifecycle.
+
 ```bash
 # Disposable CI only. Review sessions use the static policy in CONTRIBUTING.md.
 # Shard 1: the storage fixture restores the outer directory and backend (also empty or absent).
 # Revocation and stale credentials report to a local spy under private file state.
-bun --no-env-file test src/cloud-auth/storage.test.ts src/cloud-auth/client.test.ts
+python3 scripts/supervise-tests.py bun --no-env-file test src/cloud-auth/storage.test.ts src/cloud-auth/client.test.ts
 # Shard 1: a failing test still restores the enclosing state (the check sits in afterAll, outside the expected failure).
-bun --no-env-file test src/cloud-auth/fixture-cleanup.test.ts src/cloud-agents/client.test.ts
+python3 scripts/supervise-tests.py bun --no-env-file test src/cloud-auth/fixture-cleanup.test.ts src/cloud-agents/client.test.ts
 # Shard 1: task documents use an explicit profile snapshot, so the default profile, plugin and workspace discovery are not read.
-bun --no-env-file test src/tasks/task-doc.test.ts
+python3 scripts/supervise-tests.py bun --no-env-file test src/tasks/task-doc.test.ts
 # Shard 3: the refresh lock sits under the isolated state while the mocked refresh runs.
-bun --no-env-file test src/library/client-credentials.test.ts src/knowledge/client.test.ts
+python3 scripts/supervise-tests.py bun --no-env-file test src/library/client-credentials.test.ts src/knowledge/client.test.ts
 # Shard 6
-bun --no-env-file test src/cli/commands/tasks-profiles.test.ts
+python3 scripts/supervise-tests.py bun --no-env-file test src/cli/commands/tasks-profiles.test.ts
 # Shard 5
-bun --no-env-file test src/nats-target.test.ts
+python3 scripts/supervise-tests.py bun --no-env-file test src/nats-target.test.ts
 # Shard 4
-bun --no-env-file test src/test/state-isolation.test.ts
-bun test src/db/schema-owner.test.ts src/router/state-boundary.test.ts src/test/ravi-state.test.ts
-bun test src/channels/outbound-publish-outbox.test.ts src/channels/slack/automatic-output-circuit.test.ts
-bun test src/cloud-agents/chat-routing.test.ts
-bun test src/channels/runner-state-boundary.test.ts
-bun test src/runtime/session-dispatcher.test.ts -t 'runtime recovery'
+python3 scripts/supervise-tests.py bun --no-env-file test src/test/state-isolation.test.ts
+# Reject ordinary Bun tests without a supervisor in package scripts and CI.
+python3 scripts/supervise-tests.py bun test src/ci/test-discovery.test.ts
+# Inherited SIGCHLD ignored must preserve exit 17 and SIGKILL. Deep cleanup failure must preserve status.
+# Cancel both before and after leader exit. A helper must read its file on TERM and exit on escalation.
+# Also check two temporary roots, a group survivor without cancellation and a detached survivor on cancellation.
+# The survivor must read its file after supervisor exit. Unsupported platforms must diagnose retention.
+python3 scripts/check-test-supervisor.py
+# Linux proves SIGKILL cleanup. Two workers using different TMPDIRs must serialize shared schema access.
+python3 scripts/supervise-tests.py bun test src/db/schema-owner.test.ts src/db/schema-lock.test.ts src/router/state-boundary.test.ts src/test/ravi-state.test.ts
+python3 scripts/supervise-tests.py bun test src/channels/outbound-publish-outbox.test.ts src/channels/slack/automatic-output-circuit.test.ts
+python3 scripts/supervise-tests.py bun test src/cloud-agents/chat-routing.test.ts
+python3 scripts/supervise-tests.py bun test src/channels/runner-state-boundary.test.ts
+python3 scripts/supervise-tests.py bun test src/runtime/session-dispatcher.test.ts -t 'runtime recovery'
 RAVI_STATE_DIR="$(mktemp -d)" GITHUB_BASE_REF=dev bun src/ci/run-quality-gate.ts
 ```
 
