@@ -28,7 +28,9 @@ import {
 } from "./refresh-uncertain.js";
 import {
   acquireStoreWriteLock,
+  breakStoreWriteLockForTests,
   deleteCloudCredentials,
+  deleteCloudCredentialsIfHolding,
   getCloudAuthDir,
   readCloudCredentials,
   readCloudCredentialsForUser,
@@ -846,7 +848,7 @@ describe("one Console login refresh per machine", () => {
       user: { id: "user-2", email: "b@example.test" },
     });
     const spawnChild = (
-      role: "A" | "B" | "H",
+      role: "A" | "B" | "C" | "H",
       credentials: CloudCredentials | null,
       extraEnv: Record<string, string> = {},
     ) => {
@@ -1078,6 +1080,108 @@ describe("one Console login refresh per machine", () => {
       });
     });
 
+    /** Rewrites the owner file of the lock a real process holds: the holder is the same process, its lock looks ancient. */
+    const makeLockLookAncient = () => {
+      const ownerFile = join(getCloudAuthDir(), "store-write.lock", "owner");
+      const owner = JSON.parse(readFileSync(ownerFile, "utf8")) as Record<string, unknown>;
+      writeFileSync(ownerFile, JSON.stringify({ ...owner, at: Date.now() - 86_400_000 }));
+    };
+    const tombstones = () => readdirSync(getCloudAuthDir()).filter((name) => name.startsWith("store-write.lock.dead."));
+
+    test("B11: a holder suspended for any length of time is never replaced, nobody commits over it, and its death frees the lock at once", async () => {
+      writeCloudCredentials(accountA());
+      const holder = spawnChild("H", null);
+      await waitForFile(mark("H-holding"));
+      makeLockLookAncient();
+      // The holder is stopped for good (SIGSTOP): alive, owner of what it is in the middle of, and its lock is a day old.
+      holder.kill("SIGSTOP");
+      const started = Date.now();
+      const stopped = spawnChild("B", accountB(), { [STORE_WRITE_LOCK_WAIT_ENV]: "400" });
+      await waitForFile(mark("B-error"));
+      expect(readFileSync(mark("B-error"), "utf8")).toContain("Try again");
+      expect(Date.now() - started).toBeLessThan(5_000);
+      await stopped.exited;
+      // Nothing of B was stored, the pointer did not move, the logout and a removal by identity do not cross it either.
+      expect(readCloudCredentialsForUser("user-2")).toBeNull();
+      expect(readCloudCredentials()?.user?.id).toBe("user-1");
+      process.env[STORE_WRITE_LOCK_WAIT_ENV] = "200";
+      try {
+        expect(() => deleteCloudCredentials()).toThrow(/Try again/);
+        expect(deleteCloudCredentialsIfHolding("refresh-0")).toBe(false);
+      } finally {
+        delete process.env[STORE_WRITE_LOCK_WAIT_ENV];
+      }
+      expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
+
+      // Its death (even stopped) frees the lock at once, with no wait.
+      holder.kill("SIGKILL");
+      await holder.exited;
+      const freed = Date.now();
+      writeCloudCredentials(accountB());
+      expect(Date.now() - freed).toBeLessThan(2_000);
+      expect(readCloudCredentials()?.user?.id).toBe("user-2");
+    });
+
+    test("B11: a writer paused between its last check and its commit keeps the lock to the end; a late release removes nothing of anybody else", async () => {
+      const writerA = spawnChild("A", accountA());
+      await waitForFile(mark("a-decided"));
+      makeLockLookAncient();
+      // B tries for the length of a long wait: A is alive and mid-commit, so B never gets in.
+      const writerB = spawnChild("B", accountB(), { [STORE_WRITE_LOCK_WAIT_ENV]: "700" });
+      await waitForFile(mark("B-error"));
+      await writerB.exited;
+      expect(existsSync(mark("A-done"))).toBe(false);
+      expect(existsSync(mark("B-done"))).toBe(false);
+      // A finishes (its late release is its own): A is stored and active, then B is stored after it, active (later wins).
+      writeFileSync(mark("go"), "1");
+      await writerA.exited;
+      expect(existsSync(mark("A-done"))).toBe(true);
+      expect(readCloudCredentials()?.user?.id).toBe("user-1");
+      expect(existsSync(join(getCloudAuthDir(), "store-write.lock"))).toBe(false);
+      writeCloudCredentials(accountB());
+      expect(readCloudCredentials()?.user?.id).toBe("user-2");
+      expect(readCloudCredentialsForUser("user-1")?.refreshToken).toBe("refresh-0");
+    });
+
+    test("B11: six real processes recovering the same dead holder at once, then taking the lock back to back, never share it; exactly one breaks it", async () => {
+      mkdirSync(join(barrier, "markers"));
+      const holder = spawnChild("H", null);
+      await waitForFile(mark("H-holding"));
+      holder.kill("SIGKILL");
+      await holder.exited;
+      const racers = [1, 2, 3, 4, 5, 6].map(() => spawnChild("C", null, { RAVI_TEST_ITERATIONS: "40" }));
+      await Promise.all(racers.map((child) => child.exited));
+      const done = readdirSync(barrier).filter((name) => name.startsWith("C-done-"));
+      expect(done).toHaveLength(6);
+      // Mutual exclusion held through 240 short critical sections that release and take the lock back to back, with the recovery in the middle of it.
+      expect(existsSync(mark("violations"))).toBe(false);
+      expect(existsSync(mark("C-no-lock"))).toBe(false);
+      expect(existsSync(join(getCloudAuthDir(), "store-write.lock"))).toBe(false);
+      expect(tombstones()).toHaveLength(1);
+    });
+
+    test("B11: a pid that now belongs to another process (it started at another time) is not a holder; the same process is", async () => {
+      const startedHere = Math.round(Date.now() - process.uptime() * 1000);
+      const leave = (startedAt: number) => {
+        mkdirSync(join(getCloudAuthDir(), "store-write.lock"), { recursive: true });
+        writeFileSync(
+          join(getCloudAuthDir(), "store-write.lock", "owner"),
+          JSON.stringify({ pid: process.pid, nonce: "left", at: Date.now(), startedAt }),
+        );
+      };
+      const quick = { ...process.env, [STORE_WRITE_LOCK_WAIT_ENV]: "200" };
+      // The same process (the recorded start is this process's own): alive, not broken.
+      leave(startedHere);
+      expect(() => writeCloudCredentials(accountA(), quick)).toThrow(/Try again/);
+      rmSync(join(getCloudAuthDir(), "store-write.lock"), { recursive: true, force: true });
+      // A start an hour away: the pid was reused by another process, so there is no holder and the lock is broken at once.
+      leave(startedHere - 3_600_000);
+      const started = Date.now();
+      writeCloudCredentials(accountA(), quick);
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(readCloudCredentials()?.user?.id).toBe("user-1");
+    });
+
     test("B11: a holder suspended past the break of its lock never commits late and does not remove its successor's lock", () => {
       const lockDir = join(getCloudAuthDir(), "store-write.lock");
       let successor: ReturnType<typeof acquireStoreWriteLock> = null;
@@ -1154,18 +1258,20 @@ describe("one Console login refresh per machine", () => {
       expect(existsSync(lockDir())).toBe(false);
     });
 
-    test("N4: a holder that is alive keeps the lock; one that lived two minutes is stale; a lock with no owner is broken after a moment", () => {
+    test("N4/B11: a holder that is alive keeps the lock whatever its age; an empty lock directory a previous version left is taken at once", () => {
       // Alive and recent: not broken, so the guarded write cannot take it in the short wait.
       leaveLock({ pid: process.pid, at: Date.now() });
       expect(() => writeCloudCredentials(accountA(), shortWait(), restore)).toThrow(/Try again/);
       rmSync(lockDir(), { recursive: true, force: true });
-      // Alive but ancient: broken as stale.
-      leaveLock({ pid: process.pid, at: Date.now() - 200_000 });
+      // Alive and ANCIENT: still not broken (a suspended process still owns what it is in the middle of).
+      leaveLock({ pid: process.pid, at: Date.now() - 86_400_000 });
+      expect(() => writeCloudCredentials(accountA(), shortWait(), restore)).toThrow(/Try again/);
+      expect(readCloudCredentials()).toBeNull();
+      rmSync(lockDir(), { recursive: true, force: true });
+      // An empty lock directory (no owner file): taken over at once, even when fresh.
+      leaveLock(null);
       writeCloudCredentials(accountA(), shortWait(), restore);
       expect(readCloudCredentials()?.user?.id).toBe("user-1");
-      // No owner file (died between creating the directory and writing it): broken once it is clearly orphaned.
-      leaveLock(null, 5_000);
-      writeCloudCredentials(accountA(), shortWait(), restore);
       expect(existsSync(lockDir())).toBe(false);
     });
 
@@ -1189,6 +1295,42 @@ describe("one Console login refresh per machine", () => {
       // No staging directory of either taker stays behind.
       const leftovers = readdirSync(getCloudAuthDir()).filter((name) => name.startsWith("store-write.lock"));
       expect(leftovers).toEqual([]);
+    });
+
+    test("N7/B11: two breakers that observed the same dead holder: only the first breaks it, the second cannot move a successor's lock", () => {
+      leaveLock({ pid: 999_999, at: Date.now() });
+      // Both looked at the dead holder "left-by-another". The first breaks it and a new holder takes the lock.
+      expect(breakStoreWriteLockForTests("left-by-another")).toBe(true);
+      const successor = acquireStoreWriteLock(process.env);
+      expect(successor).not.toBeNull();
+      // The second one's break is for the holder it saw, which is gone: it fails and the successor keeps its lock.
+      expect(breakStoreWriteLockForTests("left-by-another")).toBe(false);
+      expect(successor?.stillMine()).toBe(true);
+      successor?.release();
+      expect(existsSync(lockDir())).toBe(false);
+    });
+
+    test("N7: the fences stop a holder that lost its lock before the credentials, and before the pointer, are written", () => {
+      writeCloudCredentials({
+        ...login("https://console.example.test", "refresh-b0", "access-b0"),
+        installationId: "inst-b",
+        user: { id: "user-2", email: "b@example.test" },
+      });
+      // Taken over before anything is stored (the lock goes away inside the exclusion, before the write): nothing is written.
+      expect(() =>
+        writeCloudCredentials(accountA(), process.env, {
+          validate: () => rmSync(lockDir(), { recursive: true, force: true }),
+        }),
+      ).toThrow(/taken over/);
+      expect(readCloudCredentialsForUser("user-1")).toBeNull();
+      expect(readCloudCredentials()?.user?.id).toBe("user-2");
+      // Taken over right after the credentials were written, before the pointer is looked at: the pointer does not move.
+      expect(() =>
+        writeCloudCredentials(accountA(), process.env, {
+          afterCredentialWrite: () => rmSync(lockDir(), { recursive: true, force: true }),
+        }),
+      ).toThrow(/taken over/);
+      expect(readCloudCredentials()?.user?.id).toBe("user-2");
     });
 
     test("N5: a holder that lost its lock to a break does not remove the lock of the one who took it", () => {

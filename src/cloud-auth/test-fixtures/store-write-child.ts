@@ -4,7 +4,7 @@
  * file) while still inside the write; role H takes the lock and waits, so a test can kill it. Observable files tell the
  * test what each process reached. Run by `refresh-race.test.ts` as a real process.
  */
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acquireStoreWriteLock, writeCloudCredentials } from "../storage.js";
 import type { CloudCredentials } from "../types.js";
@@ -17,7 +17,31 @@ function waitFor(file: string): void {
   while (!existsSync(file)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
 }
 
-if (role === "H") {
+function sleep(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+if (role === "C") {
+  // A probe of mutual exclusion: inside the lock it makes its own marker, and finding another process's marker is a
+  // violation. Many of these run at once; `violations` must stay absent.
+  const iterations = Number(process.env.RAVI_TEST_ITERATIONS ?? "5");
+  const markers = join(dir, "markers");
+  for (let n = 0; n < iterations; n += 1) {
+    const lock = acquireStoreWriteLock({ ...process.env, RAVI_CLOUD_AUTH_LOCK_WAIT_MS: "60000" });
+    if (!lock) {
+      appendFileSync(join(dir, "C-no-lock"), `${process.pid}\n`);
+      continue;
+    }
+    const mine = join(markers, `in-${process.pid}-${n}`);
+    writeFileSync(mine, "1");
+    sleep(2);
+    const others = readdirSync(markers).filter((name) => name !== `in-${process.pid}-${n}`);
+    if (others.length > 0) appendFileSync(join(dir, "violations"), `${process.pid} saw ${others.join(",")}\n`);
+    rmSync(mine, { force: true });
+    lock.release();
+  }
+  writeFileSync(join(dir, `C-done-${process.pid}`), "1");
+} else if (role === "H") {
   const lock = acquireStoreWriteLock(process.env);
   writeFileSync(join(dir, "H-holding"), lock ? "1" : "0");
   waitFor(join(dir, "never"));
