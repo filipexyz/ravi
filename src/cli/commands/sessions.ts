@@ -217,6 +217,7 @@ import {
 import { THREAD_WAIT_KINDS } from "../../threads/wait.js";
 import {
   deriveQueueStatesForSessions,
+  markQueueUnknownWhenRetainedIncomplete,
   readRetainedStartsForQueue,
   readSessionQueue,
   requestSessionQueueLiveSnapshot,
@@ -9563,6 +9564,7 @@ export class SessionCommands {
     if (openThreads.length > 0) {
       const live = await requestSessionQueueLiveSnapshot();
       const now = Date.now();
+      const retainedForThreads = readRetainedStartsForQueue();
       const states = deriveQueueStatesForSessions(
         openThreads.map((thread) => ({
           sessionName: thread.childSessionName as string,
@@ -9576,8 +9578,9 @@ export class SessionCommands {
             : null,
         })),
         live,
-        readRetainedStartsForQueue(),
+        retainedForThreads,
       );
+      markQueueUnknownWhenRetainedIncomplete(states, retainedForThreads);
       queueByRequest = new Map(
         openThreads.flatMap((thread) => {
           const state = states.get(thread.childSessionName as string);

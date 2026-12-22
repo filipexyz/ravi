@@ -3,6 +3,7 @@ import type { CronRunAuthority } from "../cron/authority.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { TriggerRunAuthority } from "../triggers/authority.js";
 import type { ThreadHandoffPromptMetadata } from "../threads/types.js";
+import type { ThreadWaitBlockedPromptMeta } from "../threads/wait-blocked-event.js";
 import type { RuntimeEventMetadata } from "./types.js";
 import type { RuntimeProviderId } from "./types.js";
 
@@ -422,6 +423,11 @@ export interface PromptMessage {
   _channelBackend?: ChannelBackendPromptMetadata;
   /** Validated provenance asserted by a trusted internal producer; not a credential. */
   _turnOrigin?: RuntimeTurnOriginMetadata;
+  /**
+   * A blocked-wait reminder (core, channel-free): its delivery id, the waiting thread's opaque request id and the
+   * parent session key it is addressed to. The consumer recognises the reminder by this, never by a channel field.
+   */
+  _threadWaitBlocked?: ThreadWaitBlockedPromptMeta;
   /** Trusted Slack lifecycle provenance, used to batch lossless progress reports. */
   _slackThreadLifecycle?: {
     eventId?: string;
@@ -474,6 +480,16 @@ export type RuntimeLaunchPrompt = PromptMessage;
 export function isThreadAttentionPrompt(prompt: RuntimeLaunchPrompt): boolean {
   const meta = prompt._slackThreadLifecycle;
   return meta?.eventType === "thread.attention" || meta?.eventId?.startsWith("slack-thread-attention:") === true;
+}
+
+/**
+ * A blocked-wait reminder. Like thread attention it is a durable notice whose receipt is recorded at admission, so it
+ * never waits in a volatile debounce buffer: a flush that then fails would lose it. Anything that carries the
+ * reminder's own metadata leaves the buffer (the safe side); the admission, which records a receipt, accepts only
+ * what the producer emitted.
+ */
+export function isThreadWaitBlockedEventPrompt(prompt: RuntimeLaunchPrompt): boolean {
+  return Boolean(prompt._threadWaitBlocked);
 }
 
 export function assertThreadAttentionSession(

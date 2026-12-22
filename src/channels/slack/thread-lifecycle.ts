@@ -207,6 +207,10 @@ import {
   THREAD_WAIT_CONFLICT_EVENT_PREFIX,
 } from "../../threads/wait.js";
 import { reconcileThreadWaitRule } from "../../threads/wait-reconcile.js";
+import { reconcileThreadWaitBlocked } from "../../threads/wait-blocked.js";
+import { THREAD_WAIT_BLOCKED_EVENT_TYPE } from "../../threads/wait-blocked-event.js";
+import { recordThreadWaitBlockedEmission } from "../../threads/wait-blocked-admission.js";
+import { RETAINED_REQUEST_TTL_MS } from "../../runtime/retained-request-expiry.js";
 import { threadCardStateKey } from "../../threads/card-state.js";
 import {
   decideThreadAutoClose,
@@ -289,6 +293,8 @@ export interface SlackThreadLifecycleDependencies {
    * Absent: the CI wait is rechecked by the thread as before.
    */
   probeCiWait?: (ref: string) => Promise<PrCiState | null>;
+  /** The runtime's saved start requests, for the blocked-wait reminder (tests inject it; default: the real read). */
+  readRetainedStarts?: () => ReturnType<typeof readRetainedStartsForQueue>;
   readReviewQueueLive?: () => Promise<SessionQueueLiveResult>;
 }
 
@@ -777,6 +783,12 @@ async function reconcileThreadTurnHealth(dependencies: SlackThreadLifecycleDepen
       } catch (error) {
         failures++;
         log.warn("Failed to reconcile Slack thread wait rule", { requestId, error: errorMessage(error) });
+      }
+      try {
+        await reconcileThreadBlockedWait(record, now, dependencies);
+      } catch (error) {
+        failures++;
+        log.warn("Failed to reconcile Slack thread blocked-wait rule", { requestId, error: errorMessage(error) });
       }
       const health = getThreadTurnHealth(requestId)!;
       if (health.state !== "attention" || !health.turnId || !record.childSessionKey || !record.providerThreadId)
@@ -1416,6 +1428,149 @@ async function reconcileThreadWait(
       },
     },
     budget,
+  );
+}
+
+/**
+ * The runtime's saved start requests for the blocked-wait reminder. The real read lists up to 5000 open requests and
+ * classifies each, and every thread with a reminder due asks for it in the same tick: the default reader is read at
+ * most once every 10 s. An injected reader (tests) is never cached.
+ */
+let retainedStartsCache: { at: number; value: ReturnType<typeof readRetainedStartsForQueue> } | null = null;
+function readRetainedStartsOnce(dependencies: SlackThreadLifecycleDependencies) {
+  if (dependencies.readRetainedStarts) return dependencies.readRetainedStarts();
+  const at = Date.now();
+  if (retainedStartsCache && at - retainedStartsCache.at < 10_000) return retainedStartsCache.value;
+  const value = readRetainedStartsForQueue();
+  retainedStartsCache = { at, value };
+  return value;
+}
+
+/**
+ * The wait the thread can no longer move because its latest turn failed: the parent is reminded, never the
+ * thread woken (src/threads/wait-blocked.ts). Its own rule, run after the wait rule in its own try: a wait
+ * notice that cannot be published (the settled-CI notice of a turn whose authority is gone fails on every tick)
+ * must not hide the thread's failure. Uses no part of the follow-up budget.
+ */
+async function reconcileThreadBlockedWait(
+  record: SlackThreadLifecycleRecord,
+  now: number,
+  dependencies: SlackThreadLifecycleDependencies,
+): Promise<void> {
+  if (!record.childSessionKey || !record.providerThreadId) return;
+  if (isChildRunSurfaceRef(record.requestId)) return;
+  // The wait rule before this one may have awaited a PR read: the thread may have closed or been paused meanwhile.
+  // Read both again, here, before anything is reserved.
+  const current = getSlackThreadLifecycle(record.requestId);
+  if (!current || current.status !== "open" || threadWorkPaused(current)) return;
+  const childSessionKey = record.childSessionKey;
+  const providerThreadId = record.providerThreadId;
+  const turn = getLatestSessionTurn(childSessionKey);
+  const parent = () => {
+    const found = getSession(record.parentSessionKey);
+    if (!found) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
+    return found;
+  };
+  await reconcileThreadWaitBlocked(
+    {
+      requestId: record.requestId,
+      open: true,
+      childSessionKey,
+      childSessionName: record.childSessionName,
+      turn,
+      health: getThreadTurnHealth(record.requestId),
+      queuedPrompt: threadHasQueuedPrompt(childSessionKey, turn?.startedAt ?? null, now),
+      // A request held for a model credential is resumed by the runtime when it returns: not abandoned.
+      retained: turn !== null && !!heldQuotaNotice(childSessionKey, turn.turnId, now),
+      retainedWork: () => {
+        // The runtime's saved requests outlive the 15 min the queued-prompt check looks back (a capacity-refused
+        // request stays resumable for hours). An incomplete read is "unknown", never "none".
+        const saved = readRetainedStartsOnce(dependencies);
+        if (saved.coverage.status !== "ok" || saved.truncated) return "unknown";
+        return saved.items.some(
+          (item) =>
+            (item.sessionName === record.childSessionName || item.sessionKey === childSessionKey) &&
+            // `closing` is only going to be closed. A `claimed` request is a resume pass that stopped (a daemon
+            // restart between its claim and its close): nothing runs it again, so past the retained-request
+            // lifetime it no longer counts as work that may still resume the thread (22/12 review, N1).
+            (item.eligibility === "eligible" ||
+              (item.eligibility === "claimed" && now - item.refusedAt < RETAINED_REQUEST_TTL_MS)),
+        )
+          ? "present"
+          : "none";
+      },
+    },
+    {
+      now,
+      clock: dependencies.now ?? Date.now,
+      informParent: async ({ eventId, headline, wait, turnId, notices }) => {
+        const to = parent();
+        let callerContextId: string;
+        try {
+          callerContextId = observedTurnCallerContextId(childSessionKey, turnId);
+        } catch (error) {
+          if (!(error instanceof ThreadAttentionAuthorityUnavailableError)) throw error;
+          // The failed turn's evidence is gone and does not come back: settle it, never retry it every tick.
+          log.warn(
+            "Slack thread blocked-wait reminder settled without publishing: the turn's authority is unavailable",
+            {
+              requestId: record.requestId,
+              turnId: error.turnId,
+              code: error.code,
+              gap: error.gap,
+              nextStep: error.nextStep,
+            },
+          );
+          return "unavailable";
+        }
+        const lastMessage = readThreadTurnReplyPreview(turnId) ?? "(nenhum texto de resposta registrado)";
+        // The emission is recorded BEFORE the first publication and again, as a no-op, on every resumed one: the
+        // parent recognises this delivery id by it, however the thread's row moves on afterwards (a released
+        // reservation, a wait that changed, a new episode).
+        recordThreadWaitBlockedEmission(
+          { eventId, requestId: record.requestId, parentSessionKey: record.parentSessionKey },
+          (dependencies.now ?? Date.now)(),
+        );
+        await publishChannelSessionPrompt(
+          {
+            sessionName: to.name ?? to.sessionKey,
+            action: "session.return",
+            principal: resolveChannelLifecyclePrincipal("session.return", childSessionKey),
+            callerContextId,
+            payload: {
+              prompt: buildSlackThreadParentNotice(record, headline, "Última mensagem da thread", lastMessage),
+              source: buildSlackThreadParentSource(record, providerThreadId),
+              deliveryBarrier: "after_response",
+              deliveryBarrierSource: "default",
+              _suppressFailureNotice: true,
+              // The core reminder's own metadata: all the parent's consumer reads (the Slack lifecycle below is this
+              // adapter's presentation and pause provenance, as for every thread notice).
+              _threadWaitBlocked: {
+                eventId,
+                requestId: record.requestId,
+                parentSessionKey: record.parentSessionKey,
+              },
+              _slackThreadLifecycle: {
+                eventId,
+                eventType: THREAD_WAIT_BLOCKED_EVENT_TYPE,
+                requestId: record.requestId,
+                parentSessionKey: record.parentSessionKey,
+                childSessionKey,
+                childSessionName: record.childSessionName,
+                providerThreadId,
+                turnId,
+                waitKind: wait.kind,
+                waitRef: wait.ref,
+                notices,
+              },
+            },
+            options: { messageId: eventId },
+          },
+          dependencies.publishPrompt,
+        );
+        return "sent";
+      },
+    },
   );
 }
 
