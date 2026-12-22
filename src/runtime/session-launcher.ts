@@ -105,6 +105,7 @@ export interface StartRuntimeSessionOptions {
   /** These atoms belong to this launch alone, never to a reusable session name. */
   restartMessages?: RuntimeUserMessage[];
   beforeStashPull?: () => void;
+  judgeFirstPull?: (messages: RuntimeUserMessage[]) => RuntimeUserMessage[];
   /** Notices of restarts that cut a turn; the new runtime's generator delivers and consumes them. */
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
@@ -617,6 +618,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       streamingSession,
       stashedMessages,
       beforeStashPull: options.beforeStashPull,
+      judgeFirstPull: options.judgeFirstPull,
       restartNotices: options.restartNotices,
       defaultRuntimeProviderId: DEFAULT_RUNTIME_PROVIDER_ID,
       crashRecovery,

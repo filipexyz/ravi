@@ -12,6 +12,7 @@ import {
   dbTryClaimRestartHeldInput,
 } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
+import { startAgentId } from "../threads/child-agent.js";
 import { restartEpochsOwedBy, type RuntimeUserMessage } from "./host-session.js";
 import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { isBoundToSessionName, recoveryTarget, type RuntimeLaunchPrompt } from "./message-types.js";
@@ -399,6 +400,8 @@ function transferOrdinaryRestart(
       blockingPause(key, prompt)?.id ?? null,
       undefined,
       target?.createdAt ?? createdAt,
+      // The part owes the restart that published it, besides any it already owed (N8 of 52cfd84).
+      epoch ? [epoch] : [],
     );
   }
 }
@@ -443,13 +446,17 @@ function storeInput(
     (origin?.producer === "channel" && origin.action === "session.return");
   // The agent the input was accepted for and its first queue time travel with it, across repeated pauses (B24, B25).
   const original = {
-    // A prompt that names its agent runs as that agent: that is the agent it was accepted for (COR-N1 of b3b94e5).
+    // The agent the start runs as is the one it was accepted for: a thread child's chosen agent, else the one the
+    // prompt names, else the session's (COR-N1 of b3b94e5; SEG-N1 of 52cfd84).
     agentId:
       prompt._workOriginal?.agentId ??
       opts.original?.agentId ??
-      prompt._agentId ??
-      (getDb().query("SELECT agent_id FROM sessions WHERE session_key=?").get(key) as { agent_id?: string } | null)
-        ?.agent_id,
+      startAgentId(
+        key,
+        (getDb().query("SELECT agent_id FROM sessions WHERE session_key=?").get(key) as { agent_id?: string } | null)
+          ?.agent_id,
+        prompt._agentId,
+      ),
     queuedAt: prompt._workOriginal?.queuedAt ?? opts.original?.queuedAt ?? Date.now(),
     // A credential wait moved into the pause keeps its deadline: the release judges it before any run (B25). A host
     // atom states its own wait (a new wait cleared its confirmation, a new restart added an epoch); a record copied
@@ -542,6 +549,7 @@ function storeTransferredAtom(
   pauseId: string | null,
   fallback?: string,
   originalCreatedAt?: number,
+  owedEpochs: string[] = [],
 ): void {
   const prompt = atom.launchPrompt ?? { prompt: atom.message.content };
   // A retry schedule represents the next logical attempt. The previous client id
@@ -566,7 +574,7 @@ function storeTransferredAtom(
           atom.credentialDeadline ??
           (atom.credentialHeld && atom.queuedAt !== undefined ? atom.queuedAt + RETAINED_REQUEST_TTL_MS : undefined),
         credentialAdmittedAt: atom.credentialAdmittedAt,
-        restartEpochs: restartEpochsOwedBy(atom),
+        restartEpochs: [...new Set([...restartEpochsOwedBy(atom), ...owedEpochs])],
         pendingId: atom.pendingId,
       }),
     },
@@ -651,7 +659,10 @@ function credentialHold(
   NonNullable<RuntimeLaunchPrompt["_workOriginal"]>,
   "credentialDeadline" | "credentialAdmittedAt" | "restartEpochs" | "pendingId"
 > {
-  if (from?.credentialDeadline === undefined) return {};
+  // An ordinary input restored by a restart keeps the restarts it owes too: while it waits in the pause it still owes
+  // them, as it does in the stash, so a sibling wait that expires keeps their report (N8 of 52cfd84).
+  if (from?.credentialDeadline === undefined)
+    return from?.restartEpochs?.length ? { restartEpochs: [...from.restartEpochs] } : {};
   return {
     credentialDeadline: from.credentialDeadline,
     ...(from.credentialAdmittedAt !== undefined ? { credentialAdmittedAt: from.credentialAdmittedAt } : {}),
@@ -671,12 +682,11 @@ function sameAgent(key: string, prompt: RuntimeLaunchPrompt, available?: (agentI
   // A removed agent is never replaced by the session's default: the input waits for it (B24 of b3b94e5). The
   // dispatcher, which owns the agent configuration, says which agents exist.
   if (available && !available(expected)) return false;
-  // The agent the start will run as: the one the prompt names, else the session's (COR-N1 of b3b94e5).
-  if (prompt._agentId) return prompt._agentId === expected;
+  // The agent the start will run as, with the runtime's precedence (COR-N1 of b3b94e5; SEG-N1 of 52cfd84).
   const row = getDb().query("SELECT agent_id FROM sessions WHERE session_key=?").get(key) as {
     agent_id?: string;
   } | null;
-  return row?.agent_id === expected;
+  return startAgentId(key, row?.agent_id, prompt._agentId) === expected;
 }
 
 /** The restarts still owed by the session's other paused inputs that wait to be released (COR-N3, Codex N4 of b3b94e5). */

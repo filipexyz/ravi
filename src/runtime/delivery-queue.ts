@@ -1164,6 +1164,11 @@ export interface RuntimeMessageGeneratorOptions {
   session: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
   beforeStashPull?: () => void;
+  /**
+   * Judges the inputs already queued at the runtime's first pull (the start's own input included) by the host's
+   * credential deadline; returns the ones that may still run (B25 of 52cfd84).
+   */
+  judgeFirstPull?: (messages: RuntimeUserMessage[]) => RuntimeUserMessage[];
   /** Notices of restarts that cut a turn, waiting for the first delivered turn of the cut surface. */
   restartNotices?: RuntimeRestartNotices;
   capacityRetryRuntime?: {
@@ -1583,6 +1588,7 @@ export async function* createRuntimeMessageGenerator({
   session,
   stashedMessages,
   beforeStashPull,
+  judgeFirstPull,
   restartNotices,
   capacityRetryRuntime,
   onCapacityRetryExhausted,
@@ -1623,6 +1629,10 @@ export async function* createRuntimeMessageGenerator({
     if (deferred.length) stashedMessages.set(sessionName, deferred);
     else stashedMessages.delete(sessionName);
   }
+  // The first pull judges the start's own queued inputs too: a released credential wait whose deadline passed after the
+  // last start check never reaches the provider (B25 of 52cfd84, Codex).
+  if (judgeFirstPull && session.pendingMessages.length)
+    session.pendingMessages = judgeFirstPull(session.pendingMessages);
 
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
     const reason = bootstrapInputRejection(message);

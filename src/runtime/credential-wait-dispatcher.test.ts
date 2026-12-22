@@ -8914,7 +8914,9 @@ describe("recovery admission under contention", () => {
 
   // COR-N3 (Sonnet) / N4 (Codex) of b3b94e5: a released wait expiring while another paused input of the session still
   // owes the same restart keeps that restart's report; with no such sibling the report goes back once.
-  for (const sibling of ["owes", "none"] as const) {
+  // An ordinary input restored by the same restart and moved into the pause by the real transfer counts too: it still
+  // owes the restart while it waits, as it does in the stash (N8 of 52cfd84).
+  for (const sibling of ["owes", "ordinary", "none"] as const) {
     it(`COR-N3 a released wait expiring beside a paused input that owes its restart keeps the report — ${sibling}`, async () => {
       const epoch = "pause-sibling-epoch";
       recordSessionEvent({
@@ -8938,6 +8940,32 @@ describe("recovery admission under contention", () => {
       const { holdPausedInput } = await import("./work-pause.js");
       try {
         applyWorkControl(SESSION_KEY, "owner", "hold-sib", "!pause");
+        if (sibling === "ordinary") {
+          // Published by the same restart's snapshot and moved into the pause by its wake, as the runtime does.
+          const { recoveryTarget } = await import("./message-types.js");
+          const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+          dispatcher.stashedMessages.set("main", [
+            createQueuedRuntimeUserMessage({
+              prompt: "ordinary-sibling",
+              source: SOURCE,
+              [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+            }),
+          ]);
+          dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "planned", createdAt: now });
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "planned" });
+          dispatcher.stashedMessages.delete("main");
+          expect(
+            holdPausedInput(SESSION_KEY, {
+              prompt: "wake",
+              source: SOURCE,
+              _daemonRestartResume: { restartEpoch: epoch, sessionKey: SESSION_KEY, reason: "planned" },
+            } as RuntimeLaunchPrompt),
+          ).toBeTrue();
+          expect(
+            (getDb().query("SELECT count(*) AS n FROM work_pause_inputs WHERE state='waiting'").get() as { n: number })
+              .n,
+          ).toBe(1);
+        }
         if (sibling === "owes")
           expect(
             holdPausedInput(SESSION_KEY, {
@@ -8964,12 +8992,296 @@ describe("recovery admission under contention", () => {
         } as RuntimeLaunchPrompt;
         expect(dispatcher.settleReleasedWait("main", expired, SESSION_KEY)).toBeTrue();
         await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(reports).toEqual(sibling === "owes" ? [] : [["lost-sib"]]);
+        expect(reports).toEqual(sibling === "none" ? [["lost-sib"]] : []);
       } finally {
         dispatcher.shutdownAll();
       }
     });
   }
+
+  // B25 of 52cfd84 (Codex): a released credential wait deferred behind a task whose deadline passes before the task
+  // ends (or while its start is prepared) is settled by the deferred queue: never started, its origin told once, and
+  // the valid input behind it runs. A start confirmed before the deferral gives no grace after the task.
+  for (const at of ["beforeRelease", "duringStart"] as const) {
+    it(`B25 a released wait deferred behind a task never starts past its deadline — ${at}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { RecoveryTargetChanged } = await import("./start-admission.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const deadline = Date.now() + 60_000;
+      let now = at === "beforeRelease" ? deadline + 1 : deadline - 1;
+      const dispatcher = dispatcherForRecovery({ now: () => now });
+      const released = {
+        prompt: "released-behind-task",
+        source: SOURCE,
+        deliveryBarrier: "after_task" as const,
+        _workOriginal: {
+          agentId: "main",
+          queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: deadline,
+          credentialAdmittedAt: deadline - 1_000,
+          pendingId: "wait-behind-task",
+        },
+        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt, agentId: "main" },
+      } as RuntimeLaunchPrompt;
+      const valid = { prompt: "valid-behind-task", source: SOURCE, deliveryBarrier: "after_task" as const };
+      // Both inputs are deferred by the real dispatch while a task of the session is active.
+      const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+      const blocker = dbCreateTask({ title: "Blocker", instructions: "Finish" }).task;
+      dbDispatchTask(blocker.id, assignment);
+      const deferStart = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      await dispatcher.handlePrompt("main", released);
+      await dispatcher.handlePrompt("main", valid);
+      expect(deferStart).not.toHaveBeenCalled();
+      expect(
+        dispatcher.deferredAfterTaskStarts.get("main")?.map((start) => start.prompt.prompt.split("\n").at(-1)),
+      ).toEqual(["released-behind-task", "valid-behind-task"]);
+      deferStart.mockRestore();
+      dbCompleteTask(blocker.id, { ...assignment, message: "done" });
+      const started: string[] = [];
+      const attempts: string[] = [];
+      spyOn(dispatcher, "startStreamingSession").mockImplementation(async (_name, prompt) => {
+        const text = prompt.prompt.split("\n").at(-1);
+        attempts.push(text ?? "");
+        if (text === "released-behind-task") {
+          // The deadline passes while the start is prepared: the start refuses before any delivery.
+          now = deadline;
+          throw new RecoveryTargetChanged();
+        }
+        started.push(text ?? "");
+      });
+      const release = () => dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+      try {
+        // The deferred queue settles the expired wait itself: a release never fails on it.
+        const outcome = () =>
+          release().then(
+            () => "released",
+            (error: unknown) => String(error),
+          );
+        expect(await outcome()).toBe("released");
+        expect(await outcome()).toBe("released");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(started).toEqual(["valid-behind-task"]);
+        // Already due when the task ends, it never reaches a start; due only while its start is prepared, one refused
+        // start and no other.
+        expect(attempts.filter((text) => text === "released-behind-task")).toHaveLength(at === "beforeRelease" ? 0 : 1);
+        expect(dispatcher.deferredAfterTaskStarts.has("main")).toBe(false);
+        expect(responses.filter((r) => r._emitId === "credential-expired:wait-behind-task")).toHaveLength(1);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // B25 of 52cfd84 (Codex): the runtime's first pull judges the start's own queued input. A released credential wait
+  // whose deadline passes after the last start check (the adapter delays its first read) never reaches a turn, its
+  // origin is told once and the valid input still runs; a start confirmed before the deadline keeps its grace.
+  for (const confirmed of [false, true]) {
+    it(`B25 the first pull judges a released wait queued with the start — ${confirmed ? "confirmed" : "unconfirmed"}`, async () => {
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 1;
+      const epoch = "first-pull-epoch";
+      recordSessionEvent({
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-first-pull", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+      });
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const released = createQueuedRuntimeUserMessage({
+        prompt: "released-first-pull",
+        source: SOURCE,
+        _workOriginal: {
+          agentId: "main",
+          queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: deadline,
+          pendingId: "wait-first-pull",
+        },
+      });
+      released.pendingId = "wait-first-pull";
+      // It was restored by a restart whose report it owes: dropped alone, the report goes back once.
+      released.restoredRestartEpoch = epoch;
+      released.restoredFor = { sessionKey: SESSION_KEY, agentId: "main" };
+      if (confirmed) released.credentialAdmittedAt = deadline - 1;
+      const session = {
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        traceRunId: "first-pull",
+        currentModel: "sonnet",
+        queryHandle: { provider: "claude" },
+        pendingMessages: [released, createQueuedRuntimeUserMessage({ prompt: "valid-first-pull", source: SOURCE })],
+        starting: false,
+        done: false,
+        turnActive: false,
+        abortController: new AbortController(),
+        lastActivity: Date.now(),
+      } as unknown as RuntimeHostStreamingSession;
+      dispatcher.streamingSessions.set("main", session);
+      const prepared: string[] = [];
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session,
+        stashedMessages: dispatcher.stashedMessages,
+        judgeFirstPull: (messages) => dispatcher["readyForTransfer"]("main", messages),
+        beforeTurnStart: ({ deliverableMessages }) => {
+          prepared.push(...deliverableMessages.map((message) => message.message.content));
+        },
+        traceTurnStart: async () => ({
+          turnId: "first-pull",
+          startedAt: Date.now(),
+          crashRecoveryAttemptId: "attempt",
+          userPromptSha256: "user",
+          systemPromptSha256: "system",
+          requestBlobSha256: "blob",
+        }),
+      });
+      try {
+        // The adapter delays its first read: the deadline passes after the last start check.
+        now = deadline;
+        await generator.next();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const expired = responses.filter((r) => r._emitId === "credential-expired:wait-first-pull");
+        if (confirmed) {
+          expect(prepared.some((text) => text.includes("released-first-pull"))).toBeTrue();
+          expect(expired).toHaveLength(0);
+          expect(reports).toEqual([]);
+        } else {
+          expect(prepared.some((text) => text.includes("released-first-pull"))).toBeFalse();
+          expect(prepared.some((text) => text.includes("valid-first-pull"))).toBeTrue();
+          expect(expired).toHaveLength(1);
+          // The queue the first pull judged is the live runtime's own: the dropped wait never counts as its survivor.
+          expect(reports).toEqual([["lost-first-pull"]]);
+        }
+      } finally {
+        session.done = true;
+        await generator.return(undefined);
+        dispatcher.streamingSessions.delete("main");
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // B25 of 52cfd84: the dispatcher hands every start its own first-pull judgment.
+  it("the dispatcher hands the start its first-pull judgment", async () => {
+    const deadline = Date.now() + 60_000;
+    const dispatcher = dispatcherForRecovery({ now: () => deadline });
+    let judge: ((messages: RuntimeUserMessage[]) => RuntimeUserMessage[]) | undefined;
+    spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+      judge = options.judgeFirstPull;
+    });
+    try {
+      await dispatcher.startStreamingSession("main", { prompt: "wired-first-pull", source: SOURCE });
+      expect(judge).toBeDefined();
+      const held = createQueuedRuntimeUserMessage({
+        prompt: "held-first-pull",
+        source: SOURCE,
+        _workOriginal: {
+          agentId: "main",
+          queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: deadline,
+          pendingId: "wired-wait",
+        },
+      });
+      const ordinary = createQueuedRuntimeUserMessage({ prompt: "ordinary-first-pull", source: SOURCE });
+      expect(judge!([held, ordinary])).toEqual([ordinary]);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  // N8 of 52cfd84: an ordinary input saved by a restart snapshot and moved into the pause by the wake keeps the
+  // restart that published it, so its paused row still counts as owing that restart's report.
+  it("an ordinary input published by a restart and moved into a pause keeps the restart it owes", async () => {
+    const { recoveryTarget } = await import("./message-types.js");
+    const { holdPausedInput, pausedRestartEpochsOwed } = await import("./work-pause.js");
+    const dispatcher = dispatcherForRecovery();
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    const restart = { restartEpoch: "n8-ordinary-published", reason: "planned" };
+    try {
+      dispatcher.stashedMessages.set("main", [
+        createQueuedRuntimeUserMessage({
+          prompt: "ordinary-published",
+          source: SOURCE,
+          [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+        }),
+      ]);
+      dbUpsertDaemonRestartEpoch({ ...restart, createdAt: Date.now() });
+      dispatcher.recordDaemonRestartSnapshot(restart);
+      expect(dbGetDaemonRestartPendingMessages(restart.restartEpoch, SESSION_KEY)).toHaveLength(1);
+      dispatcher.stashedMessages.delete("main");
+      applyWorkControl(SESSION_KEY, "owner", "hold-n8", "!pause");
+      expect(
+        holdPausedInput(SESSION_KEY, {
+          prompt: "wake",
+          source: SOURCE,
+          _daemonRestartResume: { restartEpoch: restart.restartEpoch, sessionKey: SESSION_KEY, reason: "planned" },
+        } as RuntimeLaunchPrompt),
+      ).toBeTrue();
+      const rows = getDb()
+        .query("SELECT payload FROM work_pause_inputs WHERE session_key=? AND state='waiting'")
+        .all(SESSION_KEY) as Array<{ payload: string }>;
+      const ordinary = rows
+        .map((row) => JSON.parse(row.payload) as RuntimeLaunchPrompt)
+        .find((prompt) => prompt.prompt === "ordinary-published");
+      expect(ordinary?._workOriginal?.restartEpochs).toEqual([restart.restartEpoch]);
+      expect(ordinary?._workOriginal?.credentialDeadline).toBeUndefined();
+      expect(pausedRestartEpochsOwed(SESSION_KEY)).toEqual([restart.restartEpoch]);
+      // Released, it still owes that restart: a later credential wait that expires gives its report back (B26.3 of
+      // 52cfd84, Codex), as a restored input does.
+      const pauseId = (
+        getDb().query("SELECT pause_id FROM work_pause_inputs WHERE state='waiting'").get() as { pause_id: string }
+      ).pause_id;
+      expect(applyWorkControl(SESSION_KEY, "owner", "release-n8", "!resume " + pauseId).resumed).toBeTrue();
+      const released: RuntimeLaunchPrompt[] = [];
+      const { drainReleasedWork } = await import("./work-pause.js");
+      await drainReleasedWork(async (_name, prompt) => {
+        released.push(prompt);
+      });
+      expect(released.map((prompt) => prompt.prompt)).toEqual(["ordinary-published"]);
+      expect(createQueuedRuntimeUserMessage(released[0]!).earlierRestartEpochs).toEqual([restart.restartEpoch]);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  // N9 of 52cfd84: the daemon hands the pause the dispatcher's own released-wait rule. The option is optional in the
+  // intake, so only this test notices if the daemon stops passing it (no settlement at selection, no removed-agent check).
+  it("the daemon wires the released-wait rule of the dispatcher into the prompt intake", async () => {
+    const { RaviBot } = await import("../bot.js");
+    const { logger } = await import("../utils/logger.js");
+    spyOn(logger, "setLevel").mockImplementation(() => {});
+    const bot = new RaviBot({
+      config: { apiKey: "", model: "test-model", logLevel: "error" },
+      onFatalRuntimeError: mock(() => {}),
+    });
+    const dispatcher = bot["sessionDispatcher"];
+    try {
+      const expiry = bot["promptSubscription"]["options"].releasedWaitExpiry;
+      expect(expiry).toBeDefined();
+      const due = spyOn(dispatcher, "releasedWaitDue").mockReturnValue(true);
+      const settle = spyOn(dispatcher, "settleReleasedWait").mockReturnValue(true);
+      const available = spyOn(dispatcher, "releasedAgentAvailable").mockReturnValue(false);
+      const prompt = { prompt: "wired", source: SOURCE } as RuntimeLaunchPrompt;
+      expect(expiry!.due("main", prompt, SESSION_KEY)).toBeTrue();
+      expect(expiry!.settle("main", prompt, SESSION_KEY)).toBeTrue();
+      expect(expiry!.agentAvailable?.("gone-agent")).toBeFalse();
+      expect(due).toHaveBeenCalledWith("main", prompt);
+      expect(settle).toHaveBeenCalledWith("main", prompt, SESSION_KEY);
+      expect(available).toHaveBeenCalledWith("gone-agent");
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
 
   // N5 (Sonnet b3b94e5, complement): a credential wait held by a pause for agent `main` while the session now runs
   // another agent (or one that no longer exists) keeps its own deadline. Released before D it waits for `main` and
@@ -12791,6 +13103,78 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "const pausedOwed: string[] = [];",
         "COR-N3 a released wait expiring beside a paused input that owes its restart keeps the report — owes",
         "toEqual",
+      ],
+      [
+        "b25-task-settle",
+        "session-dispatcher",
+        "        if (settleDue()) {\n          queued.shift();\n          continue;\n        }\n",
+        "",
+        "B25 a released wait deferred behind a task never starts past its deadline — beforeRelease",
+        "toHaveLength",
+      ],
+      [
+        "b25-task-refused",
+        "session-dispatcher",
+        "            queued[0] === start &&\n            settleDue()",
+        "            queued[0] === start &&\n            false",
+        "B25 a released wait deferred behind a task never starts past its deadline — duringStart",
+        "toBe(",
+      ],
+      [
+        "b25-task-grace",
+        "session-dispatcher",
+        "      if (prompt._workOriginal?.credentialDeadline !== undefined) delete prompt._workOriginal.credentialAdmittedAt;\n",
+        "",
+        "B25 a released wait deferred behind a task never starts past its deadline — beforeRelease",
+        "toBe(",
+      ],
+      [
+        "b25-first-pull",
+        "delivery-queue",
+        "  if (judgeFirstPull && session.pendingMessages.length)\n    session.pendingMessages = judgeFirstPull(session.pendingMessages);\n",
+        "",
+        "B25 the first pull judges a released wait queued with the start — unconfirmed",
+        "toBeFalse",
+      ],
+      [
+        "b25-first-pull-wiring",
+        "session-dispatcher",
+        "        judgeFirstPull: (messages) => this.readyForTransfer(sessionName, messages),\n",
+        "",
+        "the dispatcher hands the start its first-pull judgment",
+        "toBeDefined",
+      ],
+      [
+        "b25-own-survivor",
+        "session-dispatcher",
+        "...(live && !live.done ? live.pendingMessages : []).filter((m) => !removed.has(m)),",
+        "...(live && !live.done ? live.pendingMessages : []),",
+        "B25 the first pull judges a released wait queued with the start — unconfirmed",
+        "toEqual",
+      ],
+      [
+        "n8-ordinary-epochs",
+        "work-pause",
+        "    return from?.restartEpochs?.length ? { restartEpochs: [...from.restartEpochs] } : {};",
+        "    return {};",
+        "COR-N3 a released wait expiring beside a paused input that owes its restart keeps the report — ordinary",
+        "toEqual",
+      ],
+      [
+        "n8-published-epoch",
+        "work-pause",
+        "      epoch ? [epoch] : [],",
+        "      [],",
+        "an ordinary input published by a restart and moved into a pause keeps the restart it owes",
+        "toEqual",
+      ],
+      [
+        "expiry-wiring",
+        "bot",
+        "      releasedWaitExpiry: {\n        due: (name, prompt) => this.sessionDispatcher.releasedWaitDue(name, prompt),\n        settle: (name, prompt, key) => this.sessionDispatcher.settleReleasedWait(name, prompt, key),\n        agentAvailable: (agentId) => this.sessionDispatcher.releasedAgentAvailable(agentId),\n      },\n",
+        "",
+        "the daemon wires the released-wait rule of the dispatcher into the prompt intake",
+        "toBeDefined",
       ],
       [
         "n5-select",

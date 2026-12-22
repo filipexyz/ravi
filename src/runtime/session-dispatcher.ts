@@ -673,7 +673,12 @@ export class RuntimeSessionDispatcher {
       name,
       expired,
       notifiedChats: notifiedChats ?? new Set(),
-      survivors: [...kept, ...stashed, ...(live && !live.done ? live.pendingMessages : [])],
+      // An expired input is never its own survivor, also when the list judged is the live queue itself.
+      survivors: [
+        ...kept,
+        ...stashed,
+        ...(live && !live.done ? live.pendingMessages : []).filter((m) => !removed.has(m)),
+      ],
     });
     return kept;
   }
@@ -2170,11 +2175,31 @@ export class RuntimeSessionDispatcher {
             _modelBrokerTurnId: prompt._modelBrokerTurnId,
           };
         }
+        // A released credential wait whose deadline passed while the task ran (or while this start was prepared) is
+        // settled here, the queue that owns it: never started, its origin told once, its owed restarts given back, and
+        // the next deferred input goes on (B25 of 52cfd84, Codex). An active pause still holds it.
+        const settleDue = () =>
+          !restartMessages &&
+          !isWorkPaused(sessionKeyForWork(sessionName)) &&
+          this.settleReleasedWait(sessionName, prompt, prompt[recoveryTarget]?.sessionKey);
+        if (settleDue()) {
+          queued.shift();
+          continue;
+        }
         try {
           if (!restartMessages && (!live || live.done)) await this.startStreamingSession(sessionName, prompt);
           // Share live routing and the cold start's pre-admission rollback.
           else await this.handlePromptImmediate(sessionName, prompt, undefined, restartMessages);
         } catch (error) {
+          if (
+            error instanceof RecoveryTargetChanged &&
+            this.deferredAfterTaskStarts.get(sessionName) === queued &&
+            queued[0] === start &&
+            settleDue()
+          ) {
+            queued.shift();
+            continue;
+          }
           if (
             error instanceof RuntimeStartCapacityError ||
             this.pendingStartSessions.has(sessionName) ||
@@ -3448,6 +3473,9 @@ export class RuntimeSessionDispatcher {
       const queued = this.deferredAfterTaskStarts.get(sessionName) ?? [];
       // A task deferral is a new wait: its release judges every held input by the clock.
       for (const message of daemonRestartMessages ?? []) delete message.credentialAdmittedAt;
+      // A released wait deferred alone is judged the same way: its earlier start confirmation gives no grace after the
+      // task (B25 of 52cfd84, Codex).
+      if (prompt._workOriginal?.credentialDeadline !== undefined) delete prompt._workOriginal.credentialAdmittedAt;
       queued.push({ prompt, restartMessages: daemonRestartMessages });
       this.deferredAfterTaskStarts.set(sessionName, queued);
       log.info("Streaming: deferring cold start until task release", {
@@ -4254,6 +4282,7 @@ export class RuntimeSessionDispatcher {
         streamingSessions: this.streamingSessions,
         stashedMessages: this.stashedMessages,
         beforeStashPull: () => this.expireBeforeTransfer(sessionName),
+        judgeFirstPull: (messages) => this.readyForTransfer(sessionName, messages),
         holdPausedRecovery: (key) => this.holdPausedRecovery(sessionName, prompt, key),
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,

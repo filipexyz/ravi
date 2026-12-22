@@ -557,3 +557,28 @@ it("releases a paused input that names its agent as that agent", async () => {
   }
   expect(ran).toEqual(["other-agent"]);
 });
+
+// SEG-N1 of 52cfd84: a thread child opened to run as its chosen agent runs as it whatever agent the prompt names, so a
+// paused input there is recorded for the chosen agent, not the one the prompt names.
+it("records a paused input of a thread child for the child's chosen agent", async () => {
+  const { runThreadMutation } = await import("../threads/schema-fence.js");
+  const threadChild = "agent:reviewer:slack:dm:D1:thread:222";
+  getOrCreateSession(threadChild, "reviewer", "/tmp", { name: "reviewer-thread-222" });
+  runThreadMutation(
+    getDb(),
+    `INSERT INTO slack_thread_lifecycle (request_id, source, status, parent_session_key, parent_session_name,
+       account_id, instance_id, platform_chat_id, initial_prompt, child_session_key, child_agent_id, created_at,
+       updated_at)
+     VALUES ('req-seg-n1-pause', 'action', 'open', 'agent:main:main', 'main', 'ravi-slack', 'ravi-slack', 'D1',
+       'review', ?, 'reviewer', ?, ?)`,
+    threadChild,
+    Date.now(),
+    Date.now(),
+  );
+  applyWorkControl(threadChild, "owner", "hold-thread", "!pause");
+  expect(holdPausedInput(threadChild, { prompt: "relayed", _agentId: "main" })).toBeTrue();
+  const row = getDb().query("SELECT payload FROM work_pause_inputs WHERE session_key=?").get(threadChild) as {
+    payload: string;
+  };
+  expect((JSON.parse(row.payload) as RuntimeLaunchPrompt)._workOriginal?.agentId).toBe("reviewer");
+});

@@ -139,6 +139,59 @@ describe("runtime session resolver", () => {
     },
   );
 
+  // SEG-N1 of 52cfd84: a thread child opened to run as its chosen agent runs as it whatever agent the prompt names.
+  // A released input there is recorded for, and checked against, the chosen agent: a target naming the prompt's agent
+  // is refused, and the chosen one passes.
+  it.each([
+    ["main", false],
+    ["reviewer", true],
+  ] as const)(
+    "checks a released input of a thread child against the child's chosen agent (target %s)",
+    async (targetAgent, passes) => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { RecoveryTargetChanged } = await import("./start-admission.js");
+      const { getDb } = await import("../router/router-db.js");
+      const { runThreadMutation } = await import("../threads/schema-fence.js");
+      const childKey = "agent:reviewer:slack:dm:D1:thread:111";
+      const childName = "reviewer-thread-111";
+      const { createdAt } = getOrCreateSession(childKey, "reviewer", stateDir ?? "/tmp", { name: childName });
+      runThreadMutation(
+        getDb(),
+        `INSERT INTO slack_thread_lifecycle (request_id, source, status, parent_session_key, parent_session_name,
+           account_id, instance_id, platform_chat_id, initial_prompt, child_session_key, child_agent_id, created_at,
+           updated_at)
+         VALUES ('req-seg-n1', 'action', 'open', 'agent:main:main', 'main', 'ravi-slack', 'ravi-slack', 'D1', 'review',
+           ?, 'reviewer', ?, ?)`,
+        childKey,
+        Date.now(),
+        Date.now(),
+      );
+      configStore.refresh();
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue({
+        ...config,
+        agents: {
+          ...config.agents,
+          main: { id: "main", cwd: stateDir ?? "/tmp" },
+          reviewer: { id: "reviewer", cwd: stateDir ?? "/tmp" },
+        },
+      });
+      const prompt = {
+        prompt: "paused",
+        _agentId: "main",
+        [recoveryTarget]: { sessionKey: childKey, createdAt, agentId: targetAgent },
+      };
+      const resolve = () =>
+        resolveRuntimeSession({ sessionName: childName, prompt, defaultRuntimeProviderId: "codex" });
+      try {
+        if (passes) expect(resolve()?.agentId).toBe("reviewer");
+        else expect(resolve).toThrow(RecoveryTargetChanged);
+      } finally {
+        configured.mockRestore();
+      }
+    },
+  );
+
   it("resumes stored provider state for the same runtime provider", () => {
     getOrCreateSession(SESSION_KEY, "main", stateDir ?? "/tmp", { name: SESSION_NAME });
     updateProviderSession(SESSION_KEY, "codex", "provider-existing", {
