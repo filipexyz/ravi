@@ -52,7 +52,8 @@ export function recordCloudLoginLost(
   const at = input.at ?? new Date().toISOString();
   const record: CloudLoginLost = {
     version: 1,
-    id: `${at}:${input.code}`,
+    // The account is part of the episode: two accounts lost in the same instant are two episodes.
+    id: `${at}:${input.code}:${input.userId ?? input.userEmail ?? ""}`,
     at,
     code: input.code,
     reason: input.reason,

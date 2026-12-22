@@ -84,12 +84,72 @@ export interface WriteCloudCredentialsOptions {
    * login that was approved for a loss never takes the place of another account that became the saved one meanwhile.
    */
   activateIf?: (active: CloudCredentials | null) => boolean;
+  /** Test seam: runs after the activation was decided (and before the pointer moves), still inside the store lock. */
+  afterActivationDecision?: () => void;
+}
+
+const STORE_WRITE_LOCK = "store-write.lock";
+const STORE_WRITE_LOCK_WAIT_MS = 5_000;
+const STORE_WRITE_LOCK_STALE_MS = 30_000;
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * The lock every write of a saved login takes (a login, a renewal, an approval): the decision of which login is active
+ * and the move of the pointer happen under it, so two processes cannot decide on the same pointer and then both move
+ * it (a restored account overwriting an account saved a moment later). It is a directory created atomically; a lock
+ * whose holder died is broken after a while. Returns null when it could not be taken in time.
+ */
+function acquireStoreWriteLock(env: NodeJS.ProcessEnv): (() => void) | null {
+  try {
+    ensureStoreDirs(env);
+  } catch {
+    // no-cause: without the directory there is no lock to take; the write below reports its own failure.
+    return null;
+  }
+  const path = join(getCloudAuthDir(env), STORE_WRITE_LOCK);
+  const deadline = Date.now() + STORE_WRITE_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      mkdirSync(path, { mode: STORE_DIR_MODE });
+      return () => rmSync(path, { recursive: true, force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") return null;
+      try {
+        if (Date.now() - statSync(path).mtimeMs > STORE_WRITE_LOCK_STALE_MS) {
+          rmSync(path, { recursive: true, force: true });
+          continue;
+        }
+      } catch {
+        // no-cause: the lock went away between the two calls; the next turn of the loop takes it.
+        continue;
+      }
+      if (Date.now() >= deadline) return null;
+      sleepSync(15);
+    }
+  }
 }
 
 export function writeCloudCredentials(
   credentials: CloudCredentials,
   env: NodeJS.ProcessEnv = process.env,
   options: WriteCloudCredentialsOptions = {},
+): void {
+  const release = acquireStoreWriteLock(env);
+  try {
+    writeCloudCredentialsLocked(credentials, env, options, release !== null);
+  } finally {
+    release?.();
+  }
+}
+
+function writeCloudCredentialsLocked(
+  credentials: CloudCredentials,
+  env: NodeJS.ProcessEnv,
+  options: WriteCloudCredentialsOptions,
+  locked: boolean,
 ): void {
   migrateLegacyCloudAuthStore(env);
   const userId = resolveWriteUserId(credentials);
@@ -103,7 +163,8 @@ export function writeCloudCredentials(
     if (backend.name !== "file") {
       const fileBackend = resolveBackend({ ...env, [CLOUD_AUTH_BACKEND_ENV]: "file" }, "file");
       fileBackend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`);
-      if (shouldActivate(options, env)) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
+      if (shouldActivate(options, env, locked))
+        writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
       maybeDeletePromotedLegacy(userId, previousActive, env);
       removeLegacyCredentialsFile(env);
       clearCloudLoginLost(env);
@@ -114,7 +175,8 @@ export function writeCloudCredentials(
     throw error;
   }
 
-  if (shouldActivate(options, env)) writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
+  if (shouldActivate(options, env, locked))
+    writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
   maybeDeletePromotedLegacy(userId, previousActive, env);
   removeLegacyCredentialsFile(env);
   // A working login is stored again: the loss the owner was warned about is over.
@@ -123,15 +185,20 @@ export function writeCloudCredentials(
   rememberIdentitySafely(credentials, env);
 }
 
-function shouldActivate(options: WriteCloudCredentialsOptions, env: NodeJS.ProcessEnv): boolean {
+function shouldActivate(options: WriteCloudCredentialsOptions, env: NodeJS.ProcessEnv, locked: boolean): boolean {
   if (!options.activateIf) return true;
+  // A decision that depends on the active login is only made under the store lock: without it the login is stored and
+  // not activated (safe), never decided against a pointer another process may be moving.
+  if (!locked) return false;
   let active: CloudCredentials | null = null;
   try {
     active = readCloudCredentials(env);
   } catch {
     // no-cause: an unreadable active login is no active login here; the caller's rule decides with null.
   }
-  return options.activateIf(active);
+  const activate = options.activateIf(active);
+  if (activate) options.afterActivationDecision?.();
+  return activate;
 }
 
 function rememberIdentitySafely(credentials: CloudCredentials, env: NodeJS.ProcessEnv): void {

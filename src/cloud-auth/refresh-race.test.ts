@@ -1,6 +1,6 @@
 import { spawn } from "bun";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConsoleApiClient, refreshCredentialsForStore } from "./client.js";
@@ -17,11 +17,17 @@ import {
   resetUncertainRefreshForTests,
   uncertainRefreshPath,
 } from "./refresh-uncertain.js";
-import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "./storage.js";
+import {
+  deleteCloudCredentials,
+  readCloudCredentials,
+  readCloudCredentialsForUser,
+  writeCloudCredentials,
+} from "./storage.js";
 import { type RotatingConsole, startRotatingConsole } from "./test-fixtures/rotating-console.js";
 import type { CloudCredentials } from "./types.js";
 
 const CHILD = join(import.meta.dir, "test-fixtures", "refresh-child.ts");
+const STORE_CHILD = join(import.meta.dir, "test-fixtures", "store-write-child.ts");
 const INSTALLATION = "inst-race";
 
 let stateDir: string;
@@ -585,9 +591,11 @@ describe("one Console login refresh per machine", () => {
 
   test("B10: a record of another account is replaced by the loss of the account that matters, and the same account keeps one", () => {
     const base = { code: "AUTH_EXPIRED", reason: "r", consoleUrl: "https://c.test", organizationName: null };
-    const first = recordCloudLoginLost({ ...base, userId: "user-1", userEmail: "a@example.test" });
-    expect(recordCloudLoginLost({ ...base, userId: "user-1", userEmail: "a@example.test" }).id).toBe(first.id);
-    const other = recordCloudLoginLost({ ...base, userId: "user-2", userEmail: "b@example.test" });
+    // The same instant for both accounts: they are still two episodes (the account is part of the id).
+    const at = "2026-12-22T00:00:00.000Z";
+    const first = recordCloudLoginLost({ ...base, at, userId: "user-1", userEmail: "a@example.test" });
+    expect(recordCloudLoginLost({ ...base, at, userId: "user-1", userEmail: "a@example.test" }).id).toBe(first.id);
+    const other = recordCloudLoginLost({ ...base, at, userId: "user-2", userEmail: "b@example.test" });
     expect(other.id).not.toBe(first.id);
     expect(readCloudLoginLost()).toMatchObject({ userEmail: "b@example.test" });
   });
@@ -614,5 +622,53 @@ describe("one Console login refresh per machine", () => {
       expect(isRefreshUncertain(`refresh-${count}-0`)).toBe(true);
       expect(isRefreshUncertain(`refresh-${count}-${count - 1}`)).toBe(true);
     }
+  });
+
+  test("B10: another login saved exactly between the activation decision and the pointer write is never overwritten", async () => {
+    const barrier = join(stateDir, "barrier");
+    mkdirSync(barrier);
+    const accountA = login("https://console.example.test", "refresh-0");
+    const accountB = {
+      ...login("https://console.example.test", "refresh-b0", "access-b0"),
+      installationId: "inst-b",
+      user: { id: "user-2", email: "b@example.test" },
+    };
+    const spawnWriter = (role: "A" | "B", credentials: CloudCredentials) =>
+      spawn(["bun", STORE_CHILD], {
+        env: {
+          ...process.env,
+          RAVI_STATE_DIR: stateDir,
+          RAVI_CLOUD_AUTH_BACKEND: "file",
+          RAVI_TEST_ROLE: role,
+          RAVI_TEST_BARRIER_DIR: barrier,
+          RAVI_TEST_CREDENTIALS: JSON.stringify(credentials),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+    const waitForFile = async (file: string) => {
+      const deadline = Date.now() + 15_000;
+      while (!existsSync(file)) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${file}`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+
+    // Process A (the approved login of account A) decides to activate A and stops at the barrier, inside its write.
+    const writerA = spawnWriter("A", accountA);
+    await waitForFile(join(barrier, "a-decided"));
+    // Process B (`ravi login` as account B) starts exactly now. It must wait for A's write to finish: whatever the
+    // length of the window, B cannot decide or move the pointer in the middle of A's.
+    const writerB = spawnWriter("B", accountB);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(existsSync(join(barrier, "B-done"))).toBe(false);
+    writeFileSync(join(barrier, "go"), "1");
+    await Promise.all([writerA.exited, writerB.exited]);
+
+    expect(existsSync(join(barrier, "A-done"))).toBe(true);
+    expect(existsSync(join(barrier, "B-done"))).toBe(true);
+    // B was saved after A's decision: B is the active login and A is stored, not active.
+    expect(readCloudCredentials()?.user?.id).toBe("user-2");
+    expect(readCloudCredentialsForUser("user-1")?.refreshToken).toBe("refresh-0");
   });
 });
