@@ -1268,20 +1268,27 @@ export async function* createRuntimeMessageGenerator({
     });
     return false;
   };
-  const settledElsewhere = (m: RuntimeUserMessage) =>
-    m.restartReceipt && !m.restartReceipt.committed && dbRestartHeldInputClaimed(m.restartReceipt);
+  // Both checks precede provider handoff. A failed receipt read or paused-input
+  // transaction must leave the unyielded input available to the host finalizer.
+  const heldOrSettled = (message: RuntimeUserMessage, transform?: RuntimeTurnPromptTransform) => {
+    const receipt = message.restartReceipt;
+    if (!receipt || receipt.committed) return holdPausedAtom(session.sessionKey, message);
+    try {
+      return dbRestartHeldInputClaimed(receipt) || holdPausedAtom(session.sessionKey, message);
+    } catch (error) {
+      session.durableTurnPreparationFailed = true;
+      settlePromptTransform(sessionName, transform, "release", "restart ownership check failed");
+      throw error;
+    }
+  };
   while (!session.done) {
     const seen = new Set<string>();
     session.pendingMessages = session.pendingMessages.filter((message) => {
-      if (
-        !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
-        holdPausedAtom(session.sessionKey, message)
-      )
-        return false;
+      if (!isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message)) return false;
       const receipt = message.restartReceipt;
       if (!receipt || receipt.committed) return true;
       const identity = JSON.stringify([receipt.epoch, receipt.key, receipt.id]);
-      if (seen.has(identity) || settledElsewhere(message)) return false;
+      if (seen.has(identity)) return false;
       seen.add(identity);
       return true;
     });
@@ -1566,9 +1573,7 @@ export async function* createRuntimeMessageGenerator({
       const held = new Set(
         deliverable.filter(
           (message) =>
-            !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) ||
-            settledElsewhere(message) ||
-            holdPausedAtom(session.sessionKey, message),
+            !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message, promptTransform),
         ),
       );
       if (session.done || held.size) {

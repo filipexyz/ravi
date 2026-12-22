@@ -4176,6 +4176,7 @@ describe("recovery admission under contention", () => {
       isRunning: () => true,
       canAcceptPrompt: () => true,
       getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+      stopPausedWork: (keys) => dispatcher.stopPausedWork(keys),
       markConsumerReady: () => {},
       startCapacityRetryDelaysMs: [],
       handlePrompt: (name, prompt, receipt, supplement, defer) =>
@@ -4705,6 +4706,473 @@ describe("recovery admission under contention", () => {
     return seen;
   }
 
+  it("SEC-N15 skips a write transaction without a blocking pause", async () => {
+    const { holdPausedAtom } = await import("./work-pause.js");
+    const { wake, epoch } = await publishedHold();
+    const dispatcher = dispatcherForRecovery();
+    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const txn = spyOn(getDb(), "transaction");
+    try {
+      expect(holdPausedAtom(SESSION_KEY, atom)).toBeFalse();
+      expect(txn).toHaveBeenCalledTimes(0);
+      expect(claimed(epoch)).toEqual([]);
+    } finally {
+      txn.mockRestore();
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("SEC-N15 keeps failed broker reporting out of local abandonment", async () => {
+    const registry = await import("./model-broker-registry.js");
+    const unavailable = spyOn(registry, "createModelBroker").mockImplementation(() => {
+      throw new Error("offline broker fixture");
+    });
+    const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+    spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async () => {
+      applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+      return {
+        runtimeRequest: {},
+        runtimeCredentialAttempt: {
+          authMethod: "model-broker",
+          attemptId: "broker-attempt",
+          modelBrokerId: "broker",
+          modelBrokerLeaseId: "lease",
+          modelBrokerRuntimeId: "runtime",
+          modelBrokerSessionKey: SESSION_KEY,
+          modelBrokerTurnId: "turn",
+        },
+      } as never;
+    });
+    try {
+      await liveIntake(dispatcher).send({ prompt: "broker hold" });
+      expect(unavailable).toHaveBeenCalledTimes(1);
+      expect(dispatcher["pendingAbandonments"].size).toBe(0);
+      expect(dispatcher.streamingSessions.size).toBe(0);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  for (const phase of ["prepared", "attempted", "absent", "other", "claim", "insert"]) {
+    it(`B11 owner pauses while launch prepares a restart — ${phase}`, async () => {
+      const grantors = await import("../approval/grantor.js");
+      const owners = await import("../permissions/source/owner-contacts.js");
+      const { wake, epoch, id } = await publishedHold();
+      const fault = phase === "claim" || phase === "insert";
+      if (!fault) {
+        const [saved] = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
+        const metadata = {
+          ...dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)?.metadata,
+          currentTurnPendingIds: [phase === "other" ? "other" : id],
+          currentTurnHandedOff: phase === "absent" ? undefined : phase === "attempted",
+        };
+        getDb()
+          .query(
+            "UPDATE daemon_restart_session_snapshots SET pending_messages_json=?,metadata_json=? WHERE restart_epoch=? AND session_key=?",
+          )
+          .run(
+            JSON.stringify([{ ...saved, clientMessageId: "prepared-client" }]),
+            JSON.stringify(metadata),
+            epoch,
+            SESSION_KEY,
+          );
+      }
+      let now = Date.now();
+      const dispatcher = dispatcherForRecovery({
+        getConfigModel: () => "sonnet",
+        now: () => now,
+        safeEmit: async (_topic, data) => {
+          runtimeEvents.push(data);
+        },
+      });
+      const { send, sub, msg } = liveIntake(dispatcher);
+      const control = { ack: mock(() => {}), nak: mock(() => {}) };
+      spyOn(grantors, "resolveVerifiedSenderOwner").mockReturnValue({ ownerType: "contact", ownerId: "owner" });
+      spyOn(owners, "isInstallationOwnerContact").mockReturnValue(true);
+      const started = mock((): never => {
+        throw new Error("unexpected provider start");
+      });
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      const build = spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+        spyOn(options.runtimeProvider, "startSession").mockImplementation(started);
+        if (phase === "claim") refuseClaim();
+        if (phase === "insert")
+          getDb().exec(`CREATE TEMP TRIGGER refuse_input BEFORE INSERT ON work_pause_inputs
+          WHEN NEW.state='waiting' BEGIN SELECT RAISE(ABORT,'database or disk is full'); END`);
+        await sub["acceptControl"](
+          "moved",
+          {
+            prompt: "!pause",
+            _workControl: "!pause",
+            source: { ...SOURCE, actorType: "contact", contactId: "owner", sourceMessageId: "pause" },
+            context: {
+              ...SOURCE,
+              channelId: SOURCE.chatId,
+              channelName: "fixture",
+              actorType: "contact",
+              contactId: "owner",
+              senderId: "sender",
+              messageId: "pause",
+              isGroup: false,
+              timestamp: now,
+            },
+          },
+          control as never,
+        );
+        return { runtimeRequest: {} } as never;
+      });
+      const rows = () =>
+        getDb()
+          .query(
+            "SELECT state FROM work_pause_inputs WHERE admitted=1 AND json_extract(payload,'$.prompt')='held-original'",
+          )
+          .all();
+      try {
+        await send(wake);
+        expect(build).toHaveBeenCalledTimes(1);
+        expect(control.ack).toHaveBeenCalledTimes(fault ? 0 : 1);
+        expect(control.nak).toHaveBeenCalledTimes(fault ? 1 : 0);
+        expect(msg.ack).toHaveBeenCalledTimes(fault ? 0 : 1);
+        expect(started).not.toHaveBeenCalled();
+        expect(runtimeEvents.filter((e) => e.type === "turn.failed")).toEqual([]);
+        expect(claimed(epoch)).toEqual(fault ? [] : [id]);
+        expect(dispatcher.streamingSessions.size).toBe(0);
+        expect(dispatcher.stashedMessages.has("moved")).toBeFalse();
+        expect(dispatcher.startReservations.size).toBe(0);
+        now += 61000;
+        getDb().exec("DROP TRIGGER IF EXISTS refuse_input; DROP TRIGGER IF EXISTS refuse_claim");
+        const seen = releasedTexts();
+        await sub["drainReleased"]();
+        expect(msg.ack).toHaveBeenCalledTimes(1);
+        expect(claimed(epoch)).toEqual([id]);
+        const deliver = fault || phase === "prepared";
+        expect(rows()).toEqual([{ state: deliver ? "waiting" : "recorded" }]);
+        const pause = getDb()
+          .query("SELECT id,surface FROM work_pauses WHERE root=? AND ended IS NULL")
+          .get(SESSION_KEY) as { id: string; surface: string };
+        expect(
+          applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id, now, pause.surface).resumed,
+        ).toBeTrue();
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        msg.info.streamSequence++;
+        await send(wake);
+        expect(seen).toEqual(deliver ? ["moved/held-original"] : []);
+        expect(rows()).toEqual([{ state: deliver ? "accepted" : "recorded" }]);
+        expect(msg.ack).toHaveBeenCalledTimes(2);
+        expect(msg.nak).not.toHaveBeenCalled();
+      } finally {
+        getDb().exec("DROP TRIGGER IF EXISTS refuse_input; DROP TRIGGER IF EXISTS refuse_claim");
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  for (const recovery of ["stop", "boot"]) {
+    for (const fault of recovery === "stop" ? ["claim", "insert", "busy"] : ["claim", "insert"]) {
+      it(`SEC-N14 recovers a paused restart without transport replay — ${recovery} — ${fault}`, async () => {
+        const { RaviBot } = await import("../bot.js");
+        const { logger } = await import("../utils/logger.js");
+        spyOn(logger, "setLevel").mockImplementation(() => {});
+        const { wake, epoch, id } = await publishedHold();
+        const boot = async () => {
+          const bot = new RaviBot({
+            config: { apiKey: "", model: "sonnet", logLevel: "error" },
+            onFatalRuntimeError: mock(() => {}),
+          });
+          const sub = bot["promptSubscription"];
+          spyOn(sub, "subscribe").mockImplementation(() => {});
+          spyOn(sub, "startHealthCheck").mockImplementation(() => {});
+          spyOn(bot["hostSubscriptions"], "startAll").mockImplementation(() => {});
+          spyOn(bot["sessionDispatcher"], "startPoolReclaimer").mockImplementation(() => {});
+          await bot.start();
+          return bot;
+        };
+        const seen = releasedTexts();
+        const original = await boot();
+        const sub = original["promptSubscription"];
+        const pause = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+        const msg = {
+          subject: "session.main.prompt",
+          info: { streamSequence: 123 },
+          ack: mock(() => {}),
+          nak: mock(() => {}),
+          working: mock(() => {}),
+        };
+        const rows = () => getDb().query("SELECT state FROM work_pause_inputs WHERE admitted=1 ORDER BY rowid").all();
+        const restart = { restartEpoch: "next-boot", reason: "planned" };
+        dbUpsertDaemonRestartEpoch({ ...restart, createdAt: Date.now() });
+        try {
+          const dispatch = async () => {
+            sub["schedulePromptDispatch"]("main", structuredClone(wake), msg as never);
+            await sub["sessionDispatchTails"].get("main");
+          };
+          if (fault === "claim") refuseClaim();
+          else if (fault === "insert")
+            getDb().exec(`CREATE TEMP TRIGGER refuse_input BEFORE INSERT ON work_pause_inputs
+            WHEN NEW.state='waiting' BEGIN SELECT RAISE(ABORT,'database or disk is full'); END`);
+          if (fault === "busy") {
+            // A real competing writer holds the lock across the transfer, then releases before stop.
+            const { Database } = await import("bun:sqlite");
+            const db = getDb();
+            const timeout = db.query("PRAGMA busy_timeout").get() as { timeout: number };
+            const writer = new Database(db.filename, { create: false, readwrite: true });
+            try {
+              db.exec("PRAGMA busy_timeout = 0");
+              writer.exec("BEGIN IMMEDIATE");
+              await dispatch();
+              const group = [...sub["pendingRestarts"].values()][0];
+              expect(group?.pending.cause).toMatchObject({ code: "SQLITE_BUSY" });
+            } finally {
+              writer.close();
+              db.exec("PRAGMA busy_timeout = " + timeout.timeout);
+            }
+          } else await dispatch();
+          expect(msg.ack).not.toHaveBeenCalled();
+          expect(msg.nak).not.toHaveBeenCalled();
+          expect(sub["pendingRestarts"].size).toBe(1);
+          expect(claimed(epoch)).toEqual([]);
+          expect(rows()).toEqual([]);
+          if (recovery === "stop")
+            getDb().exec("DROP TRIGGER IF EXISTS refuse_claim; DROP TRIGGER IF EXISTS refuse_input");
+        } finally {
+          // No maintenance tick. A TEMP trigger left in place fails until this connection closes.
+          await original.stop({ restart });
+          closeSessionStore();
+        }
+        expect(msg.ack).toHaveBeenCalledTimes(recovery === "stop" ? 1 : 0);
+        expect(claimed(epoch)).toEqual(recovery === "stop" ? [id] : []);
+        expect(rows()).toEqual(recovery === "stop" ? [{ state: "waiting" }] : []);
+        closeRouterDb();
+        // No transport subscription, no resending the published wake and no access to the old ACK.
+        const recovered = await boot();
+        try {
+          expect(claimed(epoch)).toEqual([id]);
+          expect(rows()).toEqual([{ state: "waiting" }]);
+          expect(seen).toEqual([]);
+          expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
+          await recovered["promptSubscription"]["drainReleased"]();
+          await recovered["promptSubscription"]["drainReleased"]();
+          expect(rows()).toEqual([{ state: "accepted" }]);
+          expect(seen).toEqual(["moved/held-original"]);
+        } finally {
+          await recovered.stop();
+          closeSessionStore();
+        }
+        const again = await boot();
+        try {
+          const intake = again["promptSubscription"];
+          await intake["drainReleased"]();
+          expect(seen).toEqual(["moved/held-original"]);
+          // Only after recovery has succeeded independently, send a fresh duplicate.
+          const duplicate = { ...msg, info: { streamSequence: 124 }, ack: mock(() => {}), nak: mock(() => {}) };
+          intake["schedulePromptDispatch"]("main", structuredClone(wake), duplicate as never);
+          await intake["sessionDispatchTails"].get("main");
+          await intake["drainReleased"]();
+          expect(duplicate.ack).toHaveBeenCalledTimes(1);
+          expect(duplicate.nak).not.toHaveBeenCalled();
+          expect(rows()).toEqual([{ state: "accepted" }]);
+          expect(claimed(epoch)).toEqual([id]);
+          expect(seen).toEqual(["moved/held-original"]);
+          expect(msg.ack).toHaveBeenCalledTimes(recovery === "stop" ? 1 : 0);
+          expect(msg.nak).not.toHaveBeenCalled();
+        } finally {
+          await again.stop();
+          closeSessionStore();
+        }
+      });
+    }
+  }
+
+  it("SEC-N12 groups failed deliveries by snapshot and settles each ACK", async () => {
+    const { PendingRestartTransfer } = await import("./work-pause.js");
+    const { wake, epoch, id } = await publishedHold("stable");
+    const dispatcher = dispatcherForRecovery();
+    const { send, msg, sub } = liveIntake(dispatcher);
+    const other = { ...msg, ack: mock(() => {}), nak: mock(() => {}), working: mock(() => {}) };
+    const pause = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+    const seen = releasedTexts();
+    const retry = spyOn(PendingRestartTransfer.prototype, "retry");
+    try {
+      refuseClaim();
+      await send(wake);
+      sub["schedulePromptDispatch"]("main", structuredClone(wake), other as never);
+      await sub["sessionDispatchTails"].get("main");
+      expect(sub["pendingRestarts"].size).toBe(1);
+      await sub["drainReleased"]();
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(claimed(epoch)).toEqual([]);
+      for (const delivery of [msg, other]) {
+        expect(delivery.working).toHaveBeenCalledTimes(1);
+        expect(delivery.ack).not.toHaveBeenCalled();
+        expect(delivery.nak).not.toHaveBeenCalled();
+      }
+      getDb().exec("DROP TRIGGER refuse_claim");
+      await sub["drainReleased"]();
+      expect(claimed(epoch)).toEqual([id]);
+      expect(sub["pendingRestarts"].size).toBe(0);
+      expect(seen).toEqual([]);
+      expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
+      await sub["drainReleased"]();
+      await sub["drainReleased"]();
+      expect(retry).toHaveBeenCalledTimes(2);
+      expect(msg.ack).toHaveBeenCalledTimes(1);
+      expect(other.ack).toHaveBeenCalledTimes(1);
+      expect(seen).toEqual(["main/held-original"]);
+    } finally {
+      retry.mockRestore();
+      getDb().exec("DROP TRIGGER IF EXISTS refuse_claim");
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("SEC-N13 host retries a failed first receipt read after the wake ACK", async () => {
+    const router = await import("../router/router-db.js");
+    const { wake, epoch, id } = await publishedHold();
+    const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+    const { send, msg } = liveIntake(dispatcher);
+    let pull!: () => void;
+    const afterAck = new Promise<void>((resolve) => {
+      pull = resolve;
+    });
+    const loop = spyOn(hostLoop, "runRuntimeEventLoop");
+    spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+      const input = createRuntimeMessageGenerator({
+        sessionName: options.sessionName,
+        session: options.streamingSession,
+        stashedMessages: options.stashedMessages,
+        beforeStashPull: options.beforeStashPull,
+      });
+      spyOn(options.runtimeProvider, "startSession").mockReturnValue({
+        provider: "claude",
+        interrupt: async () => {},
+        events: (async function* () {
+          await afterAck;
+          if (!(await input.next()).done) throw new Error("Unexpected delivery before recovery");
+          yield* [];
+        })(),
+      });
+      return { runtimeRequest: {}, toolContext: {} } as never;
+    });
+    try {
+      await send(wake);
+      expect(msg.ack).toHaveBeenCalledTimes(1);
+      expect(loop).toHaveBeenCalledTimes(1);
+      expect(claimed(epoch)).toEqual([]);
+      const failure = new Error("restart receipt read failed");
+      const read = spyOn(router, "dbRestartHeldInputClaimed").mockImplementationOnce(() => {
+        read.mockRestore();
+        throw failure;
+      });
+      // Only the replacement provider is a delivery sink. The first event loop
+      // must rebuild the queue and request that replacement without another wake.
+      const seen = releasedTexts();
+      pull();
+      try {
+        await loop.mock.results[0]!.value;
+      } catch (error) {
+        if (error !== failure) throw error;
+      }
+      expect(seen).toEqual(["moved/held-original"]);
+      expect(claimed(epoch)).toEqual([id]);
+      expect(dispatcher.streamingSessions.size).toBe(0);
+      expect(dispatcher.stashedMessages.size).toBe(0);
+      expect(dispatcher.startReservations.size).toBe(0);
+      expect(msg.ack).toHaveBeenCalledTimes(1);
+      expect(msg.nak).not.toHaveBeenCalled();
+    } finally {
+      pull();
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("SEC-N13 retries an unavailable receipt read before the first pull", async () => {
+    const router = await import("../router/router-db.js");
+    const { stashPendingRuntimeMessages } = await import("./host-session.js");
+    const { wake, epoch, id } = await publishedHold();
+    const dispatcher = dispatcherForRecovery();
+    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const session = existingConsumer([atom]);
+    const stashedMessages = dispatcher.stashedMessages;
+    const run = (session: RuntimeHostStreamingSession) =>
+      createRuntimeMessageGenerator({ sessionName: "moved", session, stashedMessages });
+    const read = spyOn(router, "dbRestartHeldInputClaimed").mockImplementationOnce(() => {
+      throw new Error("restart receipt read failed");
+    });
+    try {
+      await expect(run(session).next()).rejects.toThrow("restart receipt read failed");
+      expect(session.durableTurnPreparationFailed).toBeTrue();
+      expect(claimed(epoch)).toEqual([]);
+      expect(stashPendingRuntimeMessages("moved", session, stashedMessages)).toBe(1);
+      const next = existingConsumer();
+      const retry = run(next);
+      expect(restoredInputText((await retry.next()).value?.message.content)).toBe("held-original");
+      next.onTurnComplete?.();
+      await retry.return(undefined);
+      expect(claimed(epoch)).toEqual([id]);
+    } finally {
+      read.mockRestore();
+      dispatcher.shutdownAll();
+    }
+  });
+
+  for (const phase of ["intake", "handoff"]) {
+    for (const fault of ["claim", "insert"]) {
+      it(`SEC-N13 paused generator rollback — ${phase} — ${fault}`, async () => {
+        const { stashPendingRuntimeMessages } = await import("./host-session.js");
+        const { wake, epoch, id } = await publishedHold();
+        const dispatcher = dispatcherForRecovery();
+        const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+        const session = existingConsumer([atom]);
+        const stashedMessages = dispatcher.stashedMessages;
+        const commit = mock(() => {});
+        const release = mock(() => {});
+        let pauseId: string | undefined;
+        const pause = () => {
+          pauseId = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause").id;
+        };
+        try {
+          if (phase === "intake") pause();
+          if (fault === "claim") refuseClaim();
+          else
+            getDb().exec(`CREATE TEMP TRIGGER refuse_input BEFORE INSERT ON work_pause_inputs
+            BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
+          const generator = createRuntimeMessageGenerator({
+            sessionName: "moved",
+            session,
+            stashedMessages,
+            transformTurnPrompt: ({ combinedPrompt }) => {
+              pause();
+              return { prompt: combinedPrompt, commit, release };
+            },
+          });
+          await expect(generator.next()).rejects.toThrow("database or disk is full");
+          expect(claimed(epoch)).toEqual([]);
+          expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([]);
+          expect(session.pendingMessages.map((m) => m.pendingId)).toEqual([id]);
+          expect(session.durableTurnPreparationFailed).toBeTrue();
+          expect(commit).not.toHaveBeenCalled();
+          expect(release).toHaveBeenCalledTimes(phase === "handoff" ? 1 : 0);
+          expect(stashPendingRuntimeMessages("moved", session, stashedMessages)).toBe(1);
+          getDb().exec("DROP TRIGGER IF EXISTS refuse_input; DROP TRIGGER IF EXISTS refuse_claim");
+          expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pauseId).resumed).toBeTrue();
+          const next = existingConsumer();
+          const retry = createRuntimeMessageGenerator({ sessionName: "moved", session: next, stashedMessages });
+          expect(restoredInputText((await retry.next()).value?.message.content)).toBe("held-original");
+          next.onTurnComplete?.();
+          await retry.return(undefined);
+          expect(claimed(epoch)).toEqual([id]);
+          expect(dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)).toBeNull();
+        } finally {
+          getDb().exec("DROP TRIGGER IF EXISTS refuse_input; DROP TRIGGER IF EXISTS refuse_claim");
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
   for (const fault of ["insert", "claim", "notice"]) {
     for (const change of ["stable", "reuse"]) {
       it(`B11 durable pause retry — ${fault} — ${change}`, async () => {
@@ -4772,6 +5240,16 @@ describe("recovery admission under contention", () => {
         clientMessageId: undefined,
         launchPrompt: { prompt: "do not move", _decisionDeliveryId: "decision" },
       };
+      // Keep the valid original in this batch so the wake itself is routed.
+      // Only the paused transfer sees the two mismatched siblings.
+      const target = atom.restartTarget!;
+      const sibling = { ...atom, clientMessageId: undefined, launchPrompt: { prompt: "wrong target" } };
+      const inputs = [
+        atom,
+        frozen,
+        { ...sibling, pendingId: "stale", restartTarget: { ...target, createdAt: target.createdAt + 1 } },
+        { ...sibling, pendingId: "foreign", restartTarget: { ...target, sessionKey: "agent:main:other" } },
+      ];
       const metadata = {
         ...dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)?.metadata,
         currentTurnPendingIds: [marker === "other" ? "sibling" : id],
@@ -4779,9 +5257,9 @@ describe("recovery admission under contention", () => {
       };
       getDb()
         .query(
-          "UPDATE daemon_restart_session_snapshots SET pending_messages_json=?, pending_message_count=2,metadata_json=? WHERE restart_epoch=? AND session_key=?",
+          "UPDATE daemon_restart_session_snapshots SET pending_messages_json=?, pending_message_count=?,metadata_json=? WHERE restart_epoch=? AND session_key=?",
         )
-        .run(JSON.stringify([atom, frozen]), JSON.stringify(metadata), epoch, SESSION_KEY);
+        .run(JSON.stringify(inputs), inputs.length, JSON.stringify(metadata), epoch, SESSION_KEY);
       const dispatcher = dispatcherForRecovery();
       const { send, msg, sub } = liveIntake(dispatcher);
       const seen = releasedTexts();
@@ -4791,6 +5269,18 @@ describe("recovery admission under contention", () => {
         await send(wake);
         expect(msg.ack).toHaveBeenCalledTimes(2);
         expect(claimed(epoch)).toEqual([id]);
+        const stored = getDb()
+          .query(
+            "SELECT session_key, session_created_at, state FROM work_pause_inputs WHERE admitted=1 AND json_extract(payload, '$.prompt')=?",
+          )
+          .all(atom.launchPrompt!.prompt);
+        expect(stored).toEqual([
+          {
+            session_key: SESSION_KEY,
+            session_created_at: target.createdAt,
+            state: marker === "prepared" ? "waiting" : "recorded",
+          },
+        ]);
         expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
         await sub["drainReleased"]();
         await sub["drainReleased"]();
@@ -4881,6 +5371,217 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  it("SEC-N9 replays the same wake after a second rename during real launch preparation", async () => {
+    const types = await import("./message-types.js");
+    const { RecoveryTargetChanged } = await import("./start-admission.js");
+    const { wake, epoch, id } = await publishedHold();
+    const [saved] = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
+    const target = saved!.restartTarget!;
+    const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+    const { send, msg, sub } = liveIntake(dispatcher);
+    const started = mock((): never => {
+      throw new Error("unexpected provider start");
+    });
+    const drain = mock(() => {});
+    const rows = () =>
+      getDb().query("SELECT session_key,session_created_at,state FROM work_pause_inputs WHERE admitted=1").all();
+    spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+    const build = spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+      spyOn(options.runtimeProvider, "startSession").mockImplementation(started);
+      // Deliver the wake addressed to the saved name while the original generation is starting under its new name.
+      await send(wake);
+      expect(msg.ack).toHaveBeenCalledTimes(1);
+      const pending = options.streamingSession.pendingMessages;
+      expect(pending).toHaveLength(2);
+      const copy = pending[1]!;
+      expect(copy.restartReceipt).toMatchObject({ epoch, key: SESSION_KEY, id });
+      expect((copy.launchPrompt as RuntimeLaunchPrompt)[types.recoveryTarget]).toEqual(target);
+      expect(claimed(epoch)).toEqual([]);
+      copy.launchPrompt = {
+        ...copy.launchPrompt!,
+        prompt: "refreshed successor",
+        _runtimePrompt: "refreshed successor",
+      };
+      copy.message = { ...copy.message, content: "refreshed successor" };
+      renameSessionName(SESSION_KEY, "moved-again");
+      getOrCreateSession("agent:main:third", "main", stateDir!, { name: "moved" });
+      return { runtimeRequest: {} } as never;
+    });
+    try {
+      await expect(
+        startRuntimeSession({
+          sessionName: "moved",
+          prompt: { prompt: "launch receipt", [types.recoveryTarget]: target },
+          configModel: "sonnet",
+          instanceId: "test",
+          streamingSessions: dispatcher.streamingSessions,
+          stashedMessages: dispatcher.stashedMessages,
+          safeEmit: async () => {},
+          drainPendingStarts: drain,
+          crashRecovery: crashRecoveryStub,
+        }),
+      ).rejects.toBeInstanceOf(RecoveryTargetChanged);
+      expect(build).toHaveBeenCalledTimes(1);
+      expect(started).not.toHaveBeenCalled();
+      expect(dispatcher.streamingSessions.size).toBe(0);
+      expect(drain).toHaveBeenCalledTimes(1);
+      const owner = { session_key: SESSION_KEY, session_created_at: target.createdAt };
+      expect(rows()).toEqual([{ ...owner, state: "waiting" }]);
+      expect(claimed(epoch)).toEqual([id]);
+      const seen = releasedTexts();
+      msg.info.streamSequence++;
+      await send(wake);
+      expect(seen).toEqual([]);
+      await sub["drainReleased"]();
+      await sub["drainReleased"]();
+      msg.info.streamSequence++;
+      await send(wake);
+      expect(msg.ack).toHaveBeenCalledTimes(3);
+      expect(msg.nak).not.toHaveBeenCalled();
+      expect(claimed(epoch)).toEqual([id]);
+      expect(rows()).toEqual([{ ...owner, state: "accepted" }]);
+      expect(seen).toEqual(["moved-again/refreshed successor"]);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("COR-N4 isolates a persistently failing expiry after batch rollback", async () => {
+    const { wake, epoch, id, deadline } = await publishedHold();
+    const [saved] = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
+    const badId = "persistently-failing";
+    const second = {
+      ...saved!,
+      pendingId: badId,
+      launchPrompt: { ...saved!.launchPrompt!, source: { ...SOURCE, chatId: "another-chat" } },
+    };
+    getDb()
+      .query(`UPDATE daemon_restart_session_snapshots SET pending_messages_json=?, pending_message_count=2
+      WHERE restart_epoch=? AND session_key=?`)
+      .run(JSON.stringify([saved, second]), epoch, SESSION_KEY);
+    let now = deadline - 1;
+    const dispatcher = dispatcherForRecovery({ now: () => now });
+    try {
+      const expired = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages;
+      expect(expired.map((m) => m.pendingId)).toEqual([id, badId]);
+      const valid = createQueuedRuntimeUserMessage({ prompt: "valid sibling" });
+      now = deadline;
+      responses.length = 0;
+      getDb().exec(`CREATE TEMP TRIGGER refuse_second_claim BEFORE UPDATE OF metadata_json ON daemon_restart_session_snapshots
+        WHEN json_extract(NEW.metadata_json,'$.claimedHeldInputs[#-1]')='persistently-failing'
+        BEGIN SELECT RAISE(ABORT,'isolated claim failure'); END`);
+      const ready = dispatcher["readyForTransfer"]("moved", [...expired, valid]);
+      expect(ready).toEqual([valid]);
+      expect(claimed(epoch)).toEqual([]);
+      expect(responses).toHaveLength(0);
+      const session = existingConsumer(ready);
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "moved",
+        session,
+        stashedMessages: dispatcher.stashedMessages,
+      });
+      expect((await generator.next()).value?.message.content).toBe("valid sibling");
+      session.onTurnComplete?.();
+      await generator.return(undefined);
+      for (let i = 0; i < 3; i++) dispatcher.reclaimNonServingRuntimeSessions();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(claimed(epoch)).toEqual([id]);
+      expect(responses.map((m) => m._emitId)).toEqual(["credential-expired:" + id]);
+      expect([...dispatcher["unsettledExpiries"]].map((b) => b.expired.map((m) => m.pendingId))).toEqual([[badId]]);
+      getDb().exec("DROP TRIGGER refuse_second_claim");
+      dispatcher.reclaimNonServingRuntimeSessions();
+      dispatcher.reclaimNonServingRuntimeSessions();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(claimed(epoch)).toEqual([id, badId]);
+      expect(responses.map((m) => m._emitId)).toEqual(["credential-expired:" + id, "credential-expired:" + badId]);
+      expect(dispatcher["unsettledExpiries"].size).toBe(0);
+    } finally {
+      getDb().exec("DROP TRIGGER IF EXISTS refuse_second_claim");
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("COR-N2 refuses a mismatched restart receipt or missing snapshot", async () => {
+    const { scheduleWorkSuccessors } = await import("./work-pause.js");
+    const { RecoveryTargetChanged } = await import("./start-admission.js");
+    const { wake, epoch } = await publishedHold();
+    const dispatcher = dispatcherForRecovery();
+    try {
+      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const transfer = (changes: Partial<NonNullable<RuntimeUserMessage["restartReceipt"]>>) =>
+        scheduleWorkSuccessors(SESSION_KEY, [{ ...atom, restartReceipt: { ...atom.restartReceipt!, ...changes } }]);
+      expect(() => transfer({ key: "another-key" })).toThrow(RecoveryTargetChanged);
+      expect(() => transfer({ id: "another-id" })).toThrow(RecoveryTargetChanged);
+      expect(() => transfer({ epoch: "absent" })).toThrow("Restart input no longer available");
+      expect(claimed(epoch)).toEqual([]);
+      expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([]);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  for (const phase of ["duplicate", "spent", "handoff"]) {
+    it(`COR-N2 checks restart ownership — ${phase}`, async () => {
+      const { dbClaimRestartHeldInputs } = await import("../router/router-db.js");
+      const { wake, epoch, id } = await publishedHold();
+      const dispatcher = dispatcherForRecovery();
+      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const receipt = atom.restartReceipt!;
+      const sibling = createQueuedRuntimeUserMessage({ prompt: "unspent sibling" });
+      const copy = { ...atom, restartReceipt: { ...receipt } };
+      const session = existingConsumer(phase === "duplicate" ? [atom, copy] : [atom, sibling]);
+      const commit = mock(() => {});
+      const release = mock(() => {});
+      const prepared: (string | undefined)[][] = [];
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "moved",
+        session,
+        stashedMessages: dispatcher.stashedMessages,
+        transformTurnPrompt: ({ combinedPrompt }) => {
+          prepared.push(session.pendingMessages.map((m) => m.pendingId));
+          if (phase === "handoff") dbClaimRestartHeldInputs([receipt]);
+          return { prompt: combinedPrompt, commit, release };
+        },
+      });
+      try {
+        if (phase === "spent") dbClaimRestartHeldInputs([receipt]);
+        const result = await generator.next().catch((error: unknown) => ({ error }));
+        const ids = phase === "duplicate" ? [id] : phase === "spent" ? [sibling.pendingId] : [id, sibling.pendingId];
+        expect(prepared).toEqual([ids]);
+        expect("error" in result).toEqual(false);
+        if ("error" in result) throw result.error;
+        expect(claimed(epoch)).toEqual([id]);
+        if (phase === "handoff") {
+          expect(result.done).toBeTrue();
+          expect(commit).not.toHaveBeenCalled();
+          expect(release).toHaveBeenCalledTimes(1);
+          expect(session.pendingMessages.map((m) => m.pendingId)).toEqual([sibling.pendingId]);
+          const next = existingConsumer(session.pendingMessages);
+          const after = createRuntimeMessageGenerator({
+            sessionName: "moved",
+            session: next,
+            stashedMessages: dispatcher.stashedMessages,
+          });
+          expect((await after.next()).value?.message.content).toBe("unspent sibling");
+          next.onTurnComplete?.();
+          next.done = true;
+          expect((await after.next()).done).toBeTrue();
+          expect(next.pendingMessages).toHaveLength(0);
+        } else {
+          expect(restoredInputText(result.value?.message.content)).toBe(
+            phase === "duplicate" ? "held-original" : "unspent sibling",
+          );
+          expect(commit).toHaveBeenCalledTimes(1);
+          expect(release).not.toHaveBeenCalled();
+          session.onTurnComplete?.();
+        }
+      } finally {
+        await generator.return(undefined);
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
   it("COR-N3 retries a failed expiry claim without losing a valid sibling", async () => {
     const { wake, epoch, id, deadline } = await publishedHold();
     let now = deadline - 1;
@@ -4916,12 +5617,21 @@ describe("recovery admission under contention", () => {
     const stale = { ...atom, restartReceipt: { ...atom.restartReceipt! } };
     const live = existingConsumer([atom]);
     const stashedMessages = dispatcher.stashedMessages;
+    const commit = mock(() => {});
+    const release = mock(() => {});
     const run = (session: RuntimeHostStreamingSession) =>
-      createRuntimeMessageGenerator({ sessionName: "moved", session, stashedMessages });
+      createRuntimeMessageGenerator({
+        sessionName: "moved",
+        session,
+        stashedMessages,
+        transformTurnPrompt: ({ combinedPrompt }) => ({ prompt: combinedPrompt, commit, release }),
+      });
     try {
       refuseClaim();
       await expect(run(live).next()).rejects.toThrow("database or disk is full");
       expect(live.durableTurnPreparationFailed).toBeTrue();
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(commit).not.toHaveBeenCalled();
       expect(claimed(epoch)).toEqual([]);
       expect(stashPendingRuntimeMessages("moved", live, stashedMessages)).toBe(1);
       getDb().exec("DROP TRIGGER refuse_claim");
@@ -5467,8 +6177,98 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  for (const recovery of ["maintenance", "shutdown", "recreated", "abandon", "both"]) {
-    it(`COR-N10 rolls back a failed successor transfer — ${recovery}`, async () => {
+  async function failReservedAbandonment() {
+    const { reserveRuntimeCredentialAttempt } = await import("./credential-store.js");
+    const credentialId = exhaustedClaudeCredential();
+    resetRuntimeCredentialHealth(credentialId);
+    const attemptId = reserveRuntimeCredentialAttempt({
+      credentialId,
+      sessionKey: SESSION_KEY,
+      runtimeProvider: "claude",
+    });
+    getDb().exec(`CREATE TEMP TRIGGER refuse_abandon BEFORE UPDATE OF status ON runtime_credential_attempts
+      WHEN NEW.status='abandoned' AND OLD.status='reserved'
+      BEGIN SELECT RAISE(ABORT,'isolated abandonment failure'); END`);
+    return attemptId;
+  }
+
+  for (const timing of ["persistent", "transient"]) {
+    it(
+      timing === "persistent"
+        ? "COR-N5 reconciles abandonment after a pause without a false failure"
+        : "COR-N5 recovers a single failed abandonment at the first maintenance",
+      async () => {
+        const dispatcher = dispatcherForRecovery({
+          getConfigModel: () => "sonnet",
+          safeEmit: async (_topic, data) => {
+            runtimeEvents.push(data);
+          },
+        });
+        const { send, msg, sub } = liveIntake(dispatcher);
+        const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+        const started = mock((): never => {
+          throw new Error("unexpected provider start");
+        });
+        let attemptId: string | undefined;
+        let pauseId: string | undefined;
+        const attempt = () =>
+          getDb()
+            .query(
+              "SELECT status, json_extract(metadata_json, '$.error') AS reason FROM runtime_credential_attempts WHERE id=?",
+            )
+            .get(attemptId!);
+        const rows = () =>
+          getDb()
+            .query(
+              "SELECT state,session_created_at FROM work_pause_inputs WHERE admitted=1 AND json_extract(payload,'$.prompt')='paused original'",
+            )
+            .all();
+        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+        spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+          spyOn(options.runtimeProvider, "startSession").mockImplementation(started);
+          attemptId = await failReservedAbandonment();
+          pauseId = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause").id;
+          return {
+            runtimeRequest: {},
+            runtimeCredentialAttempt: { attemptId, credentialId: "rcred_wait_claude", authMethod: "oauth" },
+          } as never;
+        });
+        try {
+          await send({ prompt: "paused original", source: SOURCE });
+          expect(runtimeEvents.filter((e) => e.type === "turn.failed")).toEqual([]);
+          expect(started).not.toHaveBeenCalled();
+          expect(msg.ack).toHaveBeenCalledTimes(1);
+          expect(msg.nak).not.toHaveBeenCalled();
+          expect(dispatcher.streamingSessions.size).toBe(0);
+          expect(dispatcher.startReservations.size).toBe(0);
+          expect(dispatcher.stashedMessages.size).toBe(0);
+          expect(rows()).toEqual([{ state: "waiting", session_created_at: createdAt }]);
+          if (timing === "persistent") dispatcher.reclaimNonServingRuntimeSessions();
+          expect(attempt()).toMatchObject({ status: "reserved" });
+          getDb().exec("DROP TRIGGER refuse_abandon");
+          dispatcher.reclaimNonServingRuntimeSessions();
+          dispatcher.reclaimNonServingRuntimeSessions();
+          expect(attempt()).toEqual({ status: "abandoned", reason: "work paused before start" });
+          const seen = releasedTexts();
+          expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pauseId).resumed).toBeTrue();
+          await sub["drainReleased"]();
+          await sub["drainReleased"]();
+          expect(seen).toEqual(["main/paused original"]);
+          expect(rows()).toEqual([{ state: "accepted", session_created_at: createdAt }]);
+          expect(runtimeEvents.filter((e) => e.type === "turn.failed")).toEqual([]);
+        } finally {
+          getDb().exec("DROP TRIGGER IF EXISTS refuse_abandon");
+          dispatcher.shutdownAll();
+        }
+      },
+    );
+  }
+  for (const recovery of ["maintenance", "shutdown", "recreated", "abandon", "both", "immediate"]) {
+    const immediate = recovery === "immediate";
+    const title = immediate
+      ? "COR-N1 keeps the original generation on immediate successor transfer"
+      : `COR-N10 rolls back a failed successor transfer — ${recovery}`;
+    it(title, async () => {
       const { recoveryTarget } = await import("./message-types.js");
       const { RecoveryTargetChanged } = await import("./start-admission.js");
       const { drainReleasedWork } = await import("./work-pause.js");
@@ -5486,7 +6286,7 @@ describe("recovery admission under contention", () => {
       });
       const handle = dispatcher.handlePrompt.bind(dispatcher);
       const badAttempt = recovery === "abandon" || recovery === "both";
-      const badInsert = recovery !== "abandon";
+      const badInsert = !immediate && recovery !== "abandon";
       let attemptId: string | undefined;
       const attemptStatus = () =>
         getDb().query("SELECT status FROM runtime_credential_attempts WHERE id=?").get(attemptId!);
@@ -5508,19 +6308,10 @@ describe("recovery admission under contention", () => {
           createQueuedRuntimeUserMessage({ prompt: "second successor" }),
         );
         changeOwner("reuse");
-        if (badAttempt) {
-          const { reserveRuntimeCredentialAttempt } = await import("./credential-store.js");
-          const credentialId = exhaustedClaudeCredential();
-          resetRuntimeCredentialHealth(credentialId);
-          attemptId = reserveRuntimeCredentialAttempt({
-            credentialId,
-            sessionKey: SESSION_KEY,
-            runtimeProvider: "claude",
-          });
-          getDb().exec(`CREATE TEMP TRIGGER refuse_abandon BEFORE UPDATE OF status ON runtime_credential_attempts
-            WHEN NEW.status='abandoned' AND OLD.status='reserved'
-            BEGIN SELECT RAISE(ABORT,'isolated abandonment failure'); END`);
+        if (immediate) {
+          getDb().query("UPDATE sessions SET created_at=created_at+1000 WHERE session_key=?").run(SESSION_KEY);
         }
+        if (badAttempt) attemptId = await failReservedAbandonment();
         if (badInsert)
           getDb().exec(`CREATE TEMP TRIGGER refuse_second BEFORE INSERT ON work_pause_inputs
           WHEN json_extract(NEW.payload, '$.prompt')='second successor'
@@ -5588,7 +6379,9 @@ describe("recovery admission under contention", () => {
         await drainReleasedWork(release);
         await drainReleasedWork(release);
         expect(delivered).toEqual(
-          recovery === "recreated" ? [] : ["moved/original receipt", "moved/first successor", "moved/second successor"],
+          immediate || recovery === "recreated"
+            ? []
+            : ["moved/original receipt", "moved/first successor", "moved/second successor"],
         );
       } finally {
         getDb().exec("DROP TRIGGER IF EXISTS refuse_second; DROP TRIGGER IF EXISTS refuse_abandon");
@@ -6991,6 +7784,30 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
         return testFile;
       };
+      const pauseDir = mkdtempSync(join(import.meta.dir, "../../recovery-pause-"));
+      try {
+        const baseline = await historicalSuite(pauseDir, "107f39ecf66428f70be3ecc37ec817ffbe4c64bf");
+        for (const [filter, evidence] of [
+          ["COR-N5 reconciles abandonment", "toEqual"],
+          ["COR-N4 isolates a persistently failing expiry", "toEqual"],
+          ["B11 owner pauses while launch prepares a restart — prepared", "toEqual"],
+          ["B11 owner pauses while launch prepares a restart — claim", "toHaveBeenCalledTimes"],
+          ["B11 owner pauses while launch prepares a restart — insert", "toHaveBeenCalledTimes"],
+          ["SEC-N14 recovers a paused restart without transport replay — stop — claim", "toHaveBeenCalledTimes"],
+          ["SEC-N14 recovers a paused restart without transport replay — boot — insert", "toEqual"],
+          ["SEC-N12 groups failed deliveries", "toBe"],
+          ["SEC-N13 host retries a failed first receipt read", "toEqual"],
+          ["SEC-N13 retries an unavailable receipt read", "toBeTrue"],
+          ["SEC-N13 paused generator rollback — intake — insert", "toBeTrue"],
+          ["SEC-N13 paused generator rollback — handoff — claim", "toBeTrue"],
+        ] as const) {
+          const label = "107f39e-" + filter;
+          check(pauseDir, baseline, label, filter, evidence, false);
+          check(pauseDir, import.meta.path, label, filter, "", true);
+        }
+      } finally {
+        rmSync(pauseDir, { recursive: true, force: true });
+      }
       const claimDir = mkdtempSync(join(import.meta.dir, "../../recovery-claim-"));
       try {
         const baseline = await historicalSuite(claimDir, "796a56e75d8f851b7146a8c2938a829ca71affb2");
@@ -7151,6 +7968,94 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
       [
+        "pause-precheck",
+        "work-pause",
+        "if (!blockingPause(key, atom.launchPrompt ?? { prompt: atom.message.content })) return false;",
+        "",
+        "SEC-N15 skips a write transaction",
+        "toHaveBeenCalledTimes",
+      ],
+      [
+        "broker-abandon",
+        "session-launcher",
+        'if (runtimeCredentialAttempt?.authMethod === "model-broker") {',
+        "if (false) {",
+        "SEC-N15 keeps failed broker reporting",
+        "toBe",
+      ],
+      [
+        "restart-prepare-attempt",
+        "work-pause",
+        "attempted = receipt.attempted ?? attempted;",
+        "",
+        "B11 owner pauses while launch prepares a restart — prepared",
+        "toEqual",
+      ],
+      [
+        "restart-prepare-retry",
+        "session-launcher",
+        "|| err instanceof PendingRestartTransfer",
+        "",
+        "B11 owner pauses while launch prepares a restart — claim",
+        "toHaveBeenCalledTimes",
+      ],
+      [
+        "restart-stop",
+        "bot",
+        "this.promptSubscription.retryPendingRestarts(true);",
+        "",
+        "SEC-N14 recovers a paused restart without transport replay — stop — claim",
+        "toHaveBeenCalledTimes",
+      ],
+      [
+        "restart-boot",
+        "bot",
+        "this.promptSubscription.recoverPendingRestarts();",
+        "",
+        "SEC-N14 recovers a paused restart without transport replay — boot — insert",
+        "toEqual",
+      ],
+      [
+        "restart-group",
+        "prompt-subscription",
+        "const group = this.pendingRestarts.get(identity);",
+        "const group = undefined;",
+        "SEC-N12 groups failed deliveries",
+        "toHaveBeenCalledTimes",
+      ],
+      [
+        "restart-progress",
+        "prompt-subscription",
+        "msg.working();\n          } catch (progressError)",
+        "void msg;\n          } catch (progressError)",
+        "SEC-N12 groups failed deliveries",
+        "toHaveBeenCalledTimes",
+      ],
+      [
+        "paused-atomic",
+        "work-pause",
+        'return getDb()\n    .transaction(() => transferAtom(key, atom, attempted, "blocked"))\n    .immediate();',
+        'return transferAtom(key, atom, attempted, "blocked");',
+        "SEC-N13 paused generator rollback — intake — insert",
+        "toEqual",
+      ],
+      [
+        "restart-replay",
+        "delivery-queue",
+        'session.durableTurnPreparationFailed = true;\n      settlePromptTransform(sessionName, transform, "release", "restart ownership check failed");',
+        'settlePromptTransform(sessionName, transform, "release", "restart ownership check failed");',
+        "SEC-N13 paused generator rollback — intake — claim",
+        "toBeTrue",
+      ],
+      [
+        "restart-release",
+        "delivery-queue",
+        'settlePromptTransform(sessionName, transform, "release", "restart ownership check failed");',
+        "",
+        "SEC-N13 paused generator rollback — handoff — insert",
+        "toHaveBeenCalledTimes",
+      ],
+      [
         "paused-retry",
         "prompt-subscription",
         "pending.retry();",
@@ -7161,7 +8066,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "paused-prepared",
         "work-pause",
-        "active.has(atom.pendingId) ? handedOff !== false : !!atom.clientMessageId",
+        "current ? handedOff !== false : !!atom.clientMessageId",
         "!!atom.clientMessageId",
         "B11 client id after publication — prepared",
         "toEqual",
@@ -7175,6 +8080,46 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "toEqual",
       ],
       [
+        "paused-key",
+        "work-pause",
+        "atom.restartTarget?.sessionKey !== key ||",
+        "!atom.restartTarget ||",
+        "B11 client id after publication — prepared",
+        "toEqual",
+      ],
+      [
+        "paused-generation",
+        "work-pause",
+        "atom.restartTarget.createdAt !== session.created_at ||",
+        "",
+        "B11 client id after publication — prepared",
+        "toEqual",
+      ],
+      [
+        "paused-claim",
+        "work-pause",
+        "atom.restartReceipt = { epoch, key, id };",
+        "",
+        "B11 client id after publication — prepared",
+        "toEqual",
+      ],
+      [
+        "expiry-claim",
+        "session-dispatcher",
+        "dbTryClaimRestartHeldInput(m.restartReceipt)",
+        "false",
+        "COR-N3 retries a failed expiry claim",
+        "toEqual",
+      ],
+      [
+        "immediate-generation",
+        "session-launcher",
+        "scheduleWorkSuccessors(dbSessionKey, successors, undefined, session.createdAt);",
+        "scheduleWorkSuccessors(dbSessionKey, successors);",
+        "COR-N1 keeps the original generation on immediate successor transfer",
+        "toEqual",
+      ],
+      [
         "successor-claim",
         "work-pause",
         "if (!dbTryClaimRestartHeldInput(receipt)) return true;",
@@ -7183,9 +8128,113 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "toEqual",
       ],
       [
+        "restart-receipt-key",
+        "work-pause",
+        "receipt.key !== key || receipt.id !== atom.pendingId",
+        "receipt.id !== atom.pendingId",
+        "COR-N2 refuses a mismatched restart receipt",
+        "toThrow",
+      ],
+      [
+        "restart-receipt-id",
+        "work-pause",
+        "receipt.key !== key || receipt.id !== atom.pendingId",
+        "receipt.key !== key",
+        "COR-N2 refuses a mismatched restart receipt",
+        "toThrow",
+      ],
+      [
+        "restart-forget",
+        "prompt-subscription",
+        "this.pendingRestarts.delete(identity);",
+        "",
+        "SEC-N12 groups failed deliveries",
+        "toBe",
+      ],
+      [
+        "restart-ack",
+        "prompt-subscription",
+        'msg.ack();\n        } catch (error) {\n          log.warn("Failed to acknowledge committed restart transfer"',
+        'msg.working();\n        } catch (error) {\n          log.warn("Failed to acknowledge committed restart transfer"',
+        "SEC-N12 groups failed deliveries",
+        "toHaveBeenCalledTimes",
+      ],
+      [
+        "paused-abandonment",
+        "session-launcher",
+        "await abandonOrDefer(staleTask",
+        "await abandonRuntimeStartAttempt(runtimeCredentialAttempt, staleTask",
+        "COR-N5 reconciles abandonment",
+        "toEqual",
+      ],
+      [
+        "abandon-reason",
+        "session-dispatcher",
+        'metadata: { phase: "runtime.start", error: reason }',
+        'metadata: { phase: "runtime.start" }',
+        "COR-N5 reconciles abandonment",
+        "toEqual",
+      ],
+      [
+        "expiry-atomic",
+        "session-dispatcher",
+        "getDb()\n          .transaction(() => expired.filter(claim))\n          .immediate()",
+        "expired.filter(claim)",
+        "COR-N4 isolates a persistently failing expiry",
+        "toEqual",
+      ],
+      [
+        "expiry-isolate",
+        "session-dispatcher",
+        "this.unsettledExpiries.has(batch) && expired.length > 1",
+        "false",
+        "COR-N4 isolates a persistently failing expiry",
+        "toEqual",
+      ],
+      [
+        "restart-identity",
+        "delivery-queue",
+        "if (seen.has(identity)) return false;",
+        "",
+        "COR-N2 checks restart ownership — duplicate",
+        "toEqual",
+      ],
+      [
+        "restart-spent",
+        "delivery-queue",
+        "|| heldOrSettled(message))",
+        "|| holdPausedAtom(session.sessionKey, message))",
+        "COR-N2 checks restart ownership — spent",
+        "toEqual",
+      ],
+      [
+        "restart-spent-late",
+        "delivery-queue",
+        "heldOrSettled(message, promptTransform)",
+        "holdPausedAtom(session.sessionKey, message)",
+        "COR-N2 checks restart ownership — handoff",
+        "toEqual",
+      ],
+      [
+        "restart-claim-release",
+        "delivery-queue",
+        'settlePromptTransform(sessionName, promptTransform, "release", "restart claim failed");',
+        "",
+        "COR-N3 retains the cohort",
+        "toHaveBeenCalledTimes",
+      ],
+      [
+        "held-successor",
+        "session-dispatcher",
+        "Array.from(this.failedSuccessorTransfers).some(",
+        "false && Array.from(this.failedSuccessorTransfers).some(",
+        "SEC-N9 divergent restart copies through final ACK — rollback",
+        "toHaveLength",
+      ],
+      [
         "attempt-cleanup",
         "session-launcher",
-        "options.deferAbandonment?.(attemptId);",
+        "options.deferAbandonment?.(attemptId, errorMessage);",
         "throw error;",
         "COR-N10 rolls back a failed successor transfer — abandon",
         "toBeInstanceOf",
@@ -7193,7 +8242,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "attempt-retry",
         "session-dispatcher",
-        "this.pendingAbandonments.add(id)",
+        "this.pendingAbandonments.set(id, reason)",
         "undefined",
         "COR-N10 rolls back a failed successor transfer — both",
         "toEqual",
@@ -7730,11 +8779,15 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
               ? source
               : "credential-wait-dispatcher";
       const bridge =
-        source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
+        label === "restart-prepare-attempt"
           ? "session-dispatcher"
-          : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
-            ? "prompt-subscription"
-            : undefined;
+          : label === "paused-atomic"
+            ? "delivery-queue"
+            : source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
+              ? "session-dispatcher"
+              : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
+                ? "prompt-subscription"
+                : undefined;
       // Mirror just the path under test outside src. All other imports point at the
       // same real modules so spies, error identities and fixture state stay shared.
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));
@@ -7763,5 +8816,5 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       }
     }
     if (failures.length) throw new AggregateError(failures, "Recovery controls failed");
-  }, 455000);
+  }, 540000);
 }

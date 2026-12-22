@@ -284,9 +284,9 @@ export class PendingRestartTransfer extends Error {
   }
 }
 
-function snapshotAttempted(atom: RuntimeUserMessage, active: Set<unknown>, handedOff: unknown): boolean {
+export function snapshotAttempted(atom: RuntimeUserMessage, current: boolean, handedOff: unknown): boolean {
   // Preparation allocates the client id before provider handoff.
-  return active.has(atom.pendingId) ? handedOff !== false : !!atom.clientMessageId;
+  return current ? handedOff !== false : !!atom.clientMessageId;
 }
 
 function transferPausedRestartInputs(epoch: string, key: string): void {
@@ -317,7 +317,7 @@ function transferPausedRestartInputs(epoch: string, key: string): void {
       transferAtom(
         key,
         atom,
-        snapshotAttempted(atom, active, snapshot.metadata?.currentTurnHandedOff),
+        snapshotAttempted(atom, active.has(atom.pendingId), snapshot.metadata?.currentTurnHandedOff),
         "all",
         undefined,
         atom.restartTarget.createdAt,
@@ -408,6 +408,9 @@ function transferAtom(
   if (receipt && !receipt.committed) {
     if (receipt.key !== key || receipt.id !== atom.pendingId) throw new RecoveryTargetChanged();
     if (!dbTryClaimRestartHeldInput(receipt)) return true;
+    // A client id can be allocated before provider handoff. Until a new
+    // handoff commits this receipt, the saved attempt classification wins.
+    attempted = receipt.attempted ?? attempted;
   }
   const retry =
     atom.pendingId &&
@@ -465,7 +468,13 @@ export function reconcilePausedSnapshot(
         const atom = raw as RuntimeUserMessage;
         if (atom?.type !== "user" || atom.message?.role !== "user" || typeof atom.message.content !== "string")
           throw new Error("Invalid pending restart message");
-        transferAtom(key, atom, snapshotAttempted(atom, active, handedOff), "all", JSON.stringify([epoch, index]));
+        transferAtom(
+          key,
+          atom,
+          snapshotAttempted(atom, active.has(atom.pendingId), handedOff),
+          "all",
+          JSON.stringify([epoch, index]),
+        );
       }
       return true;
     })

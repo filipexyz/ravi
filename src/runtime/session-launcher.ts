@@ -1,6 +1,6 @@
 import { claimQuotaSwitch, markQuotaHeld } from "./credential-episode.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { holdPausedAtom, holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
+import { PendingRestartTransfer, holdPausedAtom, holdPausedInput, scheduleWorkSuccessors } from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
 import { nats } from "../nats.js";
@@ -102,7 +102,7 @@ export interface StartRuntimeSessionOptions {
   safeEmit: RuntimeSafeEmit;
   /** From registration onward, even a later exception cannot prove no handoff occurred. */
   onRuntimeRegistered?(): void;
-  deferAbandonment?(attemptId: string): void;
+  deferAbandonment?(attemptId: string, reason: string): void;
   drainPendingStarts(failedTransfer?: FailedSuccessorTransfer): void;
   /** Same predicate as the dispatcher's: a held session's idle eviction timer waits instead of evicting. */
   isRuntimeSessionHeld?: RunRuntimeEventLoopOptions["isRuntimeSessionHeld"];
@@ -409,6 +409,20 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   }
   const abortController = new AbortController();
   let runtimeCredentialAttempt: Awaited<ReturnType<typeof buildRuntimeStartRequest>>["runtimeCredentialAttempt"];
+  const abandonOrDefer = async (errorMessage: string) => {
+    try {
+      await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
+    } catch (error) {
+      // Accounting must never replace the launch refusal or strand the slot.
+      const attemptId = runtimeCredentialAttempt?.attemptId;
+      if (runtimeCredentialAttempt?.authMethod === "model-broker") {
+        log.warn("Failed to abandon model-broker attempt after runtime start failure", { error });
+        return;
+      }
+      if (attemptId) options.deferAbandonment?.(attemptId, errorMessage);
+      log.error("Start attempt requires reconciliation", { attemptRef: attemptId && logRef(attemptId), error });
+    }
+  };
   let modelBrokerPlanHandedToBuilder = false;
   // Liveness mark for the commands this runtime's tools start (runtime-tree.ts):
   // released when the runtime ends, so the jobs wrapper ends its tool calls.
@@ -576,10 +590,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       streamingSession.done = true;
       if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
       runtimeTree?.release("runtime_start_failed");
-      await abandonRuntimeStartAttempt(
-        runtimeCredentialAttempt,
-        staleTask ? "task assignment expired before start" : "work paused before start",
-      );
+      await abandonOrDefer(staleTask ? "task assignment expired before start" : "work paused before start");
       return;
     }
     prompt[bootstrapBinding]?.validate?.();
@@ -680,15 +691,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     }
     runtimeTree?.release("runtime_start_failed");
     const errorMessage = err instanceof Error ? err.message : String(err);
-    try {
-      await abandonRuntimeStartAttempt(runtimeCredentialAttempt, errorMessage);
-    } catch (error) {
-      // Accounting must never replace the launch refusal or strand the slot.
-      const attemptId = runtimeCredentialAttempt?.attemptId;
-      if (attemptId && runtimeCredentialAttempt?.authMethod !== "model-broker") options.deferAbandonment?.(attemptId);
-      log.error("Start attempt requires reconciliation", { attemptRef: attemptId && logRef(attemptId), error });
-    }
-    if (!providerInvoked && err instanceof RecoveryTargetChanged) {
+    await abandonOrDefer(errorMessage);
+    if (!providerInvoked && (err instanceof RecoveryTargetChanged || err instanceof PendingRestartTransfer)) {
       // The original receipt still owns launchAtom. Only separately queued
       // successors need to be released. Do not signal failure to the new owner.
       streamingSession.done = true;
@@ -843,19 +847,15 @@ async function abandonRuntimeStartAttempt(
   ) {
     return;
   }
-  try {
-    await reportRuntimeModelBrokerAttempt(createModelBroker(binding.modelBrokerId), {
-      attemptId: binding.attemptId,
-      turnId: binding.modelBrokerTurnId,
-      leaseId: binding.modelBrokerLeaseId,
-      runtimeId: binding.modelBrokerRuntimeId,
-      sessionKey: binding.modelBrokerSessionKey,
-      outcome: "abandoned",
-      effectState: "none",
-      failureKind: "runtime_start_failed",
-    });
-    binding.modelBrokerAttemptTerminal = true;
-  } catch (error) {
-    log.warn("Failed to abandon model-broker attempt after runtime start failure", { error });
-  }
+  await reportRuntimeModelBrokerAttempt(createModelBroker(binding.modelBrokerId), {
+    attemptId: binding.attemptId,
+    turnId: binding.modelBrokerTurnId,
+    leaseId: binding.modelBrokerLeaseId,
+    runtimeId: binding.modelBrokerRuntimeId,
+    sessionKey: binding.modelBrokerSessionKey,
+    outcome: "abandoned",
+    effectState: "none",
+    failureKind: "runtime_start_failed",
+  });
+  binding.modelBrokerAttemptTerminal = true;
 }

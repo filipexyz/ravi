@@ -184,6 +184,7 @@ export class RaviBot {
     log.info("Starting Ravi bot...", { pid: process.pid, instanceId: this.instanceId });
     this.crashRecovery.start();
     releaseDebounce();
+    this.promptSubscription.recoverPendingRestarts();
     this.running = true;
     this.promptSubscription.subscribe();
     this.hostSubscriptions.startAll();
@@ -211,6 +212,16 @@ export class RaviBot {
     const ownershipFailureBeforeStop = this.crashRecovery.ownershipFailure;
     this.stopping = true;
     let shutdownError: unknown;
+    if (!ownershipFailureBeforeStop) {
+      try {
+        if (options.restart) await this.promptSubscription.finishRestartWakes();
+        if (this.crashRecovery.ownershipFailure) throw this.crashRecovery.ownershipFailure;
+        this.promptSubscription.retryPendingRestarts(true);
+      } catch (error) {
+        shutdownError = error;
+        log.error("Failed to preserve paused restart transfers at shutdown", { error });
+      }
+    }
     if (options.restart) {
       try {
         this.sessionDispatcher.recordDaemonRestartSnapshot({
@@ -219,7 +230,7 @@ export class RaviBot {
           stoppedAt: Date.now(),
         });
       } catch (error) {
-        shutdownError = error;
+        shutdownError ??= error;
         log.error("Failed to persist daemon restart recovery snapshot", { error });
       }
     }

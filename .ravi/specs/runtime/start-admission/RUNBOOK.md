@@ -36,3 +36,25 @@ For a missing continuation, inspect `dispatch.restart_skipped` at the restart ep
 For a recomposed request, correlate `dispatch.bound_input_dropped` by inbox ID and dependency. `bound_notes_changed` seals the obsolete preparation and the carrier can still run. `bootstrap_cancelled_before_yield` discards the carrier. External app hooks do not run again.
 
 When tracing a redelivered restart, `restart_already_accepted` indicates a matching local queue entry. A durable receipt rejects a fresh publication with `dispatch.restart_skipped` and `restart_input_already_delivered`. The same reason appears in `dispatch.bound_input_dropped` for a competing queued copy or in the interrupted attempt if the winner reached the adapter during preparation. The winning host binding remains subject to generation checks on every physical retry.
+
+## When restart transfers wait for storage
+
+Check the storage failure first. A failed pass logs `pendingRestarts` (snapshot groups) and `deliveries` (ACKs waiting in that group). `unsettledExpiries` counts batches awaiting a receipt write and `pendingAbandonments` counts local attempts awaiting reconciliation. These are in-memory counts at the time of the failure. They can grow during a prolonged outage.
+
+After storage recovers, check that maintenance retries the transfer and the original pending ID has one claim. An ACK progress signal cannot keep an expired message in the stream. New streams default to 60 seconds of retention and new consumers to a 300-second ACK wait. Check the deployed configuration before reasoning about redelivery. A process exit can lose retries held only in memory. In particular, shutdown with a failed final successor write can lose already acknowledged inputs without notifying the sender. Check the structured error log before assuming the snapshot contains the batch.
+
+| Log message | What to check after restoring SQLite writes |
+| --- | --- |
+| `Will retry paused restart before ACK` | The original wake is still waiting. Check that maintenance or release commits the transfer before acknowledging the wake. |
+| `Expired restart input awaiting storage` | The expired input cannot run. Verify that healthy receipts settle separately on maintenance and that each sender receives at most one notice per check. |
+| `Start attempt requires reconciliation` | Check the referenced local reservation. The operator should not resubmit an input already accepted into paused work. |
+| `Credential reconciliation deferred` | The reservation update still fails. Verify that the attempt eventually closes with its original reason or a previously committed outcome. |
+| `Accepted successors still awaiting storage` | Check the batch count and original session generation. Restore writes and confirm the waiting rows before stopping the process. |
+
+### Paused transfers across a planned stop
+
+A pending wake can expire before its ACK deadline. At the defaults, the stream removes it after 60 seconds and the consumer waits 300 seconds. A progress ACK cannot extend retention. Do not republish the wake manually.
+
+Inspect `pending-restart-transfers/` under the active state directory. Each private JSON file identifies an epoch and session key. Preserve the directory alongside the original database through restart. The bot retries the transfer before the shutdown snapshot and again at boot before subscribing. Failed writes leave the pointer for the next attempt. After recovery, check the original claim and the matching generation in `work_pause_inputs`. A committed pointer left behind by cleanup failure is safe to retry.
+
+If `Paused restart transfer has no durable retry` appears, restore write access and space for both SQLite and the state directory before stopping. If both remain unavailable the bot reports a shutdown error and pending work can be lost. A real disk-full failure can affect both at once.

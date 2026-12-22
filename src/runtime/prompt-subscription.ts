@@ -1,3 +1,4 @@
+import { loadRestartTransfers, removeRestartTransfer, saveRestartTransfer } from "./restart-transfer-store.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { isDeepStrictEqual } from "node:util";
 import { listLocalInboxEvents } from "../inbox/local-db.js";
@@ -125,10 +126,15 @@ export class RuntimePromptSubscription {
   // Remove each delivery synchronously on handoff. Started work owns its own ACK.
   private readonly awaitingDispatch = new Map<JsMsg, (() => Promise<void>) | null>();
   private fenceFlush: Promise<void> | undefined;
-  private readonly pendingRestarts = new Map<JsMsg, PendingRestartTransfer>();
+  // Replay the database transfer once per snapshot. Each transport delivery still owns its ACK.
+  private readonly pendingRestarts = new Map<
+    string,
+    { pending: PendingRestartTransfer; deliveries: Set<JsMsg>; saved: boolean }
+  >();
   private readonly failedTransfers = new Set<string>();
   private readonly releaseCursor = { position: 0, id: 0 };
   private readonly scheduledReleaseLanes = new Set<string>();
+  private readonly runningRestartWakes = new Set<Promise<void>>();
   private readonly sessionDispatchTails = new Map<string, Promise<void>>();
 
   constructor(private readonly options: RuntimePromptSubscriptionOptions) {}
@@ -341,18 +347,79 @@ export class RuntimePromptSubscription {
     }
   }
 
-  private drainReleased(): Promise<void> {
-    // Both owner release and periodic maintenance reach here. Even after
-    // stream retention expires we still have the exact snapshot identity.
-    for (const [msg, pending] of this.pendingRestarts) {
+  // Intake has closed. Only an already admitted wake can still be handing
+  // a failed transfer back to this subscription. Never drain ordinary lanes.
+  async finishRestartWakes(): Promise<void> {
+    await Promise.allSettled(this.runningRestartWakes);
+  }
+
+  recoverPendingRestarts(): void {
+    for (const [epoch, key] of loadRestartTransfers()) {
+      const identity = JSON.stringify([epoch, key]);
+      if (!this.pendingRestarts.has(identity))
+        this.pendingRestarts.set(identity, {
+          pending: new PendingRestartTransfer(epoch, key, undefined),
+          deliveries: new Set(),
+          saved: true,
+        });
+    }
+    this.retryPendingRestarts();
+  }
+
+  // Shutdown must only transfer ownership. Never launch released work here.
+  retryPendingRestarts(stopping = false): void {
+    const failures: unknown[] = [];
+    for (const [identity, group] of this.pendingRestarts) {
+      const { pending, deliveries } = group;
       try {
         pending.retry();
-        this.pendingRestarts.delete(msg);
-        msg.ack();
       } catch (error) {
-        log.warn("Could not settle paused restart delivery", { error });
+        log.warn("Could not settle paused restart delivery", {
+          error,
+          pendingRestarts: this.pendingRestarts.size,
+          deliveries: deliveries.size,
+        });
+        if (!group.saved) {
+          try {
+            saveRestartTransfer(identity);
+            group.saved = true;
+          } catch (storageError) {
+            log.error("Paused restart transfer has no durable retry", { error: storageError });
+            failures.push(storageError);
+          }
+        }
+        // Progress can extend an ACK deadline, but cannot extend stream retention.
+        for (const msg of deliveries) {
+          try {
+            msg.working();
+          } catch (progressError) {
+            log.warn("Failed to renew paused restart acknowledgement", { error: progressError });
+          }
+        }
+        continue;
+      }
+      if (group.saved) {
+        try {
+          removeRestartTransfer(identity);
+        } catch (error) {
+          // A later boot can safely recheck an already claimed snapshot.
+          log.warn("Could not retire committed restart transfer", { error });
+        }
+      }
+      this.pendingRestarts.delete(identity);
+      for (const msg of deliveries) {
+        try {
+          msg.ack();
+        } catch (error) {
+          log.warn("Failed to acknowledge committed restart transfer", { error });
+        }
       }
     }
+    if (stopping && failures.length) throw new AggregateError(failures, "Paused restart transfers could not be saved");
+  }
+
+  private drainReleased(): Promise<void> {
+    this.retryPendingRestarts();
     return drainReleasedWork(
       async (name, prompt, admitted, sessionKey, createdAt) => {
         // This queue owns the next retry. Never wait out live intake backoff.
@@ -493,7 +560,13 @@ export class RuntimePromptSubscription {
           return;
         }
         this.awaitingDispatch.delete(msg);
-        await this.dispatchPrompt(sessionName, prompt, msg, presence, intake);
+        if (prompt._daemonRestartResume && !prompt._daemonRestartResume.noticeOnly)
+          this.runningRestartWakes.add(dispatch);
+        try {
+          await this.dispatchPrompt(sessionName, prompt, msg, presence, intake);
+        } finally {
+          this.runningRestartWakes.delete(dispatch);
+        }
       })
       .catch(async (error) => {
         this.awaitingDispatch.delete(msg);
@@ -1028,7 +1101,19 @@ export class RuntimePromptSubscription {
     intakeTarget?: ReturnType<typeof captureStartTarget>,
   ): Promise<void> {
     if (error instanceof PendingRestartTransfer) {
-      this.pendingRestarts.set(msg, error);
+      const identity = JSON.stringify([error.epoch, error.key]);
+      const group = this.pendingRestarts.get(identity);
+      if (group) group.deliveries.add(msg);
+      else {
+        const entry = { pending: error, deliveries: new Set([msg]), saved: false };
+        this.pendingRestarts.set(identity, entry);
+        try {
+          saveRestartTransfer(identity);
+          entry.saved = true;
+        } catch (storageError) {
+          log.error("Paused restart transfer has no durable retry", { error: storageError });
+        }
+      }
       log.warn("Will retry paused restart before ACK", { error: error.cause });
       return;
     }

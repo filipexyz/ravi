@@ -50,6 +50,7 @@ import {
   hasPausedWork,
   holdPausedInput,
   holdPausedAtom,
+  snapshotAttempted,
   sessionKeyForWork,
   isWorkPaused,
 } from "./work-pause.js";
@@ -406,7 +407,7 @@ export class RuntimeSessionDispatcher {
   /** Turn credential whose held messages were already told about the open approval. */
   private readonly pendingApprovalHoldNoticed = new Map<string, string>();
   private readonly unsettledExpiries = new Set<ExpiryBatch>();
-  private readonly pendingAbandonments = new Set<string>();
+  private readonly pendingAbandonments = new Map<string, string>();
   private readonly failedSuccessorTransfers = new Set<FailedSuccessorTransfer>();
   private reclaimTimer: ReturnType<typeof setInterval> | null = null;
   private reclaiming = false;
@@ -568,7 +569,7 @@ export class RuntimeSessionDispatcher {
     });
     if (!expired.length) return messages;
     const removed = new Set(expired);
-    this.settleExpiry({ name, expired, notifiedChats });
+    this.settleExpiry({ name, expired, notifiedChats: notifiedChats ?? new Set() });
     return messages.filter((m) => !removed.has(m));
   }
 
@@ -576,19 +577,36 @@ export class RuntimeSessionDispatcher {
   private settleExpiry(batch: ExpiryBatch): void {
     const { name, expired, notifiedChats } = batch;
     let settled = expired;
-    if (expired.some((m) => m.restartReceipt && !m.restartReceipt.committed)) {
+    const claim = (m: RuntimeUserMessage) =>
+      !m.restartReceipt || m.restartReceipt.committed || dbTryClaimRestartHeldInput(m.restartReceipt);
+    if (this.unsettledExpiries.has(batch) && expired.length > 1) {
+      // The initial transaction rolled back. Retry each atomic UPDATE independently
+      // so a persistent error on one receipt cannot suppress another sender's notice.
+      const pending: RuntimeUserMessage[] = [];
+      settled = expired.filter((message) => {
+        try {
+          return claim(message);
+        } catch (error) {
+          pending.push(message);
+          if (pending.length === 1)
+            log.warn("Expired restart input awaiting storage", {
+              error,
+              unsettledExpiries: this.unsettledExpiries.size,
+            });
+          return false;
+        }
+      });
+      batch.expired = pending;
+      if (!pending.length) this.unsettledExpiries.delete(batch);
+    } else if (expired.some((m) => m.restartReceipt && !m.restartReceipt.committed)) {
       try {
         settled = getDb()
-          .transaction(() =>
-            expired.filter(
-              (m) => !m.restartReceipt || m.restartReceipt.committed || dbTryClaimRestartHeldInput(m.restartReceipt),
-            ),
-          )
+          .transaction(() => expired.filter(claim))
           .immediate();
         this.unsettledExpiries.delete(batch);
       } catch (error) {
         this.unsettledExpiries.add(batch);
-        log.warn("Expired restart input awaiting storage", { error });
+        log.warn("Expired restart input awaiting storage", { error, unsettledExpiries: this.unsettledExpiries.size });
         return;
       }
     }
@@ -846,12 +864,19 @@ export class RuntimeSessionDispatcher {
   // The original session generation survives name reuse even for unbound atoms.
   private retrySuccessorTransfers(): void {
     for (const batch of this.unsettledExpiries) this.settleExpiry(batch);
-    for (const attemptId of this.pendingAbandonments) {
+    for (const [attemptId, reason] of this.pendingAbandonments) {
       try {
-        completeRuntimeCredentialAttempt(attemptId, { status: "abandoned", metadata: { phase: "runtime.start" } });
+        completeRuntimeCredentialAttempt(attemptId, {
+          status: "abandoned",
+          metadata: { phase: "runtime.start", error: reason },
+        });
         this.pendingAbandonments.delete(attemptId);
       } catch (error) {
-        log.warn("Credential reconciliation deferred", { attemptRef: logRef(attemptId), error });
+        log.warn("Credential reconciliation deferred", {
+          attemptRef: logRef(attemptId),
+          pendingAbandonments: this.pendingAbandonments.size,
+          error,
+        });
       }
     }
     for (const batch of this.failedSuccessorTransfers) {
@@ -2982,7 +3007,16 @@ export class RuntimeSessionDispatcher {
             rejected = true;
             continue;
           }
-          message.restartReceipt = { epoch: restartResume.restartEpoch, key: sessionKey, id: message.pendingId };
+          message.restartReceipt = {
+            epoch: restartResume.restartEpoch,
+            key: sessionKey,
+            id: message.pendingId,
+            attempted: snapshotAttempted(
+              message,
+              wasInterrupted(message.pendingId),
+              readSnapshotMetadata().currentTurnHandedOff,
+            ),
+          };
         }
       }
       const result = this.restorePendingInput(sessionName, sessionKey, message);
@@ -3295,7 +3329,7 @@ export class RuntimeSessionDispatcher {
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         onRuntimeRegistered: options.onRuntimeRegistered,
-        deferAbandonment: (id) => this.pendingAbandonments.add(id),
+        deferAbandonment: (id, reason) => this.pendingAbandonments.set(id, reason),
         drainPendingStarts: (failedTransfer) => {
           if (failedTransfer) this.failedSuccessorTransfers.add(failedTransfer);
           this.drainPendingStarts();
