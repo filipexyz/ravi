@@ -9807,7 +9807,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "clear-on-pull",
         "delivery-queue",
         "delete message.unhandedAfterFailure;",
-        "",
+        "{}",
         "SEC-N18 failed group evidence",
         "toBeUndefined",
       ],
@@ -9865,7 +9865,9 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         " || hasPendingRestartReceipt(message)",
         "",
         "CONC-N1 failed claim keeps the preparing input ahead of a fresh interrupt",
-        'Received: "claim failure: interrupt, kept=1"',
+        // A failed claim clears the active IDs before stashing. Even with the
+        // interrupt guard removed both inputs survive, but the interrupt won.
+        'Received: "claim failure: interrupt, kept=2"',
       ],
       [
         "interrupt-unacknowledged",
@@ -10255,7 +10257,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "paused-wake",
         "work-pause",
         "transferPausedRestartInputs(wake.restartEpoch, key);",
-        "",
+        "{}",
         "B11 pause after publication — intake — offset -1 ms",
         "toEqual",
       ],
