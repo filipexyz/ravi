@@ -442,18 +442,11 @@ jobs:
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: bun --no-env-file scripts/test-console-cwd.ts
 
-      - name: Migrate the Console test database
-        id: migrate
-        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
-        working-directory: apps/console
-        env:
-          DATABASE_URL: postgres://ravi_console@localhost:55432/ravi_console
-        run: bun x drizzle-kit migrate
-
-      # Every *.db.test.ts suite of the Console, from the app root, with every gate the suites name set to this database.
-      # The script fails on any skipped test and unless the platform-operator suite ran its five cases.
+      # Every Console database suite, from the app root. The script creates its own database on this server, migrates
+      # it, points every gate at it and drops it; it fails unless the suites and their case counts are exactly the ones
+      # in scripts/console-db-suites.json, with nothing failed, skipped or todo.
       - name: Console database tests
-        if: ${{ !cancelled() && steps.migrate.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         env:
           DATABASE_URL: postgres://ravi_console@localhost:55432/ravi_console
         run: bun --no-env-file scripts/test-console-db.ts
