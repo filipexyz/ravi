@@ -7148,6 +7148,173 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  // Freeze only the adapter boundary. Both handles must be registered by the
+  // launcher, with queue IDs and host targets assigned by real intake.
+  function snapshotHost() {
+    const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+    const { sub } = liveIntake(dispatcher);
+    const loop = spyOn(hostLoop, "runRuntimeEventLoop");
+    const finish = Promise.withResolvers<void>();
+    const inputs = new Map<string, ReturnType<typeof createRuntimeMessageGenerator>>();
+    const pulls: Promise<unknown>[] = [];
+    let sequence = 0;
+    let preparing: (() => void) | undefined;
+    spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+      const session = options.streamingSession;
+      inputs.set(
+        options.sessionName,
+        createRuntimeMessageGenerator({
+          sessionName: options.sessionName,
+          session,
+          stashedMessages: options.stashedMessages,
+          beforeStashPull: options.beforeStashPull,
+          afterTurnEnd: () => {
+            session.turnActive = false;
+          },
+          transformTurnPrompt: async ({ combinedPrompt }) => {
+            if (preparing) {
+              preparing();
+              await finish.promise;
+            }
+            return combinedPrompt;
+          },
+        }),
+      );
+      spyOn(options.runtimeProvider, "startSession").mockReturnValue({
+        provider: "claude",
+        interrupt: async () => {},
+        events: (async function* () {
+          await finish.promise;
+          yield* [];
+        })(),
+      });
+      return { runtimeRequest: {}, toolContext: {} } as never;
+    });
+    const enter = async (name: string, text: string, phase: string) => {
+      const msg = {
+        subject: "session." + name + ".prompt",
+        info: { streamSequence: ++sequence },
+        ack: mock(() => {}),
+        nak: mock(() => {}),
+        working: mock(() => {}),
+      };
+      sub["schedulePromptDispatch"](name, steeringPrompt(text), msg as never);
+      await sub["sessionDispatchTails"].get(name);
+      expect(msg.ack).toHaveBeenCalledTimes(1);
+      expect(msg.nak).not.toHaveBeenCalled();
+      const session = dispatcher.streamingSessions.get(name)!;
+      expect(session.sessionKey).toBe(SESSION_KEY);
+      const input = inputs.get(name)!;
+      const ready = Promise.withResolvers<void>();
+      preparing = phase === "prepared" ? ready.resolve : undefined;
+      const pull = input.next();
+      pulls.push(pull);
+      if (preparing) {
+        await Promise.race([ready.promise, pull]);
+      } else {
+        expect((await pull).done).toBeFalse();
+      }
+      expect(session.currentTurnHandedOff).toBe(phase !== "prepared");
+      expect(session.pendingMessages[0]?.clientMessageId).toBeTruthy();
+      expect(session.currentTurnPendingIds).toEqual([session.pendingMessages[0]!.pendingId!]);
+      if (phase === "idle") {
+        session.onTurnComplete!();
+        pulls.push(input.next());
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(session.pendingMessages).toEqual([]);
+        expect(session.turnActive).toBeFalse();
+        expect(session.pushMessage).toBeTruthy();
+      }
+    };
+    const close = async () => {
+      dispatcher.shutdownAll();
+      finish.resolve();
+      await Promise.all(pulls);
+      for (const input of inputs.values()) await input.return(undefined);
+      await Promise.all(loop.mock.results.map((result) => result.value));
+    };
+    return { dispatcher, enter, close };
+  }
+
+  for (const change of ["replacement", "recreate", "retired"]) {
+    it(`SEC-N25 delete before abort delivery excludes the old live snapshot — ${change}`, async () => {
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "deleted-owner";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      try {
+        await enter("main", "old", "prepared");
+        if (change === "retired") expect(dispatcher.abortSession("main")).toBeTrue();
+        const key = change === "recreate" ? SESSION_KEY : "agent:main:replacement";
+        if (change === "recreate") changeOwner("recreate");
+        else {
+          expect(deleteSession(SESSION_KEY)).toBeTrue();
+          getOrCreateSession(key, "main", stateDir!, { name: "main" });
+        }
+        expect(dispatcher.streamingSessions.has("main")).toBe(change !== "retired");
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, key)).toBeNull();
+        expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  for (const second of ["absent", "idle", "prepared", "sent", "reverse"]) {
+    it(`SEC-N26 live rename retains each prepared input exactly once — ${second}`, async () => {
+      const { reconcilePausedSnapshot, drainReleasedWork } = await import("./work-pause.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "paired";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      const name = second === "reverse" ? "main" : "moved";
+      try {
+        await enter("main", "first", "prepared");
+        renameSessionName(SESSION_KEY, "moved");
+        if (second !== "absent") await enter("moved", "second", second === "reverse" ? "sent" : second);
+        // Put the canonical handle first in iteration, without seeding or sorting the map.
+        if (second === "reverse") renameSessionName(SESSION_KEY, "main");
+        expect([...dispatcher.streamingSessions.keys()]).toEqual(second === "absent" ? ["main"] : ["main", "moved"]);
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+      } finally {
+        await close();
+      }
+      const saved = dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)!;
+      expect(saved.sessionName).toBe(name);
+      const read = () => dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
+      expect(read().map((m) => m.restartTarget)).toEqual(
+        Array(second === "absent" || second === "idle" ? 1 : 2).fill({ sessionKey: SESSION_KEY, createdAt }),
+      );
+      const pause = applyWorkControl(SESSION_KEY, "owner", "pause-pair", "!pause");
+      for (let i = 0; i < 2; i++) {
+        expect(
+          reconcilePausedSnapshot(
+            restartEpoch,
+            SESSION_KEY,
+            read,
+            saved.metadata?.currentTurnPendingIds,
+            saved.metadata?.currentTurnHandedOff,
+          ),
+        ).toBeTrue();
+      }
+      expect(applyWorkControl(SESSION_KEY, "owner", "release-pair", "!resume " + pause.id).resumed).toBeTrue();
+      const seen: (string | undefined)[] = [];
+      const drain = () =>
+        drainReleasedWork(async (destination, prompt, admitted, key, generation) => {
+          expect([destination, key, generation, admitted]).toEqual([name, SESSION_KEY, createdAt, true]);
+          seen.push(
+            restoredInputText(
+              await deliveredText({ sessionName: destination, prompt, stashedMessages: new Map() }, key),
+            ),
+          );
+        });
+      await drain();
+      await drain();
+      expect(seen).toEqual(second === "prepared" ? ["first", "second"] : ["first"]);
+    });
+  }
+
   function existingConsumer(messages: RuntimeUserMessage[] = []) {
     return {
       sessionKey: SESSION_KEY,
