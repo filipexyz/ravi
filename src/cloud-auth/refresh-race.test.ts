@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { serve, spawn, spawnSync } from "bun";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2261,8 +2261,10 @@ esac
         ["fails", "readable"],
         ["succeeds", "unreadable"],
         ["fails", "unreadable"],
+        ["succeeds", "denied"],
+        ["fails", "denied"],
       ] as const) {
-        test(`CDX-B19 (the command, secret store, the file that names the active login ${selection}): two logins with no id share one slot; B takes it while A's renewal is in flight and the lookup of that slot is refused when the renewal is checked, the revocation ${revoke}: the renewal is never written over B, B stays in the store and stays active`, async () => {
+        test(`CDX-B19 (the command, secret store, the file that names the active login ${selection}): two logins with no id share one slot; B takes it before A's renewal is written and the lookup of that slot is refused when the renewal is checked, the revocation ${revoke}: the renewal is never written over B, B stays in the store and stays active`, async () => {
           const nameless = (refreshToken: string, minute: number, loginId: string): CloudCredentials =>
             ({ ...versioned(refreshToken, minute), user: undefined, loginId }) as CloudCredentials;
           const accountA = nameless("refresh-a", 1, "login-a");
@@ -2270,6 +2272,7 @@ esac
           writeCloudCredentials(accountA);
           let logouts = 0;
           const sentWith: string[] = [];
+          const exitBefore = process.exitCode;
           let pointerBefore = "";
           const failFind = join(shimDir, "failfind");
           const client = {
@@ -2281,9 +2284,12 @@ esac
                 writeCloudCredentials(accountB);
                 writeFileSync(failFind, "_legacy");
                 // The file that names the active login cannot be read either: a selection that exists, not an empty one.
-                if (selection === "unreadable") {
+                if (selection !== "readable") {
                   pointerBefore = readFileSync(join(getCloudAuthDir(), "active.json"), "utf8");
-                  writeFileSync(join(getCloudAuthDir(), "active.json"), "{broken", { mode: 0o600 });
+                  // Unreadable: the content is not a selection. Denied: the file exists and the read itself fails (EACCES).
+                  if (selection === "unreadable")
+                    writeFileSync(join(getCloudAuthDir(), "active.json"), "{broken", { mode: 0o600 });
+                  else chmodSync(join(getCloudAuthDir(), "active.json"), 0o000);
                 }
                 throw new CloudAuthError("AUTH_EXPIRED", "expired");
               }
@@ -2304,13 +2310,14 @@ esac
           } finally {
             rmSync(failFind, { force: true });
             // The logout says the local removal is incomplete (B is kept): that sets the exit code of the process (N29).
-            process.exitCode = 0;
+            process.exitCode = exitBefore ?? 0;
           }
           const stored = readFileSync(join(shimDir, "store", "_legacy"), "utf8");
           expect(stored).toContain("refresh-b");
           expect(stored).not.toContain("refresh-a2");
           // The file that names the active login is readable again (it names B's slot).
-          if (selection === "unreadable") {
+          if (selection !== "readable") {
+            chmodSync(join(getCloudAuthDir(), "active.json"), 0o600);
             writeFileSync(join(getCloudAuthDir(), "active.json"), pointerBefore, { mode: 0o600 });
           }
           // The lookup works again: B is whole, selected, and no logout request carried B's session.

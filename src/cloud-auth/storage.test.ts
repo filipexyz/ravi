@@ -70,6 +70,8 @@ describe("cloud auth credential storage", () => {
     expect(isSameLoginLineage(unnamed, a)).toBe(false);
     expect(isSameLoginLineage({ ...a }, a)).toBe(true);
     expect(isSameLoginLineage({ ...unnamed, refreshToken: a.refreshToken }, a)).toBe(true);
+    // The same access token with another refresh token is not proof (the removal never took it for proof either).
+    expect(isSameLoginLineage({ ...unnamed, accessToken: a.accessToken }, a)).toBe(false);
     expect(isSameLoginLineage({ ...b, user: { id: "u1" } }, { ...a, user: { id: "u1" } })).toBe(true);
     expect(isSameLoginLineage({ ...b, user: { id: "u2" } }, { ...a, user: { id: "u1" } })).toBe(false);
   });
