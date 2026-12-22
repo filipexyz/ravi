@@ -21,10 +21,9 @@ import { redactCloudAuthPayload } from "../../cloud-auth/redaction.js";
 import {
   deleteCloudCredentials,
   deleteCloudCredentialsIfHolding,
-  deleteCloudCredentialsForUser,
   deleteCloudCredentialsOfLogout,
   isSameLoginLineage,
-  nothingIsSelected,
+  removeUnreadableLoginOnLogout,
   persistMeIntoCredentials,
   readCloudCredentials,
   readSelectedCloudAuthUserIdStrict,
@@ -312,8 +311,21 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
     }
     // With nothing selected the login that could not be read is the legacy one (the logout reaches it): the removal that is
     // told must be of that file, not of nothing.
-    if (!deps.deleteCredentials && nothingIsSelected()) deleteCloudCredentialsForUser(LEGACY_CLOUD_AUTH_USER_ID);
-    del();
+    if (deps.deleteCredentials) {
+      del();
+    } else {
+      // One decision under the store lock (see `removeUnreadableLoginOnLogout`): nothing that reads now is removed, and with nothing
+      // selected only the copy that cannot be read goes. When nothing could be removed the command says so (the error stays).
+      const removal = removeUnreadableLoginOnLogout();
+      if (removal === "readable-now") {
+        throw new CloudAuthError(
+          "SERVER_UNAVAILABLE",
+          "The saved login changed while it was being logged out; nothing was removed. Run `ravi logout` again.",
+          { retryable: true, cause: cloudError },
+        );
+      }
+      if (removal === "nothing-removed") throw cloudError;
+    }
     const payload = {
       success: true,
       loggedOut: true,
@@ -498,7 +510,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       );
     if (unselectedLegacy)
       console.log(
-        "A login that names no account is still saved on this machine and is not selected. Run `ravi logout` to log it out, or `ravi login` to sign in again.",
+        "A login that is still saved on this machine is not selected (it may name no account, or it was never selected again). Run `ravi logout` to log it out, or `ravi login` to sign in again.",
       );
     console.log(
       revoked ? "Console session: revoked" : `Console revoke did not complete: ${revokeError?.code ?? "UNKNOWN"}`,

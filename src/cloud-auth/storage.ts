@@ -148,7 +148,9 @@ export interface WriteCloudCredentialsOptions {
    * Set by a write that continues a login that already exists (a renewal, the identity a `whoami` learned). A continuation never
    * replaces ANOTHER login in the slot it writes (the slot is looked at in every store, before anything is stored) and never takes
    * the selection from another login (the selection is only moved while the active login is the continued one, read before the
-   * write). When the slot holds another login nothing is stored and the write answers `WRITE_NOT_STORED`. Another login is told by
+   * write). When the slot holds another login the continuation is stored in ITS OWN copy (in place) and never touches the other
+   * login's; when it has no copy of its own there, or the store that must take it refuses the write while the other login holds
+   * the other store's copy, nothing is stored and the write answers `WRITE_NOT_STORED`. Another login is told by
    * its `loginId` when both have one; when only ONE of them has one (no tie of version between them) it is another login; and by
    * the account when neither does.
    */
@@ -353,7 +355,10 @@ function writeCloudCredentialsLocked(
     }
     const foreign = copies.filter((copy) => !isContinued(copy.saved));
     const own = copies.filter((copy) => isContinued(copy.saved));
-    if (foreign.length > 0 && !continuesActive) {
+    // Lowered only when the continued login is NOT the one the slot reads (the newest copy; on a tie, the primary store's, as
+    // `readCloudCredentialsForUser` reads it). The login that is selected is not what decides it: the effective login of a slot that
+    // is not selected renews with its own date, and stays the one the slot reads.
+    if (foreign.length > 0 && !isEffectiveCopyContinued(copies, backend.name, isContinued)) {
       const newestForeign = Math.max(...foreign.map((copy) => Date.parse(copy.saved.updatedAt)));
       if (Number.isFinite(newestForeign) && Date.parse(credentials.updatedAt) >= newestForeign) {
         stored = { ...credentials, updatedAt: new Date(newestForeign - 1).toISOString() };
@@ -519,10 +524,32 @@ export function deleteCloudCredentials(env: NodeJS.ProcessEnv = process.env): vo
   underStoreLock(env, "nothing was removed.", (lock) => deleteCloudCredentialsLocked(env, lock));
 }
 
+/** Whether the copy a read of the slot returns (the newest; on a tie the primary store's) is the continued login. */
+function isEffectiveCopyContinued(
+  copies: LoginCopy[],
+  primaryName: string,
+  isContinued: (saved: CloudCredentials) => boolean,
+): boolean {
+  let effective: LoginCopy | null = null;
+  for (const copy of copies) {
+    if (effective === null) {
+      effective = copy;
+      continue;
+    }
+    const newer = Date.parse(copy.saved.updatedAt) > Date.parse(effective.saved.updatedAt);
+    const tieForPrimary =
+      Date.parse(copy.saved.updatedAt) === Date.parse(effective.saved.updatedAt) &&
+      copy.store.name === primaryName &&
+      effective.store.name !== primaryName;
+    if (newer || tieForPrimary) effective = copy;
+  }
+  return effective !== null && isContinued(effective.saved);
+}
+
 /**
  * Whether a saved login is the one a continuation write is about: one of its refresh tokens (or the very token being written), the
- * same `loginId` when both carry one, and, when at least one does not, the same account. Another `loginId` is another login even
- * under the same account.
+ * same `loginId` when both carry one (another `loginId` is another login even under the same account), and the same account only
+ * when NEITHER carries one: when only one side carries a `loginId` there is no tie of version and it is another login.
  */
 function continuesLogin(saved: CloudCredentials, written: CloudCredentials, spec: ContinuedLogin | undefined): boolean {
   if (saved.refreshToken === written.refreshToken) return true;
@@ -610,9 +637,7 @@ export function deleteCloudCredentialsIfHolding(
       // The login was READ as holding the refused token, but no store's copy was seen holding it on the second look (a lookup the
       // secret store could not make reads as empty): which store holds it is not proved, so nothing is removed and the refused login
       // stays saved to be tried again. The slot is never emptied on the strength of a read that did not repeat.
-      if (slot) return "busy";
-      deleteCloudCredentialsLocked(env, lock);
-      return "removed";
+      return "busy";
     }
     // Not the active login any more (another account was saved and became active meanwhile): the refused login may still be
     // saved in its own slot, and only that slot is removed (the active account is never touched). Only the READING of a slot
@@ -1072,14 +1097,61 @@ function removeCopiesOf(userId: string, stores: CloudAuthSecretBackend[]): void 
   }
 }
 
-/** Whether nothing is selected (the selection file is not there); false when it exists, readable or not. */
-export function nothingIsSelected(env: NodeJS.ProcessEnv = process.env): boolean {
-  try {
-    return readSelectedCloudAuthUserIdStrict(env) === null;
-  } catch {
-    // no-cause: a selection that exists and cannot be read is a selection, not "nothing selected".
-    return false;
-  }
+/**
+ * What `ravi logout` removes when it could not read the login it was asked to log out, decided in ONE critical section under the
+ * store lock (the read that failed was made before it, and another terminal may have changed what is saved since):
+ *  - a login that reads now is never removed ("readable-now": the command stops and the operator runs it again);
+ *  - with a selection that still cannot be read, the selected account is removed (what the logout of an unreadable login always did);
+ *  - with nothing selected, only the copy of the legacy slot that cannot be read is removed, from the store that holds it: a readable
+ *    copy another store holds is another login that stays saved (the next logout reaches and revokes it), and so does a valid
+ *    legacy login when what could not be read was another file ("nothing-removed").
+ */
+export function removeUnreadableLoginOnLogout(
+  env: NodeJS.ProcessEnv = process.env,
+): "removed" | "nothing-removed" | "readable-now" {
+  return underStoreLock(env, "nothing was removed.", (lock) => {
+    let selected: string | null;
+    try {
+      selected = readSelectedCloudAuthUserIdStrict(env);
+    } catch {
+      // no-cause: a selection that exists and cannot be read is not "nothing selected": nothing is removed on that evidence.
+      return "nothing-removed";
+    }
+    if (selected !== null) {
+      try {
+        if (readCloudCredentials(env) !== null) return "readable-now";
+      } catch {
+        // no-cause: the selected login still cannot be read: it is the one removed below.
+      }
+      deleteCloudCredentialsLocked(env, lock);
+      return "removed";
+    }
+    const id = sanitizeUserId(LEGACY_CLOUD_AUTH_USER_ID);
+    const path = getCloudUserCredentialsPath(getCloudAuthUsersDir(env), id);
+    const primary = resolveBackend(env);
+    const stores = primary.name === "file" ? [primary] : [primary, resolveBackend(env, "file")];
+    const unreadable: CloudAuthSecretBackend[] = [];
+    for (const store of stores) {
+      let raw: string | null = null;
+      try {
+        raw = store.read(id);
+      } catch (error) {
+        // no-cause: a copy that cannot be read is exactly what is removed here (a copy that is not there is not).
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") unreadable.push(store);
+        continue;
+      }
+      if (raw == null) continue;
+      try {
+        parseStoredCredentials(raw, store.name === "file" ? path : "");
+      } catch {
+        // no-cause: a copy that cannot be parsed (wider permissions, broken JSON) is removed; the next logout has nothing to read.
+        unreadable.push(store);
+      }
+    }
+    if (unreadable.length === 0) return "nothing-removed";
+    removeCopiesOf(LEGACY_CLOUD_AUTH_USER_ID, unreadable);
+    return "removed";
+  });
 }
 
 export function deleteCloudCredentialsForUser(userId: string, env: NodeJS.ProcessEnv = process.env): void {

@@ -56,6 +56,12 @@ describe("Console login refresh lock", () => {
     expect(existsSync(path)).toBe(true);
   });
 
+  test("a lock file with no owner written that is older than the owner grace (a holder that died before writing it) is taken away at once, not after the stale limit", () => {
+    const path = emptyLock(10_000);
+    expect(breakStaleCloudRefreshLock(path, 120_000)).toBe(true);
+    expect(existsSync(path)).toBe(false);
+  });
+
   test("a lock file with no owner that is older than the stale limit is taken away", () => {
     const path = emptyLock(200_000);
     expect(breakStaleCloudRefreshLock(path, 120_000)).toBe(true);

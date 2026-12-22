@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import {
   closeSync,
+  fstatSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -23,6 +24,12 @@ import { CloudAuthError } from "./errors.js";
 export const CLOUD_REFRESH_LOCK_TIMEOUT_MS = 45_000;
 /** A lock older than this, or whose holder is gone, is taken away. */
 export const CLOUD_REFRESH_LOCK_STALE_MS = 120_000;
+/**
+ * A lock file with no owner written yet (the holder created it a moment ago and has not written its owner) is a lock being taken,
+ * not a dead one, for this long. A holder that died, or failed to write its owner, between the two steps leaves such a file, and
+ * after this time it is taken away like any stale lock.
+ */
+export const CLOUD_REFRESH_LOCK_OWNER_GRACE_MS = 5_000;
 /**
  * While the lock is held its file is touched this often, so a holder that is
  * alive and still refreshing (a slow Console, a loaded machine) is never
@@ -90,11 +97,12 @@ export function breakStaleCloudRefreshLock(path: string, staleMs: number): boole
   const seen = snapshotLock(path);
   if (!seen) return true;
   const pid = Number.parseInt(seen.content.split(" ")[0] ?? "", 10);
-  const fresh = Date.now() - seen.mtimeMs < staleMs;
-  // A lock file that has no owner written yet (the holder created it exclusively and has not written its owner) is a live lock being
-  // taken, not a dead one: it is judged by its age alone, never by an owner that is not there to be asked.
+  const age = Date.now() - seen.mtimeMs;
+  // A lock file that has no owner written yet is a live lock being taken, not a dead one, but only for a moment: it is judged by its
+  // age alone (never by an owner that is not there to be asked), and a short one, so a holder that died before writing its owner
+  // does not block every renewal of the machine for the whole stale limit.
   const ownerNotWrittenYet = seen.content.trim() === "";
-  if (fresh && (ownerNotWrittenYet || processAlive(pid))) return false;
+  if (ownerNotWrittenYet ? age < CLOUD_REFRESH_LOCK_OWNER_GRACE_MS : age < staleMs && processAlive(pid)) return false;
   beforeStaleLockRemoval?.(path);
   const aside = `${path}.stale-${randomBytes(8).toString("hex")}`;
   try {
@@ -161,7 +169,18 @@ export async function withCloudRefreshLock<T>(fn: () => Promise<T>, options: Clo
     let fd: number | null = null;
     try {
       fd = openSync(path, "wx", 0o600);
-      writeSync(fd, owner);
+      try {
+        writeSync(fd, owner);
+      } catch (writeError) {
+        // The lock exists and has no owner: it is taken away here (only if it is still the file this process created), so the
+        // next process does not wait for a lock nobody holds.
+        try {
+          if (statSync(path).ino === fstatSync(fd).ino) unlinkSync(path);
+        } catch {
+          // no-cause: the file is already gone or is another process's now; nothing of this process is left to remove.
+        }
+        throw writeError;
+      }
       break;
     } catch (error) {
       // no-cause: EEXIST only says the lock is held (the wait is reported, not the errno); other codes are forwarded below.
