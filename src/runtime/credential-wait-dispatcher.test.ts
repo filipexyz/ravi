@@ -4642,6 +4642,11 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  // Compare the entire payload, allowing only the host's two leading context lines.
+  function restoredInputText(text: string | undefined) {
+    return text?.replace(/^\[session surface\] [^\n]*\n/, "").replace(/^\[knowledge\] [^\n]*\n/, "");
+  }
+
   async function publishedHold() {
     const credential = exhaustedClaudeCredential();
     const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
@@ -4703,7 +4708,7 @@ describe("recovery admission under contention", () => {
           return undefined;
         });
         spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
-          seen.push(options.sessionName + "/" + (await deliveredText(options)));
+          seen.push(options.sessionName + "/" + restoredInputText(await deliveredText(options)));
         });
         try {
           await send(wake);
@@ -4778,7 +4783,7 @@ describe("recovery admission under contention", () => {
           live.turnActive = false;
           dispatcher.wakeStreamingSessionIfDeliverable("moved");
           if (offset < 0) {
-            expect((await waiting).value?.message.content).toBe("held-original");
+            expect(restoredInputText((await waiting).value?.message.content)).toBe("held-original");
             live.onTurnComplete?.();
           }
           await new Promise<void>((resolve) => setImmediate(resolve));
@@ -4869,7 +4874,9 @@ describe("recovery admission under contention", () => {
             if (phase === "published") changeOwner(change);
             if (mixed) {
               const prepared = next["prepareDaemonRestartResumePrompt"]("moved", sent[0]!, null);
-              expect(prepared?.messages.map((m) => m.launchPrompt?.prompt)).toEqual(["held-original"]);
+              expect(prepared?.messages.map((m) => restoredInputText(m.launchPrompt?.prompt))).toEqual([
+                "held-original",
+              ]);
             }
             const seen: string[] = [];
             spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
