@@ -1,0 +1,25 @@
+# Dependabot version updates para o Ravi.
+# O repo usa Bun (bun.lock): o ecossistema certo e "bun", nao "npm". O Dependabot
+# so atualiza bun.lock com este ecossistema (security updates nao tem suporte
+# para bun; os alertas e a PR de seguranca seguem a configuracao do repo).
+version: 2
+updates:
+  - package-ecosystem: "bun"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # No maximo 3 PRs de version update abertas ao mesmo tempo: cada PR de
+    # dependencia passa pela revisao por lentes antes do merge.
+    open-pull-requests-limit: 3
+    # Espera 7 dias antes de propor uma versao recem-publicada (defesa contra
+    # pacote malicioso logo apos a publicacao, como no incidente do npm de 15/12).
+    cooldown:
+      default-days: 7
+    # Segue o padrao de commits do repo (conventional commits).
+    commit-message:
+      prefix: "chore(deps)"
+    # Minor e patch viram uma PR so por semana; major continua individual.
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
