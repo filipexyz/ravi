@@ -171,6 +171,7 @@ function createLibsecretBackend(deps: CloudAuthBackendDeps): CloudAuthSecretBack
         ["store", "--label", `Ravi Cloud ${userId}`, "service", LIBSECRET_SERVICE, "account", userId],
         { input: payload, track: true },
       );
+      if (result.status === HELPER_REGISTRATION_UNAVAILABLE_STATUS) throw new HelperRegistrationUnavailableError();
       if (result.status !== 0) {
         throw new CloudAuthError(
           "CREDENTIALS_INVALID",
@@ -206,6 +207,7 @@ function createKeychainBackend(deps: CloudAuthBackendDeps): CloudAuthSecretBacke
         ["add-generic-password", "-a", userId, "-s", KEYCHAIN_SERVICE, "-w", payload, "-U"],
         { track: true },
       );
+      if (result.status === HELPER_REGISTRATION_UNAVAILABLE_STATUS) throw new HelperRegistrationUnavailableError();
       if (result.status !== 0) {
         throw new CloudAuthError(
           "CREDENTIALS_INVALID",
@@ -252,8 +254,29 @@ export function withBackendHelperLock<T>(lock: { lockDir: string; nonce: string 
 export const HELPER_LOCK_LOST_STATUS = 111;
 /** The pipe of a lock directory the helper holds open. */
 export const HELPER_REGISTRATION_FILE = "helper";
-/** Test knob: a file path; the helper start waits there (after the registration is open, before the last check). */
-export const HELPER_BARRIER_ENV = "RAVI_TEST_HELPER_BARRIER";
+/** The status of a helper that was not started because its registration cannot be made here (no named pipe can be created). */
+export const HELPER_REGISTRATION_UNAVAILABLE_STATUS = 112;
+
+/**
+ * The secret store cannot be used SAFELY here: a helper that outlives its holder could not be registered (no `mkfifo` on the
+ * PATH, a filesystem with no named pipes). It is not the secret store refusing a write, so the login is not quietly written
+ * to the file store: the caller says so and names the way out.
+ */
+export class HelperRegistrationUnavailableError extends CloudAuthError {
+  constructor(cause?: unknown) {
+    super(
+      "CREDENTIALS_INVALID",
+      "The secret store cannot be used safely here: a named pipe for its helper cannot be created (no `mkfifo` on the PATH, or a filesystem without named pipes). Nothing was stored. Fix the PATH or the state directory, or set RAVI_CLOUD_AUTH_BACKEND=file.",
+      { retryable: false, ...(cause === undefined ? {} : { cause }) },
+    );
+  }
+}
+
+/** Tests only: runs at the start of a helper, with its registration open and before the last check of the lock. */
+let helperStartHook: (() => void) | null = null;
+export function setHelperStartHookForTests(hook: (() => void) | null): void {
+  helperStartHook = hook;
+}
 
 /**
  * Whether the helper registered at this pipe has ended: true when no process has it open (also when it never existed),
@@ -295,6 +318,12 @@ function lockIsStillHolders(lock: { lockDir: string; nonce: string }): boolean {
   }
 }
 
+const HELPER_REGISTRATION_UNAVAILABLE: CommandResult = {
+  status: HELPER_REGISTRATION_UNAVAILABLE_STATUS,
+  stdout: "",
+  stderr: "the helper was not started: its registration (a named pipe) cannot be made here",
+};
+
 const HELPER_NOT_STARTED: CommandResult = {
   status: HELPER_LOCK_LOST_STATUS,
   stdout: "",
@@ -315,21 +344,19 @@ function defaultRunCommand(
   let registration: number;
   try {
     const file = join(lock.lockDir, HELPER_REGISTRATION_FILE);
-    if (!existsSync(file) && spawnSync("mkfifo", ["-m", "600", file], { env: process.env }).status !== 0) {
-      return HELPER_NOT_STARTED;
+    if (!existsSync(file)) {
+      const made = spawnSync("mkfifo", ["-m", "600", file], { env: process.env });
+      // A lock that moved on while it was asked is the lock lost; anything else is a pipe that cannot be made here.
+      if (made.status !== 0) return lockIsStillHolders(lock) ? HELPER_REGISTRATION_UNAVAILABLE : HELPER_NOT_STARTED;
     }
-    if (!statSync(file).isFIFO()) return HELPER_NOT_STARTED;
+    if (!statSync(file).isFIFO()) return HELPER_REGISTRATION_UNAVAILABLE;
     registration = openSync(file, "r+");
   } catch {
-    // no-cause: the registration cannot be made (the lock is gone, or no pipe can be created): the helper is not started.
-    return HELPER_NOT_STARTED;
+    // no-cause: the registration cannot be opened: the lock is gone (not started) or no pipe can be had here (unavailable).
+    return lockIsStillHolders(lock) ? HELPER_REGISTRATION_UNAVAILABLE : HELPER_NOT_STARTED;
   }
   try {
-    const barrier = process.env[HELPER_BARRIER_ENV];
-    if (barrier) {
-      writeFileSync(`${barrier}.reached`, "1");
-      while (!existsSync(`${barrier}.go`)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    }
+    helperStartHook?.();
     // The last check, with the registration already open: a lock that moved on since is never written under.
     if (!lockIsStillHolders(lock)) return HELPER_NOT_STARTED;
     const result = spawnSync(command, args, {

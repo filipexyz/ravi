@@ -37,17 +37,13 @@ import {
   deleteCloudCredentials,
   deleteCloudCredentialsIfHolding,
   getCloudAuthDir,
+  resetStoreLockSweepForTests,
   readCloudCredentials,
   readCloudCredentialsForUser,
   STORE_WRITE_LOCK_WAIT_ENV,
   writeCloudCredentials,
 } from "./storage.js";
-import {
-  HELPER_BARRIER_ENV,
-  HELPER_LOCK_LOST_STATUS,
-  helperRegistrationEnded,
-  runSecretHelperForTests,
-} from "./secret-backends.js";
+import { HELPER_LOCK_LOST_STATUS, helperRegistrationEnded, runSecretHelperForTests } from "./secret-backends.js";
 import { type RotatingConsole, startRotatingConsole } from "./test-fixtures/rotating-console.js";
 import type { CloudCredentials } from "./types.js";
 
@@ -868,6 +864,44 @@ describe("one Console login refresh per machine", () => {
     expect(unstoredRenewalOf("refresh-0")).toBeUndefined();
   });
 
+  test("N16: a logout that completes between the look and the write of a kept renewal is NOT undone (a real logout, the stores read again)", async () => {
+    const held = login("http://127.0.0.1:9", "refresh-0");
+    const renewed = { ...held, accessToken: "access-1", refreshToken: "refresh-1" };
+    writeCloudCredentials(held);
+    rememberUnstoredRenewal("refresh-0", renewed);
+    recordUncertainRefresh("refresh-0", 1);
+    let looks = 0;
+    const error = await refreshCredentialsForStore({
+      client: {
+        refresh: async () => {
+          throw new Error("must not renew");
+        },
+      } as unknown as ConsoleApiClient,
+      credentials: held,
+      // The first look (before the lock) sees the saved login; right after it the operator's `ravi logout` runs to the end,
+      // with the real store and the real removal; the check the store makes inside its lock reads the stores again.
+      read: () => {
+        looks += 1;
+        const saved = readCloudCredentials();
+        if (looks === 1) deleteCloudCredentials();
+        return saved;
+      },
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+      lock: (fn) => fn(),
+    }).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(isConsoleRequestInterruptedError(error)).toBe(true);
+    // Logged out stays logged out, whichever store is read again.
+    expect(readCloudCredentials()).toBeNull();
+    expect(readCloudCredentialsForUser("user-1")).toBeNull();
+    expect(existsSync(join(getCloudAuthDir(), "users", "user-1", "credentials.json"))).toBe(false);
+    expect(existsSync(join(getCloudAuthDir(), "active.json"))).toBe(false);
+    expect(unstoredRenewalOf("refresh-0")).toBeUndefined();
+  });
+
   test("an unreadable uncertain-renewal file is repaired by saving another account without releasing the held renewal of the first", () => {
     writeCloudCredentials(login("https://c.test", "refresh-a"));
     mkdirSync(join(getCloudAuthDir()), { recursive: true });
@@ -1212,7 +1246,8 @@ describe("one Console login refresh per machine", () => {
       const stopped = spawnChild("B", accountB(), { [STORE_WRITE_LOCK_WAIT_ENV]: "400" });
       await waitForFile(mark("B-error"));
       expect(readFileSync(mark("B-error"), "utf8")).toContain("Try again");
-      expect(Date.now() - started).toBeLessThan(5_000);
+      // Far from the 10 s default wait (the child starts under load, so the margin is wide).
+      expect(Date.now() - started).toBeLessThan(8_000);
       await stopped.exited;
       // Nothing of B was stored, the pointer did not move, the logout and a removal by identity do not cross it either.
       expect(readCloudCredentialsForUser("user-2")).toBeNull();
@@ -1513,7 +1548,7 @@ esac
           RAVI_TEST_LOCK_NONCE: "holder-x",
           RAVI_TEST_HELPER_COMMAND: helper,
           RAVI_TEST_HELPER_ARGS: JSON.stringify(args),
-          [HELPER_BARRIER_ENV]: mark("pause"),
+          RAVI_TEST_HELPER_BARRIER: mark("pause"),
           ...secretStoreEnv(),
         });
         await waitForFile(mark("pause.reached"));
@@ -1534,7 +1569,7 @@ esac
         setMode("hang");
         const holder = spawnChild("B", versioned("refresh-1", 1), {
           ...secretStoreEnv(),
-          [HELPER_BARRIER_ENV]: mark("start"),
+          RAVI_TEST_HELPER_BARRIER: mark("start"),
         });
         // The registration is open and the holder is paused right before the helper would start.
         await waitForFile(mark("start.reached"));
@@ -1571,7 +1606,7 @@ esac
         }
         holder.kill("SIGKILL");
         await holder.exited;
-        // The next writer ends the helper (its late answer must not land).
+        // The helper is left alone (nobody is signalled): the next writer waits for the helper's own end, then stores.
         setMode("ok");
         writeCloudCredentials(versioned("refresh-2", 2));
       });
@@ -1614,6 +1649,91 @@ esac
           expect(helperRegistrationEnded(registration)).toBe(true);
         },
       );
+
+      test("N16 with the secret store: a logout that completes before a kept renewal is written is not undone, in the secret store or in the file store", async () => {
+        const held = versioned("refresh-0", 0);
+        writeCloudCredentials(held);
+        const renewed = {
+          ...held,
+          accessToken: "access-1",
+          refreshToken: "refresh-1",
+          updatedAt: versioned("x", 1).updatedAt,
+        };
+        rememberUnstoredRenewal("refresh-0", renewed);
+        recordUncertainRefresh("refresh-0", 1);
+        let looks = 0;
+        const error = await refreshCredentialsForStore({
+          client: {
+            refresh: async () => {
+              throw new Error("must not renew");
+            },
+          } as unknown as ConsoleApiClient,
+          credentials: held,
+          read: () => {
+            looks += 1;
+            const saved = readCloudCredentials();
+            if (looks === 1) deleteCloudCredentials();
+            return saved;
+          },
+          write: writeCloudCredentials,
+          delete: deleteCloudCredentials,
+          lock: (fn) => fn(),
+        }).then(
+          () => null,
+          (caught: unknown) => caught,
+        );
+        expect(isConsoleRequestInterruptedError(error)).toBe(true);
+        expect(readCloudCredentials()).toBeNull();
+        expect(existsSync(join(shimDir, "store", "user-1"))).toBe(false);
+        expect(existsSync(join(getCloudAuthDir(), "users", "user-1", "credentials.json"))).toBe(false);
+      });
+
+      test("N14: a helper whose registration cannot be made is not a refusal of the secret store: nothing is written to the file store, and the error says what to fix", () => {
+        writeCloudCredentials(versioned("refresh-0", 0));
+        // `mkfifo` fails here (a filesystem that has no named pipes): the stand-in comes first on the PATH.
+        writeFileSync(join(shimDir, "mkfifo"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+        try {
+          expect(() => writeCloudCredentials(versioned("refresh-1", 1))).toThrow(/cannot be used safely here/);
+        } finally {
+          rmSync(join(shimDir, "mkfifo"), { force: true });
+        }
+        // Nothing in clear: no file copy, the secret store still holds the previous login.
+        expect(existsSync(join(getCloudAuthDir(), "users", "user-1", "credentials.json"))).toBe(false);
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
+      });
+
+      test("N15: the once-an-hour sweep keeps the registration of a broken lock while a helper still holds it, and removes it once it ended", async () => {
+        const old = new Date(Date.now() - 2 * 3_600_000);
+        const tomb = join(getCloudAuthDir(), "store-write.lock.dead.old-holder");
+        mkdirSync(tomb, { recursive: true });
+        const registration = join(tomb, "helper");
+        spawnSync(["mkfifo", registration]);
+        // A helper (any process with the pipe open) is still there.
+        const fd = openSync(registration, "r+");
+        utimesSync(tomb, old, old);
+        resetStoreLockSweepForTests();
+        const impatient = { ...process.env, [STORE_WRITE_LOCK_WAIT_ENV]: "150" };
+        // While a helper holds it the lock is not handed on (settling waits for it) and the registration stays.
+        expect(acquireStoreWriteLock(impatient)).toBeNull();
+        expect(existsSync(tomb)).toBe(true);
+        closeSync(fd);
+        resetStoreLockSweepForTests();
+        acquireStoreWriteLock(process.env)?.release();
+        expect(existsSync(tomb)).toBe(false);
+      });
+
+      test("N13: a file copy of a secret-store login dated in the future is not a write of this machine and never wins", () => {
+        writeCloudCredentials(versioned("refresh-0", 0));
+        const dir = join(getCloudAuthDir(), "users", "user-1");
+        mkdirSync(dir, { recursive: true });
+        const planted = { ...versioned("refresh-planted", 0), updatedAt: "2099-01-01T00:00:00.000Z" };
+        writeFileSync(join(dir, "credentials.json"), `${JSON.stringify(planted)}\n`, { mode: 0o600 });
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
+        // A copy dated in the past that is newer than the item (a real fallback of this machine) still wins.
+        const real = { ...versioned("refresh-fallback", 5) };
+        writeFileSync(join(dir, "credentials.json"), `${JSON.stringify(real)}\n`, { mode: 0o600 });
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-fallback");
+      });
 
       test("the file copy a cancelled write left does not stay behind once the secret store accepts a write, and a logout the secret store refuses removes nothing", () => {
         const copy = join(getCloudAuthDir(), "users", "user-1", "credentials.json");

@@ -12,6 +12,7 @@ import {
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { logger } from "../utils/logger.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
 import { rememberCloudIdentity } from "./last-identity.js";
@@ -23,6 +24,7 @@ import {
   getCloudUserCredentialsPath,
   selectCloudAuthBackend,
   HELPER_REGISTRATION_FILE,
+  HelperRegistrationUnavailableError,
   helperRegistrationEnded,
   withBackendHelperLock,
   writeUserOnlyFile,
@@ -31,6 +33,11 @@ import {
 } from "./secret-backends.js";
 import type { CloudAuthBackendName, CloudAuthStorePointer, CloudCredentials, SafeCloudAuthSession } from "./types.js";
 import { LEGACY_CLOUD_AUTH_USER_ID } from "./types.js";
+
+const log = logger.child("cloud-auth:storage");
+
+/** A file copy of a secret-store login dated this far ahead of the clock is not one a write of this machine made. */
+const FILE_COPY_FUTURE_SKEW_MS = 10 * 60_000;
 
 const STORE_DIR_MODE = 0o700;
 const LEGACY_CREDENTIALS_FILE = "credentials.json";
@@ -96,7 +103,12 @@ export function readCloudCredentialsForUser(
   // newer of the two is the saved login, so a renewed login is never hidden behind an older item the secret store kept.
   const fallback = resolveBackend(env, "file").read(id);
   const first = preferred == null ? null : parseStoredCredentials(preferred, path);
-  const second = fallback == null ? null : parseStoredCredentials(fallback, path);
+  let second = fallback == null ? null : parseStoredCredentials(fallback, path);
+  // A copy in the file store stamped in the future is not something a write of this machine made: it is ignored (and said).
+  if (second && Date.parse(second.updatedAt) > Date.now() + FILE_COPY_FUTURE_SKEW_MS) {
+    log.warn(`The file copy of a ${backend.name} login is dated in the future and was ignored`);
+    second = null;
+  }
   if (!first || !second) return first ?? second;
   return Date.parse(second.updatedAt) > Date.parse(first.updatedAt) ? second : first;
 }
@@ -299,7 +311,16 @@ export function breakStoreWriteLockForTests(observedNonce: string, env: NodeJS.P
   return breakStoreLock(join(getCloudAuthDir(env), STORE_WRITE_LOCK), observedNonce);
 }
 
-/** Removes broken-lock and staging directories nobody can still be looking at. Best effort, at most once a minute. */
+/** Test hook: lets the once-a-minute sweep of leftovers run again in the same process. */
+export function resetStoreLockSweepForTests(): void {
+  lastLeftoverSweepAt = 0;
+}
+
+/**
+ * Removes broken-lock and staging directories nobody can still be looking at. A broken lock whose secret-store helper
+ * registration still has a writer is NOT removed, however old: it is the only thing that tells the next writer a helper is
+ * still waiting on its prompt. Best effort, at most once a minute.
+ */
 let lastLeftoverSweepAt = 0;
 function sweepStoreLockLeftovers(authDir: string): void {
   const now = Date.now();
@@ -307,9 +328,12 @@ function sweepStoreLockLeftovers(authDir: string): void {
   lastLeftoverSweepAt = now;
   try {
     for (const name of readdirSync(authDir)) {
-      if (!name.startsWith(`${STORE_WRITE_LOCK}.dead.`) && !name.startsWith(`${STORE_WRITE_LOCK}.new.`)) continue;
+      const dead = name.startsWith(`${STORE_WRITE_LOCK}.dead.`);
+      if (!dead && !name.startsWith(`${STORE_WRITE_LOCK}.new.`)) continue;
       const path = join(authDir, name);
-      if (now - statSync(path).mtimeMs > STORE_LOCK_LEFTOVER_MS) rmSync(path, { recursive: true, force: true });
+      if (now - statSync(path).mtimeMs <= STORE_LOCK_LEFTOVER_MS) continue;
+      if (dead && helperRegistrationEnded(join(path, HELPER_REGISTRATION_FILE)) !== true) continue;
+      rmSync(path, { recursive: true, force: true });
     }
   } catch {
     // no-cause: leftovers are only clutter; the next sweep tries again.
@@ -345,6 +369,8 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
   sweepStoreLockLeftovers(authDir);
   const waitMs = Number(env[STORE_WRITE_LOCK_WAIT_ENV]) || STORE_WRITE_LOCK_WAIT_MS;
   const deadline = Date.now() + waitMs;
+  let inTheWay: { breakable: boolean; nonce: string | null; at: number } = { breakable: false, nonce: null, at: 0 };
+  let lookedAt = 0;
   for (;;) {
     // The lock is made WITH its owner and put in place by one rename: a lock with no owner never exists, so a holder
     // paused between "created" and "owner written" cannot end up writing its nonce into somebody else's lock. A rename
@@ -377,7 +403,11 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
         // Not "somebody holds it": the directory cannot be used here, so there is nothing to serialize against.
         return { nonce: null, release: () => {}, stillMine: () => true };
       }
-      const inTheWay = breakableStoreLock(lockDir);
+      // Whether the holder is alive is asked at most every 250 ms (on macOS that is a `ps`): a wait of 10 s is not 600 of them.
+      if (!lookedAt || Date.now() - lookedAt >= 250) {
+        inTheWay = breakableStoreLock(lockDir);
+        lookedAt = Date.now();
+      }
       // A lock that is in the way and cannot be broken (or whose break did not go through) is waited for until the
       // deadline: a failing break never turns the loop into a spin.
       if (inTheWay.breakable && breakStoreLock(lockDir, inTheWay.nonce)) continue;
@@ -461,7 +491,11 @@ function writeCloudCredentialsLocked(
   try {
     withBackendHelperLock(helperLock, () => backend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`));
   } catch (error) {
+    // The helper could not even be registered (no named pipe here): that is not the secret store refusing, so the login is not
+    // quietly written in clear to the file store; the error says what to fix.
+    if (error instanceof HelperRegistrationUnavailableError) throw error;
     if (backend.name !== "file") {
+      log.warn(`The ${backend.name} secret store refused the write; the login was stored in the file store instead`);
       // The fallback is a write too: a holder that lost its lock while the secret store was asked writes nothing here.
       assertStillOwner(lock);
       const fileBackend = resolveBackend({ ...env, [CLOUD_AUTH_BACKEND_ENV]: "file" }, "file");
