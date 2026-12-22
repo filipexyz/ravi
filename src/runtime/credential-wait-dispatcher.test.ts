@@ -4507,7 +4507,9 @@ describe("recovery admission under contention", () => {
         resetRuntimeCredentialHealth(credential);
         closeSessionStore();
         closeRouterDb();
-        expect(dbGetDaemonRestartPendingMessages(epoch, "agent:main:other")).toEqual([]);
+        const replacement = dbGetDaemonRestartPendingMessages(epoch, "agent:main:other");
+        if (change === "reuse") console.log("B11 replacement snapshot count", replacement.length);
+        expect(replacement).toEqual([]);
         const saved = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY);
         if (change === "recreate") {
           expect(saved).toEqual([]);
@@ -4574,6 +4576,10 @@ describe("recovery admission under contention", () => {
           try {
             expect((await generator.next()).value?.message.content).toBe("already-running");
             live.onTurnComplete?.();
+            // The provider is already waiting for its next input before the transfer.
+            const waiting = generator.next();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(typeof live.pushMessage).toBe("function");
             if (phase === "live") dispatcher.streamingSessions.set("moved", live);
             await waiter.check("main");
             if (phase === "pending") {
@@ -4584,11 +4590,19 @@ describe("recovery admission under contention", () => {
             }
             await waiter.check("moved");
             await waiter.check("moved");
-            expect(live.pendingMessages.filter((m) => m.pendingId === first.pendingId)).toHaveLength(1);
-            expect((await generator.next()).value?.message.content).toContain("first-held");
+            const received = live.pendingMessages.filter((m) => m.pendingId === first.pendingId);
+            console.log("B11 live transfer count", received.length);
+            expect(received).toHaveLength(1);
+            expect(live.pushMessage).toBeNull();
+            expect((await waiting).value?.message.content.match(/first-held/g)).toEqual(["first-held"]);
             live.onTurnComplete?.();
+            live.done = true;
+            expect((await generator.next()).done).toBeTrue();
+            expect(live.pendingMessages).toHaveLength(0);
           } finally {
             live.done = true;
+            live.onTurnComplete?.();
+            live.pushMessage?.(null);
             await generator.return(undefined);
             dispatcher.streamingSessions.clear();
           }
@@ -6085,7 +6099,9 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const summary = output
         .split("\n")
         .filter((line) =>
-          /\(pass\)|\(fail\)|Receipt trace|error: expect|Expected:|Received:|\d+ (pass|fail)$/.test(line),
+          /\(pass\)|\(fail\)|Receipt trace|B11 (replacement snapshot|live transfer) count|error: expect|Expected:|Received:|\d+ (pass|fail)$/.test(
+            line,
+          ),
         );
       console.log("Recovery control", label, restored ? "restored" : "mutant", summary.join("\n"));
       if (
@@ -6113,6 +6129,20 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
         return testFile;
       };
+      const heldDir = mkdtempSync(join(import.meta.dir, "../../recovery-held-"));
+      try {
+        const old = await historicalSuite(heldDir, "ee418112f84c7bf1fdfa6616c9d0e56fd4926ac6");
+        for (const [filter, evidence] of [
+          ["B11 stopped waiter restores only the saved generation — reuse", "B11 replacement snapshot count 1"],
+          ["B11 moved input keeps a consumer — live", "B11 live transfer count 0"],
+        ] as const) {
+          const label = "ee41811-" + filter;
+          check(heldDir, old, label, filter, evidence, false);
+          check(heldDir, import.meta.path, label, filter, "", true);
+        }
+      } finally {
+        rmSync(heldDir, { recursive: true, force: true });
+      }
       const previousDir = mkdtempSync(join(import.meta.dir, "../../recovery-original-"));
       try {
         const old = await historicalSuite(previousDir, "88ee694edd376c6d999ef58cf30de5d43f143af0");
@@ -6255,6 +6285,14 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "return;",
         "moved input keeps a consumer — live",
         "toHaveLength",
+      ],
+      [
+        "busy-wake",
+        "session-dispatcher",
+        "this.wakeStreamingSessionIfDeliverable(name);",
+        "",
+        "moved input keeps a consumer — live",
+        "toBeNull",
       ],
       [
         "snapshot-target",
