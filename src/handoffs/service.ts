@@ -1,6 +1,6 @@
 import { getSession } from "../router/index.js";
 import { logger } from "../utils/logger.js";
-import { publishHandoffEvent } from "./events.js";
+import { publishHandoffEvent, publishOpenedHandoff } from "./events.js";
 import { HandoffDeliveryUncertain, registerHandoffDeliveryPorts } from "./reconcile.js";
 import {
   type Handoff,
@@ -37,11 +37,7 @@ export async function declareHandoff(input: {
   now?: number;
 }): Promise<Handoff> {
   const now = input.now ?? Date.now();
-  const { handoff, superseded } = openHandoff({ ...input, now });
-  for (const old of superseded) await publishHandoffEvent("acknowledged", { ...old, ackReason: "superseded" }, now);
-  // A wait recorded already closed never was pending: one event, not a pending that vanishes.
-  await publishHandoffEvent(handoff.status === "open" ? "pending" : "acknowledged", handoff, now);
-  return handoff;
+  return publishOpenedHandoff(openHandoff({ ...input, now }), now);
 }
 
 /**

@@ -15,8 +15,8 @@ import {
   dbListSessionChatSubscriptions,
   getDb,
 } from "../router/router-db.js";
-import { acknowledgeHandoffsForDecision, type Handoff } from "../handoffs/store.js";
-import { publishHandoffEvent } from "../handoffs/events.js";
+import { acknowledgeHandoffsForDecision, type Handoff, openHandoff } from "../handoffs/store.js";
+import { publishHandoffEvent, publishOpenedHandoff } from "../handoffs/events.js";
 import { findContactsByTag } from "../contacts.js";
 import { OWNER_CONTACT_TAG } from "../knowledge/owner.js";
 import {
@@ -245,7 +245,12 @@ export function decisionAnswererRole(decision: Decision): DecisionAnswererRole {
   return notDecisionAnswerer(decision);
 }
 
-export async function askDecision(origin: DecisionOrigin, input: DecisionAsk) {
+export async function askDecision(
+  origin: DecisionOrigin,
+  input: DecisionAsk,
+  /** Runs in the same write, after the question is recorded: what it throws rolls the question back. */
+  inSameWrite?: (decision: Decision) => void,
+) {
   // A task keeps its own decision projection; structured choices are a thread question's (card v2) for now.
   if (origin.type === "task" && input.choice)
     throw new DecisionError("DECISION_INVALID_ASK", "A task decision takes no structured choice in this version.", {
@@ -254,7 +259,9 @@ export async function askDecision(origin: DecisionOrigin, input: DecisionAsk) {
   const result = decisionWrite(() => {
     validateDecisionMutation(origin, "ask");
     if (origin.type === "task") return decideTask(origin.id, { ...input, ...actor() });
-    return askDecisionRecord(origin, { ...input, ...actor() });
+    const recorded = askDecisionRecord(origin, { ...input, ...actor() });
+    inSameWrite?.(recorded.decision);
+    return recorded;
   });
   if ("event" in result) await emitTaskEvent(result.task, result.event);
   return { decision: getDecision(result.decision.id)!, created: result.created };
@@ -1073,7 +1080,12 @@ export async function askDecisionForWait(
   childSessionKey: string,
   ref: string | null | undefined,
   question: string,
-  deps: { ownerContactIds?: () => string[]; choice?: DecisionChoice | null } = {},
+  deps: {
+    ownerContactIds?: () => string[];
+    choice?: DecisionChoice | null;
+    /** Runs in the write that records the question (see `recordDecisionWait`). */
+    inSameWrite?: (decision: Decision) => void;
+  } = {},
 ): Promise<Decision> {
   const origin = resolveDecisionOrigin(undefined, childSessionKey);
   // Checked again here, at the write: a decision answered or asked between the report's check and this call is
@@ -1082,14 +1094,18 @@ export async function askDecisionForWait(
   const owners = [...new Set((deps.ownerContactIds ?? defaultOwnerContactIds)())];
   const owner =
     owners.length === 1 ? { ownerType: "human" as const, ownerId: owners[0]! } : { ownerType: "unassigned" as const };
-  const { decision } = await askDecision(origin, {
-    key,
-    ...(decisionId ? { expectDecisionId: decisionId } : {}),
-    ask: question,
-    choice: ownerConfirmsEveryOption(deps.choice ?? null),
-    blocks: true,
-    ...owner,
-  });
+  const { decision } = await askDecision(
+    origin,
+    {
+      key,
+      ...(decisionId ? { expectDecisionId: decisionId } : {}),
+      ask: question,
+      choice: ownerConfirmsEveryOption(deps.choice ?? null),
+      blocks: true,
+      ...owner,
+    },
+    deps.inSameWrite,
+  );
   return decision;
 }
 
@@ -1115,9 +1131,55 @@ export async function askDecisionForSettledWait(
   childSessionKey: string,
   ref: string | null | undefined,
   settled: { text: string; choice: DecisionChoice | null },
-  deps: { ownerContactIds?: () => string[] } = {},
+  deps: { ownerContactIds?: () => string[]; inSameWrite?: (decision: Decision) => void } = {},
 ): Promise<Decision> {
   return askDecisionForWait(childSessionKey, ref, settled.text, { ...deps, choice: settled.choice });
+}
+
+/** The wait's write failed (`cause`): the question it was recorded with was rolled back with it, nothing changed. */
+export class DecisionWaitNotRecorded extends Error {
+  /** The wait's own code (`HANDOFF_REPLACED_CONCURRENTLY` when a newer wait took its place). */
+  readonly code: string;
+  constructor(readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "DecisionWaitNotRecorded";
+    const code = (cause as { code?: unknown } | null)?.code;
+    this.code = typeof code === "string" ? code : "HANDOFF_NOT_RECORDED";
+  }
+}
+
+/**
+ * `sessions report --awaiting decision`, once the report is published: the question (a decision of the thread) and its
+ * wait are written in ONE transaction (#1529 review B1). A report that started before another report of the same thread
+ * opened a newer wait is refused there (`HANDOFF_REPLACED_CONCURRENTLY`, from `wait.observedOpen`), and its question,
+ * which may have been about to update the newer wait's decision under the same key, is rolled back with it: the newer
+ * wait and its decision stay exactly as they were (text, revision, history, deliveries). Errors:
+ * - `DecisionWaitNotRecorded` when the wait's write failed: nothing was written, the caller returns `handoffError`.
+ * - anything else (a `DecisionError` of the question, refused before the wait): nothing was written either, and the
+ *   caller may still record the wait without a decision (`decisionError`), under the same `observedOpen` guard.
+ */
+export async function recordDecisionWait(
+  wait: Omit<Parameters<typeof openHandoff>[0], "decisionId">,
+  settled: { text: string; choice: DecisionChoice | null },
+  deps: { ownerContactIds?: () => string[] } = {},
+): Promise<Handoff> {
+  let opened: ReturnType<typeof openHandoff> | null = null;
+  let waitStarted = false;
+  try {
+    await askDecisionForSettledWait(wait.childSessionKey, wait.ref, settled, {
+      ...deps,
+      inSameWrite: (decision) => {
+        waitStarted = true;
+        opened = openHandoff({ ...wait, decisionId: decision.id });
+      },
+    });
+  } catch (error) {
+    if (waitStarted) throw new DecisionWaitNotRecorded(error);
+    throw error;
+  }
+  // A child session's decision is always a thread decision, so the wait was written; never reached otherwise.
+  if (!opened) throw new DecisionWaitNotRecorded(new Error("The question was not recorded as a thread decision."));
+  return publishOpenedHandoff(opened, wait.now);
 }
 
 function defaultOwnerContactIds(): string[] {

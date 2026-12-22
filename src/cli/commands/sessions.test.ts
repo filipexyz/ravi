@@ -863,7 +863,14 @@ mock.module("../../permissions/source/no-owner.js", () => ({
 }));
 
 // The decision a report records is checked here at the call the command makes: the settled question, whole.
-const settledWaitCalls: Array<{ sessionKey: string; ref: string | null | undefined; settled: unknown }> = [];
+const settledWaitCalls: Array<{
+  sessionKey: string;
+  ref: string | null | undefined;
+  settled: unknown;
+  observedOpen?: readonly string[];
+}> = [];
+/** When set, the decision wait's write runs this instead of the default fixture (#1529). */
+let recordDecisionWaitFixture: ((wait: any) => Promise<unknown>) | undefined;
 const actualDecisionsServiceModule = await import("../../decisions/service.js");
 const { DecisionError: FixtureDecisionError } = await import("../../decisions/model.js");
 /** A ref the fixture treats as naming a decision the parent asked on the thread (#1529). */
@@ -879,9 +886,16 @@ mock.module("../../decisions/service.js", () => ({
       });
     return { key: actualDecisionsServiceModule.decisionKeyForWait(ref), decisionId: null };
   },
-  askDecisionForSettledWait: async (sessionKey: string, ref: string | null | undefined, settled: unknown) => {
-    settledWaitCalls.push({ sessionKey, ref, settled });
-    return { id: `dec_fixture_${settledWaitCalls.length}` };
+  recordDecisionWait: async (wait: any, settled: unknown) => {
+    settledWaitCalls.push({
+      sessionKey: wait.childSessionKey,
+      ref: wait.ref,
+      settled,
+      observedOpen: wait.observedOpen,
+    });
+    if (recordDecisionWaitFixture) return recordDecisionWaitFixture(wait);
+    const { declareHandoff } = await import("../../handoffs/service.js");
+    return declareHandoff({ ...wait, decisionId: `dec_fixture_${settledWaitCalls.length}` });
   },
 }));
 
@@ -4385,6 +4399,88 @@ describe("SessionCommands attach hints", () => {
     expect(late.handoff).toBeUndefined();
     expect(String(late.handoffError)).toContain(concurrentId);
     expect(listOpenHandoffs(parentKey).map((h) => h.id)).toEqual([concurrentId]);
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+
+    // 2b. A decision report overtaken the same way (review B1 of 78b93c5): the command hands the waits it saw to the
+    // one write that records question and wait, returns that write's refusal as handoffError and opens no fallback.
+    const { DecisionWaitNotRecorded } = actualDecisionsServiceModule;
+    const { HandoffReplacedConcurrently } = await import("../../handoffs/store.js");
+    let decisionConcurrentId = "";
+    duringReviewReport = () => {
+      duringReviewReport = undefined;
+      decisionConcurrentId = openHandoff({
+        childSessionKey: childKey,
+        parentSessionKey: parentKey,
+        kind: "decision",
+        note: "Pergunta B?",
+        now: Date.now(),
+      }).handoff.id;
+    };
+    recordDecisionWaitFixture = async (wait) => {
+      // What the real write does when a wait it did not see is open: refuse, roll the question back.
+      const newer = listOpenHandoffs(parentKey).find((open) => !wait.observedOpen.includes(open.id));
+      if (newer) throw new DecisionWaitNotRecorded(new HandoffReplacedConcurrently(newer.id));
+      throw new Error("expected a newer wait");
+    };
+    let lateDecision: Record<string, any>;
+    try {
+      lateDecision = (await new SessionCommands().report(
+        "R1 de decisão publicada por último",
+        undefined,
+        true,
+        "decision",
+        undefined,
+        undefined,
+        "Pergunta A?",
+      )) as Record<string, any>;
+    } finally {
+      duringReviewReport = undefined;
+      recordDecisionWaitFixture = undefined;
+    }
+    expect(settledWaitCalls.at(-1)?.observedOpen).toEqual([]);
+    expect(lateDecision.handoff).toBeUndefined();
+    expect(lateDecision.decisionError).toBeUndefined();
+    expect(String(lateDecision.handoffError)).toContain(decisionConcurrentId);
+    expect(listOpenHandoffs(parentKey).map((h) => h.id)).toEqual([decisionConcurrentId]);
+    for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
+
+    // 2c. A question refused before its wait (decisionError) falls back to a plain wait, under the same guard: both
+    // errors are returned and the newer wait stays.
+    let fallbackConcurrentId = "";
+    duringReviewReport = () => {
+      duringReviewReport = undefined;
+      fallbackConcurrentId = openHandoff({
+        childSessionKey: childKey,
+        parentSessionKey: parentKey,
+        kind: "instruction",
+        note: "R2",
+        now: Date.now(),
+      }).handoff.id;
+    };
+    recordDecisionWaitFixture = async () => {
+      throw new FixtureDecisionError("DECISION_REF_NOT_OPEN", "--ref names x, which is not an open decision.", {
+        exitCode: 2,
+      });
+    };
+    let bothErrors: Record<string, any>;
+    try {
+      bothErrors = (await new SessionCommands().report(
+        "R1 com pergunta recusada",
+        undefined,
+        true,
+        "decision",
+        undefined,
+        undefined,
+        "Pergunta A?",
+      )) as Record<string, any>;
+    } finally {
+      duringReviewReport = undefined;
+      recordDecisionWaitFixture = undefined;
+    }
+    expect(String(bothErrors.decisionError)).toContain("not an open decision");
+    expect(String(bothErrors.handoffError)).toContain(fallbackConcurrentId);
+    expect(bothErrors.handoff).toBeUndefined();
+    expect(listOpenHandoffs(parentKey).map((h) => h.id)).toEqual([fallbackConcurrentId]);
     for (const open of listOpenHandoffs()) await acknowledgeHandoffById(open.id, "test reset");
 
     // 3. handoffs --json shows the decision a wait recorded; handoff-ack --redundant-with goes through its guards.

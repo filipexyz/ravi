@@ -148,12 +148,12 @@ import {
   type DecisionChoice,
 } from "../../decisions/question.js";
 import {
-  askDecisionForSettledWait,
+  recordDecisionWait,
+  DecisionWaitNotRecorded,
   assertRedundantDecisionWait,
   resolveDecisionWaitRef,
 } from "../../decisions/service.js";
 import { DecisionError } from "../../decisions/model.js";
-import { retireDecisionIfWaitFails } from "../../decisions/store.js";
 import { redactText } from "../../session-trace/session-trace-db.js";
 import { CliExpectedError } from "../expected-error.js";
 import { resolveEffectiveSessionRuntime } from "../../runtime/runtime-selection.js";
@@ -9954,44 +9954,47 @@ export class SessionCommands {
     // again. It is returned instead, and the parent still has the report text.
     let handoffError: string | undefined;
     let decisionError: string | undefined;
-    if (pendingHandoff?.kind === "decision") {
+    let waitPending = pendingHandoff;
+    if (waitPending?.kind === "decision") {
       // A decision wait records its question as a decision, so the answer is recorded (not just a message) and
-      // closes the wait. A decision that cannot be recorded leaves an ordinary wait, as before.
+      // closes the wait. Question and wait are written in one transaction (#1529 review B1): a report that a newer
+      // report of this thread overtook changes neither the newer wait nor its decision.
       try {
         // The question is the short one resolved above, never the report: the report is the parent's context.
-        pendingHandoff.decisionId = (
-          await askDecisionForSettledWait(session.sessionKey, pendingHandoff.ref, decisionSettled!)
-        ).id;
+        handoff = await recordDecisionWait({ ...waitPending, now: waitPending.now ?? Date.now() }, decisionSettled!);
+        waitPending = null;
       } catch (error) {
-        logger.child("cli:sessions").warn("Decision wait not recorded as a decision; the wait opens without one", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        decisionError = redactText(error instanceof Error ? error.message : String(error)).value;
+        if (error instanceof DecisionWaitNotRecorded) {
+          handoffError = error.message;
+          waitPending = null;
+        } else {
+          // A decision that cannot be recorded leaves an ordinary wait, as before.
+          logger.child("cli:sessions").warn("Decision wait not recorded as a decision; the wait opens without one", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          decisionError = redactText(error instanceof Error ? error.message : String(error)).value;
+        }
       }
     }
-    if (pendingHandoff) {
+    if (waitPending) {
       try {
         // A dispatched review leaves nothing for the parent: the wait is recorded already closed, so observers
         // never see a wait that did not exist.
-        // A decision recorded without its wait would block the thread on its own: it is retired if this fails.
-        const wait = pendingHandoff;
-        handoff = await retireDecisionIfWaitFails(wait.decisionId, () =>
-          declareHandoff({
-            ...wait,
-            ...(candidate?.status === "dispatched"
-              ? {
-                  closedReason: () => {
-                    reviewDispatch = currentReviewPair(candidate);
-                    return reviewDispatch.status === "dispatched"
-                      ? `review dispatched: ${reviewDispatch.requestId}`
-                      : null;
-                  },
-                }
-              : prClosure
-                ? { closedReason: prClosure.merged ? "PR merged" : "PR closed" }
-                : {}),
-          }),
-        );
+        handoff = await declareHandoff({
+          ...waitPending,
+          ...(candidate?.status === "dispatched"
+            ? {
+                closedReason: () => {
+                  reviewDispatch = currentReviewPair(candidate);
+                  return reviewDispatch.status === "dispatched"
+                    ? `review dispatched: ${reviewDispatch.requestId}`
+                    : null;
+                },
+              }
+            : prClosure
+              ? { closedReason: prClosure.merged ? "PR merged" : "PR closed" }
+              : {}),
+        });
       } catch (error) {
         handoffError = error instanceof Error ? error.message : String(error);
       }

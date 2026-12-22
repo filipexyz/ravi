@@ -126,58 +126,58 @@ export function openHandoff(input: {
   const id = input.id ?? newHandoffId();
   const ref = input.ref?.trim() || null;
   const note = input.note?.trim() ? input.note.trim().slice(0, NOTE_MAX) : null;
-  return executeWrite(
-    getDb(),
-    (db) => {
-      // Evaluate changing evidence after BEGIN IMMEDIATE, in the transaction that records the wait.
-      const previous = (
-        db
-          .prepare("SELECT * FROM session_handoffs WHERE child_session_key = ? AND status = 'open'")
-          .all(input.childSessionKey) as HandoffRow[]
-      ).map(fromRow);
-      if (input.observedOpen) {
-        const seen = new Set(input.observedOpen);
-        const newer = previous.find((wait) => !seen.has(wait.id));
-        if (newer) throw new HandoffReplacedConcurrently(newer.id);
-      }
-      // The question and its wait are written in two commits: an answer (or a retirement) recorded between them already
-      // closed the waits that existed, so this one is recorded already closed instead of open on a settled decision.
-      const settled = input.decisionId ? settledDecisionReason(db, input.decisionId) : null;
-      const closedReason =
-        settled ?? (typeof input.closedReason === "function" ? input.closedReason() : input.closedReason);
-      db.prepare(
-        `UPDATE session_handoffs SET status = 'superseded', acknowledged_at = ?, ack_reason = 'superseded', updated_at = ?
+  const write = (db: ReturnType<typeof getDb>) => {
+    // Evaluate changing evidence after BEGIN IMMEDIATE, in the transaction that records the wait.
+    const previous = (
+      db
+        .prepare("SELECT * FROM session_handoffs WHERE child_session_key = ? AND status = 'open'")
+        .all(input.childSessionKey) as HandoffRow[]
+    ).map(fromRow);
+    if (input.observedOpen) {
+      const seen = new Set(input.observedOpen);
+      const newer = previous.find((wait) => !seen.has(wait.id));
+      if (newer) throw new HandoffReplacedConcurrently(newer.id);
+    }
+    // A wait on a decision no longer open (answered or retired before this write; the command writes question and wait
+    // together, other callers may not) is recorded already closed instead of open on a settled decision.
+    const settled = input.decisionId ? settledDecisionReason(db, input.decisionId) : null;
+    const closedReason =
+      settled ?? (typeof input.closedReason === "function" ? input.closedReason() : input.closedReason);
+    db.prepare(
+      `UPDATE session_handoffs SET status = 'superseded', acknowledged_at = ?, ack_reason = 'superseded', updated_at = ?
          WHERE child_session_key = ? AND status = 'open'`,
-      ).run(input.now, input.now, input.childSessionKey);
-      db.prepare(
-        `INSERT INTO session_handoffs
+    ).run(input.now, input.now, input.childSessionKey);
+    db.prepare(
+      `INSERT INTO session_handoffs
           (id, child_session_key, parent_session_key, kind, ref, note, caller_context_id, status, created_at,
            acknowledged_at, ack_reason, updated_at, decision_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        input.childSessionKey,
-        input.parentSessionKey,
-        input.kind,
-        ref,
-        note,
-        input.callerContextId ?? null,
-        closedReason ? "acknowledged" : "open",
-        input.now,
-        closedReason ? input.now : null,
-        closedReason ?? null,
-        input.now,
-        input.decisionId ?? null,
-      );
-      const row = db.prepare("SELECT * FROM session_handoffs WHERE id = ?").get(id) as HandoffRow;
-      // A replaced decision wait retires its question, unless the new wait asks the same decision again.
-      for (const old of previous)
-        if (old.decisionId && old.decisionId !== (input.decisionId ?? null))
-          retireDecisionForWait(old.decisionId, `wait superseded by ${id}`, input.now, "replaced");
-      return { handoff: fromRow(row), superseded: previous };
-    },
-    { label: "handoff-open" },
-  );
+    ).run(
+      id,
+      input.childSessionKey,
+      input.parentSessionKey,
+      input.kind,
+      ref,
+      note,
+      input.callerContextId ?? null,
+      closedReason ? "acknowledged" : "open",
+      input.now,
+      closedReason ? input.now : null,
+      closedReason ?? null,
+      input.now,
+      input.decisionId ?? null,
+    );
+    const row = db.prepare("SELECT * FROM session_handoffs WHERE id = ?").get(id) as HandoffRow;
+    // A replaced decision wait retires its question, unless the new wait asks the same decision again.
+    for (const old of previous)
+      if (old.decisionId && old.decisionId !== (input.decisionId ?? null))
+        retireDecisionForWait(old.decisionId, `wait superseded by ${id}`, input.now, "replaced");
+    return { handoff: fromRow(row), superseded: previous };
+  };
+  // Inside a caller's write (a decision wait records its question and its wait in one transaction), it runs there:
+  // a refusal rolls the question back with it.
+  const db = getDb();
+  return db.inTransaction ? write(db) : executeWrite(db, write, { label: "handoff-open" });
 }
 
 /** Acknowledge every open handoff of a child (the parent acted on that child). */
