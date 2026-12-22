@@ -59,6 +59,7 @@ import {
   recordReassignedInputs,
   retainChangedOwner,
   retainReassignedSnapshot,
+  remainingQueueParts,
   reassignedInputAttempted,
   scheduleWorkSuccessors,
   blockingPause,
@@ -3158,7 +3159,11 @@ export class RuntimeSessionDispatcher {
     const savedName = saved.some((m) => m.restartTarget)
       ? dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.sessionName
       : undefined;
-    for (const message of saved) {
+    for (const message of saved.flatMap((carrier) => {
+      const remaining = remainingQueueParts(carrier);
+      if (remaining) rejected = true;
+      return remaining ?? [carrier];
+    })) {
       const target = message.restartTarget;
       if (savedName && savedName !== sessionName) {
         // Never move a sibling with missing identity or frozen admission.

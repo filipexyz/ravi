@@ -284,6 +284,32 @@ function notifyReassigned(receipt: string, owner: string): void {
   });
 }
 
+// The private record itself is terminal across snapshots. No provider acknowledgement
+// is implied. A new generation or a new input of identical text has a different key.
+function isRetainedInput(key: string, createdAt: number, id: string): boolean {
+  return !!getDb()
+    .query(`SELECT 1 FROM work_pause_inputs
+    WHERE state='recorded' AND admitted=0 AND json_extract(payload,'$.reason')='agent_changed'
+      AND session_key=? AND session_created_at=? AND json_extract(payload,'$.pendingId')=?`)
+    .get(key, createdAt, id);
+}
+
+// Undefined preserves the carrier, including its original identity in the live queue.
+// When only a subset survives, the combined body cannot be sent or parsed back into parts.
+export function remainingQueueParts(carrier: RuntimeUserMessage): RuntimeUserMessage[] | undefined {
+  const parts = carrier.foldedFrom?.length ? carrier.foldedFrom : [carrier];
+  const remaining = parts.filter((part) => {
+    const owner = part.queueOwner ?? carrier.queueOwner;
+    return !owner || !part.pendingId || !isRetainedInput(owner.sessionKey, owner.createdAt, part.pendingId);
+  });
+  if (remaining.length === parts.length) return;
+  return remaining.map((part) => ({
+    ...part,
+    queueOwner: part.queueOwner ?? carrier.queueOwner,
+    restartEpoch: part.restartEpoch ?? carrier.restartEpoch,
+  }));
+}
+
 // No launch envelope, executable state or permission survives reassignment.
 // The notice and the private record commit together, including on recovery.
 function commitRetainedInputs(inputs: ReassignedInput[]): number {
@@ -296,6 +322,7 @@ function commitRetainedInputs(inputs: ReassignedInput[]): number {
       VALUES (?,?,?,?,'recorded',0) ON CONFLICT(receipt) DO NOTHING`);
       let count = 0;
       for (const { receipt, key, createdAt, originalAgentId, pendingId, request } of inputs) {
+        if (isRetainedInput(key, createdAt, pendingId)) continue;
         const payload = JSON.stringify({ reason: "agent_changed", originalAgentId, pendingId, request });
         // A pause release keeps its own receipt. Convert that very row, even
         // when the dispatcher has already accepted it for a later handoff.
@@ -422,19 +449,27 @@ export function retainChangedOwner(atom: RuntimeUserMessage, stopping = false): 
 }
 
 // Check both at reservation and after asynchronous admission/preparation.
-// Only the local pause reader can supply this symbol and the durable receipt.
+// The local pause reader and clones of host-owned snapshots restore this symbol and receipt.
 export function retainReleasedInput(prompt?: RuntimeLaunchPrompt): boolean {
   const binding = prompt?.[releasedInput];
   if (!binding || !prompt) return false;
   const { owner, pendingId } = binding;
+  if (isRetainedInput(owner.sessionKey, owner.createdAt, pendingId)) return true;
   const current = getSession(owner.sessionKey);
   if (!current || current.createdAt !== owner.createdAt) return true;
   if (matchesQueueOwner(owner, current.agentId)) return false;
   if (binding.recoveryNotice) {
     getDb()
-      .query(`UPDATE work_pause_inputs SET state='recorded', admitted=0, queue_binding=NULL, pause_id=NULL
-      WHERE receipt=? AND session_key=? AND session_created_at=? AND state IN ('claimed','accepted')`)
-      .run(binding.receipt, owner.sessionKey, owner.createdAt);
+      .query(`UPDATE work_pause_inputs SET state='recorded', admitted=0, queue_binding=NULL, pause_id=NULL, payload=?
+      WHERE receipt=? AND session_key=? AND session_created_at=? AND state IN ('claimed','accepted')
+      AND json_extract(queue_binding,'$.pendingId')=?`)
+      .run(
+        JSON.stringify({ reason: "agent_changed", pendingId, recoveryNotice: true }),
+        binding.receipt,
+        owner.sessionKey,
+        owner.createdAt,
+        pendingId,
+      );
     return true;
   }
   const hint = prompt._sessionSurfaceHintText;
@@ -668,13 +703,37 @@ function storeInput(
       .digest("hex");
   const binding = opts.binding ?? prompt[releasedInput];
   const state = opts.attempted || (pauseId !== null && notice) ? "recorded" : "waiting";
+  if (binding) {
+    if (binding.owner.sessionKey !== key || !binding.pendingId) throw new RecoveryTargetChanged();
+    if (isRetainedInput(key, binding.owner.createdAt, binding.pendingId)) return;
+  }
   if (previous && binding) {
     // Do not reopen a recorded receipt, or a row from another launch.
-    getDb()
+    const db = getDb();
+    const identity = [
+      previous,
+      key,
+      binding.owner.createdAt,
+      binding.pendingId,
+      binding.owner.agentId,
+      binding.owner.executorId,
+    ] as const;
+    const match = `receipt=? AND session_key=? AND session_created_at=? AND json_extract(queue_binding,'$.pendingId')=?
+      AND json_extract(queue_binding,'$.owner.agentId')=? AND json_extract(queue_binding,'$.owner.executorId')=?`;
+    const updated = db
       .query(`UPDATE work_pause_inputs SET pause_id=?, payload=?, state=?
-      WHERE receipt=? AND session_key=? AND session_created_at=? AND state IN ('claimed','accepted')
-      AND json_extract(queue_binding,'$.pendingId')=?`)
-      .run(pauseId, payload, state, previous, key, binding.owner.createdAt, binding.pendingId);
+      WHERE ${match} AND state IN ('claimed','accepted')`)
+      .run(pauseId, payload, state, ...identity);
+    // Repeating a completed transfer is harmless. A missing or unrelated row is not
+    // a transfer. Abort the transaction so the source queue still owns this input.
+    if (
+      updated.changes !== 1 &&
+      !db
+        .query(`SELECT 1 FROM work_pause_inputs WHERE ${match}
+        AND state IN ('waiting','recorded')`)
+        .get(...identity)
+    )
+      throw new Error("Pause receipt no longer owns this input");
     return;
   }
   getDb()
@@ -888,10 +947,19 @@ export async function drainReleasedWork(
     if (lane?.busy(name)) continue;
     const row = { ...(load.get(id) as Omit<HeldInput, "name">), name };
     const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
-    if (row.queue_binding) {
-      const { owner, pendingId, recoveryNotice } = JSON.parse(row.queue_binding) as ReleasedInput;
-      if (!pendingId || owner.sessionKey !== row.session_key || owner.createdAt !== row.session_created_at)
-        throw new RecoveryTargetChanged();
+    if (row.queue_binding !== null) {
+      const { owner, pendingId, recoveryNotice } = (JSON.parse(row.queue_binding) ?? {}) as ReleasedInput;
+      if (
+        !pendingId ||
+        !owner?.agentId ||
+        !owner.executorId ||
+        owner.sessionKey !== row.session_key ||
+        owner.createdAt !== row.session_created_at
+      ) {
+        // Keep the suspect row for reconciliation without blocking other released sessions.
+        logger.warn("Skipping inconsistent pause binding", { rowId: id });
+        continue;
+      }
       prompt[releasedInput] = { owner, pendingId, receipt: row.receipt, recoveryNotice };
     }
     if (blockingPause(row.session_key, prompt)) continue;

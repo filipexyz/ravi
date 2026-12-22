@@ -60,6 +60,12 @@ Inspect `pending-restart-transfers/` under the active state directory. Each priv
 
 If `Paused restart transfer has no durable retry` appears, restore write access and space for both SQLite and the state directory before stopping. If both remain unavailable the bot reports a shutdown error and pending work can be lost. A real disk-full failure can affect both at once.
 
+### Late delivery after a rename or generation change
+
+When the former name is free and its live handle belongs to the renamed session, a late prompt cannot interrupt that handle. With a captured intake target, check the original generation's admission inbox. Without one, look for `Failed to handle prompt before acknowledgement` and a delayed transport NAK. A retry does not guarantee eventual delivery. Check the current name and generation before requesting a fresh admission.
+
+Deleting or recreating the session invalidates the old generation. Release skips an obsolete binding without creating an agent-change notice for the replacement. A missing or inconsistent re-pause receipt raises `Pause receipt no longer owns this input` and rolls back the transfer. For `Skipping inconsistent pause binding`, use the logged row number to reconcile key, creation time and original receipt in a private backup. Preserve the database, WAL and SHM together. Never clear a binding to force release.
+
 ### Missing work after releasing a pause
 
 A paused boot records reconciliation once per epoch and session key in `work_pause_snapshots`. If an input names a different key, reconciliation skips that input without a pause row or a sender notice. Check `Skipped foreign inputs in paused restart snapshot` for the count after commit. Repeating reconciliation for that epoch and key does not reconsider it. Check the original snapshot and any earlier claim before concluding that delivery was missed. The ordinary restore path can emit `dispatch.restart_skipped` for a rejected target. Paused reconciliation returns before that path.

@@ -221,7 +221,7 @@ export const retainedSupplement = Symbol("retainedSupplement");
 
 /** Host-only. A recovered input may run only in the generation recorded before buffering. */
 export const recoveryTarget = Symbol("recoveryTarget");
-/** Only the pause reader restores this host-owned binding. */
+/** The pause reader and host snapshot clones restore this binding. Transport JSON cannot supply the symbol. */
 export const releasedInput = Symbol("releasedInput");
 export type ReleasedInput = {
   recoveryNotice?: true;

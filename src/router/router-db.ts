@@ -1766,6 +1766,9 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       restart_epoch TEXT NOT NULL, session_key TEXT NOT NULL, PRIMARY KEY(restart_epoch,session_key)
     );
     CREATE INDEX IF NOT EXISTS work_pause_waiting ON work_pause_inputs(state,pause_id);
+    CREATE INDEX IF NOT EXISTS work_pause_retained_input
+      ON work_pause_inputs(session_key,session_created_at,json_extract(payload,'$.pendingId'))
+      WHERE state='recorded' AND admitted=0 AND json_extract(payload,'$.reason')='agent_changed';
     CREATE TABLE IF NOT EXISTS runtime_debounce_inputs (
       receipt TEXT PRIMARY KEY, session_key TEXT NOT NULL, session_created_at INTEGER NOT NULL,
       payload TEXT, state TEXT NOT NULL CHECK(state IN ('waiting','attempting','settled')),

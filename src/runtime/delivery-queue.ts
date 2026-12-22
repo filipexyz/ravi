@@ -10,7 +10,7 @@ import { getSession, getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { holdPausedAtom, retainChangedOwner, retainReleasedInput } from "./work-pause.js";
+import { holdPausedAtom, remainingQueueParts, retainChangedOwner, retainReleasedInput } from "./work-pause.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
@@ -518,6 +518,10 @@ function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | 
     // A fold keeps only the newest envelope. Each pending restart receipt
     // must survive until its own pause transfer or provider handoff.
     hasPendingRestartReceipt(message) ||
+    message.bootstrapInput ||
+    prompt?.[bootstrapBinding] ||
+    message.retainedSupplement ||
+    prompt?.[retainedSupplement] ||
     !backend ||
     !source ||
     !context ||
@@ -1601,20 +1605,34 @@ export async function* createRuntimeMessageGenerator({
   };
   // Both checks precede provider handoff. A failed receipt read or paused-input
   // transaction must leave the unyielded input available to the host finalizer.
+  const replacements = new Map<RuntimeUserMessage, RuntimeUserMessage[]>();
   const heldOrSettled = (message: RuntimeUserMessage) => {
+    const remaining = remainingQueueParts(message);
+    if (remaining) {
+      if (remaining.length) replacements.set(message, remaining);
+      return true;
+    }
     const receipt = message.restartReceipt;
     if (receipt && !receipt.committed && dbRestartHeldInputClaimed(receipt)) return true;
     const parts = message.foldedFrom;
-    if (parts?.length && parts.some((part) => part.pauseReceipt)) {
+    const mixedOwners = parts?.some(
+      (part) =>
+        part.queueOwner?.executorId !== message.queueOwner?.executorId ||
+        part.queueOwner?.agentId !== message.queueOwner?.agentId ||
+        part.queueOwner?.sessionKey !== message.queueOwner?.sessionKey ||
+        part.queueOwner?.createdAt !== message.queueOwner?.createdAt,
+    );
+    if (parts?.length && (mixedOwners || parts.some((part) => part.pauseReceipt))) {
       // The carrier can contain several original receipts. Never convert the
       // combined text under just the last receipt or skip the earlier parts.
       const changed = getDb()
         .transaction(() => {
-          let retained = false;
-          for (const part of parts) {
-            if (part.pauseReceipt ? retainReleasedInput(part.launchPrompt) : retainChangedOwner(part)) retained = true;
-          }
-          return retained;
+          const owed = parts.filter(
+            (part) => !(part.pauseReceipt ? retainReleasedInput(part.launchPrompt) : retainChangedOwner(part)),
+          );
+          if (owed.length === parts.length) return false;
+          if (owed.length) replacements.set(message, owed);
+          return true;
         })
         .deferred();
       if (changed) return true;
@@ -1650,7 +1668,8 @@ export async function* createRuntimeMessageGenerator({
   while (!session.done) {
     const seen = new Set<string>();
     session.pendingMessages = filterQueue(session.pendingMessages, (message) => {
-      if (!isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message)) return false;
+      if (!isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message))
+        return replacements.has(message);
       const receipt = message.restartReceipt;
       if (!receipt || receipt.committed) return true;
       const identity = JSON.stringify([receipt.epoch, receipt.key, receipt.id]);
@@ -1658,6 +1677,12 @@ export async function* createRuntimeMessageGenerator({
       seen.add(identity);
       return true;
     });
+    // A mixed group must go through selection again with only its surviving envelopes.
+    if (replacements.size) {
+      session.pendingMessages = applyRestartReplacements(session.pendingMessages, replacements);
+      replacements.clear();
+      continue;
+    }
     // Prune before priority, task barriers and opening a thread in beforeTurnStart.
     if (session.pendingMessages.some((message) => message.launchPrompt?.[bootstrapBinding])) {
       session.pendingMessages = session.pendingMessages.filter(keepCurrentInput);
@@ -1963,13 +1988,22 @@ export async function* createRuntimeMessageGenerator({
       );
       if (session.done || held.size) {
         // The durable row is the sole owner. A mixed cohort's unblocked atoms still belong to the queue.
-        session.pendingMessages = session.pendingMessages.filter((message) => !held.has(message));
+        session.pendingMessages = session.pendingMessages.flatMap((message) =>
+          held.has(message) ? (replacements.get(message) ?? []) : [message],
+        );
+        const split = replacements.size > 0;
+        replacements.clear();
         session.pendingCapacityRetry = undefined;
         session.capacityRetrySnapshotSaved = false;
         settlePromptTransform(sessionName, promptTransform, "release", "work paused");
         endTurn();
         session.turnActive = false;
         session.onTurnComplete = null;
+        if (split && !session.done && !session.currentCrashRecoveryAttemptId) {
+          session.currentTurnPendingIds = undefined;
+          session.currentTurnSuperseded = false;
+          continue;
+        }
         return;
       }
       if (restoredRetry) {
