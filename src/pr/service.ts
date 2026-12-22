@@ -146,7 +146,10 @@ export async function executePublication(
     authorize: () => void;
     provenance: Record<string, string | null>;
     journal?: (plan: PreparedPublication["plan"], provenance: Record<string, string | null>) => PublicationJournal;
-    publication?: Omit<GhPrPublicationDeps, "request" | "phase" | "onPr" | "beforeFollow" | "afterFollow">;
+    publication?: Omit<
+      GhPrPublicationDeps,
+      "request" | "phase" | "onPr" | "onPrObserved" | "beforeFollow" | "afterFollow"
+    >;
   },
 ) {
   const { input, plan, git, objects } = prepared;
@@ -277,6 +280,10 @@ export async function executePublication(
         request: auditedRequest,
         phase: (phase) => {
           partial.phase = phase;
+        },
+        // The PR is known before its head converges, so an exhausted wait still names it.
+        onPrObserved: (pr) => {
+          partial.prNumber = pr.number;
         },
         onPr: (pr) => {
           partial.prNumber = pr.number;

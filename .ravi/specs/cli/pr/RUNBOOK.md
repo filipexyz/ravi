@@ -35,6 +35,13 @@ thread publications hand CI to their durable parent.
   reconciled and the PR is ready. Either way, rerun the same command with the
   same `--expect-sha`. If it keeps trailing, read the
   PR on GitHub (`gh api repos/<r>/pulls/<n> --jq .head.sha`) before anything else.
+- `PR_PUBLICATION_INCOMPLETE` saying the PR "was put back to draft while
+  publishing": a person returned a ready PR to draft during the wait. It was not
+  promoted again; ask them before running the same command, which would promote
+  the draft it now finds.
+- `REMOTE_REF_CHANGED` after a wait for `head.sha`: the branch moved or was
+  removed while the PR head trailed. Read the remote branch before anything else;
+  this is not a lag and a rerun does not fix it.
 - `pr.bodyHead: "stale"` in the result: the PR was reused and its description
   still names an earlier head. The publication is complete and the description
   was left as it was; correct it by hand when the SHA matters to a reader.

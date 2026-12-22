@@ -606,10 +606,35 @@ describe("verified Git Data API publication", () => {
     expect(f.watches).toHaveLength(1);
     expect(f.triggers).toHaveLength(1);
     expect(f.db.query("SELECT phase FROM pr_publication_events WHERE phase='complete'").all()).toEqual([]);
+    // The journal says where it stopped: the follow rows are there and the failure is booked in `verify`.
+    expect(f.db.query("SELECT state FROM pr_publication_events WHERE phase='verify'").all()).toEqual([
+      { state: "failed" },
+    ]);
+    expect(f.db.query("SELECT state FROM pr_publication_events WHERE phase='follow'").all()).toEqual([
+      { state: "intent" },
+      { state: "confirmed" },
+    ]);
     trailing = false;
     expect((await publish(lagging)).pr).toMatchObject({ number: 7, ready: true });
     expect(f.watches).toHaveLength(1);
     expect(f.triggers).toHaveLength(1);
+  });
+
+  it("names a PR the publication just created even when its head never converges", async () => {
+    f = publicationFixture();
+    f.options.publication.convergence = { sleep: async () => {} };
+    const lagging: GithubRequest = async (endpoint, method, body) => {
+      const value = (await f.request(endpoint, method, body)) as { head?: { sha: string } };
+      const trails = { ...value, head: { ...value.head, sha: "b".repeat(40) } };
+      if ((endpoint.endsWith("/pulls") && method === "POST") || endpoint.endsWith("/pulls/7")) return trails;
+      return value;
+    };
+    const failure = await publish(lagging).catch((error) => error);
+    expect(failure).toMatchObject({
+      code: "PR_PUBLICATION_INCOMPLETE",
+      details: { partial: { phase: "pr", prNumber: 7, refPublished: true } },
+    });
+    expect(f.watches).toHaveLength(0);
   });
 
   it("says in the result whether the description names the published head, and never rewrites it", async () => {

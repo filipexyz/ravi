@@ -45,7 +45,18 @@ a success claim.
   published SHA, the PR MUST still be the same pull request (number and node
   id), and any other difference MUST fail at once naming it. Before concluding,
   the ref MUST be read again, and the publishing context is revalidated before
-  every re-read. A changed ref is `REMOTE_REF_CHANGED`. Exhaustion is a
+  every re-read. The ref is read with the validated reader (a removed branch,
+  another ref name or a non-commit object is not the published ref): a ref that
+  moved or was removed is `REMOTE_REF_CHANGED` on any re-read AND once more after
+  the last re-read, so a branch that changed during the last read is never
+  reported as a lag. Every read of the PR, in both phases, MUST be the pull
+  request the follow was registered for (number and node id). A PR that was
+  ready and comes back as a draft was put back by a person: it is refused with
+  `PR_PUBLICATION_INCOMPLETE` and never promoted again, and in the final
+  verification a draft is refused on the first read, without waiting. A draft
+  that was already a draft in the `pr` phase is still promoted exactly once.
+  Once the PR is known to be this publication's, its number is recorded in the
+  partial result even if its head never converges. Exhaustion is a
   retryable `PR_PUBLICATION_INCOMPLETE` whose phase says where the wait ran:
   - phase `pr`: the PR was found or created and the follow has NOT been touched;
     nothing was registered, and a rerun creates the watch and trigger once.

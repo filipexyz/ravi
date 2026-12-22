@@ -66,7 +66,17 @@
   before a re-read or after the PR converged (`REMOTE_REF_CHANGED`); a PR that
   changes number or node id; another field differing on first read or on a
   re-read (named, no waiting); a person's edit of the description left alone;
-  and `pr.bodyHead` as `current`, `stale` or `unmarked` on a reused PR.
+  and `pr.bodyHead` as `current`, `stale` or `unmarked` on a reused PR. The
+  same block proves, each failing against the previous implementation: a ready
+  PR put back to draft during the wait is not promoted (with and without the head
+  trailing) while an initial draft is promoted exactly once; a draft on the first
+  final read fails at once; a ref that moves during the last read, is removed,
+  has another name or is not a commit is never reported as a lag; the final read
+  is anchored to the followed PR (number and node id), with and without lag.
+  `bun test src/pr/service.test.ts` proves the journal rows of a `verify`
+  exhaustion (follow rows present, failure booked in `verify`) and that a PR the
+  publication just created is named in the partial result when its head never
+  converges.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/hooks/gh-pr-publish.test.ts src/triggers/triggers.test.ts`
   verifies publication and reconciliation from a channel context carrying
   `instanceId`/`canonicalChatId` against actual trigger persistence. Only the
