@@ -37,6 +37,7 @@ import {
   STORE_WRITE_LOCK_WAIT_ENV,
   writeCloudCredentials,
 } from "./storage.js";
+import { HELPER_LOCK_LOST_STATUS, runSecretHelperForTests } from "./secret-backends.js";
 import { type RotatingConsole, startRotatingConsole } from "./test-fixtures/rotating-console.js";
 import type { CloudCredentials } from "./types.js";
 
@@ -1189,7 +1190,7 @@ fi
 mkdir -p "$dir/store"
 case "$cmd" in
   find-generic-password|lookup) [ -f "$dir/store/$account" ] || exit 44; cat "$dir/store/$account";;
-  delete-generic-password|clear) rm -f "$dir/store/$account";;
+  delete-generic-password|clear) if [ "$mode" = nodelete ]; then echo "user cancelled" >&2; exit 1; fi; rm -f "$dir/store/$account";;
   add-generic-password|store)
     if [ "$mode" = fail ]; then echo "user cancelled" >&2; exit 1; fi
     if [ "$mode" = hang ]; then echo $$ > "$dir/hang-pid"; sleep 4; touch "$dir/late-write"; fi
@@ -1203,7 +1204,7 @@ esac
         RAVI_CLOUD_AUTH_BACKEND: process.platform === "darwin" ? "keychain" : "libsecret",
         RAVI_TEST_SHIM_DIR: shimDir,
       });
-      const setMode = (mode: "ok" | "fail" | "hang") => writeFileSync(join(shimDir, "mode"), mode);
+      const setMode = (mode: "ok" | "fail" | "hang" | "nodelete") => writeFileSync(join(shimDir, "mode"), mode);
       const versioned = (refreshToken: string, minute: number): CloudCredentials => ({
         ...login("https://console.example.test", refreshToken),
         updatedAt: new Date(Date.UTC(2026, 11, 22, 0, minute, 0)).toISOString(),
@@ -1278,12 +1279,94 @@ esac
         // The next writer finds a dead holder, ends the helper it left, and stores the newer login.
         setMode("ok");
         writeCloudCredentials(versioned("refresh-2", 2));
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        // Gone by the time the lock changed hands: the end was confirmed before, not waited for after.
         expect(() => process.kill(helper, 0)).toThrow();
         // Long enough for the late answer to have landed had the helper lived.
         await new Promise((resolve) => setTimeout(resolve, 4_500));
         expect(existsSync(join(shimDir, "late-write"))).toBe(false);
         expect(readCloudCredentials()?.refreshToken).toBe("refresh-2");
+      });
+
+      /** A long-lived process whose command line names the helper, like a real one that somebody else started. */
+      const startDecoy = (name: "security" | "secret-tool") => {
+        writeFileSync(join(shimDir, `${name}-decoy`), "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
+        return spawn([join(shimDir, `${name}-decoy`), name], { stdout: "ignore", stderr: "ignore" });
+      };
+      const aliveFor = async (pid: number, ms: number) => {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      test("a pid that now belongs to another process of the same name, started after the lock, never gets a signal", async () => {
+        writeCloudCredentials(versioned("refresh-0", 0));
+        const decoy = startDecoy(process.platform === "darwin" ? "security" : "secret-tool");
+        try {
+          // A dead holder's lock registered a helper at a pid that is the decoy's now, with a registration time of a minute
+          // ago: the decoy started later, so it is not that helper.
+          const dir = join(getCloudAuthDir(), "store-write.lock");
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(
+            join(dir, "owner"),
+            JSON.stringify({ pid: 999_999, nonce: "dead-holder", at: Date.now() - 60_000 }),
+          );
+          writeFileSync(join(dir, "child"), `${decoy.pid} ${Math.floor(Date.now() / 1000) - 60}`);
+          writeCloudCredentials(versioned("refresh-2", 2));
+          expect(await aliveFor(decoy.pid, 300)).toBe(true);
+          expect(readCloudCredentials()?.refreshToken).toBe("refresh-2");
+        } finally {
+          decoy.kill("SIGKILL");
+        }
+      });
+
+      test("the helper's shell starts nothing under a lock that is not its holder's, and registers itself under one that is", () => {
+        const dir = join(getCloudAuthDir(), "store-write.lock");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "owner"), JSON.stringify({ pid: process.pid, nonce: "holder-x", at: Date.now() }));
+        const helper = process.platform === "darwin" ? "security" : "secret-tool";
+        const args =
+          process.platform === "darwin"
+            ? ["add-generic-password", "-a", "user-1", "-s", "svc", "-w", "payload", "-U"]
+            : ["store", "--label", "l", "service", "svc", "account", "user-1"];
+        // The lock is another holder's (the dead one's was broken and taken): the helper never starts, nothing is stored.
+        const refused = runSecretHelperForTests({ lockDir: dir, nonce: "holder-y" }, helper, args);
+        expect(refused.status).toBe(HELPER_LOCK_LOST_STATUS);
+        expect(existsSync(join(shimDir, "store", "user-1"))).toBe(false);
+        expect(existsSync(join(dir, "child"))).toBe(false);
+        // The lock was already moved away: the same.
+        const gone = runSecretHelperForTests({ lockDir: join(dir, "nowhere"), nonce: "holder-x" }, helper, args);
+        expect(gone.status).toBe(HELPER_LOCK_LOST_STATUS);
+        // Its own: it registers "pid time" in the lock directory and then runs.
+        const ran = runSecretHelperForTests({ lockDir: dir, nonce: "holder-x" }, helper, args);
+        expect(ran.status).toBe(0);
+        expect(readFileSync(join(dir, "child"), "utf8")).toMatch(/^\d+ \d+$/);
+        expect(existsSync(join(shimDir, "store", "user-1"))).toBe(true);
+      });
+
+      test("the file copy a cancelled write left does not stay behind once the secret store accepts a write, and a logout the secret store refuses removes nothing", () => {
+        const copy = join(getCloudAuthDir(), "users", "user-1", "credentials.json");
+        writeCloudCredentials(versioned("refresh-1", 1));
+        setMode("fail");
+        writeCloudCredentials(versioned("refresh-2", 2));
+        expect(existsSync(copy)).toBe(true);
+        setMode("ok");
+        writeCloudCredentials(versioned("refresh-3", 3));
+        // The secret store holds the newest; the plain copy is gone.
+        expect(existsSync(copy)).toBe(false);
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-3");
+
+        // A logout whose removal the secret store refuses: nothing is removed (the login is still the saved one), then it works.
+        setMode("nodelete");
+        expect(() => deleteCloudCredentials()).toThrow(/Try again/);
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-3");
+        setMode("ok");
+        deleteCloudCredentials();
+        expect(readCloudCredentials()).toBeNull();
+        expect(existsSync(join(shimDir, "store", "user-1"))).toBe(false);
       });
 
       test("a prompt that stays open keeps the lock while its process lives: a competitor waits its limit and fails without writing", async () => {

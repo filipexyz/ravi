@@ -21,7 +21,7 @@ import {
   CLOUD_AUTH_BACKEND_ENV,
   getCloudUserCredentialsPath,
   selectCloudAuthBackend,
-  withBackendChildPidFile,
+  withBackendHelperLock,
   writeUserOnlyFile,
   type CloudAuthBackendDeps,
   type CloudAuthSecretBackend,
@@ -125,6 +125,8 @@ const STORE_WRITE_LOCK_ORPHAN_MS = 2_000;
 const STORE_LOCK_LEFTOVER_MS = 60 * 60_000;
 /** Two readings of one process start (a recorded one and the system's) closer than this are the same process. */
 const PROCESS_START_TOLERANCE_MS = 10_000;
+/** The recorded registration time of a secret helper and its start as the system reads it differ by less than this. */
+const HELPER_START_TOLERANCE_MS = 3_000;
 /** Test knob: how long to wait for the lock, in ms. */
 export const STORE_WRITE_LOCK_WAIT_ENV = "RAVI_CLOUD_AUTH_LOCK_WAIT_MS";
 
@@ -249,23 +251,38 @@ function breakStoreLock(lockDir: string, observedNonce: string | null): boolean 
 
 /**
  * Ends the helper a dead holder left running (a keychain or Secret Service write that was waiting for a prompt): it would
- * store its payload later, over a login written since. Only a process that is a secret helper and started after the lock
- * was taken is touched (a pid reused by something else is left alone).
+ * store its payload later, over a login written since. Read from the dead holder's lock, BEFORE the lock changes hands,
+ * and confirmed gone before it does. The helper's shell recorded "pid start" when it registered; a process is signalled
+ * only if it is a secret helper (or the shell about to become one) AND its start is the recorded one: another process that
+ * got the pid later, even one of the same name, started at another time and is never touched. Returns false when a helper
+ * was found and could not be confirmed gone (the lock then stays where it is).
  */
-function endOrphanedBackendChild(childFile: string, lockTakenAt: number): void {
+function endOrphanedBackendChild(childFile: string): boolean {
+  let recorded: { pid: number; registeredAt: number } | null = null;
   try {
-    const pid = Number(readFileSync(childFile, "utf8").trim());
-    if (!Number.isInteger(pid) || pid <= 1 || !processIsAlive(pid)) return;
-    const command =
-      spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).stdout ?? "";
-    if (!/\b(security|secret-tool)\b/.test(command)) return;
-    const startedAt = processStartedAt(pid);
-    if (startedAt !== null && startedAt < lockTakenAt - PROCESS_START_TOLERANCE_MS) return;
-    process.kill(pid, "SIGKILL");
-    sleepSync(50);
+    const [pidText, atText] = readFileSync(childFile, "utf8").trim().split(" ");
+    const pid = Number(pidText);
+    const registeredAt = Number(atText) * 1000;
+    if (Number.isInteger(pid) && pid > 1 && Number.isFinite(registeredAt)) recorded = { pid, registeredAt };
   } catch {
-    // no-cause: no helper was left (no file, or it already ended); nothing to end.
+    // no-cause: no helper was registered (no file): nothing was left running.
+    return true;
   }
+  if (!recorded || !processIsAlive(recorded.pid)) return true;
+  const command =
+    spawnSync("ps", ["-o", "command=", "-p", String(recorded.pid)], { encoding: "utf8", timeout: 2_000 }).stdout ?? "";
+  if (!/\b(security|secret-tool)\b/.test(command)) return true;
+  const startedAt = processStartedAt(recorded.pid);
+  // The start could not be read, or it is not the one recorded: not the helper that was registered. Never signalled.
+  if (startedAt === null || Math.abs(startedAt - recorded.registeredAt) > HELPER_START_TOLERANCE_MS) return true;
+  try {
+    process.kill(recorded.pid, "SIGKILL");
+  } catch {
+    // no-cause: it ended on its own between the check and the signal; the confirmation below decides.
+  }
+  const until = Date.now() + 2_000;
+  while (processIsAlive(recorded.pid) && Date.now() < until) sleepSync(20);
+  return !processIsAlive(recorded.pid);
 }
 
 /** Tests only: one breaker's attempt to break the lock it observed (by the nonce it saw). */
@@ -299,6 +316,8 @@ function sweepStoreLockLeftovers(authDir: string): void {
  * removes its own lock. Returns null when it could not be taken in time.
  */
 export interface StoreWriteLock {
+  /** The nonce of the holder, null for a lock that serializes nothing (the state directory is unusable). */
+  nonce: string | null;
   release: () => void;
   /** Whether this holder still owns the lock (it may have been broken as stale while the holder was suspended). */
   stillMine: () => boolean;
@@ -310,7 +329,7 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
   } catch {
     // no-cause: without a usable state directory there is nothing to serialize against; the write below reports its own
     // failure, and this pass-through lock owns everything it can.
-    return { release: () => {}, stillMine: () => true };
+    return { nonce: null, release: () => {}, stillMine: () => true };
   }
   const authDir = getCloudAuthDir(env);
   const lockDir = join(authDir, STORE_WRITE_LOCK);
@@ -338,7 +357,7 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
       // no-cause: the lock cannot even be prepared here (the directory is unusable): nothing to serialize against; the
       // write below reports its own failure.
       rmSync(staging, { recursive: true, force: true });
-      return { release: () => {}, stillMine: () => true };
+      return { nonce: null, release: () => {}, stillMine: () => true };
     }
     try {
       renameSync(staging, lockDir);
@@ -347,20 +366,25 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
       const code = (error as NodeJS.ErrnoException)?.code;
       if (code !== "EEXIST" && code !== "ENOTEMPTY" && code !== "EPERM" && code !== "EBUSY") {
         // Not "somebody holds it": the directory cannot be used here, so there is nothing to serialize against.
-        return { release: () => {}, stillMine: () => true };
+        return { nonce: null, release: () => {}, stillMine: () => true };
       }
       const inTheWay = breakableStoreLock(lockDir);
       // A lock that is in the way and cannot be broken (or whose break did not go through) is waited for until the
       // deadline: a failing break never turns the loop into a spin.
-      if (inTheWay.breakable && breakStoreLock(lockDir, inTheWay.nonce)) {
-        if (inTheWay.nonce) endOrphanedBackendChild(join(`${lockDir}.dead.${inTheWay.nonce}`, "child"), inTheWay.at);
+      // A dead holder's helper is ended and confirmed gone BEFORE its lock changes hands (nobody can take the lock, and so
+      // nobody can write a newer login for the helper's late answer to land on, while it is still alive).
+      if (inTheWay.breakable && inTheWay.nonce && !endOrphanedBackendChild(join(lockDir, "child"))) {
+        if (Date.now() >= deadline) return null;
+        sleepSync(15);
         continue;
       }
+      if (inTheWay.breakable && breakStoreLock(lockDir, inTheWay.nonce)) continue;
       if (Date.now() >= deadline) return null;
       sleepSync(15);
       continue;
     }
     return {
+      nonce,
       release: () => {
         // Only the owner removes it: a lock broken as stale and taken by somebody else is not ours any more. It goes away
         // by ONE rename (then it is deleted under its new name): taken apart in place, the lock would show as an empty
@@ -421,11 +445,13 @@ function writeCloudCredentialsLocked(
 
   ensureStoreDirs(env);
   assertStillOwner(lock);
-  const childPidFile = join(getCloudAuthDir(env), STORE_WRITE_LOCK, "child");
+  const helperLock = lock.nonce ? { lockDir: join(getCloudAuthDir(env), STORE_WRITE_LOCK), nonce: lock.nonce } : null;
   try {
-    withBackendChildPidFile(childPidFile, () => backend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`));
+    withBackendHelperLock(helperLock, () => backend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`));
   } catch (error) {
     if (backend.name !== "file") {
+      // The fallback is a write too: a holder that lost its lock while the secret store was asked writes nothing here.
+      assertStillOwner(lock);
       const fileBackend = resolveBackend({ ...env, [CLOUD_AUTH_BACKEND_ENV]: "file" }, "file");
       fileBackend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`);
       if (shouldActivate(options, env, lock)) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
@@ -439,6 +465,10 @@ function writeCloudCredentialsLocked(
     throw error;
   }
 
+  // The secret store took it: the copy a refused write left in the file store is older and does not stay behind.
+  if (backend.name !== "file") {
+    rmSync(getCloudUserCredentialsPath(getCloudAuthUsersDir(env), userId), { force: true });
+  }
   options.afterCredentialWrite?.();
   if (shouldActivate(options, env, lock))
     writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
@@ -533,8 +563,8 @@ function deleteCloudCredentialsLocked(env: NodeJS.ProcessEnv, lock?: StoreWriteL
   const pointer = readPointer(env);
   const activeUserId = pointer?.activeUserId;
   if (activeUserId) {
-    clearLossOfDeletedUser(activeUserId, env);
     removeFromEveryStore(sanitizeUserId(activeUserId), env);
+    clearLossOfDeletedUser(activeUserId, env);
   }
   rmSync(getCloudCredentialsPath(env), { force: true });
 
@@ -586,8 +616,8 @@ function deleteCloudCredentialsForUserLocked(userId: string, env: NodeJS.Process
   migrateLegacyCloudAuthStore(env, true);
   if (lock) assertStillOwner(lock);
   const sanitized = sanitizeUserId(userId);
-  clearLossOfDeletedUser(userId, env);
   removeFromEveryStore(sanitized, env);
+  clearLossOfDeletedUser(userId, env);
   const pointer = readPointer(env);
   if (pointer?.activeUserId === sanitized) {
     const remaining = listCloudAuthUserIds(env);
@@ -710,6 +740,16 @@ function removeLegacyCredentialsFile(env: NodeJS.ProcessEnv): void {
 function removeFromEveryStore(userId: string, env: NodeJS.ProcessEnv): void {
   const backend = resolveBackend(env);
   backend.delete(userId);
+  // A secret store that refused to remove the login (a cancelled prompt) leaves it there: the logout is not done, nothing
+  // else is removed (the file copy and the pointer stay), and the caller is told to try again. Never a half logout that a
+  // later read could bring back.
+  if (backend.name !== "file" && backend.read(userId) != null) {
+    throw new CloudAuthError(
+      "SERVER_UNAVAILABLE",
+      "The secret store did not remove the saved login (its prompt may have been cancelled); nothing was removed. Try again.",
+      { retryable: true },
+    );
+  }
   if (backend.name !== "file") resolveBackend(env, "file").delete(userId);
 }
 

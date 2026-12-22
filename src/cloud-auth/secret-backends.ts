@@ -215,32 +215,44 @@ function defaultCommandExists(command: string): boolean {
 }
 
 /**
- * Where the pid of the helper that writes a secret is recorded while a change of the saved logins holds the store lock.
- * If the process that holds the lock dies in the middle of a write (a keychain prompt still open), the helper outlives it
- * and would store its payload later, over a newer login: whoever breaks the dead holder's lock reads this file and ends
- * that helper first.
+ * The lock a secret-store helper runs under: its directory and the nonce of its holder. While it is set, a helper that
+ * writes a secret is started by a small shell that (1) checks the lock is still its holder's, (2) records its own pid and
+ * start time in the lock directory, (3) checks again, and only then REPLACES itself by the helper (`exec`). So a helper
+ * never starts under a lock that is no longer its holder's, and one that outlives a dead holder is always registered where
+ * whoever breaks that lock will find it (and end it before the lock changes hands).
  */
-let backendChildPidFile: string | null = null;
+let helperLock: { lockDir: string; nonce: string } | null = null;
 
-export function withBackendChildPidFile<T>(pidFile: string, run: () => T): T {
-  const previous = backendChildPidFile;
-  backendChildPidFile = pidFile;
+export function withBackendHelperLock<T>(lock: { lockDir: string; nonce: string } | null, run: () => T): T {
+  const previous = helperLock;
+  helperLock = lock;
   try {
     return run();
   } finally {
-    backendChildPidFile = previous;
+    helperLock = previous;
   }
 }
+
+/** The status a registered helper's shell exits with when the lock is not its holder's: the helper never started. */
+export const HELPER_LOCK_LOST_STATUS = 111;
+
+const HELPER_WRAPPER = [
+  'd="$1"; n="$2"; shift 2',
+  'mine() { grep -q "\\"nonce\\":\\"$n\\"" "$d/owner" 2>/dev/null; }',
+  `mine || exit ${HELPER_LOCK_LOST_STATUS}`,
+  `printf '%s %s' "$$" "$(date +%s)" > "$d/child" 2>/dev/null || exit ${HELPER_LOCK_LOST_STATUS}`,
+  `mine || exit ${HELPER_LOCK_LOST_STATUS}`,
+  'exec "$@"',
+].join("\n");
 
 function defaultRunCommand(
   command: string,
   args: string[],
   options: { input?: string; track?: boolean } = {},
 ): CommandResult {
-  const pidFile = options.track ? backendChildPidFile : null;
-  // The shell writes its own pid and then BECOMES the helper (exec), so the pid recorded is the helper's.
-  const result = pidFile
-    ? spawnSync("sh", ["-c", 'printf %s "$$" > "$1" 2>/dev/null; shift; exec "$@"', "sh", pidFile, command, ...args], {
+  const lock = options.track ? helperLock : null;
+  const result = lock
+    ? spawnSync("sh", ["-c", HELPER_WRAPPER, "sh", lock.lockDir, lock.nonce, command, ...args], {
         encoding: "utf8",
         input: options.input,
         env: process.env,
@@ -251,6 +263,15 @@ function defaultRunCommand(
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
   };
+}
+
+/** Tests only: runs a helper the way a secret-store write does, under the given lock. */
+export function runSecretHelperForTests(
+  lock: { lockDir: string; nonce: string },
+  command: string,
+  args: string[],
+): CommandResult {
+  return withBackendHelperLock(lock, () => defaultRunCommand(command, args, { track: true }));
 }
 
 function redactSecurityError(value: string): string {
