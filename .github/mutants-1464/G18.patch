@@ -1,0 +1,13 @@
+diff --git a/src/runtime/delivery-queue.ts b/src/runtime/delivery-queue.ts
+index 41b1311fa..47ea6c314 100644
+--- a/src/runtime/delivery-queue.ts
++++ b/src/runtime/delivery-queue.ts
+@@ -148,7 +148,7 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
+         }
+       : {}),
+     // A paused input released later keeps the time it first queued (B25).
+-    queuedAt: prompt._workOriginal?.queuedAt ?? Date.now(),
++    queuedAt: Date.now(),
+   };
+ }
+ 

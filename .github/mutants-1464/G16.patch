@@ -1,0 +1,12 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index cdf63eee9..e8050a030 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -3815,7 +3815,6 @@ export class RuntimeSessionDispatcher {
+           if (m.restartEpoch && m.restartEpoch !== restartEpoch)
+             m.earlierRestartEpochs = [...new Set([...(m.earlierRestartEpochs ?? []), m.restartEpoch])];
+         };
+-        keepEarlier(message);
+         message.restartEpoch = restartEpoch;
+         // Every input of a composed atom is restored for this epoch, the parts the same as the carrier: a part kept
+         // under the epoch it was saved with would be owed, and judged, in an epoch that no longer applies.

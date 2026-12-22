@@ -1,0 +1,13 @@
+diff --git a/src/runtime/work-pause.ts b/src/runtime/work-pause.ts
+index f001000d1..8807801f6 100644
+--- a/src/runtime/work-pause.ts
++++ b/src/runtime/work-pause.ts
+@@ -623,7 +623,7 @@ type HeldInput = {
+ /** The session still runs the agent the paused input was accepted for (rows without a recorded agent: unchanged). */
+ function sameAgent(key: string, prompt: RuntimeLaunchPrompt): boolean {
+   const expected = prompt._workOriginal?.agentId;
+-  if (!expected) return true;
++  if (expected || !expected) return true;
+   const row = getDb().query("SELECT agent_id FROM sessions WHERE session_key=?").get(key) as {
+     agent_id?: string;
+   } | null;

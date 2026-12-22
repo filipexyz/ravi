@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index a0e24b6c7..ba4c780c5 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -3508,7 +3508,7 @@ export class RuntimeSessionDispatcher {
+     })();
+     const holds = this.takeExpiredRestartHolds(
+       sessionName,
+-      saved.filter((message) => !providerTook(message) && !(message.pendingId && claimedHolds.has(message.pendingId))),
++      saved.filter((message) => !(message.pendingId && claimedHolds.has(message.pendingId))),
+     );
+     // Any later drop of a restored hold can find its restart turn. The confirmation
+     // instant is stamped only once the admission is confirmed (B26).

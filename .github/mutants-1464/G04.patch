@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index cdf63eee9..59eaf9221 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -1496,7 +1496,7 @@ export class RuntimeSessionDispatcher {
+         if (!matchesRestoredOwner(message, owner)) {
+           const target = message.restoredFor!;
+           const origin = getUnexpiredSession(target.sessionKey);
+-          if (!origin || origin.agentId !== target.agentId) continue;
++          if (!origin) continue;
+           named = origin.name ?? origin.sessionKey;
+         }
+         const snapshot = queuedOwner(named, message, "stashed");

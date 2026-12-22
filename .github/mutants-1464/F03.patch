@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 88d7a20ed..2234d1f3b 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -4725,7 +4725,7 @@ export class RuntimeSessionDispatcher {
+       // The name may have a new owner by now: the previous owner's inputs already moved to its own name
+       // (reconcileTransportStash), so the start takes only the current owner's inputs, never another's.
+       const currentOwner = currentQueueOwner(sessionName);
+-      if (owner && !currentOwner) return;
++      if (owner?.sessionKey !== currentOwner?.sessionKey || owner?.agentId !== currentOwner?.agentId) return;
+       // A name that had no session when the restart began has no previous owner to protect: its unstamped inputs
+       // were accepted for the name itself, and the first session to own it takes them. An input stamped for any
+       // other owner never starts here (COR-N3).

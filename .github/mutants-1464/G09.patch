@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index cdf63eee9..611f9139c 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -4879,7 +4879,7 @@ export class RuntimeSessionDispatcher {
+       const stash = this.stashedMessages.get(name)!.filter(isCurrentBootstrapInput);
+       // The start's envelope comes only from the current owner's inputs; another owner's stay in the stash (SEG-N1).
+       const owner = currentQueueOwner(name);
+-      const owned = stash.filter((m) => matchesRestoredOwner(m, owner));
++      const owned = stash;
+       const prompt = buildStashedRestartPrompt(owned);
+       if (!prompt) {
+         this.capacityBlockedRestarts.delete(name);
