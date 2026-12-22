@@ -64,6 +64,7 @@ import {
 } from "../router/sessions.js";
 import {
   dbCreateAgent,
+  dbGetAgent,
   dbUpsertChat,
   dbUpdateAgent,
   dbGetDaemonRestartPendingMessages,
@@ -3055,7 +3056,10 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
 
   function snapshotIdentity(sessionKey: string) {
     const owner = getSession(sessionKey)!;
-    return { sessionKey, sessionCreatedAt: owner.createdAt, sessionAgentId: owner.agentId };
+    // These snapshots model a running executor that is still configured.
+    if (!dbGetAgent(owner.agentId)) dbCreateAgent({ id: owner.agentId, cwd: owner.agentCwd });
+    configStore.refresh();
+    return { sessionKey, agentId: owner.agentId, sessionCreatedAt: owner.createdAt, sessionAgentId: owner.agentId };
   }
 
   it("records daemon restart snapshots for non-idle runtime sessions with pending work", async () => {

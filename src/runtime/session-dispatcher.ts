@@ -364,19 +364,26 @@ function promptRunsOnlyItsOwnText(prompt: RuntimeLaunchPrompt): boolean {
 
 type StartTarget = NonNullable<RuntimeLaunchPrompt[typeof recoveryTarget]>;
 type HeldNote = string | RuntimeLaunchPrompt;
+type NoteOwner = StartTarget & { agentId?: string; executorId?: string };
 
 // A display name can change between any two operations, including after restoration.
 // Keep the original order of ordinary and bootstrap notes in one generation-owned queue.
+function noteOwnerFor(target: NoteOwner): NoteOwner {
+  if ("executorId" in target) return target;
+  const agentId = target.agentId ?? getSession(target.sessionKey)?.agentId;
+  const config = configStore.getConfig();
+  const executor = (agentId && config.agents[agentId]) || config.agents[config.defaultAgent];
+  return { sessionKey: target.sessionKey, createdAt: target.createdAt, agentId, executorId: executor?.id };
+}
+
 class HeldTurnNotes {
   private readonly queues = new Map<string, HeldNote[]>();
 
   private key(name: string, target?: StartTarget) {
     const owner = target ?? getSessionByName(name) ?? getSession(name);
     if (!owner) return JSON.stringify([name]);
-    const agentId = "agentId" in owner ? owner.agentId : getSession(owner.sessionKey)?.agentId;
-    const config = configStore.getConfig();
-    const executor = (agentId && config.agents[agentId]) || config.agents[config.defaultAgent];
-    return JSON.stringify([owner.sessionKey, owner.createdAt, agentId, executor?.id]);
+    const { sessionKey, createdAt, agentId, executorId } = noteOwnerFor(owner);
+    return JSON.stringify([sessionKey, createdAt, agentId, executorId]);
   }
 
   get size() {
@@ -2068,12 +2075,12 @@ export class RuntimeSessionDispatcher {
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
     const consumedNotes: { index: number; note: HeldNote }[] = [];
-    const binding = prompt[recoveryTarget];
-    const target = binding
-      ? { ...binding, agentId: getSession(binding.sessionKey)?.agentId }
-      : ((sessionKeyOverride
-          ? getSession(sessionKeyOverride)
-          : (getSessionByName(sessionName) ?? getSession(sessionName))) ?? undefined);
+    const binding =
+      prompt[recoveryTarget] ??
+      (sessionKeyOverride
+        ? getSession(sessionKeyOverride)
+        : (getSessionByName(sessionName) ?? getSession(sessionName)));
+    const target = binding ? noteOwnerFor(binding) : undefined;
     try {
       await this.dispatchImmediate(
         sessionName,
@@ -2109,7 +2116,7 @@ export class RuntimeSessionDispatcher {
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
     consumedNotes: { index: number; note: HeldNote }[],
-    noteOwner: StartTarget | undefined,
+    noteOwner: NoteOwner | undefined,
     sessionKeyOverride?: string,
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
@@ -2234,7 +2241,7 @@ export class RuntimeSessionDispatcher {
       startWithStagedInputs(retainReleasedSlot).catch((error) => restoreOnCapacityRefusal(error));
     if (
       (!sessionEntry || sessionEntry.agentId === agentId) &&
-      (!noteOwner || !("agentId" in noteOwner) || noteOwner.agentId === agentId)
+      (!noteOwner || (noteOwner.agentId === agentId && noteOwner.executorId === agent.id))
     ) {
       prompt = this.consumeHeldSkipTurnMessages(sessionName, prompt, consumedNotes, noteOwner);
     }
