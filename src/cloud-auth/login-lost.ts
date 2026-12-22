@@ -92,8 +92,9 @@ function recordCloudLoginLostUnlocked(
 
 /**
  * Recording: a record that names an account is never replaced by a loss that names nothing (that account's loss stands,
- * and its approval link keeps working); a record that names nothing stays too (the first loss stands). Only a loss that
- * names ANOTHER account is a new episode.
+ * and its approval link keeps working); a record that names nothing stays for another loss that names nothing (the first
+ * loss stands) but is replaced by a loss that names an account (only that loss can be given an approval link). A loss that
+ * names ANOTHER account is a new episode and replaces the record.
  */
 function sameLostEpisode(
   existing: CloudLoginLost,
@@ -103,8 +104,11 @@ function sameLostEpisode(
   if (existing.userEmail && input.userEmail) return existing.userEmail.toLowerCase() === input.userEmail.toLowerCase();
   const existingNamesNobody = !existing.userId && !existing.userEmail;
   const inputNamesNobody = !input.userId && !input.userEmail;
-  if (existingNamesNobody || inputNamesNobody) return true;
-  // Both name an account, by different keys (an id on one side, an email on the other): not told apart, the first stands.
+  // A record that names nobody gives way to a loss that names an account; a loss that names nobody never replaces a record.
+  if (inputNamesNobody) return true;
+  if (existingNamesNobody) return false;
+  // Both name an account, by different keys (an id on one side, an email on the other): they are not told apart, so the
+  // newer one is taken as the episode of the login that matters now and replaces the record.
   return false;
 }
 

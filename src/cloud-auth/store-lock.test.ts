@@ -10,7 +10,15 @@ import { acquireKernelLock, kernelLockAvailable, readLockNote } from "./store-lo
  * decides here, so none of those orderings (a holder that releases between a look and an act, a pid that is recycled, a
  * breaker that sleeps) can exist. Synthetic files in a throwaway directory.
  */
-describe.skipIf(!kernelLockAvailable())("the kernel lock of the saved logins", () => {
+// On linux and darwin the kernel lock MUST be there: a failed `dlopen` there is a failing test, never a skipped one (without
+// it every write and removal would pass unserialized and nothing would turn red). Other systems skip, as declared.
+const KERNEL_LOCK_REQUIRED = process.platform === "linux" || process.platform === "darwin";
+
+test("the kernel lock is available on every system the Ravi state directory is supported on (linux, darwin)", () => {
+  if (KERNEL_LOCK_REQUIRED) expect(kernelLockAvailable()).toBe(true);
+});
+
+describe.skipIf(!kernelLockAvailable() && !KERNEL_LOCK_REQUIRED)("the kernel lock of the saved logins", () => {
   let dir = "";
   let path = "";
   beforeEach(() => {

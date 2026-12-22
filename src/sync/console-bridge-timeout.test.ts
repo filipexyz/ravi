@@ -560,6 +560,94 @@ describe("a Console timeout in the automatic outboxes", () => {
     expect(savedLogin.refresh).toBe("refresh-2");
   });
 
+  it("COR-N2 (B13, second try): two busy stores in a row, the second while the kept renewal is stored again, still spend no attempt: the last attempt is neither spent nor dead-lettered, and it recovers once the store writes again", async () => {
+    const event = enqueueSyncEvent({
+      domain: "crm",
+      eventType: "crm.test",
+      entityType: "item",
+      entityId: "unstored-twice",
+      idempotencyKey: "unstored-twice-1",
+      payload: { entity: "unstored-twice" },
+    })!;
+    getDb().prepare("UPDATE sync_outbox SET attempt_count = 7 WHERE id = ?").run(event.id);
+    fake.expireUploads = true;
+    savedLogin = { access: "access", refresh: "refresh" };
+    writeCloudCredentials(credentials());
+    let storeBusy = true;
+    const busyBridge = () =>
+      new ConsoleSyncBridge({
+        readCredentials: () => credentials(),
+        writeCredentials: ((renewed: CloudCredentials, env?: NodeJS.ProcessEnv, options?: object) => {
+          if (storeBusy) throw new CloudAuthError("SERVER_UNAVAILABLE", "store busy", { retryable: true });
+          writeCloudCredentials(renewed, env, options);
+          savedLogin = { access: renewed.accessToken, refresh: renewed.refreshToken };
+        }) as never,
+        createClient: (creds) =>
+          new ConsoleApiClient({ consoleUrl: creds.consoleUrl, timeoutMs: 150, actorContact: () => null }),
+      });
+    // First try: the renewal is accepted by the Console and cannot be stored. Second and third: the kept renewal is applied
+    // again and cannot be stored either. None of the three spends an attempt.
+    for (let pass = 0; pass < 3; pass += 1) {
+      letBackoffPass();
+      const failed = await busyBridge().push();
+      expect(failed).toMatchObject({ status: "failed" });
+      const record = inspectSyncRecord(event.id)!.record as { status: string; attemptCount: number };
+      expect(record.status).toBe("failed");
+      expect(record.attemptCount).toBe(7);
+    }
+    expect(fake.refreshes).toBe(1);
+    storeBusy = false;
+    letBackoffPass();
+    expect(await busyBridge().push()).toMatchObject({ status: "uploaded", acked: 1 });
+    expect(fake.refreshes).toBe(1);
+    expect(savedLogin.refresh).toBe("refresh-2");
+  });
+
+  it("COR-N2 (traces): the consumer of traces, with two busy stores in a row (the second while the kept renewal is applied again), spends no attempt of the last-attempt batch and recovers once the store writes again", async () => {
+    const row = enqueueSyncEvent({
+      now: Date.now() - 60_000,
+      domain: "runtime_trace",
+      eventType: "runtime.trace.export",
+      entityType: "trace_batch",
+      entityId: "batch-unstored",
+      idempotencyKey: "batch-unstored",
+      payload: { eventId: "trace-unstored", events: [{ n: 1 }] },
+    })!;
+    getDb().prepare("UPDATE sync_outbox SET attempt_count = 7 WHERE id = ?").run(row.id);
+    fake.expireUploads = true;
+    savedLogin = { access: "access", refresh: "refresh" };
+    writeCloudCredentials(credentials());
+    let storeBusy = true;
+    const busyBridge = () =>
+      new ConsoleSyncBridge({
+        readCredentials: () => credentials(),
+        writeCredentials: ((renewed: CloudCredentials, env?: NodeJS.ProcessEnv, options?: object) => {
+          if (storeBusy) throw new CloudAuthError("SERVER_UNAVAILABLE", "store busy", { retryable: true });
+          writeCloudCredentials(renewed, env, options);
+          savedLogin = { access: renewed.accessToken, refresh: renewed.refreshToken };
+        }) as never,
+        createClient: (creds) =>
+          new ConsoleApiClient({ consoleUrl: creds.consoleUrl, timeoutMs: 150, actorContact: () => null }),
+      });
+    for (let pass = 0; pass < 3; pass += 1) {
+      letBackoffPass();
+      const failed = await pushTraceExportBatch({ bridge: busyBridge(), limit: 25 });
+      expect(failed).toMatchObject({ status: "failed" });
+      const record = inspectSyncRecord(row.id)!.record as { status: string; attemptCount: number };
+      expect(record.status).toBe("failed");
+      expect(record.attemptCount).toBe(7);
+    }
+    expect(fake.refreshes).toBe(1);
+    storeBusy = false;
+    letBackoffPass();
+    expect(await pushTraceExportBatch({ bridge: busyBridge(), limit: 25 })).toMatchObject({
+      status: "uploaded",
+      acked: 1,
+    });
+    expect(fake.refreshes).toBe(1);
+    expect(savedLogin.refresh).toBe("refresh-2");
+  });
+
   it("says it waits for a new login in a pull too, and a plain slow upload says nothing of the kind", async () => {
     fake.expireUploads = true;
     fake.refreshDelayMs = 500;

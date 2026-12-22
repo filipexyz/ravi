@@ -423,6 +423,14 @@ export function deleteCloudCredentialsIfHolding(
   }
 }
 
+/** Every slot a logout looks at: the listed ones and the active one (a secret-store login may not have a slot directory). */
+function slotsToLookAt(env: NodeJS.ProcessEnv): string[] {
+  const ids = new Set(listCloudAuthUserIds(env));
+  const active = readPointer(env)?.activeUserId;
+  if (active) ids.add(active);
+  return [...ids];
+}
+
 /** What a logout removes: the login it read, the one a renewal made of it, and any saved login of the same account. */
 export interface LoggedOutLogin {
   refreshTokens: string[];
@@ -447,7 +455,7 @@ export function deleteCloudCredentialsOfLogout(login: LoggedOutLogin, env: NodeJ
   return underStoreLock(env, "nothing was removed.", (lock) => {
     migrateLegacyCloudAuthStore(env, true);
     let removed = 0;
-    for (const id of listCloudAuthUserIds(env)) {
+    for (const id of slotsToLookAt(env)) {
       let saved: CloudCredentials | null = null;
       try {
         saved = readCloudCredentialsForUser(id, env);
@@ -466,7 +474,7 @@ export function deleteCloudCredentialsOfLogout(login: LoggedOutLogin, env: NodeJ
         removed += 1;
       }
     }
-    for (const id of listCloudAuthUserIds(env)) {
+    for (const id of slotsToLookAt(env)) {
       let saved: CloudCredentials | null = null;
       try {
         saved = readCloudCredentialsForUser(id, env);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { serve, spawn, spawnSync } from "bun";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1124,6 +1124,43 @@ describe("one Console login refresh per machine", () => {
     expect(readCloudLoginLost()).toMatchObject({ userId: "user-other" });
   });
 
+  test("COR-N5: a record that names nobody gives way to a loss that names an account (the only one that can get a link); two losses that name nobody keep the first; an id and an email that cannot be told apart: the newer replaces", () => {
+    const nobody = recordCloudLoginLost({
+      code: "AUTH_EXPIRED",
+      reason: "nobody",
+      consoleUrl: "https://c.test",
+      userEmail: null,
+      organizationName: null,
+    });
+    const second = recordCloudLoginLost({
+      code: "AUTH_EXPIRED",
+      reason: "also nobody",
+      consoleUrl: "https://c.test",
+      userEmail: null,
+      organizationName: null,
+    });
+    expect(second.id).toBe(nobody.id);
+    const named = recordCloudLoginLost({
+      code: "AUTH_EXPIRED",
+      reason: "named",
+      consoleUrl: "https://c.test",
+      userId: "user-named",
+      userEmail: null,
+      organizationName: null,
+    });
+    expect(named.id).not.toBe(nobody.id);
+    expect(readCloudLoginLost()).toMatchObject({ userId: "user-named", reason: "named" });
+    const byEmailOnly = recordCloudLoginLost({
+      code: "AUTH_EXPIRED",
+      reason: "email only",
+      consoleUrl: "https://c.test",
+      userEmail: "someone@example.test",
+      organizationName: null,
+    });
+    expect(byEmailOnly.id).not.toBe(named.id);
+    expect(readCloudLoginLost()).toMatchObject({ userEmail: "someone@example.test", reason: "email only" });
+  });
+
   test("N20 (clearing): a login stored with no account never clears the notice of a named account, and one of that account does", () => {
     recordCloudLoginLost({
       code: "AUTH_EXPIRED",
@@ -1953,20 +1990,9 @@ esac
   });
 
   describe("the store write lock", () => {
-    const lockDir = () => join(getCloudAuthDir(), "store-write.lock");
     const shortWait = () => ({ ...process.env, [STORE_WRITE_LOCK_WAIT_ENV]: "150" });
     const restore = { activateIf: () => true } as const;
     const accountA = () => login("https://console.example.test", "refresh-0");
-
-    /** A lock as another process left it: the owner file says who and when. */
-    function _leaveLock(owner: { pid: number; at: number } | null, ageMs = 0): void {
-      mkdirSync(lockDir(), { recursive: true });
-      if (owner) writeFileSync(join(lockDir(), "owner"), JSON.stringify({ ...owner, nonce: "left-by-another" }));
-      if (ageMs > 0) {
-        const old = new Date(Date.now() - ageMs);
-        utimesSync(lockDir(), old, old);
-      }
-    }
 
     test("N3: a write that decides on the active login does not store anything without the lock, and keeps the loss record", () => {
       recordCloudLoginLost({
