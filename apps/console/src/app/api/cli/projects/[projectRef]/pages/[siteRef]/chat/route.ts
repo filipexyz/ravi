@@ -29,7 +29,7 @@ export async function PATCH(request: NextRequest, context: RouteContext) {
   return handlePageChatSettingsCli(request, context);
 }
 
-export async function handlePageChatSettingsCli(
+async function handlePageChatSettingsCli(
   request: NextRequest,
   context: RouteContext,
   deps: PageChatCliDeps & { authenticate?: typeof authenticateCliRequest } = {},
