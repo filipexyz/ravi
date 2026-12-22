@@ -35,11 +35,14 @@ function temporaryRoot(): string {
 }
 
 function worker(root: string, mode: string, name: string, resource?: string, credentialsDbPath?: string) {
+  // The resource, not the worker's temporary directory, defines the lock domain.
+  const temp = mkdtempSync(join(root, "worker-tmp-"));
   const startedAt = Date.now();
   const child = spawn([process.execPath, "--no-env-file", fixture, mode, root, name, ...(resource ? [resource] : [])], {
     cwd: root,
     env: {
       RAVI_STATE_DIR: root,
+      TMPDIR: temp,
       TZ: "UTC",
       ...(credentialsDbPath ? { RAVI_CREDENTIALS_DB_PATH: credentialsDbPath } : {}),
     },
@@ -90,7 +93,7 @@ afterEach(async () => {
 });
 
 describe("schema locks with independent processes", () => {
-  it("serializes real initializeStateSchema callbacks and publishes readiness only after migration", async () => {
+  it("serializes initializeStateSchema across separate TMPDIRs and publishes readiness only after migration", async () => {
     const root = temporaryRoot();
     const path = join(root, "state-schema.db");
     const prepared = new Database(path);
@@ -104,6 +107,10 @@ describe("schema locks with independent processes", () => {
       expect(reader.query("SELECT * FROM state_schema_versions WHERE component = 'race-component'").get()).toBe(null);
       const second = worker(root, "state-schema-contender", "second", path);
       await marker(root, "second", "blocked");
+      const firstTmp = readFileSync(join(root, "first.tmp"), "utf8");
+      const secondTmp = readFileSync(join(root, "second.tmp"), "utf8");
+      expect(firstTmp).not.toBe(secondTmp);
+      for (const path of [firstTmp, secondTmp]) expect(path.startsWith(join(root, "worker-tmp-"))).toBe(true);
       expect(existsSync(join(root, "second.entered"))).toBe(false);
       expect(existsSync(join(root, "second.published-ready"))).toBe(false);
       expect(reader.query("SELECT * FROM state_schema_versions WHERE component = 'race-component'").get()).toBe(null);
