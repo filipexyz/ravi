@@ -5991,8 +5991,10 @@ describe("recovery admission under contention", () => {
               dbUpsertDaemonRestartEpoch({ ...restart, createdAt: Date.now() });
               dispatcher.stopPoolReclaimer();
               expect(dispatcher.recordDaemonRestartSnapshot(restart)).toBe(1);
-              if (published) dispatcher["releaseRuntimeSessionStartReservation"]("busy");
+              // Releasing busy first would drain the old host's blocked restart.
+              // Let shutdown cancel the reservation without admitting a new turn.
               dispatcher.shutdownAll();
+              expect(loop).toHaveBeenCalledTimes(1);
               closeSessionStore();
               closeRouterDb();
               dispatcher = makeDispatcher();
@@ -10004,7 +10006,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "const saved = deferred",
         "const saved = false",
         "once — boot — inbox first",
-        "toHaveLength",
+        "Received: 2",
       ],
       [
         "transfer-name",
@@ -10012,7 +10014,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "if (!ownsWaitingDebounce(receipt, name))",
         "if (false)",
         "once — rename — release first",
-        "toHaveLength",
+        "Received: 2",
       ],
       [
         "recreated",
