@@ -4505,6 +4505,7 @@ describe("recovery admission under contention", () => {
         first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
         first.shutdownAll();
         resetRuntimeCredentialHealth(credential);
+        closeSessionStore();
         closeRouterDb();
         expect(dbGetDaemonRestartPendingMessages(epoch, "agent:main:other")).toEqual([]);
         const saved = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY);
