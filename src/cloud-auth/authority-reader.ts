@@ -29,6 +29,7 @@ import {
   deleteCloudCredentialsIfHolding,
   getCloudAuthDir,
   readCloudCredentials,
+  WRITE_NOT_STORED,
   type WriteCloudCredentialsOptions,
   writeCloudCredentials,
 } from "./storage.js";
@@ -339,13 +340,16 @@ export class AuthorityDocumentReader {
         // The look at the active login is made again INSIDE the store lock, right before the write (and after the check the
         // renewal itself asked for): a logout or a login to another account that lands in between is never written over.
         try {
-          (this.deps.writeCredentials ?? writeCloudCredentials)(next, this.env, {
+          const answer: unknown = (this.deps.writeCredentials ?? writeCloudCredentials)(next, this.env, {
             ...options,
             validate: () => {
               options?.validate?.();
               if (!stillActive()) throw new RenewalNoLongerActive();
             },
           });
+          // A writer that judged the renewal under its lock and stored nothing (the slot holds another login) says so: the
+          // renewal is kept, never taken for stored.
+          return answer === WRITE_NOT_STORED ? RENEWAL_NOT_WRITTEN : undefined;
         } catch (error) {
           if (!(error instanceof RenewalNoLongerActive)) throw error;
           return RENEWAL_NOT_WRITTEN;

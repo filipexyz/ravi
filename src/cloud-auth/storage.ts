@@ -149,7 +149,8 @@ export interface WriteCloudCredentialsOptions {
    * replaces ANOTHER login in the slot it writes (the slot is looked at in every store, before anything is stored) and never takes
    * the selection from another login (the selection is only moved while the active login is the continued one, read before the
    * write). When the slot holds another login nothing is stored and the write answers `WRITE_NOT_STORED`. Another login is told by
-   * its `loginId` when both have one, and by the account when neither does.
+   * its `loginId` when both have one; when only ONE of them has one (no tie of version between them) it is another login; and by
+   * the account when neither does.
    */
   continues?: ContinuedLogin;
   /**
@@ -321,53 +322,77 @@ function writeCloudCredentialsLocked(
   }
   // A continuation is judged before anything is stored: the slot it writes and the selection are read under the lock as they are.
   let continuesActive = true;
+  // Where the continued login lives when ANOTHER login holds a copy of the same slot in the other store (the fallback of a refused
+  // write leaves two logins in one slot): the continuation replaces ITS OWN copy in place and never touches the other login's.
+  let writeInFileStoreOnly = false;
+  let keepFileCopy = false;
+  // The slot the login is written in: its own, unless it is a continuation of a login that is NOT the active one and lives in the
+  // legacy slot (no account known): learning the account must not move it to a slot that nothing lists (a secret store has no
+  // list) while another login is selected, so it is renewed where it is.
+  let writeSlot = userId;
   const isContinued = (saved: CloudCredentials): boolean => continuesLogin(saved, credentials, options.continues);
   if (options.continues) {
+    let copies: LoginCopy[];
+    const { active, context } = activeLoginContext(env);
+    continuesActive = !context.readFailed && active !== null && isContinued(active);
     try {
-      for (const copy of copiesOfSlot(userId, env)) {
-        if (!isContinued(copy.saved)) return WRITE_NOT_STORED;
+      if (!continuesActive && userId !== LEGACY_CLOUD_AUTH_USER_ID) {
+        const here = copiesOfSlot(userId, env).some((copy) => isContinued(copy.saved));
+        if (!here && copiesOfSlot(LEGACY_CLOUD_AUTH_USER_ID, env).some((copy) => isContinued(copy.saved))) {
+          writeSlot = LEGACY_CLOUD_AUTH_USER_ID;
+        }
       }
+      copies = copiesOfSlot(writeSlot, env);
     } catch {
       // no-cause: a copy of the slot that cannot be read cannot be shown to be the continued login: nothing is stored over it.
       return WRITE_NOT_STORED;
     }
-    const { active, context } = activeLoginContext(env);
-    continuesActive = !context.readFailed && active !== null && isContinued(active);
+    const foreign = copies.filter((copy) => !isContinued(copy.saved));
+    const own = copies.filter((copy) => isContinued(copy.saved));
+    if (foreign.length > 0) {
+      // Another login is in the slot and the continued login is not: nothing is stored over it.
+      if (own.length === 0) return WRITE_NOT_STORED;
+      if (foreign.some((copy) => copy.store.name === backend.name)) {
+        // The other login holds the primary store's copy: the continued login must live in the file store to be replaced there.
+        if (backend.name === "file" || !own.some((copy) => copy.store.name === "file")) return WRITE_NOT_STORED;
+        writeInFileStoreOnly = true;
+      } else {
+        // The other login is the file copy: the primary store takes the renewal and that copy stays.
+        keepFileCopy = true;
+      }
+    }
   }
 
   ensureStoreDirs(env);
+  const finishInFileStore = (): undefined => {
+    const fileBackend = resolveBackend({ ...env, [CLOUD_AUTH_BACKEND_ENV]: "file" }, "file");
+    fileBackend.write(writeSlot, `${JSON.stringify(credentials, null, 2)}\n`);
+    const activated = continuesActive && shouldActivate(options, env, lock);
+    if (activated) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
+    // The legacy login is replaced only when the identified one really took its place as the active login.
+    if (activated)
+      maybeDeletePromotedLegacy(userId, previousActive, originalLegacy, credentials, options.replacesRefreshToken, env);
+    removeLegacyCredentialsFile(env);
+    clearCloudLoginLostOfAccount(credentials.user, env);
+    repairUnreadableUncertainRefresh(env, otherLoginTokens(userId, env));
+    rememberIdentitySafely(credentials, env);
+    return undefined;
+  };
+  if (writeInFileStoreOnly) return finishInFileStore();
   try {
-    withBackendHelperLock(lock.fd, () => backend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`));
+    withBackendHelperLock(lock.fd, () => backend.write(writeSlot, `${JSON.stringify(credentials, null, 2)}\n`));
   } catch (error) {
     if (backend.name !== "file") {
       log.warn(`The ${backend.name} secret store refused the write; the login was stored in the file store instead`);
-      const fileBackend = resolveBackend({ ...env, [CLOUD_AUTH_BACKEND_ENV]: "file" }, "file");
-      fileBackend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`);
-      const activated = continuesActive && shouldActivate(options, env, lock);
-      if (activated) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
-      // The legacy login is replaced only when the identified one really took its place as the active login.
-      if (activated)
-        maybeDeletePromotedLegacy(
-          userId,
-          previousActive,
-          originalLegacy,
-          credentials,
-          options.replacesRefreshToken,
-          env,
-        );
-      removeLegacyCredentialsFile(env);
-      clearCloudLoginLostOfAccount(credentials.user, env);
-      repairUnreadableUncertainRefresh(env, otherLoginTokens(userId, env));
-      rememberIdentitySafely(credentials, env);
-      return;
+      return finishInFileStore();
     }
     throw error;
   }
 
-  // The secret store took it: the copy a refused write left in the file store is older and does not stay behind.
-  if (backend.name !== "file") {
-    // (every copy of a continuation was checked above: the file copy is the continued login's, or it is not there)
-    rmSync(getCloudUserCredentialsPath(getCloudAuthUsersDir(env), userId), { force: true });
+  // The secret store took it: the copy a refused write left in the file store is older and does not stay behind (unless it is
+  // ANOTHER login's, which a continuation never removes).
+  if (backend.name !== "file" && !keepFileCopy) {
+    rmSync(getCloudUserCredentialsPath(getCloudAuthUsersDir(env), writeSlot), { force: true });
   }
   options.afterCredentialWrite?.();
   const activated = continuesActive && shouldActivate(options, env, lock);
@@ -491,6 +516,8 @@ function continuesLogin(saved: CloudCredentials, written: CloudCredentials, spec
   if (spec?.refreshTokens.includes(saved.refreshToken)) return true;
   const ourLoginId = written.loginId ?? spec?.loginId;
   if (saved.loginId && ourLoginId) return saved.loginId === ourLoginId;
+  // Only one side names its login: with no tie of version there is no proof that they are the same login.
+  if (saved.loginId || ourLoginId) return false;
   const savedId = saved.user?.id?.trim() || null;
   const ourId = written.user?.id?.trim() || null;
   return savedId !== null && ourId !== null && savedId === ourId;
@@ -557,10 +584,13 @@ export function deleteCloudCredentialsIfHolding(
       const slot = readPointer(env)?.activeUserId;
       const copies = slot ? safeCopiesOfSlot(slot, env) : [];
       const matched = copies.filter((copy) => copy.saved.refreshToken === refreshToken);
-      if (slot && matched.length > 0 && matched.length < copies.length) {
-        removeCopiesOf(
+      if (slot && matched.length > 0) {
+        // Only the stores whose copy was SEEN holding the refused token are touched: a store that did not answer (a lookup the
+        // secret store could not make reads as empty) is never taken for holding it, and never emptied for that reason.
+        removeLoginCopies(
           slot,
           matched.map((copy) => copy.store),
+          env,
         );
         return "removed";
       }
@@ -587,10 +617,11 @@ export function deleteCloudCredentialsIfHolding(
       if (saved && saved.refreshToken === refreshToken) {
         const copies = safeCopiesOfSlot(id, env);
         const matched = copies.filter((copy) => copy.saved.refreshToken === refreshToken);
-        if (matched.length > 0 && matched.length < copies.length) {
-          removeCopiesOf(
+        if (matched.length > 0) {
+          removeLoginCopies(
             id,
             matched.map((copy) => copy.store),
+            env,
           );
           return "removed-inactive";
         }
@@ -690,7 +721,10 @@ export function readCloudCredentialsWithSnapshot(env: NodeJS.ProcessEnv = proces
       throw new LocalLoginStoreError(localSelectionFailureOf(error));
     }
     // The tolerant read can fail once and the strict one answer: the selection it names is the one to read, never "no login".
-    return pointer ? readCloudCredentialsForUser(pointer.activeUserId, env) : null;
+    if (pointer) return readCloudCredentialsForUser(pointer.activeUserId, env);
+    // Nothing is selected: a login that names no account and is still saved (a removal never selects it) is the one a logout is
+    // about. `ravi logout` is the explicit act that reaches it; nothing else does.
+    return readCloudCredentialsForUser(LEGACY_CLOUD_AUTH_USER_ID, env);
   };
   if (!lock) throw new LocalLoginStoreError("busy");
   try {
@@ -919,7 +953,7 @@ export function deleteCloudCredentialsOfLogout(
     }
     // Nothing is selected after this removal while the login that names no account is still saved: said, never selected for the operator.
     let unselectedLegacy = false;
-    if (removed > 0) {
+    if (removed > 0 || (login.removedMeanwhile?.length ?? 0) > 0) {
       try {
         if (readPointer(env) === null && copiesOfSlot(LEGACY_CLOUD_AUTH_USER_ID, env).length > 0)
           unselectedLegacy = true;
@@ -938,6 +972,31 @@ function safeCopiesOfSlot(userId: string, env: NodeJS.ProcessEnv): LoginCopy[] {
   } catch {
     // no-cause: a slot that cannot be read cannot be shown to hold the token, so the caller falls back to its whole-slot rule.
     return [];
+  }
+}
+
+/**
+ * Removes the copies of ONE login from the stores that were seen holding it (never from another store) and, when nothing is left in
+ * the slot, tidies what depends on it: the owner's loss record and the selection (moved to another account, never to the legacy
+ * login; with none left nothing is selected).
+ */
+function removeLoginCopies(userId: string, stores: CloudAuthSecretBackend[], env: NodeJS.ProcessEnv): void {
+  removeCopiesOf(userId, stores);
+  let left: LoginCopy[];
+  try {
+    left = copiesOfSlot(userId, env);
+  } catch {
+    // no-cause: a slot that cannot be read is not shown to be empty: the selection and the record stay as they are.
+    return;
+  }
+  if (left.length > 0) return;
+  const sanitized = sanitizeUserId(userId);
+  clearLossOfDeletedUser(userId, env);
+  const pointer = readPointer(env);
+  if (pointer?.activeUserId === sanitized) {
+    const remaining = listCloudAuthUserIds(env).filter((id) => id !== LEGACY_CLOUD_AUTH_USER_ID && id !== sanitized);
+    if (remaining[0]) writePointer({ version: 1, activeUserId: remaining[0], backend: pointer.backend }, env);
+    else rmSync(getActiveCloudAuthPointerPath(env), { force: true });
   }
 }
 
@@ -964,7 +1023,16 @@ function copiesOfSlot(userId: string, env: NodeJS.ProcessEnv): LoginCopy[] {
       throw error;
     }
     if (raw == null) continue;
-    copies.push({ store, saved: parseStoredCredentials(raw, store.name === "file" ? path : "") });
+    const saved = parseStoredCredentials(raw, store.name === "file" ? path : "");
+    // A file copy dated in the future is not something a write of this machine made: no read uses it (see
+    // `readCloudCredentialsForUser`) and it is not judged here either.
+    if (
+      primary.name !== "file" &&
+      store.name === "file" &&
+      Date.parse(saved.updatedAt) > Date.now() + FILE_COPY_FUTURE_SKEW_MS
+    )
+      continue;
+    copies.push({ store, saved });
   }
   return copies;
 }

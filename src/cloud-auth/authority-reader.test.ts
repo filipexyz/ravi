@@ -379,6 +379,22 @@ describe("AuthorityDocumentReader", () => {
     }
   });
 
+  test("SEC-N2: a writer that answers that it stored nothing (the slot holds another login) keeps the renewal and holds the consumed token back: never a renewal taken for stored", async () => {
+    fakeConsole.expireToken = "token-1";
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    const consumed = credentials?.refreshToken ?? "";
+    try {
+      // The store's writer judged the renewal under its lock and stored nothing: it answers the marker (as the real one does).
+      const writeCredentials = () => "renewal-not-written" as unknown as void;
+      await reader({ writeCredentials }).tick();
+      expect(written).toEqual([]);
+      expect(unstoredRenewalOf<CloudCredentials>(consumed)?.accessToken).toBe("token-2");
+      expect(isRefreshUncertain(consumed)).toBe(true);
+    } finally {
+      forgetUnstoredRenewal(consumed);
+    }
+  });
+
   test("the daemon's writer stores a legitimate renewal through the check it is handed", async () => {
     fakeConsole.expireToken = "token-1";
     await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');

@@ -31,6 +31,7 @@ import {
   shouldPersistHydratedIdentity,
   readCloudCredentialsWithSnapshot,
   toSafeCloudAuthSession,
+  WRITE_NOT_STORED,
   writeCloudCredentials,
   type WriteCloudCredentialsOptions,
 } from "../../cloud-auth/storage.js";
@@ -261,8 +262,10 @@ export async function runWhoami(options: CloudWhoamiOptions = {}, deps: CloudAut
         refreshTokens: [credentials.refreshToken, result.credentials.refreshToken],
         ...(credentials.loginId ? { loginId: credentials.loginId } : {}),
       },
-      writeIf: (active) =>
-        active !== null && (isSameLoginLineage(active, credentials) || isSameLoginLineage(active, result.credentials)),
+      writeIf: (active, context) =>
+        !context.readFailed &&
+        active !== null &&
+        (isSameLoginLineage(active, credentials) || isSameLoginLineage(active, result.credentials)),
     });
   }
   const session = mergeMeIntoSession(hydrated, result.me);
@@ -344,7 +347,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
     deps.writeCredentials ??
     ((renewed: CloudCredentials, env?: NodeJS.ProcessEnv, writeOptions?: WriteCloudCredentialsOptions) => {
       try {
-        writeCloudCredentials(renewed, env, {
+        const answer: unknown = writeCloudCredentials(renewed, env, {
           ...writeOptions,
           // The renewal is written only over its own login: the slot it would take holds a login of someone else (another
           // login with no id took the single legacy slot meanwhile) and that login is never overwritten by a logout.
@@ -376,6 +379,8 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
             return isSameLoginLineage(active, renewed);
           },
         });
+        // The store judged the renewal under its lock and stored nothing (the slot holds another login): kept, not stored.
+        return answer === WRITE_NOT_STORED ? RENEWAL_NOT_WRITTEN : undefined;
       } catch (error) {
         // Not written: the renewal is kept in this process only so the logout can be sent with it.
         if (error instanceof SlotTakenByAnotherLogin) return RENEWAL_NOT_WRITTEN;
@@ -488,7 +493,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       );
     if (unselectedLegacy)
       console.log(
-        "A login that names no account is still saved on this machine and is not selected. Run `ravi login` to sign in again.",
+        "A login that names no account is still saved on this machine and is not selected. Run `ravi logout` to log it out, or `ravi login` to sign in again.",
       );
     console.log(
       revoked ? "Console session: revoked" : `Console revoke did not complete: ${revokeError?.code ?? "UNKNOWN"}`,
