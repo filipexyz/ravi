@@ -58,7 +58,10 @@
   published ref") verifies, with a simulated GitHub whose PR trails the ref and
   an injected sleep: convergence in the `pr` phase and in the final read with
   exactly the bounded re-reads and delays and no write; exhaustion as a
-  retryable `PR_PUBLICATION_INCOMPLETE` before any follow; a rerun that creates
+  retryable `PR_PUBLICATION_INCOMPLETE` in phase `pr` before any follow, and in
+  phase `verify` with the follow already reconciled and no second one on rerun;
+  a thread closed between two re-reads (`PUBLICATION_SESSION_REQUIRED`, no new
+  follow); the `stale` notice in the terminal line and in the agent-turn text; a rerun that creates
   one watch and one trigger and a third that changes nothing; a ref that moves
   before a re-read or after the PR converged (`REMOTE_REF_CHANGED`); a PR that
   changes number or node id; another field differing on first read or on a

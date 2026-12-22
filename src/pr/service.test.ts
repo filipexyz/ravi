@@ -587,6 +587,31 @@ describe("verified Git Data API publication", () => {
     expect(f.triggers).toHaveLength(1);
   });
 
+  it("exhausts in the verify phase with the follow already reconciled, and a rerun changes nothing", async () => {
+    f = publicationFixture();
+    f.setPr();
+    f.options.publication.convergence = { sleep: async () => {} };
+    let trailing = true;
+    // The list read is right (the pr phase passes); only the final verification read trails.
+    const lagging: GithubRequest = async (endpoint, method, body) => {
+      const value = (await f.request(endpoint, method, body)) as { head?: { sha: string } };
+      if (endpoint.endsWith("/pulls/7") && trailing) return { ...value, head: { ...value.head, sha: "b".repeat(40) } };
+      return value;
+    };
+    const failure = await publish(lagging).catch((error) => error);
+    expect(failure).toMatchObject({
+      code: "PR_PUBLICATION_INCOMPLETE",
+      details: { retryable: true, partial: { phase: "verify", prNumber: 7 } },
+    });
+    expect(f.watches).toHaveLength(1);
+    expect(f.triggers).toHaveLength(1);
+    expect(f.db.query("SELECT phase FROM pr_publication_events WHERE phase='complete'").all()).toEqual([]);
+    trailing = false;
+    expect((await publish(lagging)).pr).toMatchObject({ number: 7, ready: true });
+    expect(f.watches).toHaveLength(1);
+    expect(f.triggers).toHaveLength(1);
+  });
+
   it("says in the result whether the description names the published head, and never rewrites it", async () => {
     f = publicationFixture();
     const created = await publish();

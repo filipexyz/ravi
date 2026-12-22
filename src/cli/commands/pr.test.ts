@@ -289,6 +289,30 @@ describe("pr publish CLI contract", () => {
     ).rejects.toMatchObject({ code: "CALLER_CWD_REQUIRED" });
     expect(f.calls).toHaveLength(0);
   });
+  it("tells the operator's terminal when a reused PR description still names an earlier head", async () => {
+    const bodyPath = join(f.root, "body.md");
+    writeFileSync(bodyPath, "Validation: focused tests.\n");
+    const terminal: ToolContext = { cwd: f.cwd };
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (...args: unknown[]) => void lines.push(args.join(" "));
+    try {
+      const publish = () =>
+        runWithContext(terminal, () =>
+          command().publish("o/r", "dev", "Fix publication", "../body.md", f.sha(), "publisher", false, false, true),
+        );
+      await publish();
+      expect(lines.join("\n")).not.toContain("still names an earlier head");
+      lines.length = 0;
+      f.pr()!.body = `Earlier.\n\nPublication: Git Data API via ravi pr publish; head ${"c".repeat(40)}. No git push.`;
+      await publish();
+      expect(lines.join("\n")).toContain("The PR description still names an earlier head");
+      expect(f.pr()!.body).toContain("c".repeat(40));
+    } finally {
+      console.log = log;
+    }
+  });
+
   it("executes the same flow through a gateway context and satisfies the registered return schema", async () => {
     const result = await invoke(true);
     const schema = buildRegistry([PrCommands]).commands[0]!.returns!;

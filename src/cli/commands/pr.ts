@@ -63,8 +63,8 @@ ON ERROR
   STATE_SCHEMA_NOT_READY from a terminal: the installed daemon prepares state; run ravi daemon restart -m "prepare state".
   WORKTREE_DIRTY: commit changes. GIT_OBJECT_MISMATCH: inspect the object; never accept a substitute SHA.
   NON_FAST_FORWARD / REMOTE_REF_CHANGED: integrate remote changes or choose a new branch.
-  PR_PUBLICATION_INCOMPLETE: inspect partial.phase and rerun with the same --expect-sha. In phase pr, naming head.sha,
-  the PR head trailed the branch after a few short re-reads: nothing was uploaded again or edited; rerun.
+  PR_PUBLICATION_INCOMPLETE: inspect partial.phase and rerun with the same --expect-sha. Naming head.sha (phase pr or
+  verify), the PR head trailed the branch after a few short re-reads: nothing was uploaded again or edited; rerun.
   PUBLICATION_TIMEOUT: timeout reports the phase and the objects/bytes already uploaded; rerun with the same
   --expect-sha, objects GitHub already holds are skipped.
   PUBLICATION_REQUEST_TIMEOUT: one git/GitHub request passed its own limit, not the publication budget; rerun with
@@ -246,7 +246,11 @@ export class PrCommands {
       console.log(
         asJson
           ? JSON.stringify(result, null, 2)
-          : `${result.pr.url}\nPublished ${result.localSha}; ready for review. CI follow verified in ${result.follow.replySession}. Checks: ${result.checks.state}.`,
+          : `${result.pr.url}\nPublished ${result.localSha}; ready for review. CI follow verified in ${result.follow.replySession}. Checks: ${result.checks.state}.${
+              result.pr.bodyHead === "stale"
+                ? "\nThe PR description still names an earlier head; this command does not edit an existing PR, correct it by hand."
+                : ""
+            }`,
       );
       return result;
     } catch (error) {

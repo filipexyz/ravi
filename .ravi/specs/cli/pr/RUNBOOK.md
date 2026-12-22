@@ -28,10 +28,12 @@ thread publications hand CI to their durable parent.
   `dist/bundle/watch-local-state.md` for individual history checks. Keep the
   watch and trigger. A diagnosed pause requires a successful poll before
   retrying with the same expected SHA.
-- `PR_PUBLICATION_INCOMPLETE` in the `pr` phase naming `head.sha`: the branch
-  reached GitHub but the pull request's own head still trailed it after the
-  bounded re-reads. Nothing was uploaded again and the PR was not edited; rerun
-  the same command with the same `--expect-sha`. If it keeps trailing, read the
+- `PR_PUBLICATION_INCOMPLETE` naming `head.sha`, in phase `pr` or `verify`: the
+  branch reached GitHub but the pull request's own head still trailed it after
+  the bounded re-reads. Nothing was uploaded again and the PR was not edited.
+  In `pr` the follow was not touched yet; in `verify` the follow is already
+  reconciled and the PR is ready. Either way, rerun the same command with the
+  same `--expect-sha`. If it keeps trailing, read the
   PR on GitHub (`gh api repos/<r>/pulls/<n> --jq .head.sha`) before anything else.
 - `pr.bodyHead: "stale"` in the result: the PR was reused and its description
   still names an earlier head. The publication is complete and the description

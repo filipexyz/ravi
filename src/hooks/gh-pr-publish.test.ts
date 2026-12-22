@@ -769,6 +769,26 @@ describe("PR head.sha trailing the published ref (22/12, #1503)", () => {
     expect(f.watches).toHaveLength(0);
   });
 
+  it("revalidates the publishing context before every re-read: a thread lost during the wait stops it", async () => {
+    const f = fixture({ existing: true });
+    let lost = false;
+    const l = lagging(f, {
+      list: (pr) => {
+        // The PR exists and trails; the publisher's thread is gone before the first re-read.
+        if (!lost) {
+          lost = true;
+          runThreadMutation(getDb(), "DELETE FROM slack_thread_lifecycle WHERE child_session_key=?", childKey);
+        }
+        return lag(pr);
+      },
+      reads: [current],
+    });
+    await expect(publishGhPr(input, l.deps)).rejects.toMatchObject({ code: "PUBLICATION_SESSION_REQUIRED" });
+    // Stopped by the guard inside the wait: not one re-read of the PR was made, and no follow exists.
+    expect(l.counts.prReads).toBe(0);
+    expect(f.triggers).toHaveLength(0);
+  });
+
   it("does not wait when head.sha is not the only difference", async () => {
     const f = fixture({ existing: true });
     const l = lagging(f, { list: (pr) => ({ ...lag(pr), html_url: "https://github.com/o/r/pull/99" }) });
