@@ -110,7 +110,9 @@ function nativeWakeGuard(id: string, key: string, manualItem?: string) {
     return destination;
   };
   return {
-    resolve,
+    resolve: Object.assign(resolve, {
+      proof: binding ? { id, binding, manual: manualItem ? { item: manualItem, key } : undefined } : undefined,
+    }),
     check(name: string) {
       if (resolve() !== name) throw new RecoveryTargetChanged();
     },

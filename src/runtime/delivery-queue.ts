@@ -1143,7 +1143,7 @@ export interface RuntimeMessageGeneratorOptions {
   sessionName: string;
   session: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
-  beforeStashPull?: () => void;
+  beforeStashPull?: () => undefined | (() => void);
   /** Notices of restarts that cut a turn, waiting for the first delivered turn of the cut surface. */
   restartNotices?: RuntimeRestartNotices;
   capacityRetryRuntime?: {
@@ -1547,7 +1547,8 @@ export async function* createRuntimeMessageGenerator({
   transformTurnPrompt,
   traceTurnStart,
 }: RuntimeMessageGeneratorOptions): AsyncGenerator<RuntimePromptMessage> {
-  beforeStashPull?.();
+  const drained = beforeStashPull?.();
+  session.stashPulled = true;
   const stashed = stashedMessages.get(sessionName);
   if (stashed && stashed.length > 0) {
     log.info("Re-injecting stashed messages", { sessionName, count: stashed.length });
@@ -1564,7 +1565,10 @@ export async function* createRuntimeMessageGenerator({
     for (const message of withoutRepeatedRestartInputs(owned).reverse())
       session.pendingMessages.unshift({ ...message });
     if (deferred.length) stashedMessages.set(sessionName, deferred);
-    else stashedMessages.delete(sessionName);
+    else {
+      stashedMessages.delete(sessionName);
+      drained?.();
+    }
   }
 
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {

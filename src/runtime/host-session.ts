@@ -85,6 +85,7 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   /** Trusted restart snapshot only. The transport never supplies queue atoms. */
   bootstrapInput?: BootstrapInput;
   /** Trusted snapshot fields. Transport prompts cannot specify these. */
+  restartNativeWake?: import("./background-task-target.js").NativeWakeProof;
   restartTarget?: { sessionKey: string; createdAt: number };
   /** Stashed before the adapter could pull this input. Cleared at handoff. */
   unhandedAfterFailure?: true;
@@ -146,6 +147,8 @@ export interface RuntimeHostStreamingSession {
   /** Sticky wake-up flag for queue releases that happen between generator loops */
   pendingWake: boolean;
   /** Queue of messages - stays in queue until turn completes without interrupt */
+  /** The generator has already taken the initial stash ahead of the launch input. */
+  stashPulled?: boolean;
   pendingMessages: RuntimeUserMessage[];
   /** Immutable reply source for the current physical provider turn. Set only when that turn starts. */
   currentSource?: RuntimeMessageTarget;

@@ -1,7 +1,7 @@
-import { boundTaskPublisher } from "./background-task-target.js";
+import { admittedWakeDestination, boundTaskPublisher } from "./background-task-target.js";
 import { completeRuntimeCredentialAttempt } from "./credential-store.js";
 import { logRef } from "../channels/log-ref.js";
-import { resolveRetainedStartTarget } from "./start-admission-resume.js";
+import { manualNativeWakeValid, resolveRetainedStartTarget } from "./start-admission-resume.js";
 import type { DeferredPromptDelivery } from "./prompt-subscription.js";
 import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
 import {
@@ -559,16 +559,18 @@ export class RuntimeSessionDispatcher {
 
   // A new arrival can beat the next timer, and provider preparation can cross
   // the deadline. Only inputs actually held for credentials carry this clock.
-  private expireBeforeTransfer(name: string, notifiedChats?: Set<string>): void {
+  private expireBeforeTransfer(name: string, notifiedChats?: Set<string>): undefined | (() => void) {
     const messages = this.stashedMessages.get(name);
     if (!messages?.length) return;
     const kept = this.readyForTransfer(name, messages, notifiedChats);
-    if (kept === messages) return;
-    if (kept.length) this.stashedMessages.set(name, kept);
-    else {
+    if (!kept.length) {
       this.stashedMessages.delete(name);
       this.credentialWaiter.cancel(name);
+      return;
     }
+    if (kept !== messages) this.stashedMessages.set(name, kept);
+    // Only the generator knows whether it deferred a different generation.
+    return () => this.credentialWaiter.cancel(name);
   }
 
   // The restart envelope may describe a sibling. Resolve each held notice
@@ -576,9 +578,13 @@ export class RuntimeSessionDispatcher {
   private invalidHeldWake(name: string, message: RuntimeUserMessage): boolean {
     const prompt = message.launchPrompt;
     const resolve = prompt?.[resolveNativeWake];
-    if (!resolve || message.credentialDeadline === undefined || resolve()) return false;
+    // A sibling can join during cold start, after the waiter assigned its deadlines.
+    // The binding still applies even when this input has no expiry clock.
+    if (!resolve && !message.restartNativeWake && !prompt?._backgroundTask && prompt?._nativeWakeId === undefined)
+      return false;
+    if (resolve?.()) return false;
     recordRuntimeTraceEvent({
-      sessionKey: prompt[recoveryTarget]?.sessionKey ?? sessionKeyForWork(name),
+      sessionKey: prompt?.[recoveryTarget]?.sessionKey ?? sessionKeyForWork(name),
       sessionName: name,
       eventGroup: "dispatch",
       eventType: "dispatch.bound_input_dropped",
@@ -670,7 +676,19 @@ export class RuntimeSessionDispatcher {
       );
     });
     if (!owned.length) return 0;
-    appendUniqueRuntimeMessages(live.pendingMessages, owned);
+    const pending = live.pendingMessages;
+    const prior = pending.length;
+    appendUniqueRuntimeMessages(pending, owned);
+    // Match the generator's initial prepend even if the timer wins the race.
+    // Never displace a turn the consumer has already taken.
+    if (
+      !live.stashPulled &&
+      !live.turnActive &&
+      !live.currentTurnPendingIds?.length &&
+      owned.some((m) => m.credentialDeadline !== undefined)
+    ) {
+      pending.unshift(...pending.splice(prior));
+    }
     const taken = new Set(owned);
     const remaining = queue.filter((m) => !taken.has(m));
     if (remaining.length) this.stashedMessages.set(name, remaining);
@@ -1226,6 +1244,8 @@ export class RuntimeSessionDispatcher {
         pendingMessages: snapshot.pendingMessages.map((message) => {
           const target = message.launchPrompt?.[recoveryTarget];
           if (target) message.restartTarget = target;
+          const proof = message.launchPrompt?.[resolveNativeWake]?.proof;
+          if (proof) message.restartNativeWake = proof;
           const binding = message.launchPrompt?.[bootstrapBinding];
           if (!binding) return message;
           const { original, receipt, dependency } = binding;
@@ -3111,6 +3131,31 @@ export class RuntimeSessionDispatcher {
               readSnapshotMetadata().currentTurnHandedOff,
             ),
           };
+        }
+      }
+      // Rebuild the host-only check before choosing a launch envelope. A restored
+      // sibling cannot rely on another input's relationship or on an emptied outbox.
+      const launch = message.launchPrompt;
+      const proof = message.restartNativeWake;
+      if (proof || launch?._nativeWakeId !== undefined || launch?._backgroundTask) {
+        if (
+          launch &&
+          proof &&
+          proof.id === launch._nativeWakeId &&
+          target?.sessionKey === sessionKey &&
+          proof.binding?.recipient?.sessionKey === sessionKey &&
+          proof.binding.owner?.sessionKey
+        ) {
+          const resolve = () => {
+            const { binding, manual } = proof;
+            if (manual && !manualNativeWakeValid(manual.item, manual.key)) return;
+            return admittedWakeDestination(binding);
+          };
+          launch[resolveNativeWake] = Object.assign(resolve, { proof });
+        }
+        if (this.invalidHeldWake(sessionName, message)) {
+          rejected = true;
+          continue;
         }
       }
       const result = this.restorePendingInput(sessionName, sessionKey, message);
@@ -5982,6 +6027,8 @@ function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessag
   if (cloned.launchPrompt && message.launchPrompt) {
     const target = message.launchPrompt[recoveryTarget];
     if (target) cloned.launchPrompt[recoveryTarget] = target;
+    const wake = message.launchPrompt[resolveNativeWake];
+    if (wake) cloned.launchPrompt[resolveNativeWake] = wake;
     const binding = message.launchPrompt[bootstrapBinding];
     if (binding) cloned.launchPrompt[bootstrapBinding] = binding;
     if (message.launchPrompt[retainedSupplement]) cloned.launchPrompt[retainedSupplement] = true;

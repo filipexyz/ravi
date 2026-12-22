@@ -408,7 +408,7 @@ describe("RuntimePromptSubscription", () => {
 
   for (const restart of [false, true]) {
     for (const change of ["valid", "expired", "superseded", "archived", "dismissed", "forced", "later"] as const) {
-      it(`rechecks a refused manual wake after ${change} (restart=${restart})`, async () => {
+      it(`rechecks a refused manual wake after ${change} — restart=${restart}`, async () => {
         const h = await retainParentWake();
         const force = change === "forced" || change === "later";
         const turn = (id: string, at: number) => {

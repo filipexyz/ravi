@@ -3976,7 +3976,8 @@ async function drainGenerator(
   sessionName: string,
   session: RuntimeHostStreamingSession,
   stashedMessages: launcher.StartRuntimeSessionOptions["stashedMessages"],
-  beforeStashPull?: () => void,
+  beforeStashPull?: () => undefined | (() => void),
+  ids?: string[],
 ) {
   let left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
   const generator = createRuntimeMessageGenerator({
@@ -3984,8 +3985,9 @@ async function drainGenerator(
     session,
     stashedMessages,
     beforeStashPull: () => {
-      beforeStashPull?.();
+      const drained = beforeStashPull?.();
       left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
+      return drained;
     },
   });
   const turns: string[] = [];
@@ -3994,6 +3996,7 @@ async function drainGenerator(
       const result = await generator.next();
       if (result.done || !session.currentTurnPendingIds?.length) throw new Error("Missing delivery");
       turns.push(result.value.message.content);
+      ids?.push(...session.currentTurnPendingIds);
       left -= session.currentTurnPendingIds.length;
       session.onTurnComplete?.();
     }
@@ -7913,7 +7916,205 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  for (const path of ["timer", "arrival", "first-pull", "live", "rename", "alone"] as const) {
+  async function nativePair(dispatcher: RuntimeSessionDispatcher) {
+    const { runThreadMutation } = await import("../threads/schema-fence.js");
+    const { boundTaskPublisher, readNativeWake } = await import("./background-task-target.js");
+    const intake = liveIntake(dispatcher);
+    const parent = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    const publish = async (token: string, child = false) => {
+      const owner = child ? getOrCreateSession(token, "main", stateDir!, { name: token }) : parent;
+      if (child) {
+        runThreadMutation(
+          getDb(),
+          `INSERT INTO slack_thread_lifecycle (request_id, source, status, parent_session_key, parent_session_name,
+            account_id, instance_id, platform_chat_id, initial_prompt, child_session_key, child_session_name, created_at, updated_at)
+            VALUES (?,'action','open',?,'main','test','test',?,'test',?,?,?,?)`,
+          token,
+          SESSION_KEY,
+          token,
+          owner.sessionKey,
+          token,
+          Date.now(),
+          Date.now(),
+        );
+      }
+      const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+      await boundTaskPublisher(
+        owner,
+        owner.name!,
+        send,
+      )("main", {
+        prompt: token,
+        deliveryBarrier: "after_response",
+        deliveryBarrierSource: "default",
+        _backgroundTask: {
+          kind: child ? "native_task_overdue" : "native_task_finished",
+          taskIds: [token],
+          instanceId: token,
+        },
+      });
+      const id = String(send.mock.calls[0]![1]._nativeWakeId);
+      await intake.send(readNativeWake(id)!.prompt);
+      expect(readNativeWake(id)).toBeUndefined();
+    };
+    await publish("pair-A", true);
+    await publish("pair-B", true);
+    const close = (id: string) =>
+      runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET status='closed' WHERE request_id=?", id);
+    return { intake, publish, close };
+  }
+
+  for (const route of ["cold", "live", "held"] as const) {
+    for (const links of ["open", "before", "after", "both", "unbound"] as const) {
+      it(`B6 restart at generator — ${route} — ${links}`, async () => {
+        const credential = exhaustedClaudeCredential();
+        const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const epoch = "pair-restart";
+        try {
+          const { intake, publish, close } = await nativePair(first);
+          await publish("pair-R");
+          await intake.send({ prompt: "pair-M", source: SOURCE, deliveryBarrier: "after_response" });
+          const original = first.stashedMessages.get("main")!.map((m) => m.pendingId!);
+          expect(original).toHaveLength(4);
+          if (links === "before") close("pair-A");
+          dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+          first.stopPoolReclaimer();
+          first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+          first.shutdownAll();
+          closeSessionStore();
+          closeRouterDb();
+          if (links === "unbound") {
+            const saved = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
+            delete saved[0]!.restartNativeWake;
+            getDb()
+              .query(
+                "UPDATE daemon_restart_session_snapshots SET pending_messages_json=? WHERE restart_epoch=? AND session_key=?",
+              )
+              .run(JSON.stringify(saved), epoch, SESSION_KEY);
+          }
+          if (links === "after" || links === "both") close("pair-A");
+          if (links === "both") close("pair-B");
+          const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })[0]!;
+          snapshot.metadata = { ...snapshot.metadata, crashRecoveryRestartResumeMode: "pending_only" };
+          const sent: RuntimeLaunchPrompt[] = [];
+          const result = await deliverDaemonRestartSessionEvent(
+            {
+              sessionName: "main",
+              sessionKey: SESSION_KEY,
+              kind: "active",
+              restartEpoch: epoch,
+              reason: "test",
+              snapshot,
+            },
+            {
+              hasDelivery: dbHasDaemonRestartResumeDelivery,
+              markDelivered: dbMarkDaemonRestartResumeDelivered,
+              isTerminalTaskSession: () => false,
+              resolveSource: () => undefined,
+              publish: async (_name, payload) => {
+                sent.push(payload);
+              },
+            },
+          );
+          expect(result.status).toBe("delivered");
+          expect(sent[0]?._daemonRestartResume?.pendingOnly).toBeTrue();
+          const second = liveIntake(next);
+          const live = generatorSession(SESSION_KEY, []);
+          if (route === "live") next.streamingSessions.set("main", live);
+          if (route === "held") {
+            await second.send(sent[0]!);
+            expect(next.credentialWaiter.has("main")).toBeTrue();
+          }
+          resetRuntimeCredentialHealth(credential);
+          const ids: string[] = [];
+          const seen: string[] = [];
+          const capture = async (
+            session: RuntimeHostStreamingSession,
+            before?: launcher.StartRuntimeSessionOptions["beforeStashPull"],
+          ) => {
+            const text = await drainGenerator("main", session, next.stashedMessages, before, ids);
+            seen.push(...(text.match(/pair-[ABRM]/g) ?? []));
+          };
+          const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+            await capture(generatorSession(SESSION_KEY, []), options.beforeStashPull);
+          });
+          if (route === "held") await next.credentialWaiter.check("main");
+          else await second.send(sent[0]!);
+          if (route === "live") {
+            await capture(live);
+            next.streamingSessions.delete("main");
+          }
+          await second.send(sent[0]!);
+          expect(second.msg.nak).not.toHaveBeenCalled();
+          const offset = links === "open" ? 0 : links === "both" ? 2 : 1;
+          expect(seen).toEqual(["pair-A", "pair-B", "pair-R", "pair-M"].slice(offset));
+          expect(ids).toEqual(original.slice(offset));
+          expect(launch).toHaveBeenCalledTimes(route === "live" ? 0 : 1);
+          expect(next.stashedMessages.size).toBe(0);
+          expect(next.credentialWaiter.size).toBe(0);
+        } finally {
+          next.streamingSessions.clear();
+          first.shutdownAll();
+          next.shutdownAll();
+        }
+      });
+    }
+  }
+
+  for (const order of ["timer", "generator"] as const) {
+    for (const links of ["open", "first", "second", "both"] as const) {
+      it(`B6 occupied queue — ${order} first — ${links}`, async () => {
+        const credential = exhaustedClaudeCredential();
+        const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        try {
+          const { publish, close } = await nativePair(dispatcher);
+          const original = dispatcher.stashedMessages.get("main")!.map((m) => m.pendingId!);
+          expect(original).toHaveLength(2);
+          resetRuntimeCredentialHealth(credential);
+          let firstPull: launcher.StartRuntimeSessionOptions["beforeStashPull"];
+          const live = generatorSession(SESSION_KEY, []);
+          spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+            live.pendingMessages.push(createQueuedRuntimeUserMessage(options.prompt));
+            firstPull = options.beforeStashPull;
+            dispatcher.streamingSessions.set("main", live);
+          });
+          await publish("pair-M");
+          expect(live.pendingMessages).toHaveLength(1);
+          const last = live.pendingMessages[0]!.pendingId!;
+          if (links === "first" || links === "both") close("pair-A");
+          if (links === "second" || links === "both") close("pair-B");
+          if (order === "timer") expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+          const ids: string[] = [];
+          const text = await drainGenerator("main", live, dispatcher.stashedMessages, firstPull, ids);
+          const indices = links === "both" ? [] : links === "first" ? [1] : links === "second" ? [0] : [0, 1];
+          expect([...(text.match(/pair-[ABM]/g) ?? [])]).toEqual([
+            ...indices.map((i) => ["pair-A", "pair-B"][i]!),
+            "pair-M",
+          ]);
+          expect(ids).toEqual([...indices.map((i) => original[i]), last]);
+          expect(dispatcher.stashedMessages.size).toBe(0);
+          expect(dispatcher.credentialWaiter.size).toBe(0);
+          expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+        } finally {
+          dispatcher.streamingSessions.clear();
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
+  for (const path of [
+    "timer",
+    "arrival",
+    "first-pull",
+    "live",
+    "rename",
+    "alone",
+    "second",
+    "starting",
+    "reservation",
+  ] as const) {
     for (const closed of [false, true]) {
       it(`B6 credential wake at generator — ${path} — ${closed ? "closed" : "open"}`, async () => {
         const { runThreadMutation } = await import("../threads/schema-fence.js");
@@ -7931,6 +8132,8 @@ describe("recovery admission under contention", () => {
         const close = () =>
           runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET status='closed' WHERE request_id='b6'");
         const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+        const isolated = path === "alone" || path === "reservation";
+        let deadlineId: string | undefined;
         const hold = async (owner: typeof parent, text: string) => {
           await boundTaskPublisher(
             owner,
@@ -7949,7 +8152,15 @@ describe("recovery admission under contention", () => {
           const id = String(send.mock.calls.at(-1)![1]._nativeWakeId);
           await intake.send(readNativeWake(id)!.prompt);
           expect(readNativeWake(id)).toBeUndefined();
-          expect(dispatcher.credentialWaiter.has("main")).toBeTrue();
+          const queued = dispatcher.stashedMessages.get("main")?.at(-1);
+          expect(queued?.message.content).toContain(text);
+          if (owner === child) deadlineId = queued?.pendingId;
+          if (path === "starting" && owner === child) {
+            expect(dispatcher.startingSessions.has("main")).toBeTrue();
+            expect(queued?.credentialDeadline).toBeUndefined();
+          } else {
+            expect(dispatcher.credentialWaiter.has("main")).toBeTrue();
+          }
         };
         try {
           runThreadMutation(
@@ -7962,19 +8173,31 @@ describe("recovery admission under contention", () => {
             Date.now(),
             Date.now(),
           );
-          await hold(child, "deadline-b6");
-          if (path !== "alone") await hold(parent, "result-b6");
+          if (path !== "starting" && path !== "second") await hold(child, "deadline-b6");
+          if (!isolated) await hold(parent, "result-b6");
+          if (path === "second") await hold(child, "deadline-b6");
           if (path === "live" || path === "timer") await intake.send({ prompt: "fresh-b6", source: SOURCE });
-          expect(dispatcher.stashedMessages.get("main")?.length).toBe(
-            path === "alone" ? 1 : path === "live" || path === "timer" ? 3 : 2,
-          );
-          if (closed && path !== "first-pull" && path !== "live") close();
+          if (closed && !["first-pull", "live", "starting", "reservation"].includes(path)) close();
           if (path === "rename") changeOwner("vacant");
           const name = path === "rename" ? "moved" : "main";
           resetRuntimeCredentialHealth(credential);
           const seen: string[] = [];
           const capture = (text: string) => seen.push(...(text.match(/deadline-b6|result-b6|fresh-b6/g) ?? []));
+          if (path === "reservation") {
+            const start = dispatcher.startStreamingSession.bind(dispatcher);
+            spyOn(dispatcher, "startStreamingSession").mockImplementation((...args) => {
+              const pending = start(...args);
+              // The real start has reserved its slot and yielded before assertRecoveryTarget.
+              if (closed) close();
+              return pending;
+            });
+          }
           const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+            if (path === "starting") {
+              await hold(child, "deadline-b6");
+              await intake.send({ prompt: "fresh-b6", source: SOURCE });
+              if (closed) close();
+            }
             if (closed && path === "first-pull") close();
             expect(options.sessionName).toBe(name);
             capture(await deliveredText(options));
@@ -7988,19 +8211,29 @@ describe("recovery admission under contention", () => {
             expect(await check).toBe("released");
             capture(await drainGenerator(name, live, dispatcher.stashedMessages));
             dispatcher.streamingSessions.delete(name);
-          } else if (path === "timer" || path === "alone") {
-            await dispatcher.credentialWaiter.check(name);
+          } else if (path === "timer" || isolated || path === "starting") {
+            const outcome = await dispatcher.credentialWaiter.check(name);
+            if (isolated) {
+              expect(outcome).toBe(path === "alone" && closed ? "released" : "resumed");
+              expect(dispatcher.credentialWaiter.size).toBe(0);
+            }
           } else {
             await intake.send({ prompt: "fresh-b6", source: SOURCE }, name);
           }
           expect(dispatcher.stashedMessages.size).toBe(0);
           expect(await dispatcher.credentialWaiter.check(name)).toBe("released");
           expect(dispatcher.credentialWaiter.size).toBe(0);
-          expect(launch).toHaveBeenCalledTimes(path === "live" || (closed && path === "alone") ? 0 : 1);
-          expect(seen).toEqual([
-            ...(closed ? [] : ["deadline-b6"]),
-            ...(path === "alone" ? [] : ["result-b6", "fresh-b6"]),
-          ]);
+          expect(launch).toHaveBeenCalledTimes(path === "live" || (closed && isolated) ? 0 : 1);
+          const expected = isolated ? [] : ["result-b6", "fresh-b6"];
+          if (!closed) expected.splice(path === "second" || path === "starting" ? 1 : 0, 0, "deadline-b6");
+          expect(seen).toEqual(expected);
+          if (!deadlineId) throw new Error("Missing pending ID for the parent notice");
+          const drops = listSessionEventsForTest(SESSION_KEY).filter(
+            (event) => event.eventType === "dispatch.bound_input_dropped",
+          );
+          expect(drops.map((event) => event.payloadJson)).toEqual(
+            closed ? [{ pendingId: deadlineId, reason: "native_wake_invalidated" }] : [],
+          );
           const republish = mock(async () => {});
           await reconcileNativeWakes(republish, Date.now() + 20 * 60_000);
           expect(republish).not.toHaveBeenCalled();
@@ -9812,6 +10045,62 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
       [
+        "native-restart",
+        "session-dispatcher",
+        "return admittedWakeDestination(binding);",
+        "return sessionName;",
+        "B6 restart at generator — cold — after",
+        "toEqual",
+      ],
+      [
+        "native-order",
+        "session-dispatcher",
+        "pending.unshift(...pending.splice(prior));",
+        "",
+        "B6 occupied queue — timer first — open",
+        "toEqual",
+      ],
+      [
+        "native-prune",
+        "session-dispatcher",
+        "if (this.invalidHeldWake(sessionName, message)) {\n        removed.add(message);",
+        "if (false) {\n        removed.add(message);",
+        "B6 credential wake at generator — alone — closed",
+        "toBe",
+      ],
+      [
+        "native-transfer",
+        "session-dispatcher",
+        "messages.filter((m) => this.invalidHeldWake(name, m))",
+        "[]",
+        "B6 credential wake at generator — first-pull — closed",
+        "toEqual",
+      ],
+      [
+        "native-no-clock",
+        "session-dispatcher",
+        "if (resolve?.()) return false;",
+        "if (message.credentialDeadline === undefined || resolve?.()) return false;",
+        "B6 credential wake at generator — starting — closed",
+        "toEqual",
+      ],
+      [
+        "native-resume",
+        "session-dispatcher",
+        'return this.stashedMessages.has(sessionName) ? "target_changed" : "started";',
+        'return "target_changed";',
+        "B6 credential wake at generator — reservation — closed",
+        "toBe",
+      ],
+      [
+        "native-manual",
+        "prompt-subscription",
+        "if (destination && manualItem && !manualNativeWakeValid(manualItem, key)) {",
+        "if (false) {",
+        "rechecks a refused manual wake after expired — restart=false",
+        "toEqual",
+      ],
+      [
         "confirmed-replan",
         "session-dispatcher",
         "wasRestartEpochConfirmed(sessionKey, pendingId, restartResume.restartEpoch) ||",
@@ -10938,7 +11227,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const suite =
         label === "busy-reschedule"
           ? "credential-wait"
-          : label.startsWith("page")
+          : label.startsWith("page") || label === "native-manual"
             ? "prompt-subscription"
             : source.startsWith("codex-")
               ? source

@@ -17,6 +17,9 @@ const reconciliationDelay = 60_000;
 type Owner = Pick<SessionEntry, "sessionKey" | "agentId" | "createdAt">;
 type Binding = { owner: Owner; recipient: Owner; thread?: string };
 
+// Only the local restart snapshot can carry this proof. It contains no notice text.
+export type NativeWakeProof = { id: string; binding: Binding; manual?: { item: string; key: string } };
+
 function identity({ sessionKey, agentId, createdAt }: Owner): Owner {
   return { sessionKey, agentId, createdAt };
 }

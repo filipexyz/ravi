@@ -251,7 +251,9 @@ export class CancelledBootstrapInput extends Error {
 /** Prompt message structure */
 export interface PromptMessage {
   [recoveryTarget]?: { sessionKey: string; createdAt: number };
-  [resolveNativeWake]?: () => string | undefined;
+  [resolveNativeWake]?: (() => string | undefined) & {
+    proof?: import("./background-task-target.js").NativeWakeProof;
+  };
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
   [boundNotes]?: {
