@@ -603,14 +603,7 @@ type HeldInput = {
   admitted: number;
 };
 export async function drainReleasedWork(
-  run: (
-    name: string,
-    prompt: RuntimeLaunchPrompt,
-    admitted: boolean,
-    key: string,
-    createdAt: number,
-    receipt: string,
-  ) => Promise<void>,
+  run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string, createdAt: number) => Promise<void>,
   lane?: {
     inLane(name: string, work: () => Promise<void>): Promise<void>;
     busy(name: string): boolean;
@@ -692,7 +685,10 @@ export async function drainReleasedWork(
       }
       // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
       try {
-        await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at, row.receipt);
+        // Only the release queue can attest the manual receipt. Never trust
+        // a serialized copy. Native readmission reloads the actual envelope.
+        if (!row.admitted && prompt._nativeWakeId) prompt._workReceipt = row.receipt;
+        await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at);
       } catch (error) {
         if (!isRetryableStartRefusal(error)) throw error;
         refusals++;

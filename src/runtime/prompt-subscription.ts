@@ -509,7 +509,7 @@ export class RuntimePromptSubscription {
     this.retryPendingRestarts();
     this.options.retryPausedSuccessors?.();
     return drainReleasedWork(
-      async (name, prompt, admitted, sessionKey, createdAt, receipt) => {
+      async (name, prompt, admitted, sessionKey, createdAt) => {
         // This queue owns the next retry. Never wait out live intake backoff.
         const run = (accepted: RuntimeLaunchPrompt) =>
           this.options.handlePrompt(name, {
@@ -519,7 +519,7 @@ export class RuntimePromptSubscription {
           });
         if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
         else if (admitted) await run(prompt);
-        else await this.readmit(name, prompt, run, receipt);
+        else await this.readmit(name, prompt, run, prompt._workReceipt);
       },
       {
         cursor: this.releaseCursor,
