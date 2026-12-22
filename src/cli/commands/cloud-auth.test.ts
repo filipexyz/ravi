@@ -24,6 +24,8 @@ import { runLogin, runLogout, runWhoami } from "./cloud-auth.js";
 let stateDir: string | null = null;
 
 afterEach(async () => {
+  // A logout whose local removal is incomplete sets the exit code of the process (N29): a test never leaves it set.
+  process.exitCode = 0;
   closeConsoleScopeStore();
   if (stateDir) {
     await cleanupIsolatedRaviState(stateDir);

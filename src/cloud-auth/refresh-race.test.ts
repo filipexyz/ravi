@@ -2292,6 +2292,8 @@ esac
             await runLogout({ json: true }, { client });
           } finally {
             rmSync(failFind, { force: true });
+            // The logout says the local removal is incomplete (B is kept): that sets the exit code of the process (N29).
+            process.exitCode = 0;
           }
           const stored = readFileSync(join(shimDir, "store", "_legacy"), "utf8");
           expect(stored).toContain("refresh-b");
