@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PrCommands } from "./pr.js";
 import { buildRegistry } from "../registry-snapshot.js";
+import { getCommandsMetadata } from "../decorators.js";
 import { runWithContext, type ToolContext } from "../context.js";
 import { ContractError } from "../agent-contract.js";
 import { enforceCliCommandAuthorization } from "../command-access.js";
@@ -88,6 +89,12 @@ describe("pr publish CLI contract", () => {
     });
     expect(entry.options.find((opt) => opt.name === "execute")?.index).toBe(8);
     expect(entry.options.find((opt) => opt.name === "replySession")?.index).toBe(5);
+  });
+  it("tells the reader not to rerun when a person put the PR back to draft", () => {
+    const help = getCommandsMetadata(PrCommands).find((command) => command.name === "publish")?.helpAfter ?? "";
+    // The rerun line and its one exception stay together: a rerun finds a draft and promotes it.
+    expect(help).toContain("rerun with the same --expect-sha, EXCEPT when partial.draftRefused");
+    expect(help).toContain("ask them first, a rerun finds a draft and promotes it");
   });
   it("admits the operator's terminal at command admission, and still no unresolved runtime principal", () => {
     const entry = buildRegistry([PrCommands]).commands[0]!;

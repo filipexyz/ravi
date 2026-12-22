@@ -42,7 +42,7 @@ a success claim.
   the verified publication, the PR MUST be re-read a bounded number of times
   (4, after 250/500/1000/2000 ms), in the `pr` phase and again in the final
   verification. The waits add at most 7.5 s of sleeping in total (3.75 s per phase),
-  outside the I/O and the publication budget. Before each re-read the branch ref MUST still be exactly the
+  not counting the I/O, and inside the publication budget: the budget is a wall-clock deadline that the sleeping consumes. Before each re-read the branch ref MUST still be exactly the
   published SHA, the PR MUST still be the same pull request (number and node
   id), and any other difference MUST fail at once naming it. Before concluding,
   the ref MUST be read again, and the publishing context is revalidated before

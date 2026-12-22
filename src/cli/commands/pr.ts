@@ -63,7 +63,8 @@ ON ERROR
   STATE_SCHEMA_NOT_READY from a terminal: the installed daemon prepares state; run ravi daemon restart -m "prepare state".
   WORKTREE_DIRTY: commit changes. GIT_OBJECT_MISMATCH: inspect the object; never accept a substitute SHA.
   NON_FAST_FORWARD / REMOTE_REF_CHANGED: integrate remote changes or choose a new branch.
-  PR_PUBLICATION_INCOMPLETE: inspect partial.phase and rerun with the same --expect-sha. Naming head.sha (phase pr or
+  PR_PUBLICATION_INCOMPLETE: inspect partial.phase and rerun with the same --expect-sha, EXCEPT when partial.draftRefused
+  is true: a person put the PR back to draft, ask them first, a rerun finds a draft and promotes it. Naming head.sha (phase pr or
   verify), the PR head trailed the branch after a few short re-reads: the wait uploaded and edited nothing, and in verify the
   follow and any promotion of a draft are already done; rerun the same command.
   PUBLICATION_TIMEOUT: timeout reports the phase and the objects/bytes already uploaded; rerun with the same
