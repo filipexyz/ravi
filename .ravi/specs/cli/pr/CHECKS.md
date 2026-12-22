@@ -69,8 +69,11 @@
   and `pr.bodyHead` as `current`, `stale` or `unmarked` on a reused PR. The
   same block proves, each failing against the previous implementation: a ready
   PR put back to draft during the wait is not promoted (with and without the head
-  trailing) while an initial draft is promoted exactly once; a draft on the first
-  final read fails at once; a ref that moves during the last read, is removed,
+  trailing) while an initial draft is promoted exactly once; a PR that was ready
+  and reads as a draft in the final verification (first read, with or without
+  the head trailing, or on a re-read) is refused as not retryable with the next
+  step "ask the person", while a draft this publication promoted and the final
+  read still shows is the retryable "still draft"; a ref that moves during the last read, is removed,
   has another name or is not a commit is never reported as a lag; the final read
   is anchored to the followed PR (number and node id), with and without lag.
   `bun test src/pr/service.test.ts` proves the journal rows of a `verify`

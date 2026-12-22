@@ -64,7 +64,8 @@ ON ERROR
   WORKTREE_DIRTY: commit changes. GIT_OBJECT_MISMATCH: inspect the object; never accept a substitute SHA.
   NON_FAST_FORWARD / REMOTE_REF_CHANGED: integrate remote changes or choose a new branch.
   PR_PUBLICATION_INCOMPLETE: inspect partial.phase and rerun with the same --expect-sha. Naming head.sha (phase pr or
-  verify), the PR head trailed the branch after a few short re-reads: nothing was uploaded again or edited; rerun.
+  verify), the PR head trailed the branch after a few short re-reads: the wait uploaded and edited nothing, and in verify the
+  follow and any promotion of a draft are already done; rerun the same command.
   PUBLICATION_TIMEOUT: timeout reports the phase and the objects/bytes already uploaded; rerun with the same
   --expect-sha, objects GitHub already holds are skipped.
   PUBLICATION_REQUEST_TIMEOUT: one git/GitHub request passed its own limit, not the publication budget; rerun with

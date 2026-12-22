@@ -148,7 +148,7 @@ export async function executePublication(
     journal?: (plan: PreparedPublication["plan"], provenance: Record<string, string | null>) => PublicationJournal;
     publication?: Omit<
       GhPrPublicationDeps,
-      "request" | "phase" | "onPr" | "onPrObserved" | "beforeFollow" | "afterFollow"
+      "request" | "phase" | "onPr" | "onPrObserved" | "knownReady" | "beforeFollow" | "afterFollow"
     >;
   },
 ) {
@@ -281,6 +281,8 @@ export async function executePublication(
         phase: (phase) => {
           partial.phase = phase;
         },
+        // A PR the plan already saw ready: a later draft is a person's decision, not a draft to promote.
+        knownReady: plan.prAction === "reuse",
         // The PR is known before its head converges, so an exhausted wait still names it.
         onPrObserved: (pr) => {
           partial.prNumber = pr.number;
@@ -375,6 +377,9 @@ export async function executePublication(
     // Carry only the typed pause signal into this attempt's verified progress.
     const paused = z.object({ localPollingPaused: z.literal(true) }).safeParse(failure.details?.partial);
     if (failure.code === "PR_PUBLICATION_INCOMPLETE" && paused.success) Object.assign(partial, paused.data);
+    // Same for a ready PR a person put back to draft: the typed flag crosses the gateway, the remote text does not.
+    const refused = z.object({ draftRefused: z.literal(true) }).safeParse(failure.details?.partial);
+    if (failure.code === "PR_PUBLICATION_INCOMPLETE" && refused.success) Object.assign(partial, refused.data);
     throw prError(failure.code, failure.message, { ...failure.details, partial }, failure.exitCode);
   } finally {
     journal.close();

@@ -30,15 +30,19 @@ thread publications hand CI to their durable parent.
   retrying with the same expected SHA.
 - `PR_PUBLICATION_INCOMPLETE` naming `head.sha`, in phase `pr` or `verify`: the
   branch reached GitHub but the pull request's own head still trailed it after
-  the bounded re-reads. Nothing was uploaded again and the PR was not edited.
-  In `pr` the follow was not touched yet; in `verify` the follow is already
-  reconciled and the PR is ready. Either way, rerun the same command with the
+  the bounded re-reads. The wait itself uploaded nothing and edited nothing
+  on the PR. In `pr` the follow was not touched yet; in `verify` the follow is
+  already reconciled and a draft this publication found was already promoted,
+  so those effects exist even though the publication is incomplete. Either way, rerun the same command with the
   same `--expect-sha`. If it keeps trailing, read the
   PR on GitHub (`gh api repos/<r>/pulls/<n> --jq .head.sha`) before anything else.
 - `PR_PUBLICATION_INCOMPLETE` saying the PR "was put back to draft while
-  publishing": a person returned a ready PR to draft during the wait. It was not
-  promoted again; ask them before running the same command, which would promote
-  the draft it now finds.
+  publishing" (phase `pr` or `verify`, never retryable): a person returned a
+  ready PR to draft while the publication ran. It was not promoted again; ask
+  them before running the same command, which would promote the draft it now
+  finds. "PR is still draft" (retryable) is different: the PR was a draft when
+  found and this publication promoted it, but the final read does not show it
+  yet; rerun the same command.
 - `REMOTE_REF_CHANGED` after a wait for `head.sha`: the branch moved or was
   removed while the PR head trailed. Read the remote branch before anything else;
   this is not a lag and a rerun does not fix it.

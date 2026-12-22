@@ -41,7 +41,8 @@ a success claim.
   the next read was right). When `head.sha` is the ONLY field that differs from
   the verified publication, the PR MUST be re-read a bounded number of times
   (4, after 250/500/1000/2000 ms), in the `pr` phase and again in the final
-  verification. Before each re-read the branch ref MUST still be exactly the
+  verification. The waits add at most 7.5 s of sleeping in total (3.75 s per phase),
+  outside the I/O and the publication budget. Before each re-read the branch ref MUST still be exactly the
   published SHA, the PR MUST still be the same pull request (number and node
   id), and any other difference MUST fail at once naming it. Before concluding,
   the ref MUST be read again, and the publishing context is revalidated before
@@ -50,11 +51,17 @@ a success claim.
   moved or was removed is `REMOTE_REF_CHANGED` on any re-read AND once more after
   the last re-read, so a branch that changed during the last read is never
   reported as a lag. Every read of the PR, in both phases, MUST be the pull
-  request the follow was registered for (number and node id). A PR that was
-  ready and comes back as a draft was put back by a person: it is refused with
-  `PR_PUBLICATION_INCOMPLETE` and never promoted again, and in the final
-  verification a draft is refused on the first read, without waiting. A draft
-  that was already a draft in the `pr` phase is still promoted exactly once.
+  request the follow was registered for (number and node id). A PR that this
+  publication saw ready at any read (the plan, the first read, a re-read, in
+  either phase) and that reads as a draft later was put back by a person: it is refused with
+  `PR_PUBLICATION_INCOMPLETE` (not retryable, and its next step is to ask
+  that person, since a rerun finds a draft and promotes it) and never promoted
+  again, in the `pr` phase and in the final verification alike, including a
+  draft on the first final read, which is refused without waiting. A draft that
+  was already a draft in the `pr` phase is still promoted exactly once; if the
+  final verification still reads it as a draft, that is a retryable
+  `PR_PUBLICATION_INCOMPLETE` ("still draft"), because the promotion was this
+  publication's own.
   Once the PR is known to be this publication's, its number is recorded in the
   partial result even if its head never converges. Exhaustion is a
   retryable `PR_PUBLICATION_INCOMPLETE` whose phase says where the wait ran:

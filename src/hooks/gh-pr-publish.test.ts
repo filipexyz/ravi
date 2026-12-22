@@ -823,14 +823,81 @@ describe("PR head.sha trailing the published ref (22/12, #1503)", () => {
     expect(f.calls.filter((call) => call.endpoint === "graphql")).toHaveLength(1);
   });
 
-  it("refuses a draft on the first final read at once, without waiting for the head", async () => {
+  it("never retries a PR put back to draft after the follow: first final read or re-read, right or trailing head", async () => {
+    const draft = (pr: Pr): Pr => ({ ...pr, draft: true });
+    const cases: Array<[string, Array<(pr: Pr) => Pr>]> = [
+      ["first read, right head", [draft]],
+      ["first read, trailing head", [(pr) => draft(lag(pr))]],
+      ["re-read, right head", [lag, draft]],
+      ["re-read, trailing head", [lag, (pr) => draft(lag(pr))]],
+    ];
+    for (const [name, reads] of cases) {
+      const f = fixture({ existing: true });
+      const l = lagging(f, { reads });
+      const failure = await publishGhPr(input, l.deps).catch((error) => error);
+      expect(failure, name).toMatchObject({
+        code: "PR_PUBLICATION_INCOMPLETE",
+        details: {
+          retryable: false,
+          partial: { draftRefused: true },
+          suggestedAction: expect.stringContaining("Ask the person"),
+        },
+      });
+      expect(JSON.stringify(failure.details), name).not.toContain("rerun the same");
+      expect(failure.message, name).toContain("put back to draft");
+      // The follow was confirmed before the final verification, and nothing was promoted.
+      expect(f.watches, name).toHaveLength(1);
+      expect(
+        f.calls.filter((call) => call.endpoint === "graphql"),
+        name,
+      ).toEqual([]);
+    }
+  });
+
+  it("refuses a PR first seen ready at an intermediate read of the wait and a draft again later, in either order of head", async () => {
+    for (const lastTrails of [false, true]) {
+      const f = fixture({ existing: true, draft: true });
+      // The list shows a draft with a trailing head; a person marks it ready (first re-read, still trailing) and
+      // puts it back to draft (second re-read, with the right head or still trailing).
+      const l = lagging(f, {
+        list: lag,
+        reads: [(pr) => ({ ...lag(pr), draft: false }), (pr) => ({ ...(lastTrails ? lag(pr) : pr), draft: true })],
+      });
+      const failure = await publishGhPr(input, l.deps).catch((error) => error);
+      expect(failure).toMatchObject({
+        code: "PR_PUBLICATION_INCOMPLETE",
+        details: { retryable: false, partial: { draftRefused: true } },
+      });
+      expect(f.calls.filter((call) => call.endpoint === "graphql")).toEqual([]);
+      expect(f.watches).toHaveLength(0);
+      expect(f.triggers).toHaveLength(0);
+    }
+  });
+
+  it("does not promote a draft that a person made ready by another route", async () => {
+    const f = fixture({ existing: true, draft: true });
+    const l = lagging(f, { list: lag, reads: [(pr) => ({ ...pr, draft: false })] });
+    expect(await publishGhPr(input, l.deps)).toMatchObject({ ready: true });
+    expect(f.calls.filter((call) => call.endpoint === "graphql")).toEqual([]);
+  });
+
+  it("refuses a draft when the plan had already seen the PR ready", async () => {
     const f = fixture({ existing: true });
-    // The list read is ready and right; the final read comes back draft and trailing.
-    const l = lagging(f, { reads: [(pr) => ({ ...lag(pr), draft: true })] });
+    const l = lagging(f, { list: (pr) => ({ ...pr, draft: true }) });
+    const failure = await publishGhPr(input, { ...l.deps, knownReady: true }).catch((error) => error);
+    expect(failure).toMatchObject({ details: { retryable: false, partial: { draftRefused: true } } });
+    expect(f.calls.filter((call) => call.endpoint === "graphql")).toEqual([]);
+    expect(f.watches).toHaveLength(0);
+  });
+
+  it("keeps a draft this publication promoted a retryable incomplete result when the promotion is not visible yet", async () => {
+    const f = fixture({ existing: true, draft: true });
+    // The promotion was written; the final read still shows the draft (GitHub answers late).
+    const l = lagging(f, { reads: [(pr) => ({ ...pr, draft: true })] });
     const failure = await publishGhPr(input, l.deps).catch((error) => error);
     expect(failure).toMatchObject({ code: "PR_PUBLICATION_INCOMPLETE", details: { retryable: true } });
     expect(failure.message).toContain("still draft");
-    expect(l.sleeps).toEqual([]);
+    expect(f.calls.filter((call) => call.endpoint === "graphql")).toHaveLength(1);
   });
 
   it("says the branch moved when it changes during the last read, not that the head trails", async () => {

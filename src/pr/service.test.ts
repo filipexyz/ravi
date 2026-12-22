@@ -620,6 +620,57 @@ describe("verified Git Data API publication", () => {
     expect(f.triggers).toHaveLength(1);
   });
 
+  describe("a ready PR a person put back to draft", () => {
+    const refused = async (phase: "pr" | "verify") => {
+      f = publicationFixture();
+      f.setPr();
+      f.options.publication.convergence = { sleep: async () => {} };
+      const draftAgain: GithubRequest = async (endpoint, method, body) => {
+        const value = (await f.request(endpoint, method, body)) as { head?: { sha: string }; draft?: boolean };
+        // pr: the list trails and the first re-read is a draft. verify: only the final read is a draft.
+        if (phase === "pr" && endpoint.includes("/pulls?"))
+          return (value as unknown as { head: { sha: string } }[]).map((pr) => ({
+            ...pr,
+            head: { ...pr.head, sha: "b".repeat(40) },
+          }));
+        if (endpoint.endsWith("/pulls/7")) return { ...value, draft: true };
+        return value;
+      };
+      return publish(draftAgain).catch((error) => error);
+    };
+    for (const phase of ["pr", "verify"] as const)
+      it(`carries a typed refusal through the gateway projection in phase ${phase}, and promotes nothing`, async () => {
+        const failure = await refused(phase);
+        expect(failure).toMatchObject({
+          code: "PR_PUBLICATION_INCOMPLETE",
+          details: { retryable: false, partial: { phase, draftRefused: true, prNumber: 7 } },
+        });
+        const projected = projectPublicationDetails(failure.details);
+        expect(publicationFailureHeadline(failure.code, projected)).toContain("put the PR back to draft");
+        expect(publicationRecoveryAction(failure.code, projected)).toContain("Ask the person");
+        expect(f.calls.filter((call) => call.endpoint === "graphql")).toEqual([]);
+        // The follow exists only when the refusal came after it was reconciled.
+        expect(f.watches).toHaveLength(phase === "pr" ? 0 : 1);
+      });
+
+    it("keeps a draft this publication promoted a retryable result, without the refusal flag", async () => {
+      f = publicationFixture();
+      f.setPr(true);
+      f.options.publication.convergence = { sleep: async () => {} };
+      // The promotion is written; the final read still shows the draft.
+      const late: GithubRequest = async (endpoint, method, body) => {
+        const value = (await f.request(endpoint, method, body)) as { draft?: boolean };
+        return endpoint.endsWith("/pulls/7") ? { ...value, draft: true } : value;
+      };
+      const failure = await publish(late).catch((error) => error);
+      expect(failure).toMatchObject({ code: "PR_PUBLICATION_INCOMPLETE", details: { retryable: true } });
+      expect(failure.message).toContain("still draft");
+      expect(failure.details.partial.draftRefused).toBeUndefined();
+      expect(publicationRecoveryAction(failure.code, projectPublicationDetails(failure.details))).toContain("rerun");
+      expect(f.calls.filter((call) => call.endpoint === "graphql")).toHaveLength(1);
+    });
+  });
+
   it("names a PR the publication just created even when its head never converges", async () => {
     f = publicationFixture();
     f.options.publication.convergence = { sleep: async () => {} };
