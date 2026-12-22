@@ -3,7 +3,7 @@ import { getDb } from "../../router/router-db.js";
 import { resolveSession } from "../../router/sessions.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { isRetryableStartRefusal } from "../../runtime/start-admission.js";
-import { THREAD_WAIT_BLOCKED_EVENT_PREFIX } from "../../threads/wait-blocked.js";
+import { getThreadWaitBlocked, THREAD_WAIT_BLOCKED_EVENT_PREFIX } from "../../threads/wait-blocked.js";
 
 /**
  * Admission of a blocked-wait reminder at the parent (22/12 review of #1525, B1): one durable receipt per delivery
@@ -31,9 +31,48 @@ export function isThreadWaitBlockedPrompt(prompt: RuntimeLaunchPrompt): boolean 
 }
 
 /**
+ * The producer's own state binds the delivery id: the thread's row names the turn, episode, wait and highest reminder
+ * number it has reserved or confirmed. An id outside that (a forged prompt, a thread that was never reminded) is not
+ * this producer's reminder.
+ */
+function boundToProducer(requestId: string, eventId: string): boolean {
+  const record = getThreadWaitBlocked(requestId);
+  if (!record) return false;
+  const top = Math.max(record.notices, record.pendingNotice ?? 0);
+  for (let n = 1; n <= top; n++) {
+    if (
+      eventId ===
+      `${THREAD_WAIT_BLOCKED_EVENT_PREFIX}${requestId}:${record.turnId}:${record.episodeAt}:${record.waitKey}:${n}`
+    )
+      return true;
+  }
+  return false;
+}
+
+/** The envelope the producer builds: a channel `session.return` carrying a caller context, and nothing of a task, a decision or another agent. */
+function hasProducerEnvelope(prompt: RuntimeLaunchPrompt, agentId: string): boolean {
+  const origin = prompt._turnOrigin as { producer?: string; action?: string; callerContextId?: string } | undefined;
+  return (
+    origin?.producer === "channel" &&
+    origin.action === "session.return" &&
+    typeof origin.callerContextId === "string" &&
+    origin.callerContextId.length > 0 &&
+    !prompt._taskAssignmentId &&
+    !prompt._taskAssigneeInput &&
+    !prompt._decisionDeliveryId &&
+    (prompt._agentId === undefined || prompt._agentId === agentId)
+  );
+}
+
+/**
  * True when this prompt is a blocked-wait reminder this function took over: handled (admitted now) or consumed as a
- * repeat of one already admitted. False for any other prompt, and for a reminder whose envelope does not name its own
- * delivery id and parent (it is then handled like any prompt, as before this receipt existed).
+ * repeat of one already admitted. False for any other prompt, for a reminder that is not what the producer builds
+ * (envelope, parent, thread, delivery id bound to the thread's own row: it is then handled like any prompt, with the
+ * validations of any prompt, and never recorded), and for none that were never reserved.
+ *
+ * Residual, declared: a host agent that can publish to the parent's prompt subject can still build a prompt that
+ * matches an id the thread has reserved before the real one arrives. The receipt validates identity and producer
+ * state, not content.
  */
 export async function admitThreadWaitBlocked(
   sessionName: string,
@@ -51,7 +90,16 @@ export async function admitThreadWaitBlocked(
     !eventId.startsWith(`${THREAD_WAIT_BLOCKED_EVENT_PREFIX}${meta.requestId}:`)
   )
     return false;
-  if (resolveSession(sessionName)?.sessionKey !== parentSessionKey) return false;
+  const session = resolveSession(sessionName);
+  if (!session || session.sessionKey !== parentSessionKey) return false;
+  if (!hasProducerEnvelope(prompt, session.agentId)) return false;
+  // A receipt exists: this delivery id was admitted (or its outcome is unknown). Consumed, never run twice, even if
+  // the thread's row has moved on to a later reminder since.
+  const known = getDb()
+    .prepare("SELECT 1 AS found FROM slack_thread_wait_blocked_admissions WHERE event_id = ?")
+    .get(eventId);
+  if (known) return true;
+  if (!boundToProducer(meta.requestId, eventId)) return false;
   const claimed = executeWrite(
     getDb(),
     (db) => {

@@ -3,6 +3,7 @@ import { dbRecordDaemonRestartSessionSnapshot, dbUpsertDaemonRestartEpoch } from
 import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
+import { registerInboundSlackThread } from "../channels/slack/thread-lifecycle-store.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
 import { applyWorkControl, holdPausedInput } from "./work-pause.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
@@ -1361,6 +1362,107 @@ describe("RuntimePromptSubscription", () => {
     expect(listLocalInboxItems({ sourceDomain: "system" })).toHaveLength(0);
     expect(await subscription.resumeRetainedStarts()).toEqual([]);
     expect(executed).toEqual(["first", "task"]);
+  });
+
+  it("admits a blocked-wait reminder once through the real chain: capacity refusal, resume, restart and replay", async () => {
+    const requestId = "wb-thread";
+    getOrCreateSession("main", "main", "/tmp/ravi", { name: "main" });
+    getOrCreateSession("wb-child", "main", "/tmp/ravi", { name: "wb-child" });
+    registerInboundSlackThread({
+      requestId,
+      parentSessionKey: "main",
+      parentSessionName: "main",
+      childSessionKey: "wb-child",
+      childSessionName: "wb-child",
+      accountId: "test-slack",
+      instanceId: "test-slack",
+      platformChatId: "C_TEST",
+      threadCanonicalChatId: "chat-wb",
+      providerThreadId: "1713000000.000900",
+      seenAt: Date.now(),
+    });
+    const episodeAt = 1700000000000;
+    const row = (notices: number) => {
+      getDb().prepare("DELETE FROM slack_thread_wait_blocked WHERE request_id = ?").run(requestId);
+      getDb()
+        .prepare(
+          `INSERT INTO slack_thread_wait_blocked
+            (request_id, turn_id, wait_key, notices, notified_at, episode_at, pending_notice, pending_at, updated_at)
+           VALUES (?, 't-failed', 'ci:filipexyz/ravi#1', ?, ?, ?, NULL, NULL, ?)`,
+        )
+        .run(requestId, notices, Date.now(), episodeAt, Date.now());
+    };
+    const reminder = (n: number) => ({
+      prompt: `[System] Inform: lembrete ${n}`,
+      source: { channel: "slack", accountId: "test", chatId: "C1", actorType: "contact" },
+      _turnOrigin: buildChannelTurnOrigin("session.return", { type: "agent", id: "main" }, "ctx_observed_turn"),
+      _slackThreadLifecycle: {
+        eventId: `slack-thread-wait-blocked:${requestId}:t-failed:${episodeAt}:ci:filipexyz/ravi#1:${n}`,
+        eventType: "thread.wait_blocked",
+        requestId,
+        parentSessionKey: "main",
+        childSessionKey: "wb-child",
+        turnId: "t-failed",
+      },
+    });
+    row(2);
+    let saturated = true;
+    const executed: string[] = [];
+    const create = () =>
+      new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => 1,
+        markConsumerReady: () => {},
+        startCapacityRetryDelaysMs: [],
+        retainedStartResumeIntervalMs: 0,
+        handlePrompt: async (_name, prompt) => {
+          if (saturated)
+            throw new RuntimeStartCapacityError({
+              lane: "interactive",
+              reason: "concurrency_limit",
+              active: 1,
+              reserved: 0,
+              max: 1,
+              backgroundLimit: 1,
+              queuePosition: null,
+              occupants: [],
+              largestConsumer: null,
+            });
+          executed.push(prompt.prompt);
+        },
+      });
+    const deliver = async (subscription: InstanceType<typeof RuntimePromptSubscription>, n: number, seq: number) => {
+      const message = makePromptMessage("ravi.session.main.prompt", reminder(n));
+      message.info = { stream: "SESSION_PROMPTS", streamSequence: seq, redeliveryCount: 1 };
+      await (subscription as any).dispatchPrompt("main", reminder(n), message);
+    };
+    const receipts = () => getDb().prepare("SELECT status FROM slack_thread_wait_blocked_admissions").all();
+
+    // Capacity refuses: the reminder is saved with no receipt; nothing ran.
+    let subscription = create();
+    await deliver(subscription, 2, 301);
+    expect(executed).toEqual([]);
+    expect(receipts()).toEqual([]);
+    expect(listLocalInboxItems({ sourceDomain: "system" })).toHaveLength(1);
+
+    // The daemon restarts with the reminder still saved: a new subscription resumes it once capacity returns.
+    subscription = create();
+    saturated = false;
+    expect((await subscription.resumeRetainedStarts()).map((d) => d.outcome)).toEqual(["resumed"]);
+    expect(executed).toEqual(["[System] Inform: lembrete 2"]);
+    expect(receipts()).toEqual([{ status: "admitted" }]);
+
+    // The publisher resumed it after its lease (a second publication, same id), and a new subscription replays it.
+    await deliver(subscription, 2, 302);
+    await deliver(create(), 2, 303);
+    expect(executed).toEqual(["[System] Inform: lembrete 2"]);
+
+    // The next reminder of the episode is its own delivery.
+    row(3);
+    await deliver(subscription, 3, 304);
+    expect(executed).toEqual(["[System] Inform: lembrete 2", "[System] Inform: lembrete 3"]);
+    expect(receipts()).toEqual([{ status: "admitted" }, { status: "admitted" }]);
   });
 
   it("keeps a saturated bootstrap ahead of a live supplement across retries, restart and redelivery", async () => {

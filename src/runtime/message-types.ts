@@ -472,6 +472,15 @@ export function isThreadAttentionPrompt(prompt: RuntimeLaunchPrompt): boolean {
   return meta?.eventType === "thread.attention" || meta?.eventId?.startsWith("slack-thread-attention:") === true;
 }
 
+/**
+ * A blocked-wait reminder (thread.wait_blocked). Like thread attention it is a durable notice whose receipt is
+ * recorded at admission, so it never waits in a volatile debounce buffer: a flush that then fails would lose it.
+ */
+export function isThreadWaitBlockedEventPrompt(prompt: RuntimeLaunchPrompt): boolean {
+  const meta = prompt._slackThreadLifecycle;
+  return meta?.eventType === "thread.wait_blocked" || meta?.eventId?.startsWith("slack-thread-wait-blocked:") === true;
+}
+
 export function assertThreadAttentionSession(
   prompt: RuntimeLaunchPrompt,
   session: { sessionKey: string; agentId: string } | null | undefined,

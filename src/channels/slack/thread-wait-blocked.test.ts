@@ -412,6 +412,22 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 4, pendingNotice: null });
     await tick(due + 10 * 60_000);
     expect(blockedCalls()).toHaveLength(1);
+    // The parent admits the 4th and last reminder exactly as the producer built it (message id, body id, receipt),
+    // once, and again after its restart or a replay of the same publication.
+    const admitted: string[] = [];
+    const consume = () =>
+      admitThreadWaitBlocked(parentKey, payload as RuntimeLaunchPrompt, async (accepted) => {
+        admitted.push(String(accepted._slackThreadLifecycle?.eventId));
+      });
+    expect((payload as RuntimeLaunchPrompt)._slackThreadLifecycle?.eventId).toBe(
+      (options as { messageId: string }).messageId,
+    );
+    expect(await consume()).toBe(true);
+    closeRouterDb();
+    closeSessionStore();
+    getOrCreateSession(parentKey, "main", "/tmp/ravi", { name: parentKey });
+    expect(await consume()).toBe(true);
+    expect(admitted).toEqual([(options as { messageId: string }).messageId]);
   });
 
   it("B1: a first reminder that was reserved and never published is told as the 1st, not the 2nd", async () => {
