@@ -107,7 +107,7 @@ const FIXTURES: Fixture[] = [
       name: "acme labs", amount: 250.5, due: d("2026-10-01", "2026-10-10"),
       meeting: d("2026-10-06T02:30:00.000Z", "2026-10-06T04:00:00.000Z"), stage: Q.id, state: DO.id, tags: [TA.id],
       owner: [U1, U2], links: [{ type: "artifact", id: "a2" }, { type: "work.item", id: "w1" }],
-      site: "http://labs.acme.com/x", email: "pessoa-15@example.test", phone: "555-5555",
+      site: "http://labs.acme.com/x", email: "pessoa-15@acme.test", phone: "555-5555",
     },
     createdAt: "2026-03-01T02:00:00.000Z", createdBy: U1,
   },
@@ -308,7 +308,7 @@ describeDb("bases compiler against Postgres", () => {
     // email
     [{ prop: "email", op: "eq", value: "$viewer.email" }, rows("r01", "r04")],
     [{ prop: "email", op: "neq", value: "$viewer.email" }, rows("r02", "r03")],
-    [{ prop: "email", op: "eq", value: "PESSOA-15@EXAMPLE.TEST" }, rows("r02")],
+    [{ prop: "email", op: "eq", value: "PESSOA-15@ACME.TEST" }, rows("r02")],
     [{ prop: "email", op: "contains", value: "EXAMPLE" }, rows("r01", "r03", "r04")],
     [{ prop: "email", op: "not_contains", value: "example" }, rows("r02")],
     [{ prop: "email", op: "starts_with", value: "luis@" }, rows("r01", "r04")],
