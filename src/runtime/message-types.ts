@@ -257,7 +257,8 @@ export class CancelledBootstrapInput extends Error {
 
 /** Prompt message structure */
 export interface PromptMessage {
-  [recoveryTarget]?: { sessionKey: string; createdAt: number };
+  /** agentId: a released paused input starts only for the agent it was accepted for (B24). */
+  [recoveryTarget]?: { sessionKey: string; createdAt: number; agentId?: string };
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
   [boundNotes]?: {
@@ -280,7 +281,16 @@ export interface PromptMessage {
    * Only the local pause ledger sets it, never read from a transport body: the agent the paused input was accepted
    * for and when it first queued. Release keeps both: another agent never runs it and its deadline never restarts.
    */
-  _workOriginal?: { agentId?: string; queuedAt?: number };
+  _workOriginal?: {
+    agentId?: string;
+    queuedAt?: number;
+    /** A held credential wait keeps its deadline, its confirmed admission and the restarts it owes (B25). */
+    credentialDeadline?: number;
+    credentialAdmittedAt?: number;
+    restartEpochs?: string[];
+    /** The wait's own ID: its expiry notice keeps the ID it would have had before the pause. */
+    pendingId?: string;
+  };
   /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
   _bridgeTurnId?: string;
   prompt: string;

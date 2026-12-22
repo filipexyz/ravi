@@ -149,6 +149,13 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
       : {}),
     // A paused input released later keeps the time it first queued (B25).
     queuedAt: prompt._workOriginal?.queuedAt ?? Date.now(),
+    // A released credential wait keeps its deadline and the restarts it owes: waiting again counts from them (B25).
+    ...(prompt._workOriginal?.credentialDeadline !== undefined
+      ? { credentialHeld: true as const, credentialDeadline: prompt._workOriginal.credentialDeadline }
+      : {}),
+    ...(prompt._workOriginal?.restartEpochs?.length
+      ? { earlierRestartEpochs: [...prompt._workOriginal.restartEpochs] }
+      : {}),
   };
 }
 
@@ -1596,7 +1603,10 @@ export async function* createRuntimeMessageGenerator({
       const target = message.launchPrompt?.[recoveryTarget];
       if (
         matchesRestoredOwner(message, session) &&
-        (!target || (target.sessionKey === session.sessionKey && target.createdAt === current?.createdAt))
+        (!target ||
+          (target.sessionKey === session.sessionKey &&
+            target.createdAt === current?.createdAt &&
+            (!target.agentId || target.agentId === session.agentId)))
       )
         return true;
       deferred.push(message);

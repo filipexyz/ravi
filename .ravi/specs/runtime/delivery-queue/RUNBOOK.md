@@ -28,6 +28,17 @@ Check these fields in trace/logs:
 
 If an external session event interrupted a text response and did not carry explicit immediate intent, treat it as a bug.
 
+## Paused Input Waiting For Its Agent
+
+A paused input runs only for the agent it was accepted for. After a release, an input whose session now runs another
+agent stays `waiting` and logs once per process: `Released input waits for the agent it was accepted for`, with the
+session key and the expected agent id. It does not take a slot from other sessions' released inputs.
+
+- Read-only check: `SELECT session_key, state, json_extract(payload, '$._workOriginal.agentId') AS expected_agent FROM work_pause_inputs WHERE state='waiting'`, compared with `sessions.agent_id` of the same key.
+- It runs once the session runs the expected agent again. There is no command to move it to another agent or to
+  discard it: do not edit the row by hand; escalate to the owner with the session key, the expected agent and the
+  current one.
+
 ## Barrier Diagnosis
 
 - `immediate_interrupt`: should interrupt only after startup, compaction, and unsafe tool barriers clear.

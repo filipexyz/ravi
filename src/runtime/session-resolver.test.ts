@@ -74,6 +74,30 @@ describe("runtime session resolver", () => {
     stateDir = null;
   });
 
+  // B24 (Codex 80a90e0): the last selection of the start's agent. A released paused input carries the agent it was
+  // accepted for in its target; with another agent on the session now, the selection refuses (retryable, nothing ran)
+  // instead of choosing the current one.
+  it.each(["main", "other-agent"])(
+    "selects a released paused input's agent only when the session runs it (%s)",
+    async (current) => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { RecoveryTargetChanged } = await import("./start-admission.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir ?? "/tmp", { name: SESSION_NAME });
+      if (current !== "main") {
+        const { getDb } = await import("../router/router-db.js");
+        getDb().query("UPDATE sessions SET agent_id=? WHERE session_key=?").run(current, SESSION_KEY);
+      }
+      const resolve = () =>
+        resolveRuntimeSession({
+          sessionName: SESSION_NAME,
+          prompt: { prompt: "paused", [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt, agentId: "main" } },
+          defaultRuntimeProviderId: "codex",
+        });
+      if (current === "main") expect(resolve()?.agentId).toBe("main");
+      else expect(resolve).toThrow(RecoveryTargetChanged);
+    },
+  );
+
   it("resumes stored provider state for the same runtime provider", () => {
     getOrCreateSession(SESSION_KEY, "main", stateDir ?? "/tmp", { name: SESSION_NAME });
     updateProviderSession(SESSION_KEY, "codex", "provider-existing", {

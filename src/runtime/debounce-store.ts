@@ -48,8 +48,9 @@ export function assertRecoveryTarget(prompt: RuntimeLaunchPrompt, name: string, 
   if (
     (liveKey && liveKey !== target.sessionKey) ||
     !getDb()
-      .query("SELECT 1 FROM sessions WHERE session_key=? AND created_at=? AND coalesce(name,session_key)=?")
-      .get(target.sessionKey, target.createdAt, name)
+      .query(`SELECT 1 FROM sessions WHERE session_key=? AND created_at=? AND coalesce(name,session_key)=?
+        AND (? IS NULL OR agent_id=?)`)
+      .get(target.sessionKey, target.createdAt, name, target.agentId ?? null, target.agentId ?? null)
   )
     throw new RecoveryTargetChanged();
 }

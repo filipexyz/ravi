@@ -9632,6 +9632,115 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     },
   );
 
+  // COR-N6 (Sonnet 80a90e0): the live restore paths prune the restart messages they rebuilt, not the stash. A stashed
+  // sibling that still owes the same restart keeps the report; with no sibling the report goes back.
+  it.each(["alone", "stashSiblingOwes"] as const)(
+    "COR-N6 a live restore prune keeps the report while a stashed sibling owes the restart (%s)",
+    async (mode) => {
+      await withTaskSession("ravi-live-prune-", async ({ sessionName }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId: "lost-1", restartEpoch: "E1", reason: "reported_by_restart_turn" },
+        });
+        const now = Date.now();
+        const wakes: Array<{ taskIds: unknown }> = [];
+        const emit = spyOn(nats, "emit").mockImplementation(async () => {});
+        const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+          now: () => now,
+          publishBackgroundWake: async (_name, data) => {
+            wakes.push({ taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+          },
+        });
+        try {
+          const held = {
+            ...createQueuedRuntimeUserMessage({
+              prompt: "held",
+              source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+            }),
+            credentialHeld: true as const,
+            queuedAt: now - RETAINED_REQUEST_TTL_MS - CREDENTIAL_ADMISSION_GRACE_MS - 2,
+            credentialAdmittedAt: now - CREDENTIAL_ADMISSION_GRACE_MS - 1,
+            restoredRestartEpoch: "E1",
+            restoredFor: { sessionKey, agentId: "main" },
+          };
+          const sibling = {
+            ...createQueuedRuntimeUserMessage({ prompt: "sibling" }),
+            restartEpoch: "E1",
+            restoredFor: { sessionKey, agentId: "main" },
+          };
+          if (mode === "stashSiblingOwes") dispatcher.stashedMessages.set(sessionName, [sibling]);
+          // What the live restore paths do with the restart messages they rebuilt.
+          const target = dispatcher as unknown as {
+            readyForTransfer(n: string, m: RuntimeUserMessage[]): RuntimeUserMessage[];
+          };
+          expect(target.readyForTransfer(sessionName, [held])).toEqual([]);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(wakes).toEqual(mode === "alone" ? [{ taskIds: ["lost-1"] }] : []);
+        } finally {
+          emit.mockRestore();
+          dispatcher.streamingSessions.clear();
+        }
+      });
+    },
+  );
+
+  // Codex N2 (80a90e0): one epoch can have several sessions. A survivor restored for another session with the same
+  // epoch does not keep this session's report; one restored for this session does; a repeated read gives nothing more.
+  it.each(["otherKeySurvivor", "sameKeySurvivor"] as const)(
+    "Codex N2 judges a pruned restart per session and epoch (%s)",
+    async (mode) => {
+      await withTaskSession("ravi-epoch-keys-", async ({ sessionName }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId: "lost-1", restartEpoch: "E1", reason: "reported_by_restart_turn" },
+        });
+        const wakes: Array<{ taskIds: unknown }> = [];
+        const emit = spyOn(nats, "emit").mockImplementation(async () => {});
+        const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+          publishBackgroundWake: async (_name, data) => {
+            wakes.push({ taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+          },
+        });
+        try {
+          const expired = {
+            ...createQueuedRuntimeUserMessage({ prompt: "expired" }),
+            restoredRestartEpoch: "E1",
+            restoredFor: { sessionKey, agentId: "main" },
+          };
+          const survivor = {
+            ...createQueuedRuntimeUserMessage({ prompt: "survivor" }),
+            restoredRestartEpoch: "E1",
+            restoredFor: {
+              sessionKey: mode === "otherKeySurvivor" ? "agent:main:test:renamed-other" : sessionKey,
+              agentId: "main",
+            },
+          };
+          const target = dispatcher as unknown as {
+            releaseRestartsLeftEmpty(n: string, e: RuntimeUserMessage[], o: { survivors: RuntimeUserMessage[] }): void;
+          };
+          target.releaseRestartsLeftEmpty(sessionName, [expired], { survivors: [survivor] });
+          target.releaseRestartsLeftEmpty(sessionName, [expired], { survivors: [survivor] });
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(wakes).toEqual(mode === "otherKeySurvivor" ? [{ taskIds: ["lost-1"] }] : []);
+        } finally {
+          emit.mockRestore();
+        }
+      });
+    },
+  );
+
   it.each(["alone", "siblingOwesFirst"] as const)(
     "B26.3 keeps the earlier restart an ordinary input was restored for when a later one restores it again (%s)",
     async (mode) => {

@@ -296,6 +296,35 @@ describe("RuntimePromptSubscription", () => {
     expect(listLocalInboxItems()).toHaveLength(0);
   });
 
+  // COR-N5 (Sonnet 80a90e0): the agent and first queue time of a paused input are local-only. A prompt from the
+  // transport that claims them reaches dispatch without them: it cannot pick its own agent or deadline.
+  it("drops a transport-supplied paused-input origin before dispatch", async () => {
+    const message = makePromptMessage("ravi.session.worker.prompt", {
+      prompt: "from transport",
+      _workOriginal: { agentId: "other-agent", queuedAt: 1 },
+      _workReceipt: "forged-receipt",
+    });
+    consumedMessages = [message];
+    const seen: Array<Record<string, unknown>> = [];
+    const handlePrompt = mock(async (...args: unknown[]) => {
+      seen.push(args[1] as Record<string, unknown>);
+    });
+    const subscription = new RuntimePromptSubscription({
+      isRunning: () => running,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => 0,
+      ensurePromptInfrastructure: ensureInfrastructureMock,
+      markConsumerReady: () => {},
+      handlePrompt,
+    });
+    subscription.subscribe();
+    await waitUntil(() => message.ack.mock.calls.length === 1);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.prompt).toBe("from transport");
+    expect("_workOriginal" in seen[0]!).toBeFalse();
+    expect("_workReceipt" in seen[0]!).toBeFalse();
+  });
+
   it("consumes task dispatch through assignment admission before any channel or runtime work", async () => {
     const message = makePromptMessage("ravi.session.worker.prompt", {
       prompt: "task",

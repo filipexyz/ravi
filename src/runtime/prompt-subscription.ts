@@ -431,7 +431,13 @@ export class RuntimePromptSubscription {
           this.options.handlePrompt(name, {
             ...accepted,
             ...(prompt._workRetry ? { _workRetry: prompt._workRetry } : {}),
-            [recoveryTarget]: { sessionKey, createdAt },
+            // The claim checked the agent, but admission awaits before the start: every start check refuses
+            // another agent too, and the input waits for its own one (B24, SEG-N1 of 80a90e0).
+            [recoveryTarget]: {
+              sessionKey,
+              createdAt,
+              ...(prompt._workOriginal?.agentId ? { agentId: prompt._workOriginal.agentId } : {}),
+            },
           });
         if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
         else if (admitted) await run(prompt);
