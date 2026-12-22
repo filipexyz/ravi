@@ -962,7 +962,8 @@ it("queues exactly one outcome from a retired query through the real host, even 
   await f.run();
   expect(publish).toHaveBeenCalledTimes(1);
   expect(publish.mock.calls[0]![0]).toBe(f.session.name!);
-  expect(publish.mock.calls[0]![1]).toMatchObject({
+  const { readNativeWake } = await import("./background-task-target.js");
+  expect(readNativeWake(publish.mock.calls[0]![1]._nativeWakeId)?.prompt).toMatchObject({
     deliveryBarrier: "after_response",
     _backgroundTask: { taskIds: ["monitor1"], kind: "native_task_finished" },
   });

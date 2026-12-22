@@ -1,3 +1,9 @@
+import {
+  readNativeWake,
+  nativeWakeDestination,
+  acceptNativeWake,
+  reconcileNativeWakes,
+} from "./background-task-target.js";
 import { loadRestartTransfers, removeRestartTransfer, saveRestartTransfer } from "./restart-transfer-store.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { isDeepStrictEqual } from "node:util";
@@ -123,6 +129,7 @@ export class RuntimePromptSubscription {
   private resumeTimer: ReturnType<typeof setInterval> | null = null;
   private resumeInFlight: Promise<RetainedStartDecision[]> | null = null;
   private healthProbeInFlight = false;
+  private reconcilingWakes = false;
   private readyDispatches = 0;
   private dispatchYield: Promise<void> | null = null;
   // Map insertion order is the pull order, including a message held across a yield.
@@ -151,6 +158,14 @@ export class RuntimePromptSubscription {
     const healthCheckIntervalMs = 30_000;
     this.healthTimer = setInterval(() => {
       if (!this.options.isRunning()) return;
+      if (this.active && !this.reconcilingWakes) {
+        this.reconcilingWakes = true;
+        void reconcileNativeWakes()
+          .catch((error) => log.warn("Native task wake reconciliation failed", { error }))
+          .finally(() => {
+            this.reconcilingWakes = false;
+          });
+      }
 
       if (!this.active) {
         const runtimeSessionPool = this.options.getRuntimeSessionPoolSnapshot?.();
@@ -252,7 +267,25 @@ export class RuntimePromptSubscription {
               continue;
             }
 
-            const sessionName = msg.subject.split(".")[2];
+            let sessionName = msg.subject.split(".")[2];
+            if (prompt._backgroundTask || prompt._nativeWakeId !== undefined) {
+              // Before receipt, control processing or lane selection, including broker redelivery.
+              try {
+                const destination = readNativeWake(prompt._nativeWakeId);
+                if (!destination) {
+                  this.awaitingDispatch.delete(msg);
+                  msg.ack();
+                  continue;
+                }
+                sessionName = destination.name;
+                prompt = destination.prompt;
+              } catch (error) {
+                log.warn("Cannot resolve native wake", { error });
+                this.awaitingDispatch.delete(msg);
+                msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+                continue;
+              }
+            }
             let canAcceptPrompt = false;
             try {
               canAcceptPrompt = this.options.canAcceptPrompt(sessionName);
@@ -677,6 +710,7 @@ export class RuntimePromptSubscription {
         if (!root.admitted || firstBootstrapDependent(root.receipt)?.id !== item.id) return "deferred";
       },
       runOnce: async (sessionName, prompt, item) => {
+        if (prompt._backgroundTask && nativeWakeDestination(prompt) !== sessionName) return "superseded";
         const admission = await this.admitAndRun(sessionName, prompt, (accepted) => {
           if (typeof item.metadata.sessionCreatedAt === "number") {
             accepted = {
@@ -706,6 +740,7 @@ export class RuntimePromptSubscription {
           return this.options.handlePrompt(sessionName, accepted);
         });
         if (admission === "superseded") return admission;
+        if (prompt._nativeWakeId) acceptNativeWake(prompt._nativeWakeId);
         // The launcher can handle a preparation failure internally. A resolved promise alone
         // must not release a dependent when the host never established a runtime.
         if (isBootstrap(prompt) && this.options.bootstrapRunId) {
@@ -821,6 +856,12 @@ export class RuntimePromptSubscription {
     presence = promptPresence(prompt),
     intake = captureStartTarget(sessionName),
   ): Promise<void> {
+    if (prompt._backgroundTask || prompt._nativeWakeId !== undefined) {
+      const name = nativeWakeDestination(prompt);
+      if (!name) return msg.ack();
+      // The name changed while this lane waited. Let intake select the correct lane again.
+      if (name !== sessionName) return msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+    }
     // A restart notification can be published before a rename. Only the
     // persisted generation can redirect a wake as pending-only. Never forward
     // producer text, caller authority or a continuation to another name.
@@ -862,9 +903,10 @@ export class RuntimePromptSubscription {
     }
     const info = msg.info;
     const key = runtimeStartReceiptKey(
-      sessionName,
+      prompt._nativeWakeId ?? sessionName,
       prompt,
-      `${info?.stream ?? SESSION_STREAM}:${info?.streamSequence ?? "unknown"}:${info?.timestampNanos ?? "unknown"}`,
+      prompt._nativeWakeId ??
+        `${info?.stream ?? SESSION_STREAM}:${info?.streamSequence ?? "unknown"}:${info?.timestampNanos ?? "unknown"}`,
     );
     // A redelivery after the inbox commit (e.g. a lost ACK) must not execute it.
     if (this.failedTransfers.has(key)) {
@@ -872,6 +914,7 @@ export class RuntimePromptSubscription {
       this.failedTransfers.delete(key);
     }
     if (workInputRecorded(key) || debounceRecorded(key)) {
+      if (prompt._nativeWakeId) acceptNativeWake(prompt._nativeWakeId);
       msg.ack();
       return;
     }
@@ -1008,6 +1051,7 @@ export class RuntimePromptSubscription {
     }
     try {
       if (holdPausedInput(sessionKeyForWork(sessionName), bound, { receipt: key })) {
+        if (prompt._nativeWakeId) acceptNativeWake(prompt._nativeWakeId);
         msg.ack();
         return;
       }
@@ -1050,6 +1094,7 @@ export class RuntimePromptSubscription {
             clearInterval(progress);
             try {
               settleDebounce(key);
+              if (prompt._nativeWakeId) acceptNativeWake(prompt._nativeWakeId);
             } catch (error) {
               // The handoff won. Do not replay it or strand later batches.
               log.error("Could not clear an admitted debounce attempt", { sessionName, error });
@@ -1088,12 +1133,21 @@ export class RuntimePromptSubscription {
       await this.admitAndRun(sessionName, prompt, (accepted) => {
         if (binding) accepted = { ...accepted, [recoveryTarget]: binding };
         return this.handlePromptWithCapacityRetry(sessionName, accepted, presence, key, () => {
+          if (prompt._backgroundTask && nativeWakeDestination(prompt) !== sessionName)
+            throw new RecoveryTargetChanged();
           assertRecoveryTarget(accepted, sessionName);
           return this.options.handlePrompt(sessionName, accepted, key, undefined, defer);
         });
       });
-      if (!deferred) this.acceptPrompt(sessionName, msg);
+      if (!deferred) {
+        if (prompt._nativeWakeId) acceptNativeWake(prompt._nativeWakeId);
+        this.acceptPrompt(sessionName, msg);
+      }
     } catch (error) {
+      if (prompt._nativeWakeId && error instanceof RecoveryTargetChanged) {
+        msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+        return;
+      }
       await this.rejectPrompt(sessionName, prompt, msg, key, error, presence, false, ordinary ? intake : undefined);
     }
   }

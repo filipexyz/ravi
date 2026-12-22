@@ -1,3 +1,4 @@
+import { boundTaskPublisher } from "./background-task-target.js";
 import { completeRuntimeCredentialAttempt } from "./credential-store.js";
 import { logRef } from "../channels/log-ref.js";
 import { resolveRetainedStartTarget } from "./start-admission-resume.js";
@@ -4324,6 +4325,7 @@ export class RuntimeSessionDispatcher {
         idleEvicted.push(sessionName);
         if (decision.lostNativeTasks.length > 0) {
           this.reportLostBackgroundTasks(
+            session,
             sessionName,
             buildBackgroundTaskLostPrompt({
               tasks: decision.lostNativeTasks,
@@ -4388,12 +4390,21 @@ export class RuntimeSessionDispatcher {
     return { idleEvicted, stuckReleased, orphanTasks, timedOutStarts };
   }
 
-  private reportLostBackgroundTasks(sessionName: string, prompt: string, taskIds: string[]): void {
+  private reportLostBackgroundTasks(
+    session: RuntimeHostStreamingSession,
+    sessionName: string,
+    prompt: string,
+    taskIds: string[],
+  ): void {
+    if (!session.backgroundTaskOwner) {
+      log.error("Missing owner for expired native tasks", { sessionName, taskIds });
+      return;
+    }
     void deliverBackgroundWake({
       sessionName,
       prompt,
       meta: { kind: "native_task_lost", taskIds },
-      ...(this.options.publishBackgroundWake ? { publish: this.options.publishBackgroundWake } : {}),
+      publish: boundTaskPublisher(session.backgroundTaskOwner, sessionName, this.options.publishBackgroundWake),
       onAttemptFailed: ({ error, attempt, willRetry }) => {
         log.error("Could not report lost background tasks; the session owes an answer", {
           sessionName,

@@ -1,0 +1,143 @@
+import { randomUUID } from "node:crypto";
+import { publishSessionPrompt } from "../omni/session-stream.js";
+import { getDb } from "../router/router-db.js";
+import { getSession, getSessionByName } from "../router/sessions.js";
+import { findOpenThreadIdentity } from "../router/thread-identity.js";
+import type { SessionEntry } from "../router/types.js";
+import type { BackgroundWakePublisher } from "./background-work.js";
+import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { logger } from "../utils/logger.js";
+
+const log = logger.child("runtime:native-task-wakes");
+const receiptLifetime = 86_400_000;
+const reconciliationDelay = 60_000;
+
+type Owner = Pick<SessionEntry, "sessionKey" | "agentId" | "createdAt">;
+type Binding = { owner: Owner; recipient: Owner; thread?: string };
+
+function identity({ sessionKey, agentId, createdAt }: Owner): Owner {
+  return { sessionKey, agentId, createdAt };
+}
+
+function liveName(expected: Owner) {
+  const row = getSession(expected.sessionKey);
+  if (!row?.name || row.agentId !== expected.agentId || row.createdAt !== expected.createdAt) return;
+  if (getSessionByName(row.name)?.sessionKey === expected.sessionKey) return row.name;
+}
+
+function resolve(binding: Binding) {
+  const owner = liveName(binding.owner);
+  if (!owner) return;
+  if (binding.thread === undefined) return owner;
+  const link = findOpenThreadIdentity(binding.owner.sessionKey);
+  if (
+    link?.requestId !== binding.thread ||
+    link.childSessionKey !== binding.owner.sessionKey ||
+    link.parentSessionKey !== binding.recipient.sessionKey
+  )
+    return;
+  return liveName(binding.recipient);
+}
+
+function capture(owner: Owner, name: string, target: string): Binding | undefined {
+  if (target === name) return { owner, recipient: owner };
+  const link = findOpenThreadIdentity(owner.sessionKey);
+  if (!link || link.childSessionKey !== owner.sessionKey || link.parentSessionKey === owner.sessionKey) return;
+  const parent = getSession(link.parentSessionKey);
+  if (parent?.name === target) return { owner, recipient: identity(parent), thread: link.requestId };
+}
+
+// The subject can be reassigned while a publish is in flight. Keep even the
+// published trace preview free of task data. Only intake can load the text.
+function notice(id: string) {
+  return { _nativeWakeId: id, prompt: "", deliveryBarrier: "after_response", deliveryBarrierSource: "default" };
+}
+
+// One publisher per notice. Pin both generations and the relationship before the first await.
+// The broker transports only a receipt, never authority to choose another session.
+export function boundTaskPublisher(
+  session: Owner,
+  name: string,
+  publish: BackgroundWakePublisher = publishSessionPrompt,
+): BackgroundWakePublisher {
+  const owner = identity(session);
+  let frozen: { binding: Binding; target: string; id: string } | undefined;
+  return async (target, payload, options) => {
+    if (!frozen) {
+      const binding = capture(owner, name, target);
+      if (!binding) throw new Error("Background task destination changed");
+      frozen = { binding, target, id: randomUUID() };
+    }
+    const destination = resolve(frozen.binding);
+    if (target !== frozen.target || !destination) throw new Error("Background task destination changed");
+    const db = getDb();
+    const now = Date.now();
+    // Only observed runs have an instance id. Boot loss already has its own
+    // retry owner (an open start), and must not create a second obligation.
+    const observed = (payload._backgroundTask as RuntimeLaunchPrompt["_backgroundTask"])?.instanceId;
+    db.query(`INSERT INTO native_task_wakes(id, binding, expires_at, payload, message_id, retry_at)
+      VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`).run(
+      frozen.id,
+      JSON.stringify(frozen.binding),
+      observed ? null : now + receiptLifetime,
+      JSON.stringify(payload),
+      options?.messageId ?? null,
+      observed ? now + 18 * 60_000 : null,
+    );
+    await publish(destination, notice(frozen.id), options);
+  };
+}
+
+// Read only the server-side envelope. No transport-supplied text, destination,
+// source, work control or continuation is allowed to accompany this receipt.
+export function readNativeWake(id: unknown) {
+  if (typeof id !== "string") return;
+  const row = getDb()
+    .query(
+      "SELECT binding,payload FROM native_task_wakes WHERE id=? AND (expires_at IS NULL OR expires_at>?) AND payload IS NOT NULL",
+    )
+    .get(id, Date.now()) as { binding: string; payload: string } | null;
+  if (!row) return;
+  const name = resolve(JSON.parse(row.binding) as Binding);
+  if (!name) return;
+  const prompt: RuntimeLaunchPrompt = { ...JSON.parse(row.payload), _nativeWakeId: id };
+  return { name, prompt };
+}
+
+export function nativeWakeDestination(prompt: RuntimeLaunchPrompt) {
+  return readNativeWake(prompt._nativeWakeId)?.name;
+}
+
+export function acceptNativeWake(id: string) {
+  getDb()
+    .query("UPDATE native_task_wakes SET payload=NULL, retry_at=NULL, expires_at=? WHERE id=?")
+    .run(Date.now() + receiptLifetime, id);
+}
+
+// Only the active runtime drains this outbox. Reuse the original broker id
+// even when the first publish may actually have succeeded with a lost ACK.
+export async function reconcileNativeWakes(publish: BackgroundWakePublisher = publishSessionPrompt, now = Date.now()) {
+  const db = getDb();
+  db.query("DELETE FROM native_task_wakes WHERE expires_at <= ?").run(now);
+  const rows = db
+    .query("SELECT id, message_id FROM native_task_wakes WHERE retry_at<=? ORDER BY retry_at LIMIT 16")
+    .all(now) as Array<{ id: string; message_id: string | null }>;
+  for (const row of rows) {
+    if (
+      !db
+        .query("UPDATE native_task_wakes SET retry_at=? WHERE id=? AND retry_at<=?")
+        .run(now + reconciliationDelay, row.id, now).changes
+    )
+      continue;
+    try {
+      const destination = readNativeWake(row.id)?.name;
+      if (!destination) {
+        acceptNativeWake(row.id);
+        continue;
+      }
+      await publish(destination, notice(row.id), { messageId: row.message_id ?? undefined });
+    } catch (error) {
+      log.warn("Native task wake remains pending", { error, id: row.id });
+    }
+  }
+}

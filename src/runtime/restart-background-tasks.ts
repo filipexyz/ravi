@@ -17,6 +17,7 @@
  */
 
 import { getDb } from "../router/router-db.js";
+import { boundTaskPublisher } from "./background-task-target.js";
 import { getSession } from "../router/sessions.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 import { logger } from "../utils/logger.js";
@@ -39,6 +40,7 @@ export interface OpenBackgroundTask {
   taskId: string;
   description: string | null;
   startedAt: number;
+  sessionCreatedAt: number | null;
 }
 
 export interface LostBackgroundTaskOutcome {
@@ -51,7 +53,7 @@ export interface LostBackgroundTaskDeps {
   /** Open tasks whose start is in `[since, before)`. */
   listOpenTasks(input: { since: number; before: number }): OpenBackgroundTask[];
   /** The live session name for a key; null when the session is gone or owned by another agent. */
-  resolveSessionName(task: OpenBackgroundTask): string | null;
+  resolveSession(task: OpenBackgroundTask): ReturnType<typeof getSession>;
   publish: BackgroundWakePublisher;
   /** Mark the tasks reported, so a later boot does not report them again. */
   markReported(input: {
@@ -96,12 +98,16 @@ export async function recoverLostBackgroundTasks(
   const tasks = deps.listOpenTasks({ since: input.bootStartedAt - windowMs, before: input.bootStartedAt });
   const bySession = new Map<string, OpenBackgroundTask[]>();
   for (const task of tasks) {
-    const list = bySession.get(task.sessionKey) ?? [];
+    // Never group a previous generation's task text with a current one.
+    const group = JSON.stringify([task.sessionKey, task.sessionCreatedAt, task.agentId]);
+    const list = bySession.get(group) ?? [];
     list.push(task);
-    bySession.set(task.sessionKey, list);
+    bySession.set(group, list);
   }
-  for (const [sessionKey, sessionTasks] of bySession) {
-    const sessionName = deps.resolveSessionName(sessionTasks[0]);
+  for (const sessionTasks of bySession.values()) {
+    const { sessionKey } = sessionTasks[0];
+    const session = deps.resolveSession(sessionTasks[0]);
+    const sessionName = session?.name;
     if (input.excludeSessionKeys?.has(sessionKey)) {
       // The restart's own turn reports these tasks. Record them as lost anyway,
       // so a second restart within the window does not wake the session again.
@@ -115,7 +121,7 @@ export async function recoverLostBackgroundTasks(
       outcome.skipped.push({ sessionKey, reason: "woken_by_restart" });
       continue;
     }
-    if (!sessionName) {
+    if (!session || !sessionName) {
       outcome.skipped.push({ sessionKey, reason: "session_missing" });
       continue;
     }
@@ -125,7 +131,7 @@ export async function recoverLostBackgroundTasks(
         sessionName,
         buildRestartLostBackgroundTasksPrompt({ tasks: sessionTasks, reason: input.reason }),
         meta,
-        deps.publish,
+        boundTaskPublisher(session, sessionName, deps.publish),
         { messageId: `${backgroundWakeMessageId(sessionName, meta)}:${input.restartEpoch}` },
       );
     } catch (error) {
@@ -153,6 +159,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
       const rows = getDb()
         .prepare(`
           SELECT s.session_key, s.session_name, s.agent_id, s.timestamp,
+            json_extract(s.payload_json, '$.sessionCreatedAt') AS generation,
             json_extract(s.payload_json, '$.taskId') AS task_id,
             json_extract(s.payload_json, '$.description') AS description
           FROM session_events s
@@ -162,7 +169,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
             AND NOT EXISTS (
               SELECT 1 FROM session_events e
               WHERE e.session_key = s.session_key
-                AND e.timestamp >= s.timestamp
+                AND (e.timestamp, e.id) > (s.timestamp, s.id)
                 AND e.event_type IN ('background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
                 AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
             )
@@ -173,6 +180,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
         session_name: string | null;
         agent_id: string | null;
         timestamp: number;
+        generation: number | null;
         task_id: string;
         description: string | null;
       }>;
@@ -183,13 +191,20 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
         taskId: row.task_id,
         description: row.description,
         startedAt: row.timestamp,
+        sessionCreatedAt: row.generation,
       }));
     },
-    resolveSessionName(task) {
+    resolveSession(task) {
       const session = getSession(task.sessionKey);
       if (!session?.name) return null;
       if (task.agentId && session.agentId && session.agentId !== task.agentId) return null;
-      return session.name;
+      if (
+        task.sessionCreatedAt === null
+          ? session.createdAt > task.startedAt
+          : session.createdAt !== task.sessionCreatedAt
+      )
+        return null;
+      return session;
     },
     markReported({ tasks, sessionName, restartEpoch, at, reason = "daemon_restart" }) {
       for (const task of tasks) {

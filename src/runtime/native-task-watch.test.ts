@@ -183,6 +183,31 @@ describe("provider background wake", () => {
     expect(h.holder.pendingBackgroundTasks?.size).toBe(0);
   });
 
+  for (const rich of [false, true]) {
+    it(`keeps the foreground patch in its own turn when replaced, rich notification=${rich}`, () => {
+      const h = harness();
+      h.start("same", 500, "01");
+      h.raw("task_updated", "same", { run_id: "01", patch: { status: "completed" } }, false);
+      if (rich) h.raw("task_notification", "same", { run_id: "01", status: "completed" }, false);
+      h.start("same", 500, "02");
+      h.stream.flushPatches();
+      expect(h.records).toEqual(["started", "finished", "started"]);
+      expect(h.deliveries).toHaveLength(0);
+      expect(h.holder.pendingBackgroundTasks?.get("same")?.runId).toBe("02");
+    });
+  }
+
+  it("wakes once when the foreground patch is drained after yield", () => {
+    const h = harness();
+    h.start("same", 500, "01");
+    h.raw("task_updated", "same", { run_id: "01", patch: { status: "completed" } }, false);
+    h.idle();
+    h.stream.flushPatches();
+    h.start("same", 500, "02");
+    expect(h.deliveries).toHaveLength(1);
+    expect(h.holder.pendingBackgroundTasks?.get("same")?.runId).toBe("02");
+  });
+
   it("tracks the newer run when it starts before the prior terminal in the same query", () => {
     const h = harness();
     h.start("same", 100, "01");

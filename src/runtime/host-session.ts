@@ -345,6 +345,7 @@ export interface RuntimeHostStreamingSession {
    * finished. A session with an entry here is not idle: evicting it would kill
    * the task with the provider process and lose the completion.
    */
+  backgroundTaskOwner?: { sessionKey: string; agentId: string; createdAt: number };
   pendingBackgroundTasks?: Map<string, NativeBackgroundTask>;
   /**
    * Background outcomes whose wake the durable prompt queue has not accepted

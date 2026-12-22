@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { getDb } from "../router/router-db.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
 import { findThreadBackgroundTask, readThreadWaitsBatch } from "../threads/wait.js";
-import { getOrCreateSession } from "../router/sessions.js";
-import { boundTaskPublisher } from "./native-task-watch.js";
+import { getOrCreateSession, getSession } from "../router/sessions.js";
+import { readNativeWake, boundTaskPublisher, nativeWakeDestination } from "./background-task-target.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -36,7 +36,13 @@ function task(eventType: string, taskId: string, timestamp: number, key = sessio
     eventType,
     eventGroup: "session",
     timestamp,
-    payloadJson: { taskId, toolUseId: `tool-${taskId}`, description, turnActive: false },
+    payloadJson: {
+      taskId,
+      sessionCreatedAt: getSession(key)?.createdAt,
+      toolUseId: `tool-${taskId}`,
+      description,
+      turnActive: false,
+    },
   });
 }
 
@@ -53,7 +59,8 @@ describe("background tasks lost in a daemon restart", () => {
     const outcome = await recover();
     expect(outcome.woken).toEqual([sessionName]);
     expect(publish).toHaveBeenCalledTimes(1);
-    const [target, payload, options] = publish.mock.calls[0]!;
+    const [target, wire, options] = publish.mock.calls[0]!;
+    const payload = readNativeWake(wire._nativeWakeId)?.prompt;
     expect(target).toBe(sessionName);
     expect((payload as { prompt: string }).prompt).toContain("bjl2volve (focused tests)");
     expect((payload as { prompt: string }).prompt).toContain("O daemon reiniciou");
@@ -73,6 +80,17 @@ describe("background tasks lost in a daemon restart", () => {
     task("background_task.started", "ancient", bootStartedAt - 2 * 60 * 60_000);
     expect((await recover()).woken).toEqual([]);
     expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("does not wake a replacement with the previous generation's open task", async () => {
+    task("background_task.started", "previous", bootStartedAt - 100);
+    getDb().query("UPDATE sessions SET created_at=created_at+1 WHERE session_key=?").run(sessionKey);
+    task("background_task.started", "current", bootStartedAt - 50);
+    expect((await recover()).woken).toEqual([sessionName]);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(readNativeWake(publish.mock.calls[0]![1]._nativeWakeId)?.prompt._backgroundTask?.taskIds).toEqual([
+      "current",
+    ]);
   });
 
   it("does not wake a session the restart already resumes", async () => {
@@ -110,26 +128,54 @@ describe("background tasks lost in a daemon restart", () => {
       bootStartedAt,
       bootStartedAt,
     );
-    const send = boundTaskPublisher(sessionKey, "main", sessionName, publish);
-    await send("parent", {});
+    const send = boundTaskPublisher(getSession(sessionKey)!, sessionName, publish);
+    await send("parent", { prompt: "deadline", _backgroundTask: { kind: "native_task_overdue", taskIds: ["one"] } });
+    const queued = publish.mock.calls[0]![1];
+    expect(nativeWakeDestination(queued)).toBe("parent");
     expect(publish.mock.calls[0]![0]).toBe("parent");
     runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET status = 'closed' WHERE request_id = 'task-parent'");
+    expect(nativeWakeDestination(queued)).toBeUndefined();
     await expect(send("parent", {})).rejects.toThrow("destination changed");
     expect(publish).toHaveBeenCalledTimes(1);
   });
 
   it("checks the destination at delivery and never forwards to an unrelated parent or owner", async () => {
-    const send = boundTaskPublisher(sessionKey, "main", sessionName, publish);
+    const send = boundTaskPublisher(getSession(sessionKey)!, sessionName, publish);
     await send(sessionName, {});
     await expect(send("unrelated", {})).rejects.toThrow("destination changed");
-    await expect(boundTaskPublisher(sessionKey, "other", sessionName, publish)(sessionName, {})).rejects.toThrow(
-      "destination changed",
-    );
-    await expect(boundTaskPublisher("other-key", "main", sessionName, publish)(sessionName, {})).rejects.toThrow(
-      "destination changed",
-    );
+    await expect(
+      boundTaskPublisher({ ...getSession(sessionKey)!, agentId: "other" }, sessionName, publish)(sessionName, {}),
+    ).rejects.toThrow("destination changed");
+    await expect(
+      boundTaskPublisher(
+        { ...getSession(sessionKey)!, sessionKey: "other-key" },
+        sessionName,
+        publish,
+      )(sessionName, {}),
+    ).rejects.toThrow("destination changed");
     expect(publish).toHaveBeenCalledTimes(1);
   });
+
+  for (const terminal of ["background_task.finished", BACKGROUND_TASK_LOST_EVENT]) {
+    for (const closed of [false, true]) {
+      it(`orders equal timestamps by insertion for ${terminal}, replacement closed=${closed}`, async () => {
+        const at = bootStartedAt - 1;
+        task("background_task.started", "same", at);
+        task(terminal, "same", at);
+        task("background_task.started", "same", at);
+        if (closed) task(terminal, "same", at);
+        const individual = () => findThreadBackgroundTask(sessionKey, bootStartedAt + 1);
+        const batch = () => readThreadWaitsBatch(bootStartedAt + 1, () => null).get(sessionKey);
+        expect(individual()).toEqual(closed ? null : { taskId: "same", startedAt: at });
+        expect(batch()).toEqual(closed ? undefined : { kind: "task", ref: "same", since: at });
+        expect((await recover()).woken).toEqual(closed ? [] : [sessionName]);
+        expect(individual()).toBeNull();
+        expect(batch()).toBeUndefined();
+        expect((await recover()).woken).toEqual([]);
+        expect(publish).toHaveBeenCalledTimes(closed ? 0 : 1);
+      });
+    }
+  }
 
   it("recovers a silent run once even if a prior run with its task id finished", async () => {
     task("background_task.started", "again", bootStartedAt - 60000);
@@ -145,7 +191,7 @@ describe("background tasks lost in a daemon restart", () => {
     expect(batch()).toBeUndefined();
     await recover();
     expect(publish).toHaveBeenCalledTimes(1);
-    expect(publish.mock.calls[0]![1]).toMatchObject({
+    expect(readNativeWake(publish.mock.calls[0]![1]._nativeWakeId)?.prompt).toMatchObject({
       _backgroundTask: { kind: "native_task_lost", taskIds: ["again"] },
     });
   });
@@ -155,7 +201,9 @@ describe("background tasks lost in a daemon restart", () => {
     task("background_task.started", "b", bootStartedAt - 50_000);
     await recover();
     expect(publish).toHaveBeenCalledTimes(1);
-    expect(publish.mock.calls[0]![1]).toMatchObject({ _backgroundTask: { taskIds: ["a", "b"] } });
+    expect(readNativeWake(publish.mock.calls[0]![1]._nativeWakeId)?.prompt).toMatchObject({
+      _backgroundTask: { taskIds: ["a", "b"] },
+    });
   });
 
   it("skips a session that no longer exists", async () => {

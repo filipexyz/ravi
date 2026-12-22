@@ -7793,12 +7793,14 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         },
       });
       const now = Date.now();
+      const backgroundTaskOwner = getOrCreateSession("fixture-active-session", "dev", stateDir, { name: "native-bg" });
       const nativeTask = { taskId: "bash-1", description: "nba sql", startedAt: now - 120_000 };
       dispatcher.streamingSessions.set(
         "native-bg",
         createActiveSession({
           lastActivity: now - 120_000,
           turnActive: false,
+          backgroundTaskOwner,
           pendingBackgroundTasks: new Map([[nativeTask.taskId, nativeTask]]),
         }),
       );
@@ -7827,8 +7829,10 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       await Promise.resolve();
       expect(wakes).toHaveLength(1);
       expect(wakes[0]?.sessionName).toBe("native-bg");
-      expect(wakes[0]?.payload._backgroundTask).toEqual({ kind: "native_task_lost", taskIds: ["bash-1"] });
-      expect(String(wakes[0]?.payload.prompt)).toContain("Trate como falha");
+      const { readNativeWake } = await import("./background-task-target.js");
+      const notice = readNativeWake(wakes[0]?.payload._nativeWakeId)?.prompt;
+      expect(notice?._backgroundTask).toEqual({ kind: "native_task_lost", taskIds: ["bash-1"] });
+      expect(String(notice?.prompt)).toContain("Trate como falha");
     } finally {
       await cleanupIsolatedRaviState(stateDir);
     }

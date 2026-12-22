@@ -1,13 +1,11 @@
 import { createHash } from "node:crypto";
 import { findOpenThreadIdentity } from "../router/thread-identity.js";
 import { getSession, getSessionByName } from "../router/sessions.js";
-import { publishSessionPrompt } from "../omni/session-stream.js";
 import { logger } from "../utils/logger.js";
 import {
   backgroundTaskDataLine,
   buildNativeBackgroundTaskOutcomePrompt,
   type BackgroundWakeMeta,
-  type BackgroundWakePublisher,
   type BackgroundWorkHolder,
   type NativeBackgroundTaskObservation,
 } from "./background-work.js";
@@ -20,26 +18,6 @@ export function backgroundTaskParent(key: string): string | undefined {
   const parent = getSession(thread.parentSessionKey);
   if (!parent?.name || getSessionByName(parent.name)?.sessionKey !== thread.parentSessionKey) return;
   return parent.name;
-}
-
-/** A retry may outlive the handle. Do not deliver to a reused name. */
-export function boundTaskPublisher(
-  sessionKey: string,
-  agentId: string,
-  sessionName: string,
-  publish: BackgroundWakePublisher = publishSessionPrompt,
-): BackgroundWakePublisher {
-  return async (target, payload, options) => {
-    const owner = getSessionByName(sessionName);
-    if (
-      owner?.sessionKey !== sessionKey ||
-      owner.agentId !== agentId ||
-      (target !== sessionName && backgroundTaskParent(sessionKey) !== target)
-    ) {
-      throw new Error("Background task destination changed");
-    }
-    await publish(target, payload, options);
-  };
 }
 
 type Observation =

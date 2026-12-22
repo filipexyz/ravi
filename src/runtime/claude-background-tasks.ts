@@ -12,7 +12,7 @@ export class ClaudeBackgroundTasks {
   private readonly latest = new Map<string, { runId?: string; toolUseId?: string; resumed: boolean }>();
   private readonly patches = new Map<
     string,
-    { timer: ReturnType<typeof setTimeout>; status: NativeBackgroundTaskStatus }
+    { timer: ReturnType<typeof setTimeout>; status: NativeBackgroundTaskStatus; detached: boolean }
   >();
 
   constructor(private readonly emit: (signal: NativeBackgroundTaskObservation) => void) {}
@@ -57,7 +57,7 @@ export class ClaudeBackgroundTasks {
           if (!runId || runId <= last.runId) return;
         } else if (this.open.has(taskId) || (!runId && toolUseId === last.toolUseId)) return;
         const patch = this.patches.get(taskId);
-        if (patch) this.finish(this.open.get(taskId)!, patch.status, true);
+        if (patch) this.finish(this.open.get(taskId)!, patch.status, patch.detached);
       }
       this.latest.set(taskId, { runId, toolUseId, resumed: Boolean(last) });
       const timeout = toolUseId && this.timeouts.get(toolUseId);
@@ -94,7 +94,7 @@ export class ClaudeBackgroundTasks {
       this.emit({ kind: "settling", task, status });
       const timer = setTimeout(() => this.finish(task, status, detached), 250);
       timer.unref?.();
-      this.patches.set(taskId, { timer, status });
+      this.patches.set(taskId, { timer, status, detached });
     }
   }
 

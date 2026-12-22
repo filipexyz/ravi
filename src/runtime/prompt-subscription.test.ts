@@ -2,7 +2,7 @@ import { resolveRuntimePendingStartTimeoutMs } from "./session-pool.js";
 import { dbRecordDaemonRestartSessionSnapshot, dbUpsertDaemonRestartEpoch } from "../router/router-db.js";
 import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
-import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
+import { closeSessionStore, getOrCreateSession, renameSessionName } from "../router/sessions.js";
 import { recordThreadWaitBlockedEmission } from "../threads/wait-blocked-admission.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
 import { applyWorkControl, holdPausedInput } from "./work-pause.js";
@@ -102,6 +102,8 @@ mock.module("../tasks/dispatch-admission.js", () => ({
 mock.module("../channels/runtime-events.js", () => ({ projectChannelRuntimeEvent: mock(async () => {}) }));
 mock.module("./work-control.js", () => ({ consumeWorkControl: mock(() => null) }));
 
+const { boundTaskPublisher, reconcileNativeWakes } = await import("./background-task-target.js");
+const { deliverBackgroundWake } = await import("./background-work.js");
 const { RuntimePromptSubscription } = await import("./prompt-subscription.js");
 const { SessionRetainedCommands } = await import("../cli/commands/sessions-retained.js");
 const { createQueuedRuntimeUserMessage, createRuntimeMessageGenerator, prepareRuntimeInterruptSuccessor } =
@@ -131,6 +133,73 @@ beforeEach(async () => {
 });
 
 describe("RuntimePromptSubscription", () => {
+  for (const kind of ["native_task_finished", "native_task_lost"] as const) {
+    it(`recovers an unacknowledged ${kind} once under the original generation's new name`, async () => {
+      const owner = getOrCreateSession("owner-key", "main", stateDir, { name: "original" });
+      const envelopes: FakePromptMessage[] = [];
+      const ids = new Set<string | undefined>();
+      let failures = 0;
+      const result = await deliverBackgroundWake({
+        sessionName: "original",
+        prompt: "result",
+        meta: { kind, taskIds: ["one"], instanceId: "run-one" },
+        sleep: async () => {},
+        publish: boundTaskPublisher(owner, "original", async (name, payload, options) => {
+          ids.add(options?.messageId);
+          // First delivery may have reached the broker, even though its ACK did not.
+          if (!failures++) envelopes.push(makePromptMessage("ravi.session." + name + ".prompt", payload));
+          throw new Error("offline");
+        }),
+      });
+      expect(result.delivered).toBe(false);
+      expect(failures).toBe(7);
+      renameSessionName(owner.sessionKey, "renamed");
+      getOrCreateSession("replacement-key", "main", stateDir, { name: "original" });
+      const later = Date.now() + 20 * 60_000;
+      const republish = mock(
+        async (name: string, payload: Record<string, unknown>, options?: { messageId?: string }) => {
+          ids.add(options?.messageId);
+          envelopes.push(makePromptMessage("ravi.session." + name + ".prompt", payload));
+        },
+      );
+      await reconcileNativeWakes(republish, later);
+      expect(republish).toHaveBeenCalledTimes(1);
+      expect(republish.mock.calls[0]![0]).toBe("renamed");
+      expect(ids).toEqual(new Set([result.wakeId]));
+      const first = envelopes[0]!;
+      const wire = JSON.parse(new TextDecoder().decode(first.data));
+      expect(wire.prompt).toBe("");
+      const forged = makePromptMessage(first.subject, { ...wire, _nativeWakeId: "unknown", prompt: "modified" });
+      first.data = new TextEncoder().encode(JSON.stringify({ ...wire, prompt: "ignored", _workControl: {} }));
+      const replay = makePromptMessage(first.subject, wire);
+      consumedMessages = [forged, first, ...envelopes.slice(1), replay];
+      const handle = mock(async (_name: string, _prompt: RuntimeLaunchPrompt) => {});
+      subscriptionForLease(() => true, handle).subscribe();
+      await waitUntil(() => consumedMessages.every((m) => m.ack.mock.calls.length === 1));
+      expect(handle).toHaveBeenCalledTimes(1);
+      expect(handle.mock.calls[0]![0]).toBe("renamed");
+      expect(handle.mock.calls[0]![1].prompt).toBe("result");
+      expect(emitCalls.some((e) => e.topic === "ravi.session.original.runtime")).toBe(false);
+      await reconcileNativeWakes(republish, later + 120_000);
+      expect(republish).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it("rejects a recreated session on retry and on intake of an already queued wake", async () => {
+    const owner = getOrCreateSession("original", "main", stateDir, { name: "original" });
+    const send = boundTaskPublisher(owner, "original", async (name, payload) => {
+      consumedMessages.push(makePromptMessage("ravi.session." + name + ".prompt", payload));
+    });
+    const payload = { prompt: "private", _backgroundTask: { kind: "native_task_finished", taskIds: ["one"] } };
+    await send("original", payload);
+    getDb().query("UPDATE sessions SET created_at=created_at+1 WHERE session_key=?").run(owner.sessionKey);
+    await expect(send("original", payload)).rejects.toThrow("destination changed");
+    const handle = mock(async () => {});
+    subscriptionForLease(() => true, handle).subscribe();
+    await waitUntil(() => consumedMessages[0]!.ack.mock.calls.length === 1);
+    expect(handle).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("retries capacity only before handoff, exhausted=%s", async (exhausted) => {
     const prompt = {
       prompt: "original",

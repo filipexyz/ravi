@@ -325,6 +325,7 @@ export interface PromptMessage {
    * (`publishBackgroundWake`). No person wrote it: its turn is `background`, never `unknown`.
    */
   _backgroundTask?: import("./background-work.js").BackgroundWakeMeta;
+  _nativeWakeId?: string;
   /**
    * The wake the jobs runner sends when a detached job of the session ended (`defaultNotifySession`). No person
    * wrote it: its turn is `background`, never `unknown`.

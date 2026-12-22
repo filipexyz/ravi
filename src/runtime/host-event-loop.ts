@@ -103,7 +103,8 @@ import {
   captureDirectInterruptedRequest,
   mayProjectDirectInterruptedRequest,
 } from "./direct-interrupted-retention.js";
-import { backgroundTaskParent, boundTaskPublisher, watchNativeTasks } from "./native-task-watch.js";
+import { boundTaskPublisher } from "./background-task-target.js";
+import { backgroundTaskParent, watchNativeTasks } from "./native-task-watch.js";
 import { classifyFatalToolFailure, FATAL_TOOL_FAILURE_REASON, type FatalToolFailure } from "./fatal-tool-failure.js";
 import {
   BACKGROUND_TASK_LOST_REASON,
@@ -1880,6 +1881,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
    * Entrega pela fila durável um aviso de background. Se nem a fila aceitar, o
    * motivo fica no trace da sessão: ninguém pode ficar sem resposta em silêncio.
    */
+  const taskOwner = { sessionKey: session.sessionKey, agentId: agent.id, createdAt: session.createdAt };
+  streaming.backgroundTaskOwner = taskOwner;
   const wakeSessionForBackgroundWork = (prompt: string, meta: BackgroundWakeMeta, target = sessionName) => {
     // O desfecho de uma task terminada fica pendente na sessão até a fila
     // aceitar; o de uma task perdida sai depois do despejo, sem sessão para segurar.
@@ -1887,9 +1890,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       sessionName: target,
       prompt,
       meta,
-      ...(meta.kind !== "native_task_lost" || meta.instanceId !== undefined
-        ? { holder: streaming, publish: boundTaskPublisher(session.sessionKey, agent.id, sessionName) }
-        : {}),
+      ...(meta.kind !== "native_task_lost" || meta.instanceId !== undefined ? { holder: streaming } : {}),
+      publish: boundTaskPublisher(taskOwner, sessionName),
       onAttemptFailed: ({ error, attempt, willRetry, retryInMs }) => {
         log.error("Could not wake session for background work", { sessionName, meta, attempt, willRetry, error });
         recordTraceEvent({
@@ -1928,6 +1930,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         status: signal.kind === "finished" ? signal.status : signal.kind === "started" ? "running" : signal.kind,
         payloadJson: {
           ...signal.task,
+          sessionCreatedAt: taskOwner.createdAt,
           turnActive: streaming.turnActive,
           ...(signal.kind === "lost" ? { reason: signal.reason } : {}),
         },
