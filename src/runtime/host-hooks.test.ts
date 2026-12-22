@@ -18,6 +18,7 @@ import { setPermissionAuditPublisherForTest } from "../permissions/denials.js";
 import { clearSpecState } from "../spec/server.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { getRaviStateDir } from "../utils/paths.js";
+import { isolateJobsEnv, wrappedCommandArgument } from "../test/wrapped-bash-command.js";
 import { buildWrappedBashCommand, TURN_BOUND_TOOL_TIMEOUT_MS } from "../jobs/detach.js";
 import { ADMIN_BOOTSTRAP_KIND } from "./context-registry.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
@@ -643,12 +644,16 @@ async function enterSpecMode(server: Record<string, unknown> | undefined): Promi
 
 describe("tool gate on the registered PreToolUse chain", () => {
   let stateDir: string | null = null;
+  let restoreJobsEnv: (() => void) | null = null;
 
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-host-hooks-tool-gate-");
+    restoreJobsEnv = isolateJobsEnv();
   });
 
   afterEach(async () => {
+    restoreJobsEnv?.();
+    restoreJobsEnv = null;
     clearSpecState(GATE_SESSION);
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
@@ -798,15 +803,6 @@ process.stdout.write(JSON.stringify({ schema: "ravi.app.hook.tool-before.respons
     return { denials, updates };
   }
 
-  /** The single command argument after `--` of a `ravi-jobs-exec.sh ... -- '<command>'` line, unquoted. */
-  function wrappedCommandArgument(wrapped: string): string | null {
-    const match =
-      /^'(?:[^']|'\\'')*'(?: --session '(?:[^']|'\\'')*')?(?: --agent '(?:[^']|'\\'')*')? -- '((?:[^']|'\\'')*)'$/.exec(
-        wrapped,
-      );
-    return match ? match[1]!.replaceAll("'\\''", "'") : null;
-  }
-
   it("reads only the command argument after `--`, so a wrapper path containing `ls` is not mistaken for the command", () => {
     const path = "/tmp/ravi-host-hooks-tool-gate-ls2fTO/jobs/ravi-jobs-exec.sh";
     const pwd = buildWrappedBashCommand({ scriptPath: path, command: "pwd", sessionName: "s", agentId: "a" });
@@ -820,6 +816,22 @@ process.stdout.write(JSON.stringify({ schema: "ravi.app.hook.tool-before.respons
     // Negative control: a path containing `ls` with `pwd` must not look like `ls`.
     expect(wrappedCommandArgument(pwd)).not.toMatch(/ls/);
     expect(wrappedCommandArgument("not a wrapper")).toBeNull();
+  });
+
+  it("reads a quoted path that itself contains ` -- `, and still rejects a wrong command or a double wrapper", () => {
+    const path = "/tmp/odd -- dir/ls/ravi-jobs-exec.sh";
+    expect(wrappedCommandArgument(buildWrappedBashCommand({ scriptPath: path, command: "pwd" }))).toBe("pwd");
+    expect(wrappedCommandArgument(buildWrappedBashCommand({ scriptPath: path, command: "ls" }))).toBe("ls");
+    expect(wrappedCommandArgument(buildWrappedBashCommand({ scriptPath: path, command: "pwd; ls" }))).toBe("pwd; ls");
+    // A command containing a quote survives the round trip.
+    expect(wrappedCommandArgument(buildWrappedBashCommand({ scriptPath: path, command: "echo 'a'" }))).toBe("echo 'a'");
+    // A second wrapper around the first is not "pwd": its argument is the whole inner wrapper line.
+    const inner = buildWrappedBashCommand({ scriptPath: path, command: "pwd" });
+    const doubled = buildWrappedBashCommand({ scriptPath: path, command: inner });
+    expect(wrappedCommandArgument(doubled)).toBe(inner);
+    expect(wrappedCommandArgument(doubled)).not.toBe("pwd");
+    // Two wrappers side by side on one line are not one wrapper.
+    expect(wrappedCommandArgument(`${inner} && ${inner}`)).toBeNull();
   });
 
   const shellGrants = [
@@ -839,7 +851,6 @@ process.stdout.write(JSON.stringify({ schema: "ravi.app.hook.tool-before.respons
       // command argument after `--` is `pwd`. The wrapper path is not part of the check (a temp dir may contain "ls").
       const wrapped = String(changed.updates[0]!.command);
       expect(wrapped).toContain("ravi-jobs-exec.sh");
-      expect(wrapped.match(/ -- /g)).toHaveLength(1);
       expect(wrappedCommandArgument(wrapped)).toBe("pwd");
     } finally {
       disableAppHooks({ appId: "rewriter" });
