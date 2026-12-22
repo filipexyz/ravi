@@ -547,11 +547,27 @@ export function readCloudCredentialsWithSnapshot(env: NodeJS.ProcessEnv = proces
   before: SavedLoginsSnapshot | undefined;
 } {
   const lock = tryAcquireStoreWriteLock(env);
-  if (!lock) return { credentials: readCloudCredentials(env), before: undefined };
+  const readLogin = (): CloudCredentials | null => {
+    const credentials = readCloudCredentials(env);
+    if (credentials) return credentials;
+    // No login came out: that is "no login saved" only when the file that names the selection is not there. One that exists
+    // and cannot be read hides the login, and a logout never says there is nothing to remove on that evidence.
+    try {
+      readPointerStrict(env);
+    } catch (error) {
+      throw new CloudAuthError(
+        "SERVER_UNAVAILABLE",
+        "The saved selection of the active login cannot be read, so the logout cannot tell whether a login is saved; nothing was changed.",
+        { retryable: true, cause: error },
+      );
+    }
+    return null;
+  };
+  if (!lock) return { credentials: readLogin(), before: undefined };
   try {
     migrateLegacyCloudAuthStore(env, true);
     const before = snapshotSavedLogins(env);
-    return { credentials: readCloudCredentials(env), before };
+    return { credentials: readLogin(), before };
   } finally {
     lock.release();
   }
@@ -582,8 +598,9 @@ export interface LogoutRemoval {
   /** How many saved logins were removed. */
   removed: number;
   /**
-   * A saved login that names no account id and no e-mail was kept: the logged-out login names neither either, and nothing
-   * proves the saved one is a renewal of it (a new login has its own `loginId`) or somebody else's, so it was not touched.
+   * The removal cannot say it is complete (`ambiguousReason` says why): a saved login that names no account id and no e-mail was
+   * kept, a saved login with no name that is new or changed since the logout began may be the renewal of the login, a slot that
+   * held it was emptied or taken, or a slot could not be read. Nothing of that is removed on a guess.
    */
   ambiguousKept: boolean;
   /**
@@ -617,6 +634,7 @@ export function deleteCloudCredentialsOfLogout(
     migrateLegacyCloudAuthStore(env, true);
     let removed = 0;
     let unconfirmed = false;
+    const removedSlots = new Set<string>();
     for (const id of slotsToLookAt(env, accountSlot)) {
       let saved: CloudCredentials | null = null;
       try {
@@ -636,6 +654,7 @@ export function deleteCloudCredentialsOfLogout(
       if (saved && isIt(saved)) {
         deleteCloudCredentialsForUserLocked(id, env, lock);
         removed += 1;
+        removedSlots.add(id);
       }
     }
     for (const id of slotsToLookAt(env, accountSlot)) {
@@ -662,7 +681,13 @@ export function deleteCloudCredentialsOfLogout(
     // or whose token changed since the logout began may be that renewal: it is kept and said, never counted as removed. A saved
     // login with no name that did not change (another account saved before this version) is not a renewal: a renewal rotates
     // the token. A slot that cannot be read at any point leaves the logout unable to confirm, and it says so.
-    let ambiguousReason: "names-nothing" | "may-be-renewal" | "unconfirmed" | null = unconfirmed ? "unconfirmed" : null;
+    type Reason = "names-nothing" | "may-be-renewal" | "unconfirmed";
+    const rank: Record<Reason, number> = { "may-be-renewal": 1, unconfirmed: 2, "names-nothing": 3 };
+    let ambiguousReason: Reason | null = unconfirmed ? "unconfirmed" : null;
+    // The reason said is the most telling one: a saved login that names nothing, then a slot that cannot be read, then a renewal.
+    const raise = (next: Reason): void => {
+      if (ambiguousReason === null || rank[next] > rank[ambiguousReason]) ambiguousReason = next;
+    };
     if (!accountId) {
       for (const id of slotsToLookAt(env, accountSlot)) {
         try {
@@ -673,13 +698,31 @@ export function deleteCloudCredentialsOfLogout(
           const mayBeRenewal =
             login.loginId === undefined &&
             saved.loginId === undefined &&
-            (login.before === undefined || known === undefined || known === null || known !== saved.refreshToken);
-          if (namesNothing) ambiguousReason = "names-nothing";
-          else if (mayBeRenewal && ambiguousReason !== "names-nothing") ambiguousReason = "may-be-renewal";
+            (login.before === undefined || known !== saved.refreshToken);
+          if (namesNothing) raise("names-nothing");
+          else if (mayBeRenewal) raise("may-be-renewal");
         } catch {
           // no-cause: a slot that cannot be read is not shown to be an ambiguous login; the logout says it cannot confirm.
-          if (ambiguousReason === null) ambiguousReason = "unconfirmed";
+          raise("unconfirmed");
         }
+      }
+      // A slot that held this login (or a renewal of it this process made) when the logout began, that this removal did not
+      // remove and that no longer holds that token, was emptied or taken by another process: the login moved (a renewal that
+      // learned the account is saved in the slot of that account, which a store that cannot list its logins does not show).
+      // The logout cannot find it, so it says so instead of "nothing left".
+      // Only for a login with no `loginId`: a renewal of one that has it carries the name and is found wherever it is saved, and
+      // another login that took its slot is proven to be another login.
+      for (const [id, known] of Object.entries(login.loginId === undefined ? (login.before?.slots ?? {}) : {})) {
+        if (!known || !tokens.has(known) || removedSlots.has(id)) continue;
+        let now: CloudCredentials | null = null;
+        try {
+          now = readCloudCredentialsForUser(id, env);
+        } catch {
+          // no-cause: a slot that cannot be read is not confirmed to still hold the login; the logout says it cannot confirm.
+          raise("unconfirmed");
+          continue;
+        }
+        if (!now || now.refreshToken !== known) raise("may-be-renewal");
       }
     }
     return { removed, ambiguousKept: ambiguousReason !== null, ambiguousReason };

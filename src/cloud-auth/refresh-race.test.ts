@@ -1683,6 +1683,47 @@ describe("one Console login refresh per machine", () => {
       expect(readCloudCredentialsForUser("user-1")?.refreshToken).toBe("refresh-0");
     });
 
+    test("SEG-N1 / CDX-B20 (two real processes): the logout begins while another process holds the lock between saving the renewal slot and moving the selection: it waits for the lock, reads the login after the move and never reports nothing left with the renewal saved; the neighbouring account is intact", async () => {
+      const exitBefore = process.exitCode;
+      const neighbour = {
+        ...login("https://console.example.test", "refresh-c"),
+        user: { id: "user-c", email: "c@example.test" },
+      } as CloudCredentials;
+      writeCloudCredentials(neighbour);
+      // A login saved before `loginId` existed, with no account id, is the active one.
+      writeCloudCredentials({
+        ...login("https://console.example.test", "refresh-a"),
+        user: undefined,
+      } as CloudCredentials);
+      const renewal = {
+        ...login("https://console.example.test", "refresh-a2"),
+        user: { id: "user-x", email: "x@example.test" },
+      } as CloudCredentials;
+      // The renewal is saved by another process: its slot is written, the selection has not moved, and it holds the lock.
+      const writer = spawnChild("A", renewal);
+      await waitForFile(mark("a-decided"));
+      expect(readFileSync(join(getCloudAuthDir(), "active.json"), "utf8")).toContain("_legacy");
+      // The barrier opens shortly after the logout starts waiting for the lock (a separate process, because the wait blocks this one).
+      spawn(["sh", "-c", `sleep 0.4; touch '${mark("go")}'`]);
+      const client = {
+        logout: async () => {
+          throw new CloudAuthError("SERVER_UNAVAILABLE", "console down", { retryable: true });
+        },
+      } as unknown as ConsoleApiClient;
+      let result: Record<string, unknown>;
+      try {
+        result = (await runLogout({ json: true }, { client })) as unknown as Record<string, unknown>;
+      } finally {
+        process.exitCode = exitBefore ?? 0;
+      }
+      await writer.exited;
+      // The logout read the login after the move: it is the renewal, with its account, and it was removed (no leftover).
+      expect(result).toMatchObject({ localRemoval: "removed", success: true });
+      expect(readCloudCredentialsForUser("user-x")).toBeNull();
+      expect(readCloudCredentialsForUser("user-c")?.refreshToken).toBe("refresh-c");
+      expect(readCloudCredentials()?.refreshToken).toBe("refresh-c");
+    });
+
     test("B11: a plain login that cannot get the lock in its wait stores nothing and is not a success; it works once the holder is done", async () => {
       const writerA = spawnChild("A", accountA());
       await waitForFile(mark("a-decided"));
@@ -2329,6 +2370,44 @@ esac
           expect(sentWith[sentWith.length - 1]).toBe("refresh-a2");
         });
       }
+
+      test("COR-N3 (secret store without a list of logins): the renewal of a login saved before `loginId` moved to another slot and a third account took the selection while the logout request was out: the logout cannot find the renewal, so it never says nothing is left (incomplete, exit 1); the renewal and the third account are kept", async () => {
+        const nameless = (refreshToken: string, minute: number): CloudCredentials =>
+          ({ ...versioned(refreshToken, minute), user: undefined }) as CloudCredentials;
+        const accountA = nameless("refresh-a", 1);
+        const renewedA = {
+          ...versioned("refresh-a2", 2),
+          user: { id: "user-x", email: "x@example.test" },
+        } as CloudCredentials;
+        const accountC = {
+          ...versioned("refresh-c", 3),
+          user: { id: "user-c", email: "c@example.test" },
+          loginId: "login-c",
+        } as CloudCredentials;
+        writeCloudCredentials(accountA);
+        const exitBefore = process.exitCode;
+        const client = {
+          logout: async () => {
+            // Another terminal renews the old login (it learns the account and takes the legacy slot's place) and then another
+            // account logs in and takes the selection; the store has no list of logins to find the renewal by.
+            writeCloudCredentials(renewedA);
+            writeCloudCredentials(accountC);
+            throw new CloudAuthError("SERVER_UNAVAILABLE", "console down", { retryable: true });
+          },
+        } as unknown as ConsoleApiClient;
+        let result: Record<string, unknown> | null = null;
+        try {
+          result = (await runLogout({ json: true }, { client })) as unknown as Record<string, unknown>;
+        } finally {
+          const code = process.exitCode;
+          process.exitCode = exitBefore ?? 0;
+          expect(code).toBe(1);
+        }
+        expect(result).toMatchObject({ localRemoval: "incomplete", success: false, loggedOut: false });
+        expect(readFileSync(join(shimDir, "store", "user-x"), "utf8")).toContain("refresh-a2");
+        expect(readFileSync(join(shimDir, "store", "user-c"), "utf8")).toContain("refresh-c");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-c");
+      });
 
       test("COR-N2 (nameless): a login that names no account, saved but not active, is still removed by its logout from the legacy slot; the named active account stays", () => {
         const nameless = { ...versioned("refresh-n", 1), user: undefined } as CloudCredentials;

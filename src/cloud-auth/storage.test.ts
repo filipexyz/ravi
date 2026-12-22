@@ -19,6 +19,7 @@ import {
   readActiveCloudAuthUserId,
   readCloudCredentials,
   readCloudCredentialsForUser,
+  readSelectedCloudAuthUserIdStrict,
   shouldPersistHydratedIdentity,
   toSafeCloudAuthSession,
   writeCloudCredentials,
@@ -87,6 +88,20 @@ describe("cloud auth credential storage", () => {
       },
     });
     expect(seen).toEqual([{ pointerActiveUserId: null, readFailed: true }]);
+  });
+
+  it("a selection whose stat fails for a reason other than absence is a selection that cannot be known (it throws), and only an absent file is no selection", () => {
+    expect(readSelectedCloudAuthUserIdStrict()).toBeNull();
+    writeCloudCredentials(makeCredentials({ user: { id: "user_alice" } }));
+    expect(readSelectedCloudAuthUserIdStrict()).toBe("user_alice");
+    // A directory without the permission to search it: the file is there but its stat fails with EACCES (not for a root user).
+    if (process.getuid?.() === 0) return;
+    chmodSync(getCloudAuthDir(), 0o600);
+    try {
+      expect(() => readSelectedCloudAuthUserIdStrict()).toThrow();
+    } finally {
+      chmodSync(getCloudAuthDir(), 0o700);
+    }
   });
 
   it("keeps multiple users and points whoami at the active user", () => {
