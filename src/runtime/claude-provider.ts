@@ -330,6 +330,7 @@ async function* runClaudeTurns(
 ): AsyncGenerator<RuntimeEvent> {
   let resumeSessionId = runtime.initialResumeSessionId;
   let useForkSession = input.forkSession;
+  const registeredTaskIds = new Set<string>();
 
   for await (const message of input.prompt) {
     if (input.abortController.signal.aborted) {
@@ -391,7 +392,7 @@ async function* runClaudeTurns(
         terminalTracker.terminalEmitted && signal.kind === "finished" ? { ...signal, detached: true } : signal,
       );
       if (!tasks.pending && runtime.tails.delete(queryResult)) queryResult.close();
-    });
+    }, registeredTaskIds);
     const leadingNotificationTurn = createLeadingNotificationTurnGuard();
     try {
       const events = normalizeClaudeEvents(queryResult, Date.now, {

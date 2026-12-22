@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { getDb } from "../router/router-db.js";
 import { runThreadMutation } from "../threads/schema-fence.js";
+import { reconcileThreadWaitBlocked, THREAD_WAIT_BLOCKED_FIRST_MS } from "../threads/wait-blocked.js";
 import { findThreadBackgroundTask, readThreadWaitsBatch } from "../threads/wait.js";
 import { getOrCreateSession, getSession } from "../router/sessions.js";
 import { readNativeWake, boundTaskPublisher, nativeWakeDestination } from "./background-task-target.js";
@@ -28,7 +29,14 @@ afterEach(async () => {
   stateDir = null;
 });
 
-function task(eventType: string, taskId: string, timestamp: number, key = sessionKey, description = "focused tests") {
+function task(
+  eventType: string,
+  taskId: string,
+  timestamp: number,
+  key = sessionKey,
+  description = "focused tests",
+  runId?: string,
+) {
   recordSessionEvent({
     sessionKey: key,
     sessionName: key === sessionKey ? sessionName : key,
@@ -38,6 +46,7 @@ function task(eventType: string, taskId: string, timestamp: number, key = sessio
     timestamp,
     payloadJson: {
       taskId,
+      runId,
       sessionCreatedAt: getSession(key)?.createdAt,
       toolUseId: `tool-${taskId}`,
       description,
@@ -51,6 +60,33 @@ async function recover(excludeSessionKeys?: Set<string>) {
     { restartEpoch: "restart_test", reason: "supervised_restart", bootStartedAt, excludeSessionKeys },
     { ...createStoreLostBackgroundTaskDeps(publish), now: () => bootStartedAt },
   );
+}
+
+// The reminder uses the age of the failed turn, separately from the one-hour
+// task lifetime. No CI follow, handoff or decision can mask the task in this fixture.
+async function blockedReminder(now: number) {
+  const failedAt = bootStartedAt - THREAD_WAIT_BLOCKED_FIRST_MS;
+  const waits: string[] = [];
+  await reconcileThreadWaitBlocked(
+    {
+      requestId: "task-wait",
+      open: true,
+      childSessionKey: sessionKey,
+      childSessionName: sessionName,
+      turn: { turnId: "failed", startedAt: failedAt - 1, completedAt: failedAt },
+      health: { state: "attention", reason: "failed", turnId: "failed", since: failedAt },
+      queuedPrompt: false,
+      retained: false,
+    },
+    {
+      now,
+      informParent: async ({ wait }) => {
+        waits.push(wait.kind + "-" + wait.ref);
+        return "sent";
+      },
+    },
+  );
+  return waits;
 }
 
 describe("background tasks lost in a daemon restart", () => {
@@ -168,6 +204,9 @@ describe("background tasks lost in a daemon restart", () => {
         const batch = () => readThreadWaitsBatch(bootStartedAt + 1, () => null).get(sessionKey);
         expect(individual()).toEqual(closed ? null : { taskId: "same", startedAt: at });
         expect(batch()).toEqual(closed ? undefined : { kind: "task", ref: "same", since: at });
+        expect(await blockedReminder(bootStartedAt - 1)).toEqual([]);
+        expect(await blockedReminder(bootStartedAt)).toEqual(closed ? [] : ["task-same"]);
+        expect(await blockedReminder(bootStartedAt + 1)).toEqual([]);
         expect((await recover()).woken).toEqual(closed ? [] : [sessionName]);
         expect(individual()).toBeNull();
         expect(batch()).toBeUndefined();
@@ -176,6 +215,29 @@ describe("background tasks lost in a daemon restart", () => {
       });
     }
   }
+
+  it("replaces an open run and ignores its late terminal in every durable reader", async () => {
+    const at = bootStartedAt - 1;
+    task("background_task.started", "same", at, sessionKey, "old", "01");
+    task("background_task.started", "same", at, sessionKey, "current", "02");
+    task("background_task.finished", "same", at, sessionKey, "old", "01");
+    expect(findThreadBackgroundTask(sessionKey, bootStartedAt)?.taskId).toBe("same");
+    expect(readThreadWaitsBatch(bootStartedAt, () => null).get(sessionKey)?.ref).toBe("same");
+    expect(await blockedReminder(bootStartedAt)).toEqual(["task-same"]);
+    expect((await recover()).woken).toEqual([sessionName]);
+    const prompt = readNativeWake(publish.mock.calls[0]![1]._nativeWakeId)?.prompt;
+    expect(prompt?._backgroundTask?.taskIds).toEqual(["same"]);
+    expect(prompt?.prompt).toContain("current");
+    expect(prompt?.prompt).not.toContain("(old)");
+    expect((await recover()).woken).toEqual([]);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not keep a six-hour-old task alive just to issue a blocked-wait reminder", async () => {
+    task("background_task.started", "expired", bootStartedAt - THREAD_WAIT_BLOCKED_FIRST_MS);
+    expect(await blockedReminder(bootStartedAt)).toEqual([]);
+    expect((await recover()).woken).toEqual([]);
+  });
 
   it("recovers a silent run once even if a prior run with its task id finished", async () => {
     task("background_task.started", "again", bootStartedAt - 60000);

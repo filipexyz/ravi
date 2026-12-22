@@ -15,7 +15,10 @@ export class ClaudeBackgroundTasks {
     { timer: ReturnType<typeof setTimeout>; status: NativeBackgroundTaskStatus; detached: boolean }
   >();
 
-  constructor(private readonly emit: (signal: NativeBackgroundTaskObservation) => void) {}
+  constructor(
+    private readonly emit: (signal: NativeBackgroundTaskObservation) => void,
+    private readonly registeredTaskIds = new Set<string>(),
+  ) {}
 
   get pending() {
     return this.open.size > 0;
@@ -49,6 +52,10 @@ export class ClaudeBackgroundTasks {
       !raw.skip_transcript &&
       (!raw.ambient || (toolUseId && this.timeouts.has(toolUseId)))
     ) {
+      // A later query can repeat a start without either optional id. Its arrival
+      // time cannot identify a new run or justify retaining another reader.
+      if (!runId && !toolUseId && this.registeredTaskIds.has(taskId)) return;
+      this.registeredTaskIds.add(taskId);
       // A resume can precede the previous run's terminal. The SDK orders
       // run ids lexically per task. Never attribute a late frame to a resume.
       const last = this.latest.get(taskId);

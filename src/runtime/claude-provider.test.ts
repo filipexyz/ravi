@@ -557,6 +557,45 @@ describe("createClaudeRuntimeProvider", () => {
     await session.close?.();
   });
 
+  it("keeps an anonymous registration with its original reader across resumed queries", async () => {
+    const held = heldFrame();
+    const start = { type: "system", subtype: "task_started", task_id: "same" };
+    const reply = { type: "assistant", message: { content: [{ type: "text", text: "reply" }] } };
+    const done = { type: "system", subtype: "task_notification", task_id: "same", status: "completed" };
+    const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          for (let i = 0; i < 6; i++) {
+            nextMessages =
+              i === 0 ? [reply, start, result, held.frame] : [reply, start, { ...done, status: "failed" }, result];
+            yield {
+              type: "user" as const,
+              message: { role: "user" as const, content: String(i) },
+              session_id: "",
+              parent_tool_use_id: null,
+            };
+          }
+        })(),
+      ),
+    );
+    const observed: string[] = [];
+    session.observeBackgroundTasks!((signal) =>
+      observed.push(signal.kind === "finished" ? signal.status : signal.kind),
+    );
+    try {
+      const events = await collectEvents(session.events);
+      expect(findEventsByType(events, "turn.complete")).toHaveLength(6);
+      expect(observed).toEqual(["started"]);
+      held.send(done);
+      await waitFor(() => observed.length === 2);
+      expect(observed).toEqual(["started", "completed"]);
+    } finally {
+      held.send(done);
+      await session.close?.();
+    }
+  });
+
   it("retains four retired queries and closes only the oldest while the next prompt runs", async () => {
     const frames = Array.from({ length: 5 }, () => heldFrame());
     const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
@@ -748,6 +787,26 @@ describe("createClaudeRuntimeProvider", () => {
 
   const started = { type: "system", subtype: "task_started", task_id: "watch" };
   const confirmed = { type: "system", subtype: "task_updated", task_id: "watch", patch: { status: "completed" } };
+
+  it("keeps a replaced foreground patch attached while the second run is pending", async () => {
+    nextMessages = [
+      { type: "assistant", message: { content: [{ type: "text", text: "reply" }] } },
+      { ...started, run_id: "01" },
+      { ...confirmed, run_id: "01" },
+      { ...started, run_id: "02" },
+      { type: "system", subtype: "task_notification", task_id: "watch", run_id: "02", status: "completed" },
+      { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage },
+    ];
+    const { session, signals } = observedTurn();
+    try {
+      await collectEvents(session.events);
+      expect(signals.map((s) => s.kind)).toEqual(["started", "settling", "finished", "started", "finished"]);
+      expect(signals[2]).toMatchObject({ detached: false, task: { runId: "01" } });
+      expect(signals[4]).toMatchObject({ detached: false, task: { runId: "02" } });
+    } finally {
+      await session.close?.();
+    }
+  });
 
   for (const ending of ["EOF", "read failure"]) {
     it(`flushes a confirmed patch before yielding foreground ${ending}`, async () => {

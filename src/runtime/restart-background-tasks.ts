@@ -32,7 +32,24 @@ const log = logger.child("runtime:restart-background-tasks");
 
 export const BACKGROUND_TASK_LOST_EVENT = "background_task.lost";
 
-/** One task the previous boot left open: `background_task.started` with no `finished` and no `lost`. */
+// Shared by individual wait, queue and boot. A newer registration replaces
+// even an unterminated start. A delayed terminal for a known older run does not.
+export const OPEN_NATIVE_TASK_SQL = `NOT EXISTS (
+  SELECT 1 FROM session_events e
+  WHERE e.session_key = s.session_key
+    AND (e.timestamp, e.id) > (s.timestamp, s.id)
+    AND e.event_type IN ('background_task.started', 'background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
+    AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
+    AND (
+      e.event_type = 'background_task.started'
+      OR (
+        json_extract(e.payload_json, '$.runId') IS json_extract(s.payload_json, '$.runId')
+        AND json_extract(e.payload_json, '$.sessionCreatedAt') IS json_extract(s.payload_json, '$.sessionCreatedAt')
+      )
+    )
+)`;
+
+/** Latest unclosed registration for a session and native task id. */
 export interface OpenBackgroundTask {
   sessionKey: string;
   sessionName: string | null;
@@ -41,6 +58,7 @@ export interface OpenBackgroundTask {
   description: string | null;
   startedAt: number;
   sessionCreatedAt: number | null;
+  runId: string | null;
 }
 
 export interface LostBackgroundTaskOutcome {
@@ -160,19 +178,14 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
         .prepare(`
           SELECT s.session_key, s.session_name, s.agent_id, s.timestamp,
             json_extract(s.payload_json, '$.sessionCreatedAt') AS generation,
+            json_extract(s.payload_json, '$.runId') AS run_id,
             json_extract(s.payload_json, '$.taskId') AS task_id,
             json_extract(s.payload_json, '$.description') AS description
           FROM session_events s
           WHERE s.event_type = 'background_task.started'
             AND s.timestamp >= ? AND s.timestamp < ?
             AND json_extract(s.payload_json, '$.taskId') IS NOT NULL
-            AND NOT EXISTS (
-              SELECT 1 FROM session_events e
-              WHERE e.session_key = s.session_key
-                AND (e.timestamp, e.id) > (s.timestamp, s.id)
-                AND e.event_type IN ('background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
-                AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
-            )
+            AND ${OPEN_NATIVE_TASK_SQL}
           ORDER BY s.timestamp ASC, s.id ASC
         `)
         .all(since, before) as Array<{
@@ -181,6 +194,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
         agent_id: string | null;
         timestamp: number;
         generation: number | null;
+        run_id: string | null;
         task_id: string;
         description: string | null;
       }>;
@@ -192,6 +206,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
         description: row.description,
         startedAt: row.timestamp,
         sessionCreatedAt: row.generation,
+        runId: row.run_id,
       }));
     },
     resolveSession(task) {
@@ -216,7 +231,14 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
           eventGroup: "session",
           status: "lost",
           timestamp: at,
-          payloadJson: { taskId: task.taskId, description: task.description, restartEpoch, reason },
+          payloadJson: {
+            taskId: task.taskId,
+            runId: task.runId,
+            sessionCreatedAt: task.sessionCreatedAt,
+            description: task.description,
+            restartEpoch,
+            reason,
+          },
         });
       }
     },
