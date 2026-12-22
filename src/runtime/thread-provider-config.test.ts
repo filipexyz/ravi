@@ -1425,6 +1425,7 @@ async function withGeneratedClaudeTurn(
     return {
       sessionKey: child.sessionKey,
       sessionCreatedAt: child.createdAt,
+      sessionAgentId: child.agentId,
       agentId: AGENT_ID,
       queryHandle: { provider, events: (async function* () {})(), interrupt: mock(async () => {}) },
       runtimeProviderConfigRevision: revision,

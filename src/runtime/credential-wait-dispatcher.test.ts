@@ -2728,6 +2728,7 @@ describe("a session whose start finds the credential pool empty", () => {
     };
     const session = {
       sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+      sessionAgentId: getSession(SESSION_KEY)!.agentId,
       sessionKey: SESSION_KEY,
       agentId: "main",
       queryHandle: { provider: "codex" },
@@ -7262,6 +7263,27 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  for (const field of ["sessionCreatedAt", "sessionAgentId"] as const) {
+    it(`REV-N1 skips an incomplete launch binding — ${field}`, async () => {
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "unbound";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      try {
+        await enter("main", "unbound", "prepared");
+        const live = dispatcher.streamingSessions.get("main")!;
+        dispatcher.streamingSessions.set("main", { ...live, [field]: undefined });
+        try {
+          expect(dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" })).toBe(0);
+          expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+        } finally {
+          dispatcher.streamingSessions.set("main", live);
+        }
+      } finally {
+        await close();
+      }
+    });
+  }
+
   for (const path of ["live", "snapshot"]) {
     it(`REV-N2 preserves an unattempted successor across agent reassignment — ${path}`, async () => {
       const config = configStore.getConfig();
@@ -7274,9 +7296,12 @@ describe("recovery admission under contention", () => {
         await enter("main", "old", "sent");
         await send("main", { ...steeringPrompt("queued"), deliveryBarrier: "after_response" });
         const live = dispatcher.streamingSessions.get("main")!;
-        const queued = live.pendingMessages.find((m) => m.launchPrompt?.prompt === "queued")!;
-        const { recoveryTarget } = await import("./message-types.js");
-        expect(queued.launchPrompt?.[recoveryTarget]).toEqual({
+        expect(live.pendingMessages).toHaveLength(2);
+        const queued = live.pendingMessages[1]!;
+        expect(queued.launchPrompt?.source?.sourceMessageId).toBe("message-queued");
+        expect(live.currentTurnPendingIds).not.toContain(queued.pendingId!);
+        const types = await import("./message-types.js");
+        expect(queued.launchPrompt?.[types.recoveryTarget]).toEqual({
           sessionKey: SESSION_KEY,
           createdAt: getSession(SESSION_KEY)!.createdAt,
         });
@@ -7332,6 +7357,31 @@ describe("recovery admission under contention", () => {
       }
     });
   }
+
+  it("REV-N3 leaves a partially captured retry unacknowledged", async () => {
+    const { dispatcher, enter, close } = snapshotHost();
+    const restartEpoch = "partial-retry";
+    const now = Date.now();
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    try {
+      await enter("main", "bound", "prepared");
+      const original = dispatcher.streamingSessions.get("main")!;
+      const retry = original.pendingMessages[0]!;
+      retry.providerCapacityRetry = { startedAt: now, retries: 1, notBefore: now + 5000 };
+      const unbound = createQueuedRuntimeUserMessage({ prompt: "unbound" });
+      unbound.providerCapacityRetry = { ...retry.providerCapacityRetry };
+      original.pendingMessages.push(unbound);
+      original.currentTurnPendingIds = [retry.pendingId!, unbound.pendingId!];
+      renameSessionName(SESSION_KEY, "moved");
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+      expect(dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY)).toMatchObject([
+        { pendingId: retry.pendingId },
+      ]);
+      expect(original.capacityRetrySnapshotSaved).not.toBeTrue();
+    } finally {
+      await close();
+    }
+  });
 
   it("REV-N5 restores an ordinary renamed preparation without pause", async () => {
     const { dispatcher, enter, close } = snapshotHost();
@@ -7469,6 +7519,7 @@ describe("recovery admission under contention", () => {
   function existingConsumer(messages: RuntimeUserMessage[] = []) {
     return {
       sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+      sessionAgentId: getSession(SESSION_KEY)!.agentId,
       sessionKey: SESSION_KEY,
       agentId: "main",
       queryHandle: { provider: "claude" },
@@ -9961,6 +10012,62 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "snapshot-persisted-agent",
+        "session-launcher",
+        "sessionAgentId: session.agentId,",
+        "sessionAgentId: agent.id,",
+        "REV-N1 snapshots a fallback executor while the persisted agent is unchanged",
+        "toBeTrue",
+      ],
+      [
+        "snapshot-binding",
+        "session-launcher",
+        "sessionCreatedAt: session.createdAt,",
+        "",
+        "REV-N1 snapshots a fallback executor while the persisted agent is unchanged",
+        "toBeTrue",
+      ],
+      [
+        "snapshot-reassigned-agent",
+        "session-dispatcher",
+        "liveOwner.agentId !== session.sessionAgentId ||",
+        "",
+        "SEC-N25 replacement excludes the old live snapshot — agent",
+        "toBeNull",
+      ],
+      [
+        "snapshot-deleted-owner",
+        "session-dispatcher",
+        "const liveOwner = getSession(session.sessionKey);",
+        "const liveOwner = getSession(session.sessionKey) ?? { ...getSessionByName(sessionName), createdAt: session.sessionCreatedAt };",
+        "SEC-N25 replacement excludes the old live snapshot — replacement",
+        "toBeNull",
+      ],
+      [
+        "snapshot-retry-owner",
+        "session-dispatcher",
+        "for (const owner of snapshot.retryOwners) owner.capacityRetrySnapshotSaved = true;",
+        "const other = this.streamingSessions.get(snapshot.sessionName); if (other) other.capacityRetrySnapshotSaved = true;",
+        "REV-N3 only the retry owner gets the saved flag — foreign",
+        "toBeTrue",
+      ],
+      [
+        "snapshot-retry-idle",
+        "session-dispatcher",
+        "snapshot.retryOwners.push(session);",
+        "snapshot.retryOwners.push(this.streamingSessions.get(snapshot.sessionName) ?? session);",
+        "REV-N3 only the retry owner gets the saved flag — idle",
+        "toBeTrue",
+      ],
+      [
+        "snapshot-renamed-metadata",
+        "session-dispatcher",
+        'const snapshot = queuedOwner(sessionName, message, "renamedLive");',
+        'const snapshot = queuedOwner(sessionName, message, "renamedLive"); if (snapshot) snapshot.metadata.currentTurnPendingIds = session.currentTurnPendingIds;',
+        "SEC-N26 live rename retains each prepared input exactly once — reverse",
+        "toEqual",
+      ],
       [
         "snapshot-launch-generation",
         "session-dispatcher",

@@ -80,7 +80,7 @@ A session MUST NOT be eligible when all of the following are true:
 
 ## Stop Snapshot Requirements
 
-A live handle MUST still match the session key, creation time and agent captured at launch. If the owner is missing or changed, discard the handle before aggregating snapshots. A recycled name MUST NOT inherit its source, caller, pending work or continuation. After a rename within the same generation, only independently bound, movable inputs may follow the original key. Only the handle registered under the current name may supply live turn metadata.
+The host MUST bind the session key, creation time and persisted agent at launch, separately from the actual executor. A missing agent in configuration can leave a session running on its default executor. If the persisted identity and that fallback are unchanged, the handle remains eligible. A missing binding, deleted owner or different generation MUST exclude the handle before aggregation. Record only the reason and queue count in the diagnostic. An agent change MUST NOT carry over the old turn, caller, context or authority. A recycled name MUST NOT inherit its source, caller, pending work or continuation. After a rename within the same generation, only independently bound, movable inputs may follow the original key. Only the handle registered under the current name may supply live turn metadata.
 
 Before or during shutdown, Ravi SHOULD persist a best-effort runtime activity snapshot for live sessions. The snapshot SHOULD include:
 
@@ -104,7 +104,10 @@ Expired work MUST report capacity exhaustion without another provider call.
 Abort, supersession, effects, or mismatched cohort identity invalidate the live
 checkpoint; unrelated queued successors keep their own order and authority.
 Once that snapshot write succeeds, daemon shutdown MUST leave the saved logical
-channel request open for its resumed attempt. This handoff exception MUST NOT
+channel request open for its resumed attempt. Only acknowledge the handle that
+contributed the complete scheduled cohort, including after a rename. A different
+handle under the current name MUST NOT receive this acknowledgment, even if it
+shares the same key. This handoff exception MUST NOT
 apply to explicit abort/supersession or to an unsaved retry; its retiring runtime
 must detach the saved binding before asynchronous credential cleanup can fail.
 

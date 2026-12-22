@@ -435,6 +435,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const streamingSession: RuntimeHostStreamingSession = {
     sessionKey: dbSessionKey,
     sessionCreatedAt: session.createdAt,
+    sessionAgentId: session.agentId,
     agentId: agent.id,
     queryHandle: createPendingRuntimeHandle(runtimeProviderId),
     runtimeProviderConfigRevision: session.runtimeProviderConfigRevision ?? 0,

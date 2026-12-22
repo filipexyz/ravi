@@ -133,6 +133,8 @@ export interface RuntimeHostStreamingSession {
   readonly sessionKey: string;
   /** Launch generation. A handle without this binding cannot contribute to a stop snapshot. */
   readonly sessionCreatedAt?: number;
+  /** Persisted agent at launch, which can differ from the fallback executor. */
+  readonly sessionAgentId?: string;
   /** Agent config used to start this runtime process. Changing it requires restart. */
   agentId: string;
   /** The runtime query handle */

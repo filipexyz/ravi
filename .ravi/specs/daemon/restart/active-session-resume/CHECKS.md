@@ -2,6 +2,9 @@
 
 ## Regression Scenarios
 
+- REV-N1 exercises a removed agent on the default executor and both missing launch fields. Verify a positive snapshot only for the fully bound fallback.
+- REV-N3 checks the saved retry flag after a rename with a foreign occupant and an idle peer under the same key. Neither may inherit it. Dropping one member of the scheduled cohort must prevent acknowledgment.
+- REV-N5 follows a pending-only restart through ordinary publication and dispatch without a pause. Expect exactly one delivery at the new name.
 - SEC-N25 in `src/runtime/credential-wait-dispatcher.test.ts` exercises deletion with abort delivered before deletion, after deletion or still pending. Reuse the name under a different key, recreate the same key with a later generation and change the agent in place. Expect neither the replacement nor the deleted owner to receive a snapshot.
 - Active turn: start a long-running session turn, restart daemon, expect exactly one restart resume event after boot.
 - Multi-session fan-out: keep two sessions non-idle, restart daemon, expect each receives exactly one event.

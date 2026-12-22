@@ -3054,7 +3054,8 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
   });
 
   function snapshotIdentity(sessionKey: string) {
-    return { sessionKey, sessionCreatedAt: getSession(sessionKey)!.createdAt };
+    const owner = getSession(sessionKey)!;
+    return { sessionKey, sessionCreatedAt: owner.createdAt, sessionAgentId: owner.agentId };
   }
 
   it("records daemon restart snapshots for non-idle runtime sessions with pending work", async () => {

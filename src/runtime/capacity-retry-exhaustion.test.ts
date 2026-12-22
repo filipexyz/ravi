@@ -56,6 +56,7 @@ function harness(name = "capacity-expiry", mode?: "sentinel") {
   const streaming: RuntimeHostStreamingSession = {
     sessionKey: session.sessionKey,
     sessionCreatedAt: session.createdAt,
+    sessionAgentId: session.agentId,
     agentId: "main",
     queryHandle: { provider: "codex", events: (async function* () {})(), interrupt: async () => {} },
     starting: false,

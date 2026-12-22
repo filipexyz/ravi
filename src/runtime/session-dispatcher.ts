@@ -290,6 +290,7 @@ interface RestartSnapshotAccumulator {
   lastActivityAt: number;
   stoppedAt: number;
   pendingMessages: RuntimeUserMessage[];
+  retryOwners: RuntimeHostStreamingSession[];
   metadata: Record<string, unknown>;
 }
 
@@ -981,6 +982,7 @@ export class RuntimeSessionDispatcher {
         lastActivityAt: overrides.lastActivityAt ?? stoppedAt,
         stoppedAt,
         pendingMessages: [],
+        retryOwners: [],
         metadata: {
           reason: options.reason,
           // A session without a live turn (queued, stashed, debounced, starting) has no
@@ -1026,8 +1028,26 @@ export class RuntimeSessionDispatcher {
       // Deletion does not wait for the abort consumer. Never fall back to
       // whatever session now holds the name, even if its key was recycled.
       const liveOwner = getSession(session.sessionKey);
-      if (!liveOwner || liveOwner.createdAt !== session.sessionCreatedAt || liveOwner.agentId !== session.agentId)
+      if (!liveOwner || liveOwner.createdAt !== session.sessionCreatedAt || !session.sessionAgentId) {
+        log.warn("Skipping unbound restart handle", {
+          reason: !liveOwner
+            ? "deleted"
+            : !session.sessionCreatedAt || !session.sessionAgentId
+              ? "unbound"
+              : "generation",
+          count: session.pendingMessages.length,
+        });
         continue;
+      }
+      const config = configStore.getConfig();
+      const executor = config.agents[liveOwner.agentId] ?? config.agents[config.defaultAgent];
+      if (
+        liveOwner.agentId !== session.sessionAgentId ||
+        (session.agentId !== session.sessionAgentId && executor?.id !== session.agentId)
+      ) {
+        log.warn("Skipping reassigned restart handle", { count: session.pendingMessages.length });
+        continue;
+      }
       if (shouldSkipDaemonRestartTaskSessionSnapshot(sessionName, session)) {
         log.info("Skipping daemon restart snapshot for terminal task session", {
           sessionName,
@@ -1047,6 +1067,15 @@ export class RuntimeSessionDispatcher {
       const pendingMessages = (
         scheduledCapacityMessages ? snapshotBase : selectRestartSnapshotMessages(session, snapshotBase)
       ).map(cloneRuntimeUserMessage);
+      // A renamed handle can share an accumulator with an idle handle. Only
+      // acknowledge a retry if every scheduled copy survived filtering and dedup.
+      const trackRetry = (snapshot: RestartSnapshotAccumulator | undefined) => {
+        if (!snapshot || !scheduledCapacityMessages) return;
+        const scheduled = pendingMessages.filter((message) => message.providerCapacityRetry?.notBefore !== undefined);
+        if (scheduled.length && scheduled.every((message) => snapshot.pendingMessages.includes(message))) {
+          snapshot.retryOwners.push(session);
+        }
+      };
       if ((liveOwner.name ?? liveOwner.sessionKey) !== sessionName) {
         // A stale handle cannot lend its continuation or authority to the new
         // occupant. Carry only independently bound inputs of the original key.
@@ -1062,6 +1091,7 @@ export class RuntimeSessionDispatcher {
           if (!snapshot) continue;
           appendRestartPendingMessages(snapshot, [message]);
         }
+        trackRetry(snapshots.get(session.sessionKey));
         continue;
       }
       const durableReplaySafety = getRuntimeTurnReplaySafety(session, this.options.crashRecovery);
@@ -1124,6 +1154,7 @@ export class RuntimeSessionDispatcher {
         },
       });
       appendRestartPendingMessages(snapshot, pendingMessages);
+      trackRetry(snapshot);
     }
 
     for (const pendingStart of this.pendingStarts) {
@@ -1211,14 +1242,8 @@ export class RuntimeSessionDispatcher {
         recordedAt: stoppedAt,
       });
       transferBootstrapNotes(snapshot.pendingMessages.flatMap((message) => message.boundNotes ?? []));
-      const live = this.streamingSessions.get(snapshot.sessionName);
-      if (snapshot.metadata.live && live?.sessionKey === snapshot.sessionKey) {
-        // Only a successful durable write authorizes the retiring runtime to
-        // leave the logical channel request open for the next daemon.
-        live.capacityRetrySnapshotSaved = snapshot.pendingMessages.some(
-          (message) => message.providerCapacityRetry?.notBefore !== undefined,
-        );
-      }
+      // Only the durable write can leave the contributor's request open.
+      for (const owner of snapshot.retryOwners) owner.capacityRetrySnapshotSaved = true;
       recorded++;
     }
 
