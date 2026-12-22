@@ -340,7 +340,15 @@ export async function readPage(options: PageReadOptions, deps: PageReadDeps = {}
     ...(options.cursor !== undefined ? { cursor: options.cursor } : {}),
     ...(options.maxChars !== undefined ? { maxChars: options.maxChars } : {}),
   };
-  const payload = await context.client.requestJson<unknown>("POST", PAGES_READ_PATH, body, context.accessToken);
+  const payload = await context.client.requestJson<unknown>(
+    "POST",
+    PAGES_READ_PATH,
+    body,
+    context.accessToken,
+    {},
+    // A query sent as POST (the URL travels in the body): reading changes nothing, so a wait that ended is repeatable.
+    { readOnly: true },
+  );
   const { files, ...normalized } = normalizePageReadPayload(payload, format);
   const result: PageReadResult = { ...normalized, success: true, consoleUrl: context.consoleUrl, publicOnly };
   if (downloads && out) {

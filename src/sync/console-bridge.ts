@@ -1,5 +1,11 @@
-import { ConsoleApiClient, refreshCredentialsForStore } from "../cloud-auth/client.js";
-import { CloudAuthError, isCloudAuthError } from "../cloud-auth/errors.js";
+import { ConsoleApiClient, type ConsoleRequestLimits, refreshCredentialsForStore } from "../cloud-auth/client.js";
+import {
+  CloudAuthError,
+  isAwaitingLoginError,
+  keepsQueuedAttempt,
+  isCloudAuthError,
+  isConsoleRequestInterruptedError,
+} from "../cloud-auth/errors.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { logger } from "../utils/logger.js";
@@ -8,9 +14,8 @@ import {
   enqueueRemoteEvent,
   getSyncCursor,
   listPendingOutboxBatch,
-  markOutboxAcked,
+  markOutboxDelivered,
   markOutboxFailed,
-  markOutboxSent,
   setSyncCursor,
   type ApplyInboxBatchInput,
   type ListPendingOutboxBatchInput,
@@ -46,6 +51,9 @@ export interface ConsoleSyncPushResult {
   acked: number;
   failed: number;
   errorCode?: string;
+  /** The batch waits for a new login (a login renewal did not finish): the next step says what to do. */
+  awaitingLogin?: true;
+  nextStep?: string;
 }
 
 export interface ConsoleSyncPullResult {
@@ -58,7 +66,13 @@ export interface ConsoleSyncPullResult {
   failed: number;
   cursor: string | null;
   errorCode?: string;
+  awaitingLogin?: true;
+  nextStep?: string;
 }
+
+/** What a sync or trace result says while the saved login is not renewed again (one text for every consumer). */
+export const LOGIN_WAIT_NEXT_STEP =
+  "the saved login is not renewed again: the owner approves a new login (the link sent in the chat, or `ravi login` in a terminal); what is queued stays and goes out after it";
 
 interface RemoteSyncEvent {
   remoteSequence?: string | number | null;
@@ -128,13 +142,15 @@ export class ConsoleSyncBridge {
       const sentIds = upload.ackedIds;
       const ackedIds = upload.ackedIds;
       const failedIds = upload.failedIds;
-      markOutboxSent(sentIds);
-      if (ackedIds.length > 0) markOutboxAcked(ackedIds);
+      // One write: a row never stays "sent" (selected by no later batch, out of reach of the failure under the lease below).
+      markOutboxDelivered(ackedIds);
       if (failedIds.length > 0) {
         markOutboxFailed({
           ids: failedIds,
           errorCode: "SYNC_EVENT_REJECTED",
           retryable: false,
+          // Only rows still under this send's own lease: a reservation that ran out and was taken by another sender is not ours.
+          leaseId: batch.leaseId,
         });
       }
       if (upload.cursor) setSyncCursor("sync", "last_upload", upload.cursor, target);
@@ -148,11 +164,15 @@ export class ConsoleSyncBridge {
       };
     } catch (error) {
       const code = bridgeErrorCode(error);
-      const retryable = isRetryableBridgeError(error);
+      const awaitingLogin = isAwaitingLoginError(error);
+      const keepsAttempt = keepsQueuedAttempt(error);
+      const retryable = keepsAttempt || isRetryableBridgeError(error);
       markOutboxFailed({
         ids: batch.items.map((item) => item.id),
         errorCode: code,
         retryable,
+        awaitingLogin: keepsAttempt,
+        leaseId: batch.leaseId,
       });
       log.warn("Console sync push failed", { code });
       return {
@@ -163,6 +183,7 @@ export class ConsoleSyncBridge {
         acked: 0,
         failed: batch.items.length,
         errorCode: code,
+        ...(awaitingLogin ? { awaitingLogin: true as const, nextStep: LOGIN_WAIT_NEXT_STEP } : {}),
       };
     }
   }
@@ -247,6 +268,7 @@ export class ConsoleSyncBridge {
         failed: 0,
         cursor,
         errorCode: code,
+        ...(isAwaitingLoginError(error) ? { awaitingLogin: true as const, nextStep: LOGIN_WAIT_NEXT_STEP } : {}),
       };
     }
   }
@@ -275,7 +297,7 @@ export class ConsoleSyncBridge {
     body?: unknown,
   ): Promise<T> {
     try {
-      return await ctx.client.requestJson<T>(method, path, body, ctx.accessToken);
+      return await ctx.client.requestJson<T>(method, path, body, ctx.accessToken, {}, IDEMPOTENT_OUTBOX_LIMITS);
     } catch (error) {
       if (!isCloudAuthError(error) || error.code !== "AUTH_EXPIRED") throw error;
       const refreshed = await refreshCredentialsForStore({
@@ -286,7 +308,7 @@ export class ConsoleSyncBridge {
       });
       ctx.credentials = refreshed;
       ctx.accessToken = refreshed.accessToken;
-      return ctx.client.requestJson<T>(method, path, body, refreshed.accessToken);
+      return ctx.client.requestJson<T>(method, path, body, refreshed.accessToken, {}, IDEMPOTENT_OUTBOX_LIMITS);
     }
   }
 }
@@ -389,6 +411,13 @@ function cursorKey(domain: string | undefined, target: SyncTarget): string {
   return [scope, domain ?? "all"].join(":");
 }
 
+/**
+ * Every call of the bridge is idempotent by event id (the Console stores each id once and answers a repeat as a
+ * duplicate, or an ack of what was already acked), so repeating one that timed out is the contract: it is declared
+ * `repeatable` and the batch stays retryable with backoff instead of going to the dead letters.
+ */
+const IDEMPOTENT_OUTBOX_LIMITS: ConsoleRequestLimits = { repeatable: true };
+
 function bridgeErrorCode(error: unknown): string {
   if (isCloudAuthError(error)) return error.code;
   return (
@@ -401,5 +430,7 @@ function bridgeErrorCode(error: unknown): string {
 
 function isRetryableBridgeError(error: unknown): boolean {
   if (!isCloudAuthError(error)) return true;
+  // A timeout the call declared repeatable (these uploads are idempotent by event id) or a read that timed out: repeat.
+  if (isConsoleRequestInterruptedError(error)) return error.retryable === true;
   return error.code === "RATE_LIMITED" || error.code === "SERVER_UNAVAILABLE" || error.code === "AUTH_PENDING";
 }

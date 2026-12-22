@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConsoleApiClient } from "../../cloud-auth/client.js";
-import { CloudAuthError } from "../../cloud-auth/errors.js";
+import { CloudAuthError, ConsoleRequestInterruptedError } from "../../cloud-auth/errors.js";
+import { cloudErrorToContractError } from "../cloud-error-contract.js";
 import type { CloudCredentials } from "../../cloud-auth/types.js";
 import type { ContextRecord } from "../../router/router-db.js";
 import { runWithContext } from "../context.js";
@@ -29,6 +30,7 @@ const {
   BasesChartsCommands,
   subscriptionEventTypes,
   subscriptionTriggerFilter,
+  basesContractError,
   withImportProgress,
 } = await import("./bases.js");
 const { ContractError } = await import("../agent-contract.js");
@@ -515,6 +517,53 @@ describe("the import progress wrapper keeps what the Console said about the fail
     expect(wrapped.details?.importProgress).toEqual({ batch: 2 });
     expect(wrapped.status).toBe(422);
   });
+
+  it("keeps a wait that ended as the interruption it is, with what may have run, and adds the progress", () => {
+    const original = new ConsoleRequestInterruptedError("timeout", { method: "POST", timeoutMs: 30_000 });
+    const wrapped = withImportProgress(original, { batch: 2 });
+    expect(wrapped).toBeInstanceOf(ConsoleRequestInterruptedError);
+    expect((wrapped as ConsoleRequestInterruptedError).mayHaveRun).toBe(true);
+    expect(wrapped.code).toBe("CONSOLE_REQUEST_TIMEOUT");
+    expect(wrapped.retryable).toBe(false);
+    expect(wrapped.details?.importProgress).toEqual({ batch: 2 });
+    // The contract still says transient and may-have-run: the batch carries an idempotency key, but the words are the
+    // interruption's, not the generic ones of a plain Console error.
+    const contract = cloudErrorToContractError("bases rows import", wrapped);
+    expect(contract.details.transient).toBe(true);
+    expect(contract.details.mayHaveRun).toBe(true);
+    expect(contract.details.retryable).toBe(false);
+  });
+
+  it("points a wait for a new login at the login, not at re-running the import that meets the same wall", () => {
+    const held = new ConsoleRequestInterruptedError("timeout", {
+      method: "POST",
+      purpose: "login_refresh",
+      deferred: true,
+      mayHaveRun: false,
+    });
+    // Zero-based index of the batch that met the wall (the second of three), as the import loop records it.
+    const progress = { failedBatch: 1, batches: 3, rowsCreated: 1 };
+    const contract = basesContractError("bases rows import", withImportProgress(held, progress), {} as never);
+    const action = String(contract.details.suggestedAction);
+    // The login comes first; the import is re-run only once it is back, and the progress says it stopped part way.
+    expect(action).toContain("ravi login");
+    // The import is not "the command that did not run": the earlier batches were applied, the one that met the wall was
+    // not, and the numbers are in the text (the terminal prints only this line, not the progress object).
+    expect(action).not.toContain("the command did not run");
+    expect(action).toContain("at batch 2 of 3");
+    expect(action).toContain("1 row(s) from the earlier batches were created and are kept");
+    expect(action).toContain("that batch was not applied");
+    expect(action).toContain("Once the login is back, re-run the same import");
+    expect(action.indexOf("ravi login")).toBeLessThan(action.indexOf("re-run the same import"));
+    expect(contract.envelope().error.importProgress).toMatchObject(progress);
+    // Any other failure of a batch keeps the import advice (finished batches replay without duplicates).
+    const plain = basesContractError(
+      "bases rows import",
+      withImportProgress(new CloudAuthError("SERVER_UNAVAILABLE", "down"), { batch: 2 }),
+      {} as never,
+    );
+    expect(String(plain.details.suggestedAction)).toContain("re-run the same import");
+  });
 });
 
 describe("ravi bases rows import: a refusal the Console named keeps the catalog title", () => {
@@ -557,6 +606,54 @@ describe("ravi bases rows import: a refusal the Console named keeps the catalog 
     expect(envelope.consoleRefusal).toBeUndefined();
     expect(envelope.message).not.toBe("Console refused the request for a reason this CLI version does not know.");
   });
+});
+
+describe("ravi bases rows import: a wait for a new login at the first, second and third batch", () => {
+  const waiting = () =>
+    new ConsoleRequestInterruptedError("timeout", {
+      method: "POST",
+      purpose: "login_refresh",
+      deferred: true,
+      mayHaveRun: false,
+    });
+
+  for (const failingBatch of [0, 1, 2]) {
+    it(`the batch at index ${failingBatch} says batch ${failingBatch + 1} of 3 and how many rows the earlier batches kept`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ravi-bases-import-wait-"));
+      tempDirs.push(dir);
+      const file = join(dir, "deals.csv");
+      writeFileSync(file, "Deal Name,Amount\nAcme,100\nBeta,200\nCeta,300\n");
+      const calls: Call[] = [];
+      let posts = 0;
+      const deps = makeDeps(calls, (call) => {
+        if (call.method === "GET") return baseDetail();
+        const index = posts;
+        posts += 1;
+        if (index === failingBatch) throw waiting();
+        return { rows: [row(1, `row_${index}`)], users: {}, idempotentReplay: false };
+      });
+
+      const { output } = await captureFailure(() =>
+        new BasesRowsCommands(deps).import("crm", file, undefined, "1", "sales", undefined, true, true),
+      );
+      const envelope = JSON.parse(output).error;
+
+      // The structured field is the zero-based index; the words count from one, name the rows kept, and say the failed
+      // batch was not applied (the earlier ones were).
+      expect(envelope.importProgress).toMatchObject({
+        failedBatch: failingBatch,
+        batches: 3,
+        rowsCreated: failingBatch,
+      });
+      expect(envelope.suggestedAction).toContain(`at batch ${failingBatch + 1} of 3`);
+      expect(envelope.suggestedAction).toContain(
+        `${failingBatch} row(s) from the earlier batches were created and are kept`,
+      );
+      expect(envelope.suggestedAction).toContain("that batch was not applied");
+      expect(envelope.suggestedAction).not.toContain("the command did not run");
+      expect(envelope.suggestedAction.indexOf("ravi login")).toBeLessThan(envelope.suggestedAction.indexOf("re-run"));
+    });
+  }
 });
 
 describe("ravi bases props", () => {
