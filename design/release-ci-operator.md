@@ -4,12 +4,17 @@
 
 Workflow: `.github/workflows/release-signed.yml`. É o ÚNICO que cria release ou tag `v3.*` (teste `src/ci/release-signed-workflow.test.ts`, "exactly one workflow can create a release or a v3 tag"). `release.yml`, `version.yml` e `release-github.yml` foram removidos; o CLI não sai mais pelo npm (SDK e voz continuam em `sdk-release.yml` e `voice-release.yml`).
 
+## 0. Antes do primeiro release: ordem da integração
+Integre primeiro a #1516 em dev. Confirme a retirada dos dois publicadores antigos e esvazie a fila anterior, sem reruns antigos. Promova uma branch de promoção fixada no SHA aprovado de dev para a base main por PR e merge commit. Confira a base, o head, o QG da promoção, o segundo pai e a árvore resultante contra o SHA fixado. Comprove os dois novos YAMLs nas duas branches, CODEOWNERS na base e ausência de novas tags e releases. Configure e releia o §7 antes de instalar a chave.
+- Hoje toda PR sai com o token do Luís (autor `filipexyz`); o trailer do bot não muda o autor; a revisão obrigatória de owner só entra quando existir uma identidade distinta que abra e empurre as PRs (App ou conta de publicação) e ficar comprovada numa PR. Até lá vale a variante LITE da seção 7.
+- O primeiro digest do assinador (seção 2) se confere contra a árvore aprovada de `main` JÁ com a âncora, porque não há run anterior. Repita na transição para produção (seção 13, etapa 10).
+
 ## 1. Como disparar
 1. Commit (SHA completo, 40 hex): para `stable` (cliente: `ravi update --stable`, canal interno `latest`) tem de estar em `main`; para `next` (`ravi update --next`), em `dev`. O job `plan` confere pela API; commit fora da branch do canal é recusado, e erro de API depois de 3 tentativas para o run (nunca vira "sim").
 2. Versão `3.<aammdd>.<n>` sem `v`. A tag `v<versão>` é criada pela própria publicação, apontando para o commit; não crie tag à mão.
-   - Escolha `<n>` ACIMA do maior sufixo já ocupado no dia, nos dois canais, contando tags, releases e rascunhos: `git ls-remote --tags origin 'v3.<aammdd>.*'` e `gh release list --repo filipexyz/ravi --limit 200` (os rascunhos aparecem como Draft). Tags sem release também ocupam o número: o `version.yml` antigo criou `v3.261221.6`, `v3.261221.7` e `v3.261222.1` sem release, e uma tag existente em outro commit é recusada pelo publicador.
-   - A faixa `3.000000.x` é reservada ao ensaio (seção 13).
-3. Dispare SEMPRE com a ref `main`: `gh workflow run release-signed.yml --repo filipexyz/ravi --ref main -f version=3.<aammdd>.<n> -f commit=<sha> -f channel=next` (ou pelo botão, com "Use workflow from" = `main`). Outra ref é recusada no primeiro passo do `plan` e pelo ambiente.
+   - **Número livre**: antes do dispatch, leia, com visibilidade de rascunhos, `gh api --paginate 'repos/filipexyz/ravi/tags?per_page=100' --jq '.[].name'` e `gh api --paginate 'repos/filipexyz/ravi/releases?per_page=100' --jq '.[] | [.tag_name,.draft,.prerelease,.id] | @tsv'`. Para o dia `aammdd` da publicação, use 1 + o MÁXIMO NUMÉRICO dos sufixos da união `v3.aammdd.N`: os dois canais, rascunhos, pre-releases, tags sem release e números já imutabilizados conhecidos (o `version.yml` antigo deixou `v3.261221.6`, `v3.261221.7` e `v3.261222.1` sem release). Máximo vazio vale zero; sem zero inicial; até oito dígitos. Revalide antes do clique: a leitura não reserva nada. O canal não cria um espaço de tags separado.
+   - A faixa `3.000000.x` é reservada ao ensaio (seção 13): hoje `.1` e `.2` em `next` e `.3` em `stable`. Um novo ensaio usa três números livres novos dessa faixa, inclusive depois da limpeza (tags imutáveis não voltam).
+3. Dispare SEMPRE com a ref `main`: `gh workflow run release-signed.yml --repo filipexyz/ravi --ref main -f version="$VERSAO_LIVRE" -f commit="$SHA_ALVO" -f channel=next` (ou pelo botão, com "Use workflow from" = `main`). Outra ref é recusada no primeiro passo do `plan` e pelo ambiente.
 4. O arquivo do workflow precisa existir também na branch padrão do repositório (`dev`): sem ele não há botão nem agendamento. O que roda é sempre a versão de `main` (a ref do dispatch).
 5. Sequência: `plan` → `build` (4 plataformas, sem segredo, artefatos guardados 30 dias) → `attest` (exatamente os 10 nomes esperados, procedência) → **`sign` espera aprovação** → `verify` → `promote` (só stable) → `alert` (em qualquer falha).
 
@@ -40,13 +45,17 @@ O publicador decide pelo estado remoto quando uma resposta se perde (rede, timeo
 - `published` (0): publicado como pre-release com os 15 ativos e a tag no commit.
 - `draft-preserved` (1): o rascunho ficou intacto e não publicado. Repita o run inteiro (nova aprovação); o rascunho órfão é apagado depois da assinatura.
 - `nothing-created` (1): nenhum release observado na releitura depois da recusa da criação. Repita.
-- `refused` (1): já havia rascunho ou release desta tag antes da criação. Investigue quem criou; nunca é completado.
+- `refused` (1): já havia rascunho ou release desta tag antes da criação, ou a tag já existe como tag leve apontando para OUTRO SHA, ou é uma tag anotada (a ref aponta para o objeto tag, não para o commit). Investigue quem criou; nunca é completado e a tag nunca é movida.
 - `unknown` (3): não foi possível ler o estado, ou ele não fecha (por exemplo, a tag aponta para outro commit). Confira à mão; com a tag em outro lugar, **pare e investigue: nunca promova**.
 
 Conferir à mão (de um clone de `main`, numa máquina sua):
 1. `gh release view v<versão> --repo filipexyz/ravi --json isDraft,isPrerelease,tagName,assets` e `gh api repos/filipexyz/ravi/git/ref/tags/v<versão> --jq .object.sha` (tem de ser o commit lançado; se não for, pare aqui).
 2. Se está publicado e a tag está no commit: `RELEASE_CHANNEL=<latest|next> RELEASE_VERSION=<versão> RELEASE_COMMIT=<commit> EXPECTED_EPOCH=<geração esperada: resumo do alert ou a linha `expected-epoch <n>` do log do Prepare> BOOTSTRAP_SHA256=<hash> STAGE_SHA256=<hash> bun --no-install --no-env-file --config=/dev/null release/signer/verify-published.ts --anchor release/trust-anchor.json`
-   Os dois hashes: as linhas `tool-sha256 ravi-bootstrap.js <hash>` e `tool-sha256 ravi-stage-from-dir.js <hash>` do log do passo Prepare (impressas antes de qualquer escrita de release), ou, como segunda fonte, as linhas `ravi-bootstrap.js` e `ravi-stage-from-dir.js` da tabela do resumo do job `attest` da MESMA tentativa, depois de conferir a identidade do plano (versão, canal, commit). **Se nenhuma das duas fontes estiver disponível, interrompa a promoção.**
+   Os dois hashes (`tool-sha256 ravi-bootstrap.js <hash>` e `tool-sha256 ravi-stage-from-dir.js <hash>`): Use as linhas `tool-sha256` do Prepare que chegou à publicação. Como alternativa, use a tabela attest vinculada aos artefatos efetivamente publicados. Em rerun parcial ela pode vir de tentativa anterior. Confira o plano e os identificadores. Se não puder vincular a fonte à publicação, interrompa a promoção.
+   Procedimento por tentativa (um mesmo run pode ter várias tentativas com o mesmo plano e bytes diferentes): registre o ID do release, o ID do run, a tentativa que chegou à publicação, o SHA do dispatch, o SHA lançado, a época, os IDs dos artefatos e os hashes das duas ferramentas.
+   - `gh run list --repo filipexyz/ravi --workflow release-signed.yml --limit 100 --json databaseId,displayTitle,attempt,headSha,conclusion`
+   - `gh run view "$ID" --repo filipexyz/ravi --attempt "$N" --json attempt,jobs,url` para cada tentativa, e `gh run view "$ID" --repo filipexyz/ravi --attempt "$N" --log > attempt-$N.log`.
+   - No log da tentativa (`gh run view "$ID" --repo filipexyz/ravi --attempt "$N" --log`), a tentativa que chegou à publicação é a única cujo passo Publish imprimiu `{"state":"published"…}`, `draft-preserved` ou `unknown`; as linhas `tool-sha256` dessa tentativa são a fonte. Duas tentativas com o mesmo plano e hashes diferentes NÃO são divergência: use só a que chegou à publicação. Nenhuma ou mais de uma tentativa nessa condição: interrompa a promoção.
 3. Verde e stable: `GH_TOKEN=$(gh auth token) GITHUB_REPOSITORY=filipexyz/ravi RELEASE_VERSION=<versão> RELEASE_COMMIT=<commit> EXPECTED_EPOCH=<geração> bun --no-install --no-env-file --config=/dev/null release/signer/promote.ts`. Mesmas guardas da promoção automática: recusa sem editar se a ref da tag não for o commit (teste "the publisher's UNKNOWN case (tag elsewhere) is never promoted") ou se houver estável mais novo; confirma por `/releases/latest`.
 4. Vermelho: pare as instalações e publique um release corretivo com geração maior.
 5. **Nunca apague uma tag publicada**: com releases imutáveis ela não volta a ser usável.
@@ -92,7 +101,7 @@ Regras testadas em `src/distribution/release-sign.test.ts`:
   - O job `build` roda o código do commit lançado num run na ref `main`, e esse código pode gravar entradas de cache no escopo `main` (envenenamento de cache pelo token de runtime). Por isso nenhum job com `contents: write` ou `id-token: write`, em nenhum workflow (inclusive `sdk-release.yml` e `voice-release.yml`), restaura cache: `no-cache: true` no `setup-bun`, `package-manager-cache: false` no `setup-node`, `cache: false` no `setup-go`, nenhum `actions/cache` (teste `src/ci/workflow-cache-contract.test.ts`, "every privileged job of every workflow restores no cache").
   - Depois de CADA release, liste e apague os caches do escopo `main` (flags conferidas no `gh` 2.70.0; `gh cache delete` não filtra por ref, então apague por id): `gh cache list --repo filipexyz/ravi --ref refs/heads/main --limit 100 --json id,key,createdAt` e `gh cache list --repo filipexyz/ravi --ref refs/heads/main --limit 100 --json id --jq '.[].id' | xargs -n1 gh cache delete --repo filipexyz/ravi`. Confira que a lista ficou vazia.
   - Backlog: o `ci.yml` (`contents: read`, push em `main`) ainda restaura cache do `setup-bun` e do `setup-go`; não tem token de escrita, mas um binário envenenado ali afetaria o resultado dos testes de `main`.
-  - **CodeQL (alertas de cache-poisoning do job `build` de `release-signed.yml`, 6 alertas):** dispense como **"won't fix"** (NÃO "false positive": o `build` pode GRAVAR cache no escopo `main`; o que não acontece é nenhum job confiável restaurar), com exatamente este texto (246 caracteres):
+  - **CodeQL (alertas de cache-poisoning do job `build` de `release-signed.yml`, 6 alertas):** dispense como **"won't fix"** (NÃO "false positive": o `build` pode GRAVAR cache no escopo `main`; o que não acontece é nenhum job confiável restaurar), com exatamente este texto:
     ```
     Build restores no cache (setup-bun no-cache, setup-go cache:false, no actions/cache) and holds no secret or write token. It runs the release commit, which could write cache in this ref; no job here or in release-catalog-expiry restores any cache.
     ```
@@ -115,7 +124,7 @@ Regras testadas em `src/distribution/release-sign.test.ts`:
 
    Ele confere tudo antes de gerar. Se qualquer gravação falhar (escrita parcial, fsync, fechamento, âncora), apaga só o que esta tentativa criou.
 3. Ele imprime a **impressão digital** (SHA-256 da chave pública, 64 hex, também em 8 grupos de 8): **anote em papel**. Grava `release/trust-anchor.json` (chave pública e piso de geração 1) e mostra o comando `gh secret set RELEASE_SIGNING_KEY --env release-signing --repo filipexyz/ravi < ~/ravi-key/ravi-release-signing.pem`.
-4. Faça DUAS cópias offline da privada, em dois dispositivos separados e fora da rede. Depois apague o arquivo local (`shred -u` ou `rm -P`) e mande a âncora para `main` por PR do bot (seção 7).
+4. Faça DUAS cópias offline da privada, em dois dispositivos separados e fora da rede. Depois apague o arquivo local (`shred -u` ou `rm -P`) e mande a âncora para `main` por PR (hoje com o token do Luís, autor `filipexyz`; seções 0 e 7).
 5. **Interrupção abrupta** (queda de energia durante o `keygen`): pode sobrar uma privada sem âncora, ou uma âncora sem privada. Nenhuma das duas foi instalada em lugar nenhum. Apague `~/ravi-key/ravi-release-signing.pem` e o `release/trust-anchor.json` não commitado, e rode de novo.
 6. A chave nunca passa por chat, turno de agente nem log. Fora do GitHub Actions o assinador só roda com `--lab` (chaves de teste) e não imprime linha de máscara.
 
@@ -136,7 +145,7 @@ A âncora do cliente fixa UMA chave, e o pipeline só aceita um antecessor dessa
    - `ravi-stage-from-dir.js` e `ravi-bootstrap.js`;
    - o catálogo da plataforma;
    - o pacote da plataforma (`.json` e `.bin.gz`).
-2. **Confira a impressão digital** contra o papel, de forma independente do Ravi: `jq -r .publicKey ravi-trust-anchor.json | xxd -r -p | sha256sum` (no macOS, `shasum -a 256`) tem de dar os mesmos 64 hex anotados na geração. Diferente: PARE. O mesmo cálculo está em `src/distribution/anchor-fingerprint.ts` (vetor de teste da F3); a mensagem do cliente R depende da integração do PR #4 (V5).
+2. **Confira a impressão digital** contra o papel, de forma independente do Ravi: `jq -r .publicKey ravi-trust-anchor.json | xxd -r -p | sha256sum` (no macOS, `shasum -a 256`) tem de dar os mesmos 64 hex anotados na geração. Diferente: PARE. O mesmo cálculo está em `src/distribution/anchor-fingerprint.ts` (vetor de teste da F3), e o R imprime o mesmo valor.
 3. Descubra o home da conta: no Linux, `getent passwd <usuário> | cut -d: -f6`; no macOS, `dscl . -read /Users/<usuário> NFSHomeDirectory`.
 4. Instale a âncora COMO esse usuário (o cliente confere dono e link único), com modo 0600 e o nome da plataforma (ex.: `linux-x64-gnu`): `install -m 600 ravi-trust-anchor.json "<home>/.ravi-release-trust-<plataforma>.json"`.
 5. **Autentique as duas ferramentas ANTES de rodá-las.** A âncora conferida no passo 2 não autentica o código do R nem do importador, e o aviso que o R imprime sobre a impressão digital vem do próprio arquivo: ele não autentica o R. Confira a atestação de procedência de cada uma (flags conferidas no `gh` 2.70.0):
@@ -144,6 +153,8 @@ A âncora do cliente fixa UMA chave, e o pipeline só aceita um antecessor dessa
    e o mesmo para `ravi-stage-from-dir.js`. Falhou: PARE. A atestação do job `attest` cobre exatamente os 10 arquivos do build: os 4 manifestos `ravi-<canal>-<versão>-<plataforma>.json`, os 4 pacotes `.bin.gz` e as duas ferramentas `ravi-bootstrap.js` e `ravi-stage-from-dir.js`. Os 4 catálogos e a `ravi-trust-anchor.json` NÃO são atestados: os catálogos são autenticados pela assinatura com a âncora, e a âncora pela impressão digital (passo 2).
 6. Como esse usuário, importe sem `.env` nem `bunfig.toml` do diretório corrente: `bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <diretório> --version <versão>`. Sem `--version`, o canal vem do nome do arquivo de catálogo no diretório; sem catálogo, recusa.
 7. Depois: `bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --stable --fresh --execute` (ou `--next`). Nas atualizações seguintes, importe cada release novo com `stage-from-dir` (com as mesmas flags, depois de conferir a atestação) e rode `ravi update --stable` ou `--next`.
+   - Em conta limpa, `--fresh` pode passar sem PM2 e NÃO inicia daemon, runner de canais nem NATS. Antes de qualquer `update`, prepare um PM2 funcional no PATH da MESMA conta (o `update` lê o PM2 em modo estrito e recusa sem ele).
+   - A ativação troca `current`, mas não instala comando global: use o executável ativo, `"$HOME/.ravi/distribution/current/bin/ravi"` com o estado padrão no home da conta (por exemplo `"$HOME/.ravi/distribution/current/bin/ravi" update --next`).
 8. **Primeiro salto de uma instalação legada** (spec em `design/first-migration-legacy.md`): o comando é o do R (`--next --execute`, ou `--recover --execute`); faça antes os passos 1, 2 e 5, e rode-o como `bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --execute`.
 9. **Gancho de laboratório no código de produção**: `src/update-test-cut.ts` (chamado na entrada do daemon e no rebind do runtime gerenciado) injeta falhas de ensaio, inclusive `kill`, mas só age quando existe o marcador `dist/bundle/lab-cuts` ao lado do bundle. O pack de produção (`scripts/pack-github-release.ts`, "production package carries the lab cut marker"; teste em `src/distribution/legacy-record.test.ts`) recusa um pacote com esse marcador, então nenhum release do CI o carrega; um marcador fora do manifesto é recusado pelo `verifyTree` como entrada inesperada. Só quem já roda como o usuário do Ravi consegue criá-lo, num build de fonte.
 
@@ -164,6 +175,7 @@ A âncora do cliente fixa UMA chave, e o pipeline só aceita um antecessor dessa
 - validade de 90 dias com alerta em 21, por canal.
 
 **NÃO garante**:
+- **Autonomia dos JS publicados**: o fecho de imports SÓ DE BUILTINS vale para o ASSINADOR (`release/signer/`, teste "signer import closure"). As duas ferramentas publicadas (`ravi-bootstrap.js`, `ravi-stage-from-dir.js`) são bundles do Bun do código do commit lançado; o R importa `nats` (inclusive por `import()` dinâmico) e o `--external nats` do workflow é só do smoke. Que cada JS publicado rode sozinho, sem `node_modules`, é verificado no ensaio (V6).
 - **Revisão obrigatória do assinador (LITE):** quem tem o token do Luís (ele e os agentes que operam com ele) põe em `main`, sem revisão de outra pessoa, mudanças no código que roda com a chave. O que segura é o digest no resumo do `plan`, o diff lido no §2 e o clique da conta de aprovação. A STRICT não mudaria isso contra esse token, que é admin e pode editar o ruleset (fica no log de auditoria).
 - **Conta de aprovação:** se o revisor obrigatório for a mesma conta cujo token os agentes usam, um agente dispara E aprova pela API (`pending_deployments`), sem clique humano. Nunca configure assim.
 - **Admin comprometido**: uma conta do GitHub com poder de administrador comprometida pode mudar ambiente e regras, aprovar e usar o segredo, ou seja, assinar um release malicioso. Mitigação: chave de hardware no login, bypass desligado e as regras da seção 7.
@@ -195,14 +207,23 @@ A âncora do cliente fixa UMA chave, e o pipeline só aceita um antecessor dessa
 ## 13. Roteiro de prova no repositório real (`filipexyz/ravi`, público; Actions sem custo)
 O verificador e o consumidor têm o repositório fixo (`REPOSITORY = "filipexyz/ravi"`), então o ensaio é no próprio repo real, com chave de TESTE e versões `3.000000.x`. Tags imutáveis apagadas não voltam: um segundo ensaio usa números novos.
 
+**O que o ensaio também observa** (sem mudar as etapas abaixo):
+- V1: runner e arquitetura reais de cada plataforma (`ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15`, `macos-15-intel`).
+- V2: as dez atestações verificadas com `gh attestation verify` (workflow, `refs/heads/main`, SHA do dispatch, sem self-hosted) e os hashes do `attest` contra os do Prepare.
+- V3: releitura do ruleset efetivo e do ambiente, guardando o JSON bruto.
+- V4: por versão, o ID do release, o tipo da ref da tag e o SHA, os rascunhos, os digests e os 15 ativos.
+- V6: os JS publicados rodando numa VM limpa, sem `node_modules` do checkout e com a instalação automática de pacotes desligada.
+- V7: as tentativas do rerun (seção 5, procedimento por tentativa).
+- V7: os checks e deployments reais da promoção de `dev` para `main` (inclusive site e documentação), sem supor que o QG da #1516 cobre a promoção.
+
 1. **Estado inicial.**
-   - Integração mergeada em `dev` e em `main`, com os dois workflows presentes nas duas branches.
+   - Seção 0 cumprida: integração em `dev`, promoção para `main` conferida, os dois workflows nas duas branches.
    - Seção 7 configurada.
    - Nenhum release `v3.*` com catálogo.
    - Settings → Actions → Caches sem entrada de bun no escopo de `dev`.
    - Anote `gh api -i repos/filipexyz/ravi/releases | grep -i x-ratelimit`.
    - Resultado: Settings mostra o ambiente com revisor, bypass desligado e só `main`.
-2. **Chave de teste.** Numa máquina limpa, rode o `keygen` (seção 8) em `~/ravi-key-test` e instale o segredo. A PR do bot põe a âncora de TESTE em `main` e o Luís aprova. Resultado: impressão digital de teste anotada; `release/trust-anchor.json` de `main` tem essa chave.
+2. **Chave de teste.** Numa máquina limpa, rode o `keygen` (seção 8) em `~/ravi-key-test` e instale o segredo. Uma PR (hoje com o token do Luís, autor `filipexyz`) põe a âncora de TESTE em `main`. Resultado: impressão digital de teste anotada; `release/trust-anchor.json` de `main` tem essa chave.
 3. **Política do ambiente e guarda de ref** (duas provas diferentes; as duas guardas ficam).
    - (a) Prova DETERMINÍSTICA da regra do ambiente, por leitura da API:
      - `gh api repos/filipexyz/ravi/environments/release-signing --jq '{protection_rules: [.protection_rules[].type], deployment_branch_policy}'` deve dar `deployment_branch_policy` = `{"protected_branches": false, "custom_branch_policies": true}` e uma regra `required_reviewers`;
@@ -211,7 +232,7 @@ O verificador e o consumidor têm o repositório fixo (`REPOSITORY = "filipexyz/
    - (c) Uma branch `ensaio/sem-guarda` cujo `release-signed.yml` não tem o passo "Only from main" e dispare dela. Resultado esperado: `plan` vermelho mesmo assim, porque `plan.ts` também recusa a ref (teste "runs only from refs/heads/main"); `sign` fica PULADO. **Um `sign` pulado NÃO é evidência da regra do ambiente**: a prova da regra é o item (a).
    - Um deployment de prova inócuo (workflow sem checkout, segredo nem escrita, no mesmo ambiente, disparado da branch de ensaio) mostraria a recusa pelo próprio ambiente; fica FORA da v1 (V3).
    - (d) Com o token que os agentes usam, tente aprovar o run de ensaio pela API: `gh api -X POST repos/filipexyz/ravi/actions/runs/<id>/pending_deployments -F "environment_ids[]=<id>" -f state=approved -f comment=ensaio`. Resultado esperado: recusa. Aprovado = PARE: a conta de aprovação está errada.
-3b. **Regra de aprovação velha (só na variante STRICT, seção 7).** Com a STRICT ligada, numa PR do bot já aprovada pelo Luís, empurre um commit novo (pelo bot). Resultado: o merge fica bloqueado até nova aprovação. Na LITE da v1 esta etapa não se aplica (não há revisão obrigatória); a proteção é a conta de aprovação (etapa 3(d)).
+3b. **Regra de aprovação velha (só na variante STRICT, seção 7).** Com a STRICT ligada e uma identidade distinta comprovada (seção 0), numa PR dessa identidade já aprovada pelo Luís, empurre um commit novo por ela. Resultado: o merge fica bloqueado até nova aprovação. Na LITE da v1 esta etapa não se aplica (não há revisão obrigatória); a proteção é a conta de aprovação (etapa 3(d)).
 4. **Primeiro release `next`.** Dispare `version=3.000000.1`, `commit=<SHA em dev>`, `channel=next`. Resultados:
    - `plan`, `build` e `attest` verdes;
    - `sign` esperando revisão;
@@ -226,8 +247,8 @@ O verificador e o consumidor têm o repositório fixo (`REPOSITORY = "filipexyz/
    - anote o ID do release (`gh api repos/filipexyz/ravi/releases/tags/v3.000000.1 --jq .id`);
    - registre a ref da tag ANTES de repetir qualquer tentativa desta versão: `gh api repos/filipexyz/ravi/git/ref/tags/v3.000000.1 --jq '.object | {type,sha}'` deve dar `type` = `commit` e o SHA lançado. Uma tag anotada (`type` = `tag`) é recusada pelo publicador e pelo promote; se o fluxo normal criar uma, reporte, não contorne (V4). Faça o mesmo nas etapas 7 e 9;
    - confira se os ativos trazem o campo `digest` (`gh api repos/filipexyz/ravi/releases/tags/v3.000000.1 --jq '[.assets[].digest]'`), que o publicador usa quando existe (V4).
-6. **Verificação e cliente.** `verify` verde; `promote` pulado (`next`). Numa VM de ensaio, siga a seção 10 com a âncora de teste. Resultado: geração 1 instalada e versão ativa `3.000000.1`.
-7. **Segundo release.** `3.000000.2` em `next`. Resultado: geração 2 e antecessor `v3.000000.1` no log do Prepare; anote o ID do release. Na VM, confira a atestação das ferramentas (seção 10, passo 5) e rode `bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <diretório-2> --version 3.000000.2` e depois `ravi update --next`. Resultado: versão ativa `3.000000.2`.
+6. **Verificação e cliente.** `verify` verde; `promote` pulado (`next`). Numa VM de ensaio, siga a seção 10 com a âncora de teste, com PM2 funcional no PATH da mesma conta (seção 10, passo 7) e o executável ativo `"$HOME/.ravi/distribution/current/bin/ravi"` (não há comando global). Resultado: geração 1 instalada e versão ativa `3.000000.1`.
+7. **Segundo release.** `3.000000.2` em `next`. Resultado: geração 2 e antecessor `v3.000000.1` no log do Prepare; anote o ID do release. Na VM, confira a atestação das ferramentas (seção 10, passo 5) e rode `bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <diretório-2> --version 3.000000.2` e depois `"$HOME/.ravi/distribution/current/bin/ravi" update --next`. Resultado: versão ativa `3.000000.2`.
 8. **Rerun.** "Re-run all jobs" do run da etapa 7. Resultados:
    - pede aprovação de novo;
    - o Prepare fica vermelho com "already published … re-run only the 'verify' job";
@@ -238,12 +259,13 @@ O verificador e o consumidor têm o repositório fixo (`REPOSITORY = "filipexyz/
    - `gh api repos/filipexyz/ravi/releases/latest --jq .tag_name` dá `v3.000000.3`.
 
    Depois:
-   - (c) Confira no consumidor (`ravi update --stable` na VM) de qual release vem o catálogo `ravi-latest-catalog-*` (V2 da segurança).
+   - Na VM, que só importou `.1` e `.2` e por isso não tem a cabeça `latest`: confira a atestação (seção 10, passo 5), importe os arquivos da `.3` com `bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js "$DIR3" --version 3.000000.3` e só então rode `"$HOME/.ravi/distribution/current/bin/ravi" update --stable`.
+   - (c) Confira no consumidor de qual release vem o catálogo `ravi-latest-catalog-*` (V2 da segurança).
    - Teste negativo local: rode `verify-published.ts` com uma âncora errada. Resultado: recusa por assinatura.
 10. **Limpeza.**
     - Antes de apagar, compare o ID de cada release de ensaio com o anotado nas etapas 5, 7 e 9 (`gh api repos/filipexyz/ravi/releases/tags/v3.000000.N --jq .id`). Só então apague os três releases (`gh release delete v3.000000.N --repo filipexyz/ravi --yes`, SEM `--cleanup-tag`: as tags ficam, imutáveis, e a cadeia nova ignora tags sem release) e o segredo de teste.
-    - A PR do bot tira a âncora de teste de `main` (`git rm release/trust-anchor.json` numa branch, `ravi pr publish`) ANTES do `keygen` de produção.
-    - Depois do merge, rode o `keygen` de produção (seção 8) num clone limpo de `main` e mande a âncora de produção por PR do bot.
+    - Uma PR tira a âncora de teste de `main` (`git rm release/trust-anchor.json` numa branch) ANTES do `keygen` de produção.
+    - Depois do merge, rode o `keygen` de produção (seção 8) num clone limpo de `main` e mande a âncora de produção por PR. Confira de novo o digest do assinador contra a árvore aprovada de `main` já com a âncora de produção (seção 0).
     - Descarte a VM de ensaio; não há transição de chave nela (seção 9).
     - Anote de novo os cabeçalhos `X-RateLimit-*`.
     - Resultado: nenhum dos três releases de ensaio na listagem (`gh release list --repo filipexyz/ravi`), as tags `v3.000000.1–3` ainda presentes, e `release/trust-anchor.json` com a impressão digital de produção anotada em papel.

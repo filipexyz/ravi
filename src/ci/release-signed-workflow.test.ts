@@ -327,13 +327,32 @@ describe("05d0daa review premises", () => {
       const quoted = `${TOOL_SHA_LABEL} ${name} <hash>`;
       expect(runbook).toContain(`\`${quoted}\``);
       expect(bare.summary).toContain(`\`${quoted}\``);
-      // second source: the attest summary row of the same file
-      expect(bare.summary).toContain(`rows ravi-bootstrap.js and ravi-stage-from-dir.js of the attest job summary`);
     }
     expect(runbook).toContain("a linha `expected-epoch <n>` do log do Prepare");
     expect(bare.summary).toContain("<the expected-epoch line of the Prepare log>");
-    expect(runbook).toContain("**Se nenhuma das duas fontes estiver disponível, interrompa a promoção.**");
-    expect(bare.summary).toContain("If neither source is available, do NOT promote.");
+    // the source is bound to the ATTEMPT that reached the publication (a rerun may rebuild other bytes)
+    const binding =
+      "Use as linhas `tool-sha256` do Prepare que chegou à publicação. Como alternativa, use a tabela attest vinculada aos artefatos efetivamente publicados. Em rerun parcial ela pode vir de tentativa anterior. Confira o plano e os identificadores. Se não puder vincular a fonte à publicação, interrompa a promoção.";
+    expect(runbook).toContain(binding);
+    expect(bare.summary).toContain(binding);
+    expect(bare.summary).not.toContain("this SAME run");
+    expect(runbook).toContain('gh run view "$ID" --repo filipexyz/ravi --attempt "$N" --json attempt,jobs,url');
+  });
+
+  it("the runbook demands the per-attempt binding of the tool hashes (two attempts can share the plan with different bytes)", () => {
+    const runbook = readFileSync(join(repo, "design/release-ci-operator.md"), "utf8");
+    for (const phrase of [
+      "Procedimento por tentativa (um mesmo run pode ter várias tentativas com o mesmo plano e bytes diferentes)",
+      "registre o ID do release, o ID do run, a tentativa que chegou à publicação, o SHA do dispatch, o SHA lançado, a época, os IDs dos artefatos e os hashes das duas ferramentas",
+      "gh run list --repo filipexyz/ravi --workflow release-signed.yml --limit 100 --json databaseId,displayTitle,attempt,headSha,conclusion",
+      'gh run view "$ID" --repo filipexyz/ravi --attempt "$N" --json attempt,jobs,url',
+      "Use as linhas `tool-sha256` do Prepare que chegou à publicação.",
+      "Em rerun parcial ela pode vir de tentativa anterior.",
+      "Se não puder vincular a fonte à publicação, interrompa a promoção.",
+      "Duas tentativas com o mesmo plano e hashes diferentes NÃO são divergência",
+    ]) {
+      expect(runbook).toContain(phrase);
+    }
   });
 
   it("the runbook prescribes the LITE main ruleset, an approval account no agent holds, and the API refusal rehearsal", () => {

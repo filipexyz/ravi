@@ -1,5 +1,7 @@
 # Pipeline de release pelo GitHub (desenho mínimo, lab)
 
+> **HISTÓRICO.** Este documento é o registro do desenho do laboratório e NÃO descreve a operação vigente. Em particular, o alvo do build pelo SHA do dispatch, o `publish-release.sh` retomável, a chave efêmera, os 30 dias de validade e os "runners por ligar" foram substituídos. A operação vigente está em `design/release-ci-operator.md` (runbook do operador) e `.github/workflows/release-signed.yml`; o primeiro salto em `design/first-migration-legacy.md`.
+
 **Em uma frase:** um workflow constrói os pacotes de UM commit, assina os catálogos com uma chave que só existe dentro do job e publica no GitHub Releases por um protocolo que nunca sobrescreve bytes publicados; uma máquina sem token instala e atualiza a partir dos arquivos do release (importador offline), e a âncora do operador fixa só a chave de assinatura e o piso de geração.
 
 ## O que entra em cada pacote (`ravi-<canal>-<versão>-<plataforma>.{json,bin}`)

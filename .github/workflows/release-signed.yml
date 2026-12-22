@@ -395,7 +395,7 @@ jobs:
               echo "1. \`gh release view $TAG --repo $GITHUB_REPOSITORY --json isDraft,isPrerelease,assets,tagName\`"
               echo "2. \`gh api repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG --jq .object.sha\` must be the released commit; otherwise stop and investigate (never promote)."
               echo "3. \`RELEASE_CHANNEL=$CHANNEL RELEASE_VERSION=${TAG#v} RELEASE_COMMIT=<commit> EXPECTED_EPOCH=${EPOCH:-<the expected-epoch line of the Prepare log>} BOOTSTRAP_SHA256=<hash> STAGE_SHA256=<hash> bun --no-install --no-env-file --config=/dev/null release/signer/verify-published.ts --anchor release/trust-anchor.json\`"
-              echo "   The two hashes: the lines \`tool-sha256 ravi-bootstrap.js <hash>\` and \`tool-sha256 ravi-stage-from-dir.js <hash>\` of the Prepare log, or the rows ravi-bootstrap.js and ravi-stage-from-dir.js of the attest job summary of this SAME run (after checking the plan identity). If neither source is available, do NOT promote."
+              echo "   Os dois hashes (\`tool-sha256 ravi-bootstrap.js <hash>\` e \`tool-sha256 ravi-stage-from-dir.js <hash>\`): Use as linhas \`tool-sha256\` do Prepare que chegou à publicação. Como alternativa, use a tabela attest vinculada aos artefatos efetivamente publicados. Em rerun parcial ela pode vir de tentativa anterior. Confira o plano e os identificadores. Se não puder vincular a fonte à publicação, interrompa a promoção. (runbook seção 5, procedimento por tentativa.)"
               echo "4. Never delete a published tag (immutable). Wrong content: stop installations and publish a corrective release with a higher generation."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
