@@ -826,7 +826,10 @@ export class RuntimePromptSubscription {
     if (wake?.sessionKey && !wake.noticeOnly) {
       const current = getSession(wake.sessionKey);
       const name = current?.name ?? current?.sessionKey;
-      if (current && name && name !== sessionName) {
+      // The wake's destination agent must be the persisted session's agent: the redirected wake keeps it, or the
+      // dispatcher refuses a wake that names no destination (daemon/restart/crash-recovery).
+      const owner = wake.destinationAgentId ?? wake.reservationOwner;
+      if (current && name && name !== sessionName && owner && current.agentId === owner) {
         const snapshot = dbGetDaemonRestartSessionSnapshot(wake.restartEpoch, wake.sessionKey);
         if (
           snapshot?.sessionName === sessionName &&
@@ -854,6 +857,7 @@ export class RuntimePromptSubscription {
             sessionKey: current.sessionKey,
             mode: "pending_only",
           });
+          prompt._daemonRestartResume!.destinationAgentId = owner;
           presence = promptPresence(prompt);
         }
       }

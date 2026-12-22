@@ -138,6 +138,12 @@ export class RuntimeCredentialWaiter {
   async check(sessionName: string): Promise<"resumed" | "waiting" | "released"> {
     const state = this.waits.get(sessionName);
     if (!state) return "released";
+    // First move held inputs to their own sessions' current names (#1503, B11): a renamed session's input follows it
+    // to its own wait. Only then does a new owner of this name end the previous owner's wait here (B24).
+    if (!state.checking) {
+      this.deps.reconcileTargets?.(sessionName);
+      if (this.waits.get(sessionName) !== state) return "released";
+    }
     const current = () => {
       if (this.waits.get(sessionName) !== state) return false;
       if (this.deps.ownerKey?.(sessionName) === state.ownerKey) return true;
@@ -172,8 +178,6 @@ export class RuntimeCredentialWaiter {
     };
     let available = false;
     try {
-      this.deps.reconcileTargets?.(sessionName);
-      if (this.waits.get(sessionName) !== state) return "released";
       // Expire first, even when another start owns the session: a start that
       // consumes the held messages later must not carry ones past the deadline.
       try {

@@ -516,11 +516,14 @@ export class RuntimeSessionDispatcher {
           throw error;
         }
       },
-      expireHeldMessages: async (sessionName, input, notifiedChats) => {
+      // Nothing expired: no promise, so the waiter's last prune loop ends (#1503). Otherwise tell the people, then
+      // give back the report of every restart the expired holds were restored for (B26).
+      expireHeldMessages: (sessionName, input, notifiedChats) => {
         const expired = this.pruneHeldMessages(sessionName, input);
         if (!expired.length) return;
-        await this.notifyCredentialExpiry(sessionName, expired, notifiedChats);
-        this.releaseRestartsLeftEmpty(sessionName, expired);
+        return this.notifyCredentialExpiry(sessionName, expired, notifiedChats).then(() =>
+          this.releaseRestartsLeftEmpty(sessionName, expired),
+        );
       },
       ...(options.runtimeCredentialRecheckMs !== undefined ? { recheckMs: options.runtimeCredentialRecheckMs } : {}),
       ...(options.now ? { now: options.now } : {}),
@@ -1315,10 +1318,6 @@ export class RuntimeSessionDispatcher {
     };
 
     for (const [sessionName, session] of this.streamingSessions) {
-      // Capture only the handle's own binding. A recycled name cannot
-      // authorize a snapshot of another key's source, turn or queued input.
-      const owner = currentQueueOwner(sessionName);
-      if (!owner || owner.sessionKey !== session.sessionKey || owner.agentId !== session.agentId) continue;
       if (shouldSkipDaemonRestartTaskSessionSnapshot(sessionName, session)) {
         log.info("Skipping daemon restart snapshot for terminal task session", {
           sessionName,
@@ -1356,6 +1355,10 @@ export class RuntimeSessionDispatcher {
         }
         continue;
       }
+      // Capture only the handle's own binding, after the rename branch above (a renamed session keeps its bound
+      // inputs there). A recycled name cannot authorize a snapshot of another key's source, turn or queued input.
+      const owner = currentQueueOwner(sessionName);
+      if (!owner || owner.sessionKey !== session.sessionKey || owner.agentId !== session.agentId) continue;
       const durableReplaySafety = getRuntimeTurnReplaySafety(session, this.options.crashRecovery);
       // A provider-terminal physical turn has already been consumed even when
       // it produced no external output or tool side effect. Explicit retry
@@ -4713,8 +4716,10 @@ export class RuntimeSessionDispatcher {
 
       // Rebuild from the freshest stash: a prompt may have queued while we
       // slept, and the restart must not replay the stale pre-backoff prompt.
+      // The name may have a new owner by now: the previous owner's inputs already moved to its own name
+      // (reconcileTransportStash), so the start takes only the current owner's inputs, never another's.
       const currentOwner = currentQueueOwner(sessionName);
-      if (owner?.sessionKey !== currentOwner?.sessionKey || owner?.agentId !== currentOwner?.agentId) return;
+      if (!currentOwner) return;
       const refreshedStash =
         this.stashedMessages.get(sessionName)?.filter((m) => matchesRestoredOwner(m, currentOwner)) ?? [];
       const refreshedPrompt = refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash) : null;

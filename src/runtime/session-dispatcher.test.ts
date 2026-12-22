@@ -8855,6 +8855,84 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
   // B26.3 through the real restore: E1 restored a held input P and its receipt took task T's report; E2 restores P
   // again from the snapshot and P expires in transport (at or past its deadline) or while waiting for the slot. The
   // last input fell, so T is woken once through E1's report. A surviving sibling keeps the turn and wakes nothing.
+  // The production publisher (restart-boot) always names the destination agent (`update-recovery.test.ts` checks
+  // `destinationAgentId` on the published wake). A wake that names none, or another agent, never starts the session
+  // and never takes its stored queue; the same wake naming the session's agent does (control).
+  // Also refused: the session's persisted agent changed (agentChanged), the name now belongs to another session
+  // (nameReused), or the same key was recreated (recreated). The name only locates a candidate: the wake's own key
+  // and destination agent must match the persisted session.
+  it.each(["ownerless", "otherAgent", "agentChanged", "nameReused", "recreated", "owner"] as const)(
+    "refuses a restart wake without the session's agent as its destination, starting nothing and keeping its queue (%s)",
+    async (mode) => {
+      await withTaskSession("ravi-restart-dest-", async ({ sessionName, stateDir }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const restartEpoch = `dest-${mode}`;
+        const stoppedAt = Date.now() - 60_000;
+        const launch = spyOn(launcherModule, "startRuntimeSession").mockResolvedValue();
+        const emit = spyOn(nats, "emit").mockImplementation(async () => {});
+        try {
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
+          // As a real snapshot does, the stored input names the generation it belongs to.
+          const createdAt = getSessionByName(sessionName)!.createdAt!;
+          const queued = {
+            ...createQueuedRuntimeUserMessage({ prompt: "stored work" }),
+            restartTarget: { sessionKey, createdAt },
+          };
+          dbRecordDaemonRestartSessionSnapshot({
+            restartEpoch,
+            sessionKey,
+            sessionName,
+            activity: "queued",
+            nonIdle: true,
+            lastActivityAt: stoppedAt,
+            stoppedAt,
+            pendingMessages: [queued],
+            metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+          });
+          const payload = buildDaemonRestartResumePrompt({
+            restartEpoch,
+            reason: "test",
+            sessionKey,
+            plannedUpdate: true,
+            mode: "pending_only",
+          });
+          if (!payload?._daemonRestartResume) throw new Error("pending-only payload unexpectedly missing");
+          if (mode === "otherAgent") payload._daemonRestartResume.destinationAgentId = "other";
+          else if (mode !== "ownerless") payload._daemonRestartResume.destinationAgentId = "main";
+          if (mode === "agentChanged")
+            getDb().query("UPDATE sessions SET agent_id='other' WHERE session_key=?").run(sessionKey);
+          if (mode === "nameReused") {
+            renameSessionName(sessionKey, `${sessionName}-old`);
+            getOrCreateSession(`agent:main:test:other-${sessionName}`, "main", stateDir, { name: sessionName });
+          }
+          if (mode === "recreated") {
+            // Same key, same agent, a new generation.
+            deleteSession(sessionKey);
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            getOrCreateSession(sessionKey, "main", stateDir, { name: sessionName });
+            expect(getSessionByName(sessionName)!.createdAt).not.toBe(createdAt);
+          }
+          const dispatcher = createDispatcher(10, 0, crashRecoveryStub);
+          await dispatcher.handlePromptImmediate(sessionName, payload);
+          if (mode === "owner") {
+            expect(launch).toHaveBeenCalledTimes(1);
+          } else {
+            expect(launch).not.toHaveBeenCalled();
+            expect(dispatcher.stashedMessages.get(sessionName) ?? []).toEqual([]);
+            expect(
+              (dbGetDaemonRestartPendingMessages(restartEpoch, sessionKey) as RuntimeUserMessage[]).map(
+                (m) => m.pendingId,
+              ),
+            ).toEqual([queued.pendingId]);
+          }
+        } finally {
+          launch.mockRestore();
+          emit.mockRestore();
+        }
+      });
+    },
+  );
+
   // Codex B26.3 (c60927a): P was an ordinary input E1 restored, and the launcher held it for a credential only at
   // E1's start (`ordinaryHeld*`, built by the real `holdStartForRuntimeCredential`); `ordinaryHeldTaken` adds a
   // provider receipt for another input of E1, so E1's turn ran and its report is not given back.

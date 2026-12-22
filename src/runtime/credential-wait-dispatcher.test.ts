@@ -94,6 +94,7 @@ import {
   getOrCreateSession,
   renameSessionName,
   updateSessionRuntimeProviderOverride,
+  getSessionByName,
 } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import * as hooks from "../apps/hooks/prompt-preamble.js";
@@ -3141,7 +3142,11 @@ describe("a session whose start finds the credential pool empty", () => {
         }),
         _turnOrigin: liveRoot._turnOrigin,
       };
-      const prepared = (dispatcher as any).prepareDaemonRestartResumePrompt("main", wake, null);
+      const prepared = (dispatcher as any).prepareDaemonRestartResumePrompt(
+        "main",
+        wake,
+        getSessionByName("main") ?? null,
+      );
       const ids = prepared.messages.map((message: RuntimeUserMessage) => message.pendingId as string);
       expect(ids).toContain(saved.id);
       expect(ids).toHaveLength(2);
@@ -3517,6 +3522,8 @@ describe("a session whose start finds the credential pool empty", () => {
                 return { kind: "notice", attempt: { attemptId } as never, fenceReason: "resume_loop" };
               },
               publish: async (_name, payload, _reason, options) => {
+                // The production publisher (restart-boot) names the destination agent on every restart wake.
+                if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
                 if (withSuccessor && payload._daemonRestartResume?.noticeOnly) {
                   noticeIds.push(options?.messageId);
                   if (retryNotice && noticeIds.length <= 2) throw new Error("notice connection refused");
@@ -4449,6 +4456,55 @@ describe("startRuntimeSession with an empty credential pool", () => {
     await createRuntimeMessageGenerator({ sessionName: "main", session, stashedMessages: stash }).next();
     expect(session.pendingMessages.map((m) => m.pendingId)).toEqual([own.pendingId]);
     expect(stash.get("main")).toEqual([foreign, otherAgent]);
+  });
+
+  // The waiter's last prune loop (#1503) runs while `expireHeldMessages` returns a promise: with nothing expired it
+  // must return nothing, synchronously, or the loop never ends. With an expiry it returns a promise that settles once
+  // the hold is dropped, and the next call returns nothing again.
+  it("expireHeldMessages returns nothing when no hold expired and a promise only when one did", async () => {
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+    });
+    try {
+      const deps = (
+        dispatcher.credentialWaiter as unknown as {
+          deps: {
+            expireHeldMessages: (
+              name: string,
+              input: { cutoff: number; holdSince: number },
+              notified: Set<string>,
+            ) => Promise<void> | undefined;
+          };
+        }
+      ).deps;
+      const now = Date.now();
+      const input = { cutoff: now - RETAINED_REQUEST_TTL_MS, holdSince: now };
+      const held = (prompt: string, queuedAt: number) => ({
+        ...createQueuedRuntimeUserMessage({ prompt, source: SOURCE }),
+        credentialHeld: true as const,
+        queuedAt,
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      });
+      const fresh = held("fresh", now);
+      dispatcher.stashedMessages.set("main", [fresh]);
+      expect(deps.expireHeldMessages("main", input, new Set())).toBeUndefined();
+      const old = held("old", now - RETAINED_REQUEST_TTL_MS - 1);
+      dispatcher.stashedMessages.set("main", [old, fresh]);
+      const pending = deps.expireHeldMessages("main", input, new Set());
+      expect(pending).toBeInstanceOf(Promise);
+      await pending;
+      expect(dispatcher.stashedMessages.get("main")).toEqual([fresh]);
+      expect(deps.expireHeldMessages("main", input, new Set())).toBeUndefined();
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
   });
 
   it("B24 discards the old credential check when the name changes during the pool read", async () => {
@@ -5451,7 +5507,9 @@ describe("recovery admission under contention", () => {
         await send({
           prompt: "owned",
           source: SOURCE,
-          ...(kind === "restart" ? { _daemonRestartResume: { restartEpoch: "saved", sessionKey: SESSION_KEY } } : {}),
+          ...(kind === "restart"
+            ? { _daemonRestartResume: { restartEpoch: "saved", sessionKey: SESSION_KEY, destinationAgentId: "main" } }
+            : {}),
         });
         expect(dispatch).toHaveBeenCalledTimes(1);
         expect(listLocalInboxItems().filter((i) => i.sourceType === "runtime_start_rejected")).toHaveLength(
@@ -5509,14 +5567,14 @@ describe("recovery admission under contention", () => {
           },
         ]);
         if (change === "recreate after snapshot") changeOwner("recreate");
-        const wake = buildDaemonRestartResumePrompt({
+        const wake = restartWake({
           restartEpoch: epoch,
           sessionKey: SESSION_KEY,
           reason: "test",
           mode: "pending_only",
         });
         if (change === "recreate after snapshot") {
-          expect(next["prepareDaemonRestartResumePrompt"]("main", wake, null)).toBeNull();
+          expect(next["prepareDaemonRestartResumePrompt"]("main", wake, getSessionByName("main") ?? null)).toBeNull();
         }
         const seen: string[] = [];
         spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
@@ -5622,7 +5680,9 @@ describe("recovery admission under contention", () => {
     return text?.replace(/^\[session surface\] [^\n]*\n/, "").replace(/^\[knowledge\] [^\n]*\n/, "");
   }
 
-  async function publishedHold(change = "reuse", second = false, steering = false) {
+  // `aged`: the hold was queued close to its deadline before the daemon stopped (#1464 refuses a restart queue whose
+  // wake arrives more than an hour after the stop, so a test reaching the deadline ages the hold, not the wake).
+  async function publishedHold(change = "reuse", second = false, steering = false, aged = false) {
     const credential = exhaustedClaudeCredential();
     const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
     const epoch = "published-hold";
@@ -5647,6 +5707,9 @@ describe("recovery admission under contention", () => {
         expect(first.stashedMessages.get("main")).toHaveLength(2);
       }
       const held = first.stashedMessages.get("main")![0]!;
+      if (aged)
+        for (const atom of first.stashedMessages.get("main")!)
+          atom.queuedAt = Date.now() - RETAINED_REQUEST_TTL_MS + 600_000;
       dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
       first.stopPoolReclaimer();
       first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
@@ -5667,6 +5730,8 @@ describe("recovery admission under contention", () => {
           isTerminalTaskSession: () => false,
           resolveSource: () => undefined,
           publish: async (_name, payload) => {
+            // The production publisher (restart-boot) names the destination agent on every restart wake.
+            if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
             sent.push(payload);
           },
         },
@@ -5702,7 +5767,8 @@ describe("recovery admission under contention", () => {
     const { holdPausedAtom } = await import("./work-pause.js");
     const { wake, epoch } = await publishedHold();
     const dispatcher = dispatcherForRecovery();
-    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+      .messages[0]!;
     const txn = spyOn(getDb(), "transaction");
     try {
       expect(holdPausedAtom(SESSION_KEY, atom)).toBeFalse();
@@ -6024,6 +6090,8 @@ describe("recovery admission under contention", () => {
                 isTerminalTaskSession: () => false,
                 resolveSource: () => undefined,
                 publish: async (_name, payload) => {
+                  // The production publisher (restart-boot) names the destination agent on every restart wake.
+                  if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
                   sent.push(payload);
                 },
               },
@@ -6953,7 +7021,8 @@ describe("recovery admission under contention", () => {
     const { stashPendingRuntimeMessages } = await import("./host-session.js");
     const { wake, epoch, id } = await publishedHold("reuse", false, true);
     const dispatcher = dispatcherForRecovery();
-    const first = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const first = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+      .messages[0]!;
     const later = createQueuedRuntimeUserMessage(steeringPrompt("held-second"));
     const session = existingConsumer([first]);
     const { stashedMessages } = dispatcher;
@@ -7278,6 +7347,8 @@ describe("recovery admission under contention", () => {
               expect(snapshot.metadata?.currentTurnPendingIds ?? []).toEqual([]);
               const sent: RuntimeLaunchPrompt[] = [];
               const publish = mock(async (_name: string, payload: RuntimeLaunchPrompt) => {
+                // The production publisher (restart-boot) names the destination agent on every restart wake.
+                if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
                 sent.push(payload);
               });
               await deliverDaemonRestartSessionEvent(
@@ -7615,7 +7686,8 @@ describe("recovery admission under contention", () => {
     it(`B11 mixed queue preserves ordinary inputs on rollback — ${stage}`, async () => {
       const { wake, epoch, id } = await publishedHold();
       const dispatcher = dispatcherForRecovery();
-      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+        .messages[0]!;
       const ordinary = createQueuedRuntimeUserMessage({
         prompt: "second-ordinary",
         source: SOURCE,
@@ -7657,7 +7729,8 @@ describe("recovery admission under contention", () => {
     it(`SEC-N16 claims the original pending receipt across epochs — ${destination}`, async () => {
       const { wake, epoch, id } = await publishedHold();
       const dispatcher = dispatcherForRecovery();
-      const first = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const first = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+        .messages[0]!;
       const e2 = "epoch-2";
       const { dbClaimRestartHeldInputs } = await import("../router/router-db.js");
       if (destination === "committed") {
@@ -7771,7 +7844,8 @@ describe("recovery admission under contention", () => {
     const { stashPendingRuntimeMessages } = await import("./host-session.js");
     const { wake, epoch, id } = await publishedHold();
     const dispatcher = dispatcherForRecovery();
-    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+      .messages[0]!;
     const session = existingConsumer([atom]);
     const stashedMessages = dispatcher.stashedMessages;
     const run = (session: RuntimeHostStreamingSession) =>
@@ -7802,7 +7876,8 @@ describe("recovery admission under contention", () => {
         const { stashPendingRuntimeMessages } = await import("./host-session.js");
         const { wake, epoch, id } = await publishedHold();
         const dispatcher = dispatcherForRecovery();
-        const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+        const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+          .messages[0]!;
         const session = existingConsumer([atom]);
         const stashedMessages = dispatcher.stashedMessages;
         const commit = mock(() => {});
@@ -7842,7 +7917,9 @@ describe("recovery admission under contention", () => {
           next.onTurnComplete?.();
           await retry.return(undefined);
           expect(claimed(epoch)).toEqual([id]);
-          expect(dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)).toBeNull();
+          expect(
+            dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null),
+          ).toBeNull();
         } finally {
           getDb().exec("DROP TRIGGER IF EXISTS refuse_input; DROP TRIGGER IF EXISTS refuse_claim");
           dispatcher.shutdownAll();
@@ -8125,7 +8202,7 @@ describe("recovery admission under contention", () => {
   });
 
   it("COR-N4 isolates a persistently failing expiry after batch rollback", async () => {
-    const { wake, epoch, id, deadline } = await publishedHold();
+    const { wake, epoch, id, deadline } = await publishedHold("reuse", false, false, true);
     const [saved] = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
     const badId = "persistently-failing";
     const second = {
@@ -8191,7 +8268,8 @@ describe("recovery admission under contention", () => {
     const { wake, epoch } = await publishedHold();
     const dispatcher = dispatcherForRecovery();
     try {
-      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+        .messages[0]!;
       const transfer = (changes: Partial<NonNullable<RuntimeUserMessage["restartReceipt"]>>) =>
         scheduleWorkSuccessors(SESSION_KEY, [{ ...atom, restartReceipt: { ...atom.restartReceipt!, ...changes } }]);
       expect(() => transfer({ key: "another-key" })).toThrow(RecoveryTargetChanged);
@@ -8209,7 +8287,8 @@ describe("recovery admission under contention", () => {
       const { dbClaimRestartHeldInputs } = await import("../router/router-db.js");
       const { wake, epoch, id } = await publishedHold();
       const dispatcher = dispatcherForRecovery();
-      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+        .messages[0]!;
       // A provider event can only settle ordinary registrations. A held
       // input must still use its original claim, never the ordinary ledger.
       if (phase === "inherited") {
@@ -8278,11 +8357,12 @@ describe("recovery admission under contention", () => {
   }
 
   it("COR-N3 retries a failed expiry claim without losing a valid sibling", async () => {
-    const { wake, epoch, id, deadline } = await publishedHold();
+    const { wake, epoch, id, deadline } = await publishedHold("reuse", false, false, true);
     let now = deadline - 1;
     const dispatcher = dispatcherForRecovery({ now: () => now });
     try {
-      const expired = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const expired = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+        .messages[0]!;
       const sibling = createQueuedRuntimeUserMessage({ prompt: "valid sibling" });
       now = deadline;
       responses.length = 0;
@@ -8308,7 +8388,8 @@ describe("recovery admission under contention", () => {
     const { stashPendingRuntimeMessages } = await import("./host-session.js");
     const { wake, epoch, id } = await publishedHold();
     const dispatcher = dispatcherForRecovery();
-    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+      .messages[0]!;
     const stale = { ...atom, restartReceipt: { ...atom.restartReceipt! } };
     const live = existingConsumer([atom]);
     const stashedMessages = dispatcher.stashedMessages;
@@ -8351,7 +8432,7 @@ describe("recovery admission under contention", () => {
   for (const phase of ["intake", "planning", "recreated"]) {
     for (const offset of [-1, 1]) {
       it(`B11 pause after publication — ${phase} — offset ${offset} ms`, async () => {
-        const { wake, epoch, id, deadline } = await publishedHold();
+        const { wake, epoch, id, deadline } = await publishedHold("reuse", false, false, true);
         let now = deadline - 2;
         const dispatcher = dispatcherForRecovery({ now: () => now });
         const { send, msg, sub } = liveIntake(dispatcher);
@@ -8397,7 +8478,7 @@ describe("recovery admission under contention", () => {
   for (const path of ["planned", "deferred"]) {
     for (const offset of [-1, 0, 1]) {
       it(`live restore at planning deadline — ${path} — offset ${offset} ms`, async () => {
-        const { wake, epoch, id, deadline } = await publishedHold();
+        const { wake, epoch, id, deadline } = await publishedHold("reuse", false, false, true);
         let now = deadline - 1;
         const dispatcher = dispatcherForRecovery({ now: () => now, getConfigModel: () => "sonnet" });
         const live = {
@@ -8526,6 +8607,8 @@ describe("recovery admission under contention", () => {
                 isTerminalTaskSession: () => false,
                 resolveSource: () => undefined,
                 publish: async (name, payload) => {
+                  // The production publisher (restart-boot) names the destination agent on every restart wake.
+                  if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
                   expect(name).toBe("main");
                   sent.push(payload);
                 },
@@ -8578,6 +8661,8 @@ describe("recovery admission under contention", () => {
       try {
         await liveIntake(first).send({ prompt: "held-original", source: SOURCE });
         const atom = first.stashedMessages.get("main")![0]!;
+        // Queued close to its deadline before the stop: the wake below stays within #1464's one-hour window.
+        atom.queuedAt = Date.now() - RETAINED_REQUEST_TTL_MS + 600_000;
         const pause = paused ? applyWorkControl(SESSION_KEY, "owner", "hold", "!pause") : undefined;
         dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: now });
         first.stopPoolReclaimer();
@@ -8593,7 +8678,7 @@ describe("recovery admission under contention", () => {
         });
         // Isolate the restore predicate as well as the normal pause transfer,
         // which happens at publication before any wake reaches this predicate.
-        const prepared = next["prepareDaemonRestartResumePrompt"]("main", wake, null);
+        const prepared = next["prepareDaemonRestartResumePrompt"]("main", wake, getSessionByName("main") ?? null);
         expect(prepared?.messages.map((m) => m.pendingId) ?? []).toEqual(paused ? [atom.pendingId] : []);
         const seen: string[] = [];
         spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
@@ -8613,7 +8698,11 @@ describe("recovery admission under contention", () => {
             markDelivered: dbMarkDaemonRestartResumeDelivered,
             isTerminalTaskSession: () => false,
             resolveSource: () => undefined,
-            publish: async (name, payload) => next.handlePrompt(name, payload),
+            publish: async (name, payload) => {
+              // The production publisher (restart-boot) names the destination agent on every restart wake.
+              if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
+              return next.handlePrompt(name, payload);
+            },
           },
         );
         expect(event.status).toBe(paused ? "paused" : "delivered");
