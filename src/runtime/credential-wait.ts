@@ -34,7 +34,7 @@ export interface RuntimeCredentialWaitDeps {
   /** True while a runtime for the session is live or starting: that start owns the held messages. */
   isSessionBusy(sessionName: string): boolean;
   /** A busy dispatcher must confirm transfer or retain its timer. */
-  transferToBusySession?(name: string): void;
+  transferToBusySession?(name: string, notifiedChats: Set<string>): void;
   /** Ask the pool for the same request; must not start a turn. */
   isCredentialAvailable(selection: RuntimeCredentialWaitSelection): Promise<boolean>;
   /**
@@ -148,7 +148,7 @@ export class RuntimeCredentialWaiter {
       );
     const busyOutcome = () => {
       if (this.deps.hasHeldMessages(sessionName) && this.deps.transferToBusySession) {
-        this.deps.transferToBusySession(sessionName);
+        this.deps.transferToBusySession(sessionName, notifiedChats);
         if (this.deps.hasHeldMessages(sessionName)) {
           this.schedule(sessionName, state);
           return "waiting" as const;

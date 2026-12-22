@@ -90,6 +90,7 @@ export interface StartRuntimeSessionOptions {
   instanceId: string;
   streamingSessions: Map<string, RuntimeHostStreamingSession>;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
+  beforeStashPull?: () => void;
   /** Notices of restarts that cut a turn; the new runtime's generator delivers and consumes them. */
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
@@ -539,6 +540,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       approvalSource,
       streamingSession,
       stashedMessages,
+      beforeStashPull: options.beforeStashPull,
       restartNotices: options.restartNotices,
       defaultRuntimeProviderId: DEFAULT_RUNTIME_PROVIDER_ID,
       crashRecovery,

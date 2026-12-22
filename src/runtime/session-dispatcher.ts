@@ -405,9 +405,10 @@ export class RuntimeSessionDispatcher {
 
   constructor(private readonly options: RuntimeSessionDispatcherOptions) {
     this.credentialWaiter = new RuntimeCredentialWaiter({
-      transferToBusySession: (name) => {
+      transferToBusySession: (name, notifiedChats) => {
         const live = this.streamingSessions.get(name);
-        if (live && !live.done && !live.starting && !isWorkPaused(live.sessionKey)) this.transferToLive(name, live);
+        if (live && !live.done && !live.starting && !isWorkPaused(live.sessionKey))
+          this.transferToLive(name, live, notifiedChats);
       },
       reconcileTargets: (name) => this.reconcileCredentialHolds(name),
       hasHeldMessages: (sessionName) => (this.stashedMessages.get(sessionName)?.length ?? 0) > 0,
@@ -525,7 +526,28 @@ export class RuntimeSessionDispatcher {
     this.reconcileCredentialHolds(this.credentialWaiter.has(name) ? name : undefined);
   }
 
-  private transferToLive(name: string, live: RuntimeHostStreamingSession): number {
+  // A new arrival can beat the next timer, and provider preparation can cross
+  // the deadline. Only inputs actually held for credentials carry this clock.
+  private expireBeforeTransfer(name: string, notifiedChats?: Set<string>): void {
+    const messages = this.stashedMessages.get(name);
+    if (!messages?.length) return;
+    const now = this.options.now?.() ?? Date.now();
+    const expired = messages.filter((m) => m.credentialDeadline !== undefined && m.credentialDeadline <= now);
+    if (!expired.length || isWorkPaused(sessionKeyForWork(name))) return;
+    const removed = new Set(expired);
+    const kept = messages.filter((m) => !removed.has(m));
+    if (kept.length) this.stashedMessages.set(name, kept);
+    else {
+      this.stashedMessages.delete(name);
+      this.credentialWaiter.cancel(name);
+    }
+    void this.notifyCredentialExpiry(name, expired, notifiedChats).catch((error) =>
+      log.warn("Could not report expired held input", { name, error }),
+    );
+  }
+
+  private transferToLive(name: string, live: RuntimeHostStreamingSession, notifiedChats?: Set<string>): number {
+    this.expireBeforeTransfer(name, notifiedChats);
     const queue = this.stashedMessages.get(name);
     if (!queue?.length) return 0;
     const current = queue.some((m) => m.launchPrompt?.[recoveryTarget]) ? getSession(live.sessionKey) : undefined;
@@ -2835,8 +2857,28 @@ export class RuntimeSessionDispatcher {
     let heldFirst = false;
     let rejected = false;
     const pendingMessages: RuntimeUserMessage[] = [];
+    const savedName = saved.some((m) => m.restartTarget)
+      ? dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.sessionName
+      : undefined;
     for (const message of saved) {
       const target = message.restartTarget;
+      if (savedName && savedName !== sessionName) {
+        // Never move a sibling with missing identity or frozen admission.
+        if (
+          !target ||
+          !message.launchPrompt ||
+          "invalid" in
+            resolveRetainedStartTarget({
+              sessionName: savedName,
+              sessionKey,
+              sessionCreatedAt: target.createdAt,
+              prompt: message.launchPrompt,
+            })
+        ) {
+          rejected = true;
+          continue;
+        }
+      }
       if (target) {
         const current = getSession(sessionKey);
         if (
@@ -3161,6 +3203,7 @@ export class RuntimeSessionDispatcher {
         instanceId: this.options.instanceId,
         streamingSessions: this.streamingSessions,
         stashedMessages: this.stashedMessages,
+        beforeStashPull: () => this.expireBeforeTransfer(sessionName),
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         onRuntimeRegistered: options.onRuntimeRegistered,
@@ -3169,8 +3212,13 @@ export class RuntimeSessionDispatcher {
         restartStashedSession: ({ sessionName: stashedSessionName, reason, ...cut }) =>
           this.restartStashedSession(stashedSessionName, reason, cut),
         onToolBarrierReleased: (releasedSessionName) => this.releaseQueuedPromptsAfterTool(releasedSessionName),
-        holdForRuntimeCredential: ({ sessionName: heldSessionName, selection }) =>
-          this.credentialWaiter.arm(heldSessionName, selection),
+        holdForRuntimeCredential: ({ sessionName: heldSessionName, selection }) => {
+          const now = this.options.now?.() ?? Date.now();
+          for (const atom of this.stashedMessages.get(heldSessionName) ?? []) {
+            atom.credentialDeadline ??= (atom.queuedAt ?? now) + RETAINED_REQUEST_TTL_MS;
+          }
+          this.credentialWaiter.arm(heldSessionName, selection, now);
+        },
         crashRecovery: this.options.crashRecovery,
       });
     } finally {

@@ -1,9 +1,10 @@
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { isDeepStrictEqual } from "node:util";
 import { listLocalInboxEvents } from "../inbox/local-db.js";
-import { dbGetDaemonRestartPendingMessages } from "../router/router-db.js";
+import { buildDaemonRestartResumePrompt } from "./daemon-restart-resume.js";
+import { dbGetDaemonRestartPendingMessages, dbGetDaemonRestartSessionSnapshot } from "../router/router-db.js";
 import type { RuntimeUserMessage } from "./host-session.js";
-import { getSessionByName } from "../router/sessions.js";
+import { getSession, getSessionByName } from "../router/sessions.js";
 import {
   captureStartTarget,
   findRejectedRuntimeStart,
@@ -729,6 +730,38 @@ export class RuntimePromptSubscription {
     presence = promptPresence(prompt),
     intake = captureStartTarget(sessionName),
   ): Promise<void> {
+    // A restart notification can be published before a rename. Only the
+    // persisted generation can redirect a pending-only wake. Never forward
+    // producer text, caller authority or a continuation to another name.
+    const wake = prompt._daemonRestartResume;
+    if (wake?.pendingOnly && !wake.noticeOnly && wake.sessionKey) {
+      const current = getSession(wake.sessionKey);
+      const name = current?.name ?? current?.sessionKey;
+      if (current && name && name !== sessionName) {
+        const snapshot = dbGetDaemonRestartSessionSnapshot(wake.restartEpoch, wake.sessionKey);
+        if (
+          snapshot?.sessionName === sessionName &&
+          dbGetDaemonRestartPendingMessages(wake.restartEpoch, wake.sessionKey).some((raw) => {
+            const atom = raw as RuntimeUserMessage;
+            return (
+              atom?.credentialDeadline !== undefined &&
+              atom.restartTarget?.sessionKey === current.sessionKey &&
+              atom.restartTarget.createdAt === current.createdAt
+            );
+          })
+        ) {
+          sessionName = name;
+          intake = { sessionKey: current.sessionKey, createdAt: current.createdAt, agentId: current.agentId };
+          prompt = buildDaemonRestartResumePrompt({
+            restartEpoch: wake.restartEpoch,
+            reason: "held input",
+            sessionKey: current.sessionKey,
+            mode: "pending_only",
+          });
+          presence = promptPresence(prompt);
+        }
+      }
+    }
     const info = msg.info;
     const key = runtimeStartReceiptKey(
       sessionName,

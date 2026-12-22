@@ -194,6 +194,23 @@ describe("RuntimeCredentialWaiter", () => {
     expect(h.waiter.has("s1")).toBe(false);
   });
 
+  it("COR-B1 schedules another timer when the busy owner takes nothing", async () => {
+    const h = harness({ transferToBusySession: () => {} });
+    h.setAvailable(true);
+    h.setBusy(true);
+    h.waiter.arm("s1", SELECTION);
+    h.timers[0]!.callback();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.timers.filter((t) => !t.cleared)).toHaveLength(1);
+    expect(h.timers[0]!.cleared).toBeTrue();
+    expect(h.resumed).toEqual([]);
+    h.setBusy(false);
+    h.timers[1]!.callback();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.resumed).toEqual(["s1"]);
+    expect(h.waiter.has("s1")).toBeFalse();
+  });
+
   it("keeps the original deadline after a pre-handoff target refusal", async () => {
     let attempts = 0;
     const h = harness({ resume: async () => (++attempts === 1 ? "target_changed" : "started") });

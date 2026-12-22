@@ -3731,7 +3731,8 @@ async function deliveredText(
     sessionName,
     prompt,
     stashedMessages,
-  }: Pick<launcher.StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages">,
+    beforeStashPull,
+  }: Pick<launcher.StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages" | "beforeStashPull">,
   sessionKey = SESSION_KEY,
 ) {
   const session: RuntimeHostStreamingSession = {
@@ -3755,7 +3756,15 @@ async function deliveredText(
     pendingAbort: false,
   };
   let left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
-  const generator = createRuntimeMessageGenerator({ sessionName, session, stashedMessages });
+  const generator = createRuntimeMessageGenerator({
+    sessionName,
+    session,
+    stashedMessages,
+    beforeStashPull: () => {
+      beforeStashPull?.();
+      left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
+    },
+  });
   const turns: string[] = [];
   try {
     while (left > 0) {
@@ -4508,7 +4517,8 @@ describe("recovery admission under contention", () => {
         closeSessionStore();
         closeRouterDb();
         const replacement = dbGetDaemonRestartPendingMessages(epoch, "agent:main:other");
-        if (change === "reuse") console.log("B11 replacement snapshot count", replacement.length);
+        if (process.env.CI === "true" && change === "reuse")
+          console.log("B11 replacement snapshot count", replacement.length);
         expect(replacement).toEqual([]);
         const saved = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY);
         if (change === "recreate") {
@@ -4529,6 +4539,9 @@ describe("recovery admission under contention", () => {
           reason: "test",
           mode: "pending_only",
         });
+        if (change === "recreate after snapshot") {
+          expect(next["prepareDaemonRestartResumePrompt"]("main", wake, null)).toBeNull();
+        }
         const seen: string[] = [];
         spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
           const text = await deliveredText(options);
@@ -4591,7 +4604,7 @@ describe("recovery admission under contention", () => {
             await waiter.check("moved");
             await waiter.check("moved");
             const received = live.pendingMessages.filter((m) => m.pendingId === first.pendingId);
-            console.log("B11 live transfer count", received.length);
+            if (process.env.CI === "true") console.log("B11 live transfer count", received.length);
             expect(received).toHaveLength(1);
             expect(live.pushMessage).toBeNull();
             expect((await waiting).value?.message.content.match(/first-held/g)).toEqual(["first-held"]);
@@ -4628,6 +4641,235 @@ describe("recovery admission under contention", () => {
       }
     });
   }
+
+  for (const phase of ["saved", "published"]) {
+    for (const change of ["vacant", "reuse"]) {
+      it(`B11 routes a saved input after rename — ${phase} — ${change}`, async () => {
+        const credential = exhaustedClaudeCredential();
+        const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const next = dispatcherForRecovery();
+        const epoch = "stale-name";
+        try {
+          await liveIntake(first).send({ prompt: "held-original", source: SOURCE });
+          dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+          first.stopPoolReclaimer();
+          first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+          first.shutdownAll();
+          resetRuntimeCredentialHealth(credential);
+          closeSessionStore();
+          closeRouterDb();
+          if (phase === "saved") changeOwner(change);
+          const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })[0]!;
+          const sent: RuntimeLaunchPrompt[] = [];
+          const result = await deliverDaemonRestartSessionEvent(
+            {
+              sessionName: snapshot.sessionName,
+              sessionKey: SESSION_KEY,
+              kind: "active",
+              restartEpoch: epoch,
+              reason: "test",
+              snapshot,
+            },
+            {
+              hasDelivery: dbHasDaemonRestartResumeDelivery,
+              markDelivered: dbMarkDaemonRestartResumeDelivered,
+              isTerminalTaskSession: () => false,
+              resolveSource: () => undefined,
+              publish: async (name, payload) => {
+                expect(name).toBe("main");
+                sent.push(payload);
+              },
+            },
+          );
+          expect(result.status).toBe("delivered");
+          expect(sent[0]?._daemonRestartResume?.pendingOnly).toBeTrue();
+          expect(dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })).toHaveLength(0);
+          if (phase === "published") changeOwner(change);
+          const seen: string[] = [];
+          spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+            const text = await deliveredText(
+              options,
+              options.sessionName === "moved" ? SESSION_KEY : "agent:main:other",
+            );
+            seen.push(options.sessionName + "/" + text);
+          });
+          const intake = liveIntake(next);
+          await intake.send(sent[0]!);
+          await intake.send(sent[0]!);
+          expect(intake.msg.ack).toHaveBeenCalledTimes(2);
+          expect(intake.msg.nak).not.toHaveBeenCalled();
+          expect(seen.map((s) => s.split("/")[0])).toEqual(["moved"]);
+          expect(seen.join("").match(/held-original/g)).toEqual(["held-original"]);
+          expect(next.stashedMessages.size).toBe(0);
+        } finally {
+          first.shutdownAll();
+          next.shutdownAll();
+        }
+      });
+    }
+  }
+
+  for (const paused of [false, true]) {
+    it(`COR-B2 restart beyond deadline with owner pause — ${paused}`, async () => {
+      const credential = exhaustedClaudeCredential();
+      const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      let now = Date.now();
+      const next = dispatcherForRecovery({ now: () => now });
+      const epoch = "paused-expiry";
+      try {
+        await liveIntake(first).send({ prompt: "held-original", source: SOURCE });
+        const atom = first.stashedMessages.get("main")![0]!;
+        const pause = paused ? applyWorkControl(SESSION_KEY, "owner", "hold", "!pause") : undefined;
+        dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: now });
+        first.stopPoolReclaimer();
+        first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+        first.shutdownAll();
+        resetRuntimeCredentialHealth(credential);
+        now = atom.queuedAt! + RETAINED_REQUEST_TTL_MS + 1;
+        const wake = buildDaemonRestartResumePrompt({
+          restartEpoch: epoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "pending_only",
+        });
+        // Isolate the restore predicate as well as the normal pause transfer,
+        // which happens at publication before any wake reaches this predicate.
+        const prepared = next["prepareDaemonRestartResumePrompt"]("main", wake, null);
+        expect(prepared?.messages.map((m) => m.pendingId) ?? []).toEqual(paused ? [atom.pendingId] : []);
+        const seen: string[] = [];
+        spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          seen.push(...((await deliveredText(options)).match(/held-original/g) ?? []));
+        });
+        const event = await deliverDaemonRestartSessionEvent(
+          {
+            sessionName: "main",
+            sessionKey: SESSION_KEY,
+            kind: "active",
+            restartEpoch: epoch,
+            reason: "test",
+            snapshot: dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)!,
+          },
+          {
+            hasDelivery: dbHasDaemonRestartResumeDelivery,
+            markDelivered: dbMarkDaemonRestartResumeDelivered,
+            isTerminalTaskSession: () => false,
+            resolveSource: () => undefined,
+            publish: async (name, payload) => next.handlePrompt(name, payload),
+          },
+        );
+        expect(event.status).toBe(paused ? "paused" : "delivered");
+        expect(seen).toEqual([]);
+        if (pause) expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
+        const { drainReleasedWork } = await import("./work-pause.js");
+        for (let i = 0; i < 2; i++) await drainReleasedWork((name, prompt) => next.handlePrompt(name, prompt));
+        expect(seen).toEqual(paused ? ["held-original"] : []);
+      } finally {
+        first.shutdownAll();
+        next.shutdownAll();
+      }
+    });
+  }
+
+  for (const offset of [-1, 0, 1]) {
+    it(`arrival beats credential timer — offset ${offset} ms`, async () => {
+      const credential = exhaustedClaudeCredential();
+      let now = Date.now();
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet", now: () => now });
+      const intake = liveIntake(dispatcher);
+      try {
+        await intake.send({ prompt: "first-held", source: SOURCE });
+        const held = dispatcher.stashedMessages.get("main")![0]!;
+        changeOwner("vacant");
+        resetRuntimeCredentialHealth(credential);
+        const seen: string[] = [];
+        spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          seen.push(...((await deliveredText(options)).match(/first-held|second-new/g) ?? []));
+        });
+        now = held.queuedAt! + RETAINED_REQUEST_TTL_MS + offset;
+        responses.length = 0;
+        intake.msg.info.streamSequence++;
+        await intake.send({ prompt: "second-new", source: SOURCE }, "moved");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(seen).toEqual(offset < 0 ? ["first-held", "second-new"] : ["second-new"]);
+        expect(responses).toHaveLength(offset < 0 ? 0 : 1);
+        if (offset >= 0) expect(responses[0]?._emitId).toBe("credential-expired:" + held.pendingId);
+        expect(dispatcher.stashedMessages.size).toBe(0);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  it("expires before the busy transfer if the first prune crosses the deadline", async () => {
+    exhaustedClaudeCredential();
+    let now = Date.now();
+    const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet", now: () => now });
+    try {
+      await liveIntake(dispatcher).send({ prompt: "first-held", source: SOURCE });
+      const held = dispatcher.stashedMessages.get("main")![0]!;
+      const deadline = held.queuedAt! + RETAINED_REQUEST_TTL_MS;
+      const earlier = { ...held, queuedAt: held.queuedAt! - 1, credentialDeadline: deadline - 1, pendingId: "earlier" };
+      dispatcher.stashedMessages.get("main")!.unshift(earlier);
+      now = deadline - 1;
+      const expired: unknown[] = [];
+      responses.length = 0;
+      (nats.emit as unknown as { mockImplementation(fn: unknown): void }).mockImplementation(
+        async (topic: string, data: Record<string, unknown>) => {
+          if (data.type === "dispatch.resume_expired") expired.push(data.receipt);
+          if (topic.endsWith(".response")) {
+            responses.push(data);
+            await Promise.resolve();
+            now = deadline;
+          }
+        },
+      );
+      const live = {
+        sessionKey: SESSION_KEY,
+        pendingMessages: [],
+        done: false,
+        starting: false,
+      } as unknown as RuntimeHostStreamingSession;
+      dispatcher.streamingSessions.set("main", live);
+      await dispatcher.credentialWaiter.check("main");
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(live.pendingMessages).toHaveLength(0);
+      expect(expired).toEqual([earlier.pendingId, held.pendingId]);
+      expect(responses).toHaveLength(1);
+      expect(dispatcher.stashedMessages.size).toBe(0);
+    } finally {
+      dispatcher.streamingSessions.clear();
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("counts retained target lookups for an arrival without a wait", async () => {
+    const sessions = await import("../router/sessions.js");
+    const { recoveryTarget } = await import("./message-types.js");
+    const dispatcher = dispatcherForRecovery();
+    try {
+      for (let i = 0; i < 8; i++) {
+        const name = "held-" + i;
+        const sessionKey = "agent:main:" + name;
+        const { createdAt } = getOrCreateSession(sessionKey, "main", stateDir!, { name });
+        dispatcher.stashedMessages.set(
+          name,
+          [0, 1].map((index) =>
+            createQueuedRuntimeUserMessage({ prompt: String(index), [recoveryTarget]: { sessionKey, createdAt } }),
+          ),
+        );
+        dispatcher.credentialWaiter.arm(name, { runtimeProvider: "codex" });
+      }
+      const lookup = spyOn(sessions, "getSession");
+      spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      await dispatcher.handlePrompt("main", { prompt: "fresh" });
+      const held = lookup.mock.calls.filter(([key]) => key.startsWith("agent:main:held-"));
+      console.log("Held generation lookups for 8 waits and 16 inputs", held.length);
+      expect(held.length).toBeGreaterThan(0);
+      expect(held.length).toBeLessThanOrEqual(32);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
 
   for (const change of ["stable", "reuse", "cold replacement"]) {
     it(`SEC-N3 transport backoff keeps each accepted input with its generation — ${change}`, async () => {
@@ -6129,6 +6371,23 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         writeFileSync(testFile, await Bun.file(import.meta.path).text());
         return testFile;
       };
+      const boundaryDir = mkdtempSync(join(import.meta.dir, "../../recovery-boundary-"));
+      try {
+        const old = await historicalSuite(boundaryDir, "c01cb156bb31be7aa4de92e0b5740eaffed517c0");
+        for (const filter of [
+          "B11 routes a saved input after rename — saved — reuse",
+          "B11 routes a saved input after rename — published — reuse",
+          "arrival beats credential timer — offset 0 ms",
+          "arrival beats credential timer — offset 1 ms",
+          "expires before the busy transfer if the first prune crosses the deadline",
+        ]) {
+          const label = "c01cb15-" + filter;
+          check(boundaryDir, old, label, filter, "error: expect(", false);
+          check(boundaryDir, import.meta.path, label, filter, "", true);
+        }
+      } finally {
+        rmSync(boundaryDir, { recursive: true, force: true });
+      }
       const heldDir = mkdtempSync(join(import.meta.dir, "../../recovery-held-"));
       try {
         const old = await historicalSuite(heldDir, "ee418112f84c7bf1fdfa6616c9d0e56fd4926ac6");
@@ -6230,6 +6489,55 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "busy-reschedule",
+        "credential-wait",
+        'this.schedule(sessionName, state);\n          return "waiting" as const;',
+        'return "waiting" as const;',
+        "COR-B1 schedules another timer",
+        "toHaveLength",
+      ],
+      [
+        "pause-deadline",
+        "session-dispatcher",
+        "message.credentialDeadline <= (this.options.now?.() ?? Date.now()) &&\n            !isWorkPaused(sessionKey)",
+        "message.credentialDeadline <= (this.options.now?.() ?? Date.now())",
+        "COR-B2 restart beyond deadline with owner pause — true",
+        "toEqual",
+      ],
+      [
+        "restore-generation",
+        "session-dispatcher",
+        "current?.createdAt !== target.createdAt ||",
+        "!current ||",
+        "B11 stopped waiter restores only the saved generation — recreate after snapshot",
+        "toBeNull",
+      ],
+      [
+        "arrival-expiry",
+        "session-dispatcher",
+        "beforeStashPull: () => this.expireBeforeTransfer(sessionName),",
+        "",
+        "arrival beats credential timer — offset 0 ms",
+        "toEqual",
+      ],
+      [
+        "busy-expiry",
+        "session-dispatcher",
+        "this.expireBeforeTransfer(name, notifiedChats);",
+        "",
+        "expires before the busy transfer if the first prune crosses the deadline",
+        "toHaveLength",
+      ],
+      [
+        "wake-route",
+        "prompt-subscription",
+        "if (wake?.pendingOnly && !wake.noticeOnly && wake.sessionKey)",
+        "if (false)",
+        "B11 routes a saved input after rename — published — reuse",
+        "toEqual",
+      ],
+
       [
         "move-since",
         "session-dispatcher",
@@ -6600,13 +6908,16 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const original = await read(source);
       if (original.split(before).length !== 2)
         throw new Error(`Recovery control ${label} needs one match in ${source}.ts for ${JSON.stringify(before)}`);
-      const suite = label.startsWith("page")
-        ? "prompt-subscription"
-        : source.startsWith("codex-")
-          ? source
-          : "credential-wait-dispatcher";
+      const suite =
+        label === "busy-reschedule"
+          ? "credential-wait"
+          : label.startsWith("page")
+            ? "prompt-subscription"
+            : source.startsWith("codex-")
+              ? source
+              : "credential-wait-dispatcher";
       const bridge =
-        source === "session-launcher" || source === "credential-wait"
+        source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
           ? "session-dispatcher"
           : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
             ? "prompt-subscription"
@@ -6639,5 +6950,5 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       }
     }
     if (failures.length) throw new AggregateError(failures, "Recovery controls failed");
-  }, 220000);
+  }, 300000);
 }
