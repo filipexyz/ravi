@@ -5680,9 +5680,10 @@ describe("recovery admission under contention", () => {
     return text?.replace(/^\[session surface\] [^\n]*\n/, "").replace(/^\[knowledge\] [^\n]*\n/, "");
   }
 
-  // `aged`: the hold was queued close to its deadline before the daemon stopped (#1464 refuses a restart queue whose
-  // wake arrives more than an hour after the stop, so a test reaching the deadline ages the hold, not the wake).
-  async function publishedHold(change = "reuse", second = false, steering = false, aged = false) {
+  // `stopNearDeadline`: the daemon stopped half an hour before the hold's original deadline, on the same simulated
+  // clock the test then uses for the first admission (#1464 refuses a restart queue first admitted more than an hour
+  // after its stop). The hold keeps its creation time and deadline.
+  async function publishedHold(change = "reuse", second = false, steering = false, stopNearDeadline = false) {
     const credential = exhaustedClaudeCredential();
     const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
     const epoch = "published-hold";
@@ -5707,12 +5708,10 @@ describe("recovery admission under contention", () => {
         expect(first.stashedMessages.get("main")).toHaveLength(2);
       }
       const held = first.stashedMessages.get("main")![0]!;
-      if (aged)
-        for (const atom of first.stashedMessages.get("main")!)
-          atom.queuedAt = Date.now() - RETAINED_REQUEST_TTL_MS + 600_000;
-      dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+      const stoppedAt = stopNearDeadline ? held.queuedAt! + RETAINED_REQUEST_TTL_MS - 30 * 60_000 : Date.now();
+      dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: stoppedAt });
       first.stopPoolReclaimer();
-      first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+      first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test", stoppedAt });
       resetRuntimeCredentialHealth(credential);
       const sent: RuntimeLaunchPrompt[] = [];
       await deliverDaemonRestartSessionEvent(
@@ -6102,7 +6101,11 @@ describe("recovery admission under contention", () => {
               await resume();
             } else {
               expect(sent).toHaveLength(1);
-              const planned = next["sessionDispatcher"]["prepareDaemonRestartResumePrompt"]("moved", sent[0]!, null);
+              const planned = next["sessionDispatcher"]["prepareDaemonRestartResumePrompt"](
+                "moved",
+                sent[0]!,
+                getSessionByName("moved") ?? null,
+              );
               plannedCopies = planned?.messages.filter((m) => m.pendingId === id).length ?? 0;
               // A preparation snapshot can also carry a continuation. Reject a stale
               // plan before the collector waits for an extra turn on the old tree.
@@ -6500,7 +6503,9 @@ describe("recovery admission under contention", () => {
       await sub["drainReleased"]();
       await sub["drainReleased"]();
       expect(seen).toEqual(["main/held-original", "main/still owed"]);
-      expect(dispatcher["prepareDaemonRestartResumePrompt"]("main", structuredClone(wake), null)).toBeNull();
+      expect(
+        dispatcher["prepareDaemonRestartResumePrompt"]("main", structuredClone(wake), getSessionByName("main") ?? null),
+      ).toBeNull();
       const independent = input("new input");
       const copy = { ...owed, restartEpoch: epoch };
       const session = existingConsumer([copy, independent]);
@@ -6583,7 +6588,13 @@ describe("recovery admission under contention", () => {
         expect(states()).toEqual([["independent", "accepted"]]);
         expect(claimed(epoch)).toEqual([sibling.pendingId!]);
         expect(restartLedgerDelivered(ledger)).toBe(!refusal);
-        expect(dispatcher["prepareDaemonRestartResumePrompt"]("main", structuredClone(wake), null)).toBeNull();
+        expect(
+          dispatcher["prepareDaemonRestartResumePrompt"](
+            "main",
+            structuredClone(wake),
+            getSessionByName("main") ?? null,
+          ),
+        ).toBeNull();
       } finally {
         dispatcher.shutdownAll();
       }
@@ -6689,7 +6700,7 @@ describe("recovery admission under contention", () => {
           ...wake,
           _daemonRestartResume: { ...wake._daemonRestartResume!, pendingOnly: true },
         },
-        null,
+        getSessionByName("main") ?? null,
       );
       expect(plan?.messages.map((m) => m.restartReceipt?.id)).toEqual([id]);
       expect(plan?.messages[0]?.message.content).toBe(carrier.message.content);
@@ -7639,7 +7650,11 @@ describe("recovery admission under contention", () => {
               ...wake,
               _daemonRestartResume: { ...wake._daemonRestartResume!, pendingOnly: true },
             };
-            const start = dispatcher["prepareDaemonRestartResumePrompt"]("moved", redirected, null)!;
+            const start = dispatcher["prepareDaemonRestartResumePrompt"](
+              "moved",
+              redirected,
+              getSessionByName("moved") ?? null,
+            )!;
             dispatcher.deferredAfterTaskStarts.set("moved", [
               { prompt: start.prompt, restartMessages: start.messages },
             ]);
@@ -7756,7 +7771,9 @@ describe("recovery admission under contention", () => {
           clearPauseFaults();
           expect(holdPausedInput(SESSION_KEY, next, { admitted: true })).toBeTrue();
         } else {
-          const messages = dispatcher["prepareDaemonRestartResumePrompt"]("moved", next, null)?.messages ?? [];
+          const messages =
+            dispatcher["prepareDaemonRestartResumePrompt"]("moved", next, getSessionByName("moved") ?? null)
+              ?.messages ?? [];
           expect(messages.map((m) => m.restartReceipt?.epoch)).toEqual([destination === "committed" ? e2 : epoch]);
           const session = existingConsumer(messages);
           const input = createRuntimeMessageGenerator({
@@ -7770,7 +7787,9 @@ describe("recovery admission under contention", () => {
         }
         expect(claimed(epoch)).toEqual([id]);
         expect(claimed(e2)).toEqual(destination === "committed" ? [id] : []);
-        expect(dispatcher["prepareDaemonRestartResumePrompt"]("moved", next, null)).toBeNull();
+        expect(
+          dispatcher["prepareDaemonRestartResumePrompt"]("moved", next, getSessionByName("moved") ?? null),
+        ).toBeNull();
       } finally {
         clearPauseFaults();
         dispatcher.shutdownAll();
@@ -8223,7 +8242,11 @@ describe("recovery admission under contention", () => {
         ...wake,
         _daemonRestartResume: { ...wake._daemonRestartResume!, pendingOnly: true },
       };
-      const expired = dispatcher["prepareDaemonRestartResumePrompt"]("moved", redirected, null)!.messages;
+      const expired = dispatcher["prepareDaemonRestartResumePrompt"](
+        "moved",
+        redirected,
+        getSessionByName("moved") ?? null,
+      )!.messages;
       expect(expired.map((m) => m.pendingId)).toEqual([id, badId]);
       const valid = createQueuedRuntimeUserMessage({ prompt: "valid sibling" });
       now = deadline;
@@ -8620,7 +8643,11 @@ describe("recovery admission under contention", () => {
             expect(dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })).toHaveLength(0);
             if (phase === "published") changeOwner(change);
             if (mixed) {
-              const prepared = next["prepareDaemonRestartResumePrompt"]("moved", sent[0]!, null);
+              const prepared = next["prepareDaemonRestartResumePrompt"](
+                "moved",
+                sent[0]!,
+                getSessionByName("moved") ?? null,
+              );
               expect(prepared?.messages.map((m) => restoredInputText(m.launchPrompt?.prompt))).toEqual([
                 "held-original",
               ]);
@@ -8661,12 +8688,13 @@ describe("recovery admission under contention", () => {
       try {
         await liveIntake(first).send({ prompt: "held-original", source: SOURCE });
         const atom = first.stashedMessages.get("main")![0]!;
-        // Queued close to its deadline before the stop: the wake below stays within #1464's one-hour window.
-        atom.queuedAt = Date.now() - RETAINED_REQUEST_TTL_MS + 600_000;
         const pause = paused ? applyWorkControl(SESSION_KEY, "owner", "hold", "!pause") : undefined;
-        dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: now });
+        // The daemon stops half an hour before the hold's original deadline, on the test's clock: the wake below
+        // stays within #1464's one-hour window while the hold keeps its own deadline.
+        const stoppedAt = atom.queuedAt! + RETAINED_REQUEST_TTL_MS - 30 * 60_000;
+        dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: stoppedAt });
         first.stopPoolReclaimer();
-        first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+        first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test", stoppedAt });
         first.shutdownAll();
         resetRuntimeCredentialHealth(credential);
         now = atom.queuedAt! + RETAINED_REQUEST_TTL_MS + 1;

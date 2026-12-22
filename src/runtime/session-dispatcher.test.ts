@@ -3,7 +3,12 @@ import { CloudDeliveryRunner } from "../cloud-agents/delivery-runner.js";
 import { createFakeCloudConsole, fakeCloudRun, fakeCloudSessionOpener } from "../cloud-agents/test-fixtures.js";
 import * as sessionStream from "../omni/session-stream.js";
 import { failureNoticeSource } from "./failure-notice.js";
-import { notifyRetainedRequestExpired } from "./retained-request-expiry.js";
+import {
+  CREDENTIAL_ADMISSION_GRACE_MS,
+  RETAINED_REQUEST_TTL_MS,
+  credentialHoldExpired,
+  notifyRetainedRequestExpired,
+} from "./retained-request-expiry.js";
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
 import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import { RuntimeStartCapacityError } from "./start-admission.js";
@@ -4417,11 +4422,18 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     }
   });
 
-  for (const [label, late, hydrated] of [
-    ["exactly at", 0, true],
-    ["one millisecond after", 1, false],
+  // The window is #1464's first-admission rule for a stored restart queue, on the dispatcher's clock: a held input
+  // still inside its own deadline is refused just as an ordinary one when the first admission is late, and a hold
+  // admitted in time keeps its original deadline.
+  for (const [label, late, hydrated, held] of [
+    ["one millisecond before", -1, true, false],
+    ["exactly at", 0, true, false],
+    ["one millisecond after", 1, false, false],
+    ["one millisecond before", -1, true, true],
+    ["exactly at", 0, true, true],
+    ["one millisecond after", 1, false, true],
   ] as const) {
-    it(`admits a stored restart queue ${label} its one-hour window at first dispatcher admission`, async () => {
+    it(`admits a stored restart queue ${label} its one-hour window at first dispatcher admission (${held ? "held for a credential" : "ordinary"})`, async () => {
       const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-restart-window-");
       try {
         const stoppedAt = Date.now() - 2 * 60 * 60_000;
@@ -4429,10 +4441,14 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         const sessionName = "restart-window";
         getOrCreateSession(sessionKey, "main", stateDir, { name: sessionName });
         dbUpsertDaemonRestartEpoch({ restartEpoch: "epoch-window", reason: "test", createdAt: stoppedAt });
-        const successor = createQueuedRuntimeUserMessage({
-          prompt: "successor waiting in transport",
-          deliveryBarrier: "after_response",
-        });
+        const successor = {
+          ...createQueuedRuntimeUserMessage({
+            prompt: "successor waiting in transport",
+            deliveryBarrier: "after_response",
+          }),
+          // Held since the stop: its own deadline is three hours after the window closes.
+          ...(held ? { credentialHeld: true as const, queuedAt: stoppedAt } : {}),
+        };
         dbRecordDaemonRestartSessionSnapshot({
           restartEpoch: "epoch-window",
           sessionKey,
@@ -4460,6 +4476,20 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         expect(existing.pendingMessages.map((message) => message.pendingId)).toEqual(
           hydrated ? [successor.pendingId] : [],
         );
+        if (held && hydrated) {
+          // Admitted in time, the hold keeps its original creation time and expires by its own deadline.
+          const admitted = existing.pendingMessages[0]!;
+          expect(admitted.queuedAt).toBe(stoppedAt);
+          expect(
+            credentialHoldExpired(
+              { ...admitted, credentialAdmittedAt: undefined },
+              stoppedAt + RETAINED_REQUEST_TTL_MS - 1,
+            ),
+          ).toBe(false);
+          expect(
+            credentialHoldExpired(admitted, stoppedAt + RETAINED_REQUEST_TTL_MS + CREDENTIAL_ADMISSION_GRACE_MS + 1),
+          ).toBe(true);
+        }
         // Out of window, the stored input stays for a later explicit recovery.
         expect(dbGetDaemonRestartSessionSnapshot("epoch-window", sessionKey)?.pendingMessageCount).toBe(1);
       } finally {

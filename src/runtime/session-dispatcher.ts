@@ -3500,9 +3500,15 @@ export class RuntimeSessionDispatcher {
         )
       );
     };
+    // A hold #1503's ledger already claimed (its expiry was settled and noticed) is not judged or noticed again.
+    const claimedHolds = (() => {
+      const ids = dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.metadata
+        ?.claimedHeldInputs;
+      return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []);
+    })();
     const holds = this.takeExpiredRestartHolds(
       sessionName,
-      saved.filter((message) => !providerTook(message)),
+      saved.filter((message) => !providerTook(message) && !(message.pendingId && claimedHolds.has(message.pendingId))),
     );
     // Any later drop of a restored hold can find its restart turn. The confirmation
     // instant is stamped only once the admission is confirmed (B26).
@@ -4719,7 +4725,7 @@ export class RuntimeSessionDispatcher {
       // The name may have a new owner by now: the previous owner's inputs already moved to its own name
       // (reconcileTransportStash), so the start takes only the current owner's inputs, never another's.
       const currentOwner = currentQueueOwner(sessionName);
-      if (!currentOwner) return;
+      if (owner && !currentOwner) return;
       const refreshedStash =
         this.stashedMessages.get(sessionName)?.filter((m) => matchesRestoredOwner(m, currentOwner)) ?? [];
       const refreshedPrompt = refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash) : null;
