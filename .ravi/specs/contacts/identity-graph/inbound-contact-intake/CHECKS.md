@@ -17,6 +17,14 @@ rg -n "saveAccountPending|No route|contact_intake|ensureContactFromInbound|crm_c
 
 ## Runtime Tests
 
+### Slack Pending Approval Round Trip
+
+- Run `bun test --preload ./src/test/isolated-runtime-preload.ts src/cli/commands/instances-pending.test.ts src/channels/slack/socket-mode.test.ts`.
+- With intake `off` or `pending`, send an unknown Slack human DM into pairing, approve its pending entry, and send another DM without adding a route. Verify the canonical Slack identity, null primary phone, and resolved contact actor in the prompt/message ledger.
+- Verify pending-only rows from before the fix are correctly labeled and approved, including selection by DM id and repeated approval.
+- Verify a matching digits-only phone or identical Slack user id in a different workspace is not approved or shown as the pending contact.
+- Verify an agent-owned identity or conflicting configured aliases refuses approval and retains pending state.
+
 ### New Human DM Without Route
 
 Given:
@@ -72,6 +80,50 @@ Expected:
 - sender may resolve to contact/platform identity
 - group JID is not stored as contact identity
 - group role/labels stay scoped to chat participant context
+
+### Group LID With Existing Phone Contact And Intake Off
+
+Given:
+
+- instance `contact_intake_mode='off'`
+- inbound WhatsApp group message
+- sender is a LID (`…@lid`)
+- provider resolves a phone (`resolvedSenderPhone` or `participantAlt`)
+- that phone already maps to a canonical contact
+
+Expected:
+
+- no new contact is created
+- the instance-scoped LID platform identity is auto-linked to the existing contact
+- an `auto_link` / `identity.linked` audit event is recorded
+- the inbound actor is `contact` with non-null `contact_id` and `platform_identity_id`
+- existing policy status, opt-out, and tags are unchanged
+
+### Group LID Without A Resolvable Phone
+
+Given:
+
+- intake mode is `off`
+- inbound WhatsApp LID sender
+- no provider-resolved phone
+
+Expected:
+
+- no contact is created
+- no platform identity is created
+- actor stays unresolved (`actor_type='unknown'`)
+
+### Agent-Owned LID
+
+Given:
+
+- the LID platform identity is already owned by an agent
+- a phone contact exists for a provider-resolved phone on the same inbound
+
+Expected:
+
+- the agent ownership is unchanged
+- the LID is not attached to the contact
 
 ### CRM Deferred
 

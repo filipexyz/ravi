@@ -5,6 +5,11 @@ import { loadInternalPlugins } from "../plugins/internal-loader.js";
 import { discoverPlugins } from "../plugins/index.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { parseRaviAppCapability, parseRaviAppCommand, tokenizeRaviAppCommand } from "./command.js";
+import { markCompositionCycles, markUnavailableDependencies, validateComposition } from "./composition.js";
+import { appCommandEscapes, describeAppCommandEscapes } from "./store/command-paths.js";
+import { markStoreOwnership } from "./store/discovery-guard.js";
+import { readReceipt } from "./store/receipts.js";
+import { validateAppHooks } from "./hooks/manifest.js";
 import {
   RaviAppError,
   type RaviAppCheckResult,
@@ -34,9 +39,10 @@ export const RAVI_APP_BUILTIN_OPERATION_HANDLERS = new Set([
   "apps.manifest.show",
   "apps.manifest.check",
   "apps.stub.list",
+  "apps.omie-orders.read",
 ]);
 
-const VALID_OPERATION_INTERFACES = new Set(["builtin", "cli"]);
+const VALID_OPERATION_INTERFACES = new Set(["builtin", "cli", "script"]);
 const VALID_PERMISSION_PROVIDER_INTERFACES = new Set(["builtin", "cli"]);
 const VALID_STORAGE_KINDS = new Set(["state", "cache", "artifact-index", "config", "ledger"]);
 const VALID_EVENT_DURABILITY = new Set(["ephemeral", "logged", "replayable"]);
@@ -79,7 +85,7 @@ const SECRET_VALUE_PATTERNS = [
   /\bsk-[A-Za-z0-9_-]{16,}/,
 ];
 
-const DIRECTORY_SKIPLIST = new Set([".git", "node_modules", "dist", "coverage", ".next"]);
+export const DIRECTORY_SKIPLIST = new Set([".git", "node_modules", "dist", "coverage", ".next"]);
 const STATIC_APP_ROOT_EXCEPTIONS = new Set(["apps"]);
 
 export function normalizeAppId(value: string): string {
@@ -100,20 +106,39 @@ export function normalizeAppSource(value?: string): RaviAppManifestSource | unde
 }
 
 export function discoverAppManifests(options: RaviAppListOptions = {}): RaviAppManifestRecord[] {
-  const roots = discoverAppRoots(options).filter((root) => !options.source || root.source === options.source);
-  const files = new Map<string, RaviAppDiscoveryRoot>();
+  // Every source is read, whatever `options.source` asks to see: a requirement is satisfied by an app from any
+  // installed source, and a circle of `requires` can pass through all of them. The filter only decides what is returned.
+  const roots = discoverAppRoots(options);
+  // Every manifest file once, with every root it was found under, in root order. Roots can overlap (a state directory
+  // inside the repository), and then one file sits under more than one.
+  const found = new Map<string, RaviAppDiscoveryRoot[]>();
 
   for (const root of roots) {
     for (const filePath of findManifestFiles(root.rootPath)) {
-      if (!files.has(filePath)) files.set(filePath, root);
+      const under = found.get(filePath);
+      if (under) under.push(root);
+      else found.set(filePath, [root]);
     }
   }
 
-  const records = Array.from(files.entries())
-    .map(([filePath, root]) => readManifestRecord(filePath, root))
+  const everything = Array.from(found.entries())
+    .map(([filePath, under]) => {
+      // A file belongs to the source the listing asks for when it sits under one of that source's roots, so a filter
+      // never makes an app vanish; otherwise to the first root, as in a listing of every source.
+      const requested = options.source ? under.find((root) => root.source === options.source) : undefined;
+      return readManifestRecord(filePath, requested ?? under[0]!);
+    })
     .sort((left, right) => left.id.localeCompare(right.id) || left.path.localeCompare(right.path));
+  const records = options.source ? everything.filter((record) => record.source === options.source) : everything;
 
-  markDuplicateIds(records);
+  // Store-managed state apps: a folder nobody installed is not an app (spec apps/store).
+  markStoreOwnership(everything, options.env ?? process.env);
+  // Over every source too: an id declared in another source is a conflict whichever source a listing shows.
+  markDuplicateIds(everything);
+  // Composition is a property of the set, not of one file: a circle of `requires` and a missing provider only show
+  // once every manifest is known. Cycles first, because they decide which providers are still valid.
+  markCompositionCycles(everything);
+  markUnavailableDependencies(everything);
   return records;
 }
 
@@ -136,14 +161,35 @@ export function getAppManifest(id: string, options: RaviAppDiscoveryOptions = {}
 
 export function checkAppManifests(id?: string, options: RaviAppDiscoveryOptions = {}): RaviAppCheckResult[] {
   const records = id?.trim() ? [getAppManifest(id, options)] : discoverAppManifests(options);
-  return records.map((record) => ({
-    id: record.id,
-    path: record.path,
-    source: record.source,
-    ok: record.valid,
-    errors: record.errors,
-    warnings: record.warnings,
-  }));
+  return records.map((record) => {
+    const errors = [...record.errors];
+    const warnings = [...record.warnings];
+    // A store app runs only from its approved copy, so a command that names a file outside it is refused at run time
+    // (spec apps/store); any other app gets a warning, because installing it as it is would be refused.
+    const escapes = record.manifest ? describeAppCommandEscapes(appCommandEscapes(record.manifest)) : [];
+    if (escapes.length > 0) {
+      if (isStoreInstalled(record, options.env)) errors.push(...escapes);
+      else warnings.push(...escapes.map((escape) => `${escape}; the app store refuses to install it like this`));
+    }
+    return {
+      id: record.id,
+      path: record.path,
+      source: record.source,
+      ok: record.valid && errors.length === record.errors.length,
+      errors,
+      warnings,
+    };
+  });
+}
+
+function isStoreInstalled(record: RaviAppManifestRecord, env: NodeJS.ProcessEnv | undefined): boolean {
+  if (record.source !== "state") return false;
+  try {
+    return readReceipt(record.manifest?.id ?? record.id, env ?? process.env) !== null;
+  } catch {
+    // no-cause: an unreadable receipt already makes the record invalid (markStoreOwnership); check reports that error.
+    return false;
+  }
 }
 
 export function discoverAppRoots(options: RaviAppDiscoveryOptions = {}): RaviAppDiscoveryRoot[] {
@@ -246,6 +292,11 @@ function findManifestFiles(rootPath: string): string[] {
   return found.sort();
 }
 
+/** Read and validate one manifest file as if it were discovered under `rootPath` (the store checks staged packages). */
+export function readAppManifestFile(path: string, rootPath: string): RaviAppManifestRecord {
+  return readManifestRecord(path, { source: "state", rootPath });
+}
+
 function readManifestRecord(path: string, root: RaviAppDiscoveryRoot): RaviAppManifestRecord {
   let raw: string;
   try {
@@ -327,8 +378,24 @@ function validateManifest(
     validateInterfaceBlocks(manifest, operationIds, errors, warnings);
   }
 
+  if (manifest.sandbox !== undefined) {
+    if (!isObject(manifest.sandbox)) errors.push("sandbox must be an object.");
+    else {
+      for (const key of Object.keys(manifest.sandbox)) {
+        if (key !== "callableFromRestrictedTurns") errors.push(`Unknown sandbox key: ${key}.`);
+      }
+      if (
+        manifest.sandbox.callableFromRestrictedTurns !== undefined &&
+        typeof manifest.sandbox.callableFromRestrictedTurns !== "boolean"
+      ) {
+        errors.push("sandbox.callableFromRestrictedTurns must be a boolean.");
+      }
+    }
+  }
   validateContext(manifest.context, errors);
   validateOperations(manifest.operations, manifest.interfaces, manifest.id, errors, warnings);
+  validateComposition(manifest, operationIds, errors);
+  errors.push(...validateAppHooks(manifest));
 
   if (!isObject(manifest.permissions)) {
     errors.push("permissions is required and must be an object.");
@@ -484,7 +551,7 @@ function validateOperations(
     const interfaceName = operation.interface;
     if (typeof interfaceName !== "string" || !VALID_OPERATION_INTERFACES.has(interfaceName)) {
       errors.push(`${path}.interface must be one of ${Array.from(VALID_OPERATION_INTERFACES).join("|")}.`);
-    } else if (interfaceName !== "builtin" && !isObject(declaredInterfaces[interfaceName])) {
+    } else if (interfaceName === "cli" && !isObject(declaredInterfaces[interfaceName])) {
       errors.push(`${path}.interface references undeclared interfaces.${interfaceName}.`);
     }
 
@@ -579,6 +646,11 @@ function validateOperationTarget(
     return;
   }
 
+  if (interfaceName === "script") {
+    validateScriptOperation(operation, path, appId, errors);
+    return;
+  }
+
   if (interfaceName === "cli") {
     if (typeof operation.command !== "string" || !operation.command.trim()) {
       errors.push(`${path}.command is required for cli operations.`);
@@ -592,6 +664,53 @@ function validateOperationTarget(
       warnings.push(`${path}.command should support --json for Web OS snapshots and actions.`);
     }
     return;
+  }
+}
+
+const SCRIPT_FLAG_PATTERN = /^--[a-z][a-z0-9-]*$/;
+const SCRIPT_PATH_PATTERN = /^(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\.js$/;
+
+function validateScriptOperation(
+  operation: Record<string, unknown>,
+  path: string,
+  appId: string,
+  errors: string[],
+): void {
+  if (typeof operation.script !== "string" || !SCRIPT_PATH_PATTERN.test(operation.script)) {
+    errors.push(`${path}.script must be a relative .js path inside the app package.`);
+  }
+  if (operation.command !== undefined) errors.push(`${path}.command is not allowed on script operations; use handoff.`);
+  if (operation.input !== undefined) {
+    if (!isObject(operation.input)) errors.push(`${path}.input must be an object when present.`);
+    else if (
+      operation.input.dir !== undefined &&
+      !(typeof operation.input.dir === "string" && SCRIPT_FLAG_PATTERN.test(operation.input.dir))
+    ) {
+      errors.push(`${path}.input.dir must be a long flag such as --posts.`);
+    }
+  }
+  if (operation.handoff === undefined) return;
+  if (!isObject(operation.handoff)) {
+    errors.push(`${path}.handoff must be an object when present.`);
+    return;
+  }
+  const handoff = operation.handoff;
+  if (typeof handoff.command !== "string" || !handoff.command.trim()) {
+    errors.push(`${path}.handoff.command is required.`);
+  } else if (validateCliCommand(handoff.command, `${path}.handoff.command`, errors)) {
+    if (isRecursiveDynamicAppCommand(appId, handoff.command)) {
+      errors.push(`${path}.handoff.command must not recursively invoke ravi ${appId.split("/").join(" ")}.`);
+    }
+  }
+  if (typeof handoff.outputFlag !== "string" || !SCRIPT_FLAG_PATTERN.test(handoff.outputFlag)) {
+    errors.push(`${path}.handoff.outputFlag must be a long flag such as --dir.`);
+  }
+  if (handoff.flags !== undefined) {
+    if (!isStringArray(handoff.flags) || !handoff.flags.every((flag) => SCRIPT_FLAG_PATTERN.test(flag))) {
+      errors.push(`${path}.handoff.flags must be long flags such as --title.`);
+    } else if (typeof handoff.outputFlag === "string" && handoff.flags.includes(handoff.outputFlag)) {
+      errors.push(`${path}.handoff.flags must not include the output flag.`);
+    }
   }
 }
 

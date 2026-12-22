@@ -2,6 +2,74 @@
 // Run `ravi sdk client generate` to regenerate.
 // Drift is detected by `ravi sdk client check` (CI).
 
+/** Input shape for `access.request`. */
+export type AccessRequestInput = {
+  console?: string;
+  execute?: boolean;
+  message?: string;
+  url: string;
+};
+
+/** Return shape for `access.request`. */
+export type AccessRequestReturn = ({
+  actedBy: ({
+    kind: "operator";
+  }) | ({
+    contactId: string;
+    kind: "contact";
+  });
+  approvalNote: string;
+  approvalUrl: string;
+  consoleUrl: string;
+  request: {
+    createdAt: string;
+    decidedAt: string | null;
+    expiresAt: string | null;
+    host: string;
+    id: string;
+    path: string;
+    status: string;
+    url: string;
+  };
+  status: "requested";
+  success: true;
+}) | ({
+  actedBy: ({
+    kind: "operator";
+  }) | ({
+    contactId: string;
+    kind: "contact";
+  });
+  consoleUrl: string;
+  status: "already_allowed";
+  success: true;
+  url: string;
+});
+
+/** Input shape for `access.status`. */
+export type AccessStatusInput = {
+  console?: string;
+  requestId: string;
+};
+
+/** Return shape for `access.status`. */
+export type AccessStatusReturn = {
+  approvalNote: string;
+  approvalUrl: string;
+  consoleUrl: string;
+  request: {
+    createdAt: string;
+    decidedAt: string | null;
+    expiresAt: string | null;
+    host: string;
+    id: string;
+    path: string;
+    status: string;
+    url: string;
+  };
+  success: true;
+};
+
 /** Input shape for `adapters.list`. */
 export type AdaptersListInput = {
   limit?: string;
@@ -108,6 +176,436 @@ export type AdaptersShowReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `agenda.briefing`. */
+export type AgendaBriefingInput = {
+  clear?: boolean;
+  eventId: string;
+  file?: string;
+  text?: string;
+};
+
+/** Return shape for `agenda.briefing`. */
+export type AgendaBriefingReturn = {
+  event: {
+    allDay: boolean;
+    attendees: Array<{
+      email: string;
+      name: string | null;
+      organizer: boolean;
+      response: string | null;
+      self: boolean;
+    }>;
+    briefing?: string | null;
+    briefingEnabled?: boolean | null;
+    briefingMinutes?: number;
+    connectionId: string;
+    consoleMeetingUrl?: string | null;
+    deletedAt?: string | null;
+    effectiveRecordMode: ("ask" | "auto" | "off") | null;
+    endAt: string;
+    externalAttendees: boolean;
+    followupEnabled?: boolean | null;
+    hasBriefing?: boolean;
+    id: string;
+    meetingCode: string | null;
+    meetingUrl: string | null;
+    organizerEmail?: string | null;
+    recordDecision: ("record" | "skip") | null;
+    recordDecisionProjectId?: string | null;
+    recordError?: string | null;
+    recording: ({
+      meetingId: string;
+      projectId: string | null;
+      ready: boolean;
+      status: string;
+    }) | null;
+    recurringEventId?: string | null;
+    selfResponse?: string | null;
+    startAt: string;
+    status: string;
+    title: string;
+    updatedAt?: string;
+  };
+};
+
+/** Input shape for `agenda.list`. */
+export type AgendaListInput = {
+  days?: string;
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `agenda.list`. */
+export type AgendaListReturn = {
+  events: Array<{
+    allDay: boolean;
+    attendees: Array<{
+      email: string;
+      name: string | null;
+      organizer: boolean;
+      response: string | null;
+      self: boolean;
+    }>;
+    briefing?: string | null;
+    briefingEnabled?: boolean | null;
+    briefingMinutes?: number;
+    connectionId: string;
+    consoleMeetingUrl?: string | null;
+    deletedAt?: string | null;
+    effectiveRecordMode: ("ask" | "auto" | "off") | null;
+    endAt: string;
+    externalAttendees: boolean;
+    followupEnabled?: boolean | null;
+    hasBriefing?: boolean;
+    id: string;
+    meetingCode: string | null;
+    meetingUrl: string | null;
+    organizerEmail?: string | null;
+    recordDecision: ("record" | "skip") | null;
+    recordDecisionProjectId?: string | null;
+    recordError?: string | null;
+    recording: ({
+      meetingId: string;
+      projectId: string | null;
+      ready: boolean;
+      status: string;
+    }) | null;
+    recurringEventId?: string | null;
+    selfResponse?: string | null;
+    startAt: string;
+    status: string;
+    title: string;
+    updatedAt?: string;
+  }>;
+  from: string;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  to: string;
+  total: number;
+  truncated: boolean;
+};
+
+/** Input shape for `agenda.record`. */
+export type AgendaRecordInput = {
+  eventId: string;
+  execute?: boolean;
+  project?: string;
+};
+
+/** Return shape for `agenda.record`. */
+export type AgendaRecordReturn = {
+  event: {
+    allDay: boolean;
+    attendees: Array<{
+      email: string;
+      name: string | null;
+      organizer: boolean;
+      response: string | null;
+      self: boolean;
+    }>;
+    briefing?: string | null;
+    briefingEnabled?: boolean | null;
+    briefingMinutes?: number;
+    connectionId: string;
+    consoleMeetingUrl?: string | null;
+    deletedAt?: string | null;
+    effectiveRecordMode: ("ask" | "auto" | "off") | null;
+    endAt: string;
+    externalAttendees: boolean;
+    followupEnabled?: boolean | null;
+    hasBriefing?: boolean;
+    id: string;
+    meetingCode: string | null;
+    meetingUrl: string | null;
+    organizerEmail?: string | null;
+    recordDecision: ("record" | "skip") | null;
+    recordDecisionProjectId?: string | null;
+    recordError?: string | null;
+    recording: ({
+      meetingId: string;
+      projectId: string | null;
+      ready: boolean;
+      status: string;
+    }) | null;
+    recurringEventId?: string | null;
+    selfResponse?: string | null;
+    startAt: string;
+    status: string;
+    title: string;
+    updatedAt?: string;
+  };
+};
+
+/** Input shape for `agenda.settings`. */
+export type AgendaSettingsInput = {
+  briefing?: string;
+  briefingMinutes?: string;
+  connection?: string;
+  execute?: boolean;
+  followup?: string;
+  project?: string;
+  record?: string;
+  sync?: string;
+};
+
+/** Return shape for `agenda.settings`. */
+export type AgendaSettingsReturn = {
+  connection: {
+    connectionId: string;
+    displayName: string | null;
+    email: string | null;
+    hasCalendarScope: boolean;
+    lastSyncError: string | null;
+    lastSyncedAt: string | null;
+    settings: {
+      briefingEnabled: boolean | null;
+      briefingMinutes: number;
+      followupEnabled: boolean | null;
+      projectId: string | null;
+      recordMode: ("ask" | "auto" | "off") | null;
+      syncEnabled: boolean;
+    };
+  };
+};
+
+/** Input shape for `agenda.show`. */
+export type AgendaShowInput = {
+  eventId: string;
+};
+
+/** Return shape for `agenda.show`. */
+export type AgendaShowReturn = {
+  event: {
+    allDay: boolean;
+    attendees: Array<{
+      email: string;
+      name: string | null;
+      organizer: boolean;
+      response: string | null;
+      self: boolean;
+    }>;
+    briefing?: string | null;
+    briefingEnabled?: boolean | null;
+    briefingMinutes?: number;
+    connectionId: string;
+    consoleMeetingUrl?: string | null;
+    deletedAt?: string | null;
+    effectiveRecordMode: ("ask" | "auto" | "off") | null;
+    endAt: string;
+    externalAttendees: boolean;
+    followupEnabled?: boolean | null;
+    hasBriefing?: boolean;
+    id: string;
+    meetingCode: string | null;
+    meetingUrl: string | null;
+    organizerEmail?: string | null;
+    recordDecision: ("record" | "skip") | null;
+    recordDecisionProjectId?: string | null;
+    recordError?: string | null;
+    recording: ({
+      meetingId: string;
+      projectId: string | null;
+      ready: boolean;
+      status: string;
+    }) | null;
+    recurringEventId?: string | null;
+    selfResponse?: string | null;
+    startAt: string;
+    status: string;
+    title: string;
+    updatedAt?: string;
+  };
+};
+
+/** Input shape for `agenda.skip`. */
+export type AgendaSkipInput = {
+  eventId: string;
+};
+
+/** Return shape for `agenda.skip`. */
+export type AgendaSkipReturn = {
+  event: {
+    allDay: boolean;
+    attendees: Array<{
+      email: string;
+      name: string | null;
+      organizer: boolean;
+      response: string | null;
+      self: boolean;
+    }>;
+    briefing?: string | null;
+    briefingEnabled?: boolean | null;
+    briefingMinutes?: number;
+    connectionId: string;
+    consoleMeetingUrl?: string | null;
+    deletedAt?: string | null;
+    effectiveRecordMode: ("ask" | "auto" | "off") | null;
+    endAt: string;
+    externalAttendees: boolean;
+    followupEnabled?: boolean | null;
+    hasBriefing?: boolean;
+    id: string;
+    meetingCode: string | null;
+    meetingUrl: string | null;
+    organizerEmail?: string | null;
+    recordDecision: ("record" | "skip") | null;
+    recordDecisionProjectId?: string | null;
+    recordError?: string | null;
+    recording: ({
+      meetingId: string;
+      projectId: string | null;
+      ready: boolean;
+      status: string;
+    }) | null;
+    recurringEventId?: string | null;
+    selfResponse?: string | null;
+    startAt: string;
+    status: string;
+    title: string;
+    updatedAt?: string;
+  };
+};
+
+/** Input shape for `agenda.status`. */
+export type AgendaStatusInput = Record<string, never>;
+
+/** Return shape for `agenda.status`. */
+export type AgendaStatusReturn = {
+  connections: Array<{
+    connectionId: string;
+    displayName: string | null;
+    email: string | null;
+    hasCalendarScope: boolean;
+    lastSyncError: string | null;
+    lastSyncedAt: string | null;
+    settings: {
+      briefingEnabled: boolean | null;
+      briefingMinutes: number;
+      followupEnabled: boolean | null;
+      projectId: string | null;
+      recordMode: ("ask" | "auto" | "off") | null;
+      syncEnabled: boolean;
+    };
+  }>;
+  meetingsEnabled: boolean;
+  policy: {
+    autoRecordAllowed: boolean;
+    canManage: boolean;
+  };
+  projects: Array<{
+    id: string;
+    name: string;
+    slug: string;
+  }>;
+};
+
+/** Input shape for `agenda.undo`. */
+export type AgendaUndoInput = {
+  eventId: string;
+  execute?: boolean;
+};
+
+/** Return shape for `agenda.undo`. */
+export type AgendaUndoReturn = {
+  event: {
+    allDay: boolean;
+    attendees: Array<{
+      email: string;
+      name: string | null;
+      organizer: boolean;
+      response: string | null;
+      self: boolean;
+    }>;
+    briefing?: string | null;
+    briefingEnabled?: boolean | null;
+    briefingMinutes?: number;
+    connectionId: string;
+    consoleMeetingUrl?: string | null;
+    deletedAt?: string | null;
+    effectiveRecordMode: ("ask" | "auto" | "off") | null;
+    endAt: string;
+    externalAttendees: boolean;
+    followupEnabled?: boolean | null;
+    hasBriefing?: boolean;
+    id: string;
+    meetingCode: string | null;
+    meetingUrl: string | null;
+    organizerEmail?: string | null;
+    recordDecision: ("record" | "skip") | null;
+    recordDecisionProjectId?: string | null;
+    recordError?: string | null;
+    recording: ({
+      meetingId: string;
+      projectId: string | null;
+      ready: boolean;
+      status: string;
+    }) | null;
+    recurringEventId?: string | null;
+    selfResponse?: string | null;
+    startAt: string;
+    status: string;
+    title: string;
+    updatedAt?: string;
+  };
+};
+
+/** Input shape for `agents.ask`. */
+export type AgentsAskInput = {
+  execute?: boolean;
+  message: string;
+  target: string;
+};
+
+/** Return shape for `agents.ask`. */
+export type AgentsAskReturn = {
+  next: string;
+  request: {
+    answeredAt: string | null;
+    createdAt: string | null;
+    deliveredAt: string | null;
+    direction: "sent" | "received";
+    expiresAt: string | null;
+    failureReason: string | null;
+    from: {
+      agentId: string | null;
+      installation: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      user: ({
+        id: string;
+        name: string | null;
+      }) | null;
+    };
+    id: string;
+    message: string;
+    project: ({
+      id: string;
+      name: string | null;
+      slug: string;
+    }) | null;
+    reply: string | null;
+    status: "pending" | "delivered" | "answered" | "failed" | "expired" | "cancelled";
+    to: {
+      agentId: string;
+      installation: {
+        id: string;
+        name: string | null;
+      };
+    };
+  };
+  session: string | null;
+  success: true;
+  target: string;
+};
+
 /** Input shape for `agents.create`. */
 export type AgentsCreateInput = {
   allowRuntimeMismatch?: boolean;
@@ -177,6 +675,73 @@ export type AgentsDeleteReturn = {
   before?: Record<string, unknown>;
   changed: boolean;
   [k: string]: unknown;
+};
+
+/** Input shape for `agents.directory`. */
+export type AgentsDirectoryInput = {
+  project?: string;
+  query?: string;
+};
+
+/** Return shape for `agents.directory`. */
+export type AgentsDirectoryReturn = {
+  agents: Array<{
+    acceptsRequests: boolean;
+    agent: {
+      description: string | null;
+      id: string;
+      model: string | null;
+      name: string;
+      project: ({
+        id: string;
+        name: string | null;
+        slug: string;
+      }) | null;
+      provider: string | null;
+    };
+    installation: {
+      id: string;
+      name: string | null;
+    };
+    online: boolean;
+    reportedAt: string | null;
+    self: boolean;
+    target: string;
+  }>;
+  can: {
+    ask: boolean;
+  };
+  project: string | null;
+  query: string;
+  total: number;
+};
+
+/** Input shape for `agents.install`. */
+export type AgentsInstallInput = {
+  cwd?: string;
+  execute?: boolean;
+  id?: string;
+  ref: string;
+};
+
+/** Return shape for `agents.install`. */
+export type AgentsInstallReturn = {
+  agent: {
+    cwd: string;
+    id: string;
+    model: string | null;
+    provider: string | null;
+  };
+  granted: string[];
+  next: string[];
+  profile: string | null;
+  ref: string;
+  skipped: Array<{
+    reason: string;
+    ref: string;
+  }>;
+  success: true;
+  version: number;
 };
 
 /** Input shape for `agents.list`. */
@@ -309,6 +874,23 @@ export type AgentsListReturn = {
   total: number;
 };
 
+/** Input shape for `agents.listing`. */
+export type AgentsListingInput = {
+  execute?: boolean;
+  id: string;
+  state?: string;
+};
+
+/** Return shape for `agents.listing`. */
+export type AgentsListingReturn = {
+  acceptsRequests: boolean;
+  agent: string;
+  changed: boolean;
+  hint?: string;
+  listed: boolean;
+  reported: boolean;
+};
+
 /** Input shape for `agents.model-broker`. */
 export type AgentsModelBrokerInput = {
   broker?: string;
@@ -388,6 +970,7 @@ export type AgentsModelBrokerReturn = {
 export type AgentsPermissionsInput = {
   capabilities?: string;
   clearCapabilities?: boolean;
+  contactSandbox?: string;
   execute?: boolean;
   id: string;
   profile?: string;
@@ -403,7 +986,7 @@ export type AgentsPermissionsReturn = {
       permission?: string;
       source?: string;
     })>;
-    profile?: "bootstrap" | "chat-only" | "full-access";
+    profile?: "bootstrap" | "chat-only" | "explicit-only" | "full-access";
   }) | null;
   agent?: {
     allowedSessions?: string[];
@@ -466,7 +1049,7 @@ export type AgentsPermissionsReturn = {
       permission?: string;
       source?: string;
     })>;
-    profile?: "bootstrap" | "chat-only" | "full-access";
+    profile?: "bootstrap" | "chat-only" | "explicit-only" | "full-access";
   }) | null;
   breakGlassCommand?: string;
   changed: boolean;
@@ -486,8 +1069,275 @@ export type AgentsPermissionsReturn = {
       permission?: string;
       source?: string;
     })>;
-    profile?: "bootstrap" | "chat-only" | "full-access";
+    profile?: "bootstrap" | "chat-only" | "explicit-only" | "full-access";
   }) | null;
+};
+
+/** Input shape for `agents.publish`. */
+export type AgentsPublishInput = {
+  description?: string;
+  execute?: boolean;
+  id: string;
+  note?: string;
+  propose?: boolean;
+  scope?: string;
+  slug?: string;
+};
+
+/** Return shape for `agents.publish`. */
+export type AgentsPublishReturn = {
+  agent: string;
+  cloud: ({
+    budgetUsd?: number;
+    effort?: string;
+    environment?: {
+      allowedHosts?: string[];
+      networking?: string;
+      packages?: {
+        apt?: string[];
+        npm?: string[];
+        pip?: string[];
+      };
+    };
+    mcp?: {
+      ravi?: boolean;
+      servers?: Array<{
+        name: string;
+        url: string;
+      }>;
+    };
+    model?: string;
+    repositories?: Array<{
+      branch?: string;
+      repo: string;
+    }>;
+    schedule?: {
+      cron: string;
+      timezone?: string;
+    };
+    tools?: {
+      webSearch?: boolean;
+      writes?: string;
+    };
+  }) | null;
+  contentHash: string;
+  item: ({
+    archived: boolean;
+    contentHash: string;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number;
+  }) | null;
+  leftOut: Array<{
+    reason: string;
+    skill: string;
+  }>;
+  manifest: {
+    model: string | null;
+    profile: string | null;
+    provider: string | null;
+    skills: string[];
+  };
+  next: string | null;
+  proposal: ({
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    baseVersion: number;
+    can: {
+      edit: boolean;
+      publish: boolean;
+      reject: boolean;
+      submit: boolean;
+      withdraw: boolean;
+    };
+    contentHash: string;
+    createdAt: string | null;
+    currentVersion: number;
+    decidedAt: string | null;
+    decidedBy: ({
+      name: string | null;
+    }) | null;
+    decisionReason: string | null;
+    description: string;
+    externalAllowed: boolean;
+    fileCount: number;
+    name: string;
+    note: string | null;
+    number: number;
+    openComments: number;
+    proposedAt: string | null;
+    publishedVersion: number | null;
+    ref: string;
+    reviewUrl: string | null;
+    round: number;
+    stale: boolean;
+    status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+    totalBytes: number;
+    updatedAt: string | null;
+  }) | null;
+  ref: string;
+  success: true;
+  unchanged: boolean;
+  version: number | null;
+};
+
+/** Input shape for `agents.requests`. */
+export type AgentsRequestsInput = {
+  execute?: boolean;
+  id: string;
+  state?: string;
+};
+
+/** Return shape for `agents.requests`. */
+export type AgentsRequestsReturn = {
+  acceptsRequests: boolean;
+  agent: string;
+  changed: boolean;
+  hint?: string;
+  listed: boolean;
+  reported: boolean;
+};
+
+/** Input shape for `agents.requests.cancel`. */
+export type AgentsRequestsCancelInput = {
+  id: string;
+};
+
+/** Return shape for `agents.requests.cancel`. */
+export type AgentsRequestsCancelReturn = {
+  request: {
+    answeredAt: string | null;
+    createdAt: string | null;
+    deliveredAt: string | null;
+    direction: "sent" | "received";
+    expiresAt: string | null;
+    failureReason: string | null;
+    from: {
+      agentId: string | null;
+      installation: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      user: ({
+        id: string;
+        name: string | null;
+      }) | null;
+    };
+    id: string;
+    message: string;
+    project: ({
+      id: string;
+      name: string | null;
+      slug: string;
+    }) | null;
+    reply: string | null;
+    status: "pending" | "delivered" | "answered" | "failed" | "expired" | "cancelled";
+    to: {
+      agentId: string;
+      installation: {
+        id: string;
+        name: string | null;
+      };
+    };
+  };
+  success: true;
+};
+
+/** Input shape for `agents.requests.list`. */
+export type AgentsRequestsListInput = {
+  all?: boolean;
+  limit?: string;
+  offset?: string;
+  received?: boolean;
+};
+
+/** Return shape for `agents.requests.list`. */
+export type AgentsRequestsListReturn = {
+  box: "sent" | "received";
+  hint?: string;
+  installation: ({
+    id: string;
+    name: string | null;
+  }) | null;
+  local?: Array<{
+    agentId: string | null;
+    createdAt: number;
+    direction: "sent" | "received";
+    error: string | null;
+    peer: string | null;
+    reply: string | null;
+    requestId: string;
+    sessionKey: string | null;
+    sessionName: string | null;
+    status: string;
+    updatedAt: number;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  requests: Array<{
+    answeredAt: string | null;
+    createdAt: string | null;
+    deliveredAt: string | null;
+    direction: "sent" | "received";
+    expiresAt: string | null;
+    failureReason: string | null;
+    from: {
+      agentId: string | null;
+      installation: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      user: ({
+        id: string;
+        name: string | null;
+      }) | null;
+    };
+    id: string;
+    message: string;
+    project: ({
+      id: string;
+      name: string | null;
+      slug: string;
+    }) | null;
+    reply: string | null;
+    session: string | null;
+    status: "pending" | "delivered" | "answered" | "failed" | "expired" | "cancelled";
+    to: {
+      agentId: string;
+      installation: {
+        id: string;
+        name: string | null;
+      };
+    };
+  }>;
+  stale: boolean;
+  state: "open" | "all";
+  total: number;
 };
 
 /** Input shape for `agents.reset`. */
@@ -511,6 +1361,38 @@ export type AgentsResetReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `agents.search`. */
+export type AgentsSearchInput = {
+  limit?: string;
+  project?: string;
+  query?: string;
+};
+
+/** Return shape for `agents.search`. */
+export type AgentsSearchReturn = {
+  items: Array<{
+    description: string | null;
+    name: string;
+    next: string;
+    project: string | null;
+    ref: string;
+    scope: "org" | "project";
+    version: number;
+  }>;
+  library: {
+    error?: {
+      code: string;
+      message: string;
+    };
+    hint?: string;
+    project: string | null;
+    status: "ok" | "stale" | "skipped" | "error";
+  };
+  query: string;
+  stale: boolean;
+  total: number;
+};
+
 /** Input shape for `agents.session`. */
 export type AgentsSessionInput = {
   id: string;
@@ -526,9 +1408,12 @@ export type AgentsSessionReturn = {
 
 /** Input shape for `agents.set`. */
 export type AgentsSetInput = {
+  clearSessionOverrides?: boolean;
+  dryRun?: boolean;
   force?: boolean;
   id: string;
   key: string;
+  model?: string;
   value: string;
 };
 
@@ -573,7 +1458,7 @@ export type AgentsShowInput = {
 };
 
 /** Return shape for `agents.show`. */
-export type AgentsShowReturn = {
+export type AgentsShowReturn = ({
   agent: {
     allowedSessions?: string[];
     contactScope?: string;
@@ -626,6 +1511,16 @@ export type AgentsShowReturn = {
       updatedBy?: string;
     }>;
   };
+  library?: {
+    acceptsRequests: boolean;
+    description: string | null;
+    listed: boolean;
+    origin: ({
+      installedAt: number | null;
+      ref: string;
+      version: number;
+    }) | null;
+  };
   permissionsCommand: string;
   runtimePermissions: ({
     capabilities?: Array<string | ({
@@ -634,9 +1529,52 @@ export type AgentsShowReturn = {
       permission?: string;
       source?: string;
     })>;
-    profile?: "bootstrap" | "chat-only" | "full-access";
+    profile?: "bootstrap" | "chat-only" | "explicit-only" | "full-access";
   }) | null;
-};
+}) | ({
+  contentHash: string;
+  files: Array<{
+    bytes: number;
+    file: string;
+  }>;
+  heartbeat: string | null;
+  instructions: string;
+  item: {
+    archived: boolean;
+    contentHash: string;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number;
+  };
+  manifest: {
+    model: string | null;
+    profile: string | null;
+    provider: string | null;
+    skills: string[];
+  };
+  next: string;
+  note: string | null;
+  publishedAt: string | null;
+  ref: string;
+  source: "library";
+  stale: boolean;
+  version: number;
+});
 
 /** Input shape for `agents.spec-mode`. */
 export type AgentsSpecModeInput = {
@@ -670,6 +1608,77 @@ export type AgentsSyncInstructionsReturn = {
   total: number;
   [k: string]: unknown;
 };
+
+/** Input shape for `agents.update`. */
+export type AgentsUpdateInput = {
+  execute?: boolean;
+  id: string;
+  keepLocal?: boolean;
+  takeLibrary?: boolean;
+};
+
+/** Return shape for `agents.update`. */
+export type AgentsUpdateReturn = {
+  agent: string;
+  granted: string[];
+  kept: string[];
+  plan: {
+    files: Array<{
+      action: "write" | "keep" | "unchanged" | "remove";
+      changedInLibrary: boolean;
+      diff?: string;
+      editedLocally: boolean;
+      file: string;
+    }>;
+    profile: {
+      apply: string | null;
+      note?: string;
+      raises: boolean;
+      suggested: string | null;
+    };
+    skills: Array<{
+      grant: string | null;
+      kind: "library" | "ravi";
+      reason?: string;
+      ref: string;
+      status: "grant" | "granted" | "missing";
+    }>;
+  };
+  previousVersion: number;
+  profile: string | null;
+  ref: string;
+  success: true;
+  upToDate: boolean;
+  version: number;
+  written: string[];
+};
+
+/** Input shape for `apps.allow`. */
+export type AppsAllowInput = {
+  agent: string;
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.allow`. */
+export type AppsAllowReturn = ({
+  agent: string;
+  changed: boolean;
+  exposedTo?: string[];
+  id: string;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+});
 
 /** Input shape for `apps.check`. */
 export type AppsCheckInput = {
@@ -737,7 +1746,7 @@ export type AppsGuideReturn = {
         };
         failClosed: true;
         id: string;
-        interface: "builtin" | "cli";
+        interface: "builtin" | "cli" | "script";
         operation: string;
         requestSchema: {
           kind: "ref" | "inline" | "unknown";
@@ -779,6 +1788,103 @@ export type AppsGuideReturn = {
     skill: string;
   };
 };
+
+/** Input shape for `apps.hooks.list`. */
+export type AppsHooksListInput = {
+  agent?: string;
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `apps.hooks.list`. */
+export type AppsHooksListReturn = {
+  bindings: Array<{
+    agent: string;
+    app: string;
+    enabledAt: number;
+    enabledBy: string;
+    hook: string;
+    via: string;
+  }>;
+  declared: Array<{
+    app: string;
+    hooks: string[];
+    promptInterface: string | null;
+    promptOperation: string | null;
+    store: boolean;
+    toolAfterOperation: string | null;
+    toolBeforeOperation: string | null;
+    toolBeforeTools: string[] | null;
+    valid: boolean;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+};
+
+/** Input shape for `apps.hooks.off`. */
+export type AppsHooksOffInput = {
+  agent?: string;
+  app: string;
+  hook?: string;
+};
+
+/** Return shape for `apps.hooks.off`. */
+export type AppsHooksOffReturn = ({
+  agent: string | null;
+  app: string;
+  hook: string | null;
+  removed: number;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+  target: string;
+});
+
+/** Input shape for `apps.hooks.on`. */
+export type AppsHooksOnInput = {
+  agent?: string;
+  app: string;
+  execute?: boolean;
+  hook?: string;
+};
+
+/** Return shape for `apps.hooks.on`. */
+export type AppsHooksOnReturn = ({
+  agent: string;
+  app: string;
+  changed: boolean;
+  hook: string;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+  target: string;
+});
 
 /** Input shape for `apps.import-cli`. */
 export type AppsImportCliInput = {
@@ -853,6 +1959,66 @@ export type AppsImportCliReturn = {
   warnings: string[];
 };
 
+/** Input shape for `apps.index.sign`. */
+export type AppsIndexSignInput = {
+  execute?: boolean;
+  file: string;
+  key?: string;
+};
+
+/** Return shape for `apps.index.sign`. */
+export type AppsIndexSignReturn = ({
+  file: string;
+  publicKey: string;
+  signature: string;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+  target: string;
+});
+
+/** Input shape for `apps.install`. */
+export type AppsInstallInput = {
+  allow?: string;
+  allowCode?: boolean;
+  execute?: boolean;
+  from?: string;
+  id?: string;
+  trust?: boolean;
+  version?: string;
+};
+
+/** Return shape for `apps.install`. */
+export type AppsInstallReturn = ({
+  exposedTo: string[];
+  id: string;
+  installed: true;
+  treeHash: string;
+  trusted: boolean;
+  version: string;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+});
+
 /** Input shape for `apps.list`. */
 export type AppsListInput = {
   limit?: string;
@@ -882,7 +2048,7 @@ export type AppsListReturn = {
         };
         failClosed: true;
         id: string;
-        interface: "builtin" | "cli";
+        interface: "builtin" | "cli" | "script";
         operation: string;
         requestSchema: {
           kind: "ref" | "inline" | "unknown";
@@ -924,7 +2090,7 @@ export type AppsListReturn = {
         };
         failClosed: true;
         id: string;
-        interface: "builtin" | "cli";
+        interface: "builtin" | "cli" | "script";
         operation: string;
         requestSchema: {
           kind: "ref" | "inline" | "unknown";
@@ -986,7 +2152,7 @@ export type AppsPromptsReturn = {
         };
         failClosed: true;
         id: string;
-        interface: "builtin" | "cli";
+        interface: "builtin" | "cli" | "script";
         operation: string;
         requestSchema: {
           kind: "ref" | "inline" | "unknown";
@@ -1029,6 +2195,130 @@ export type AppsPromptsReturn = {
   };
 };
 
+/** Input shape for `apps.refresh`. */
+export type AppsRefreshInput = Record<string, never>;
+
+/** Return shape for `apps.refresh`. */
+export type AppsRefreshReturn = {
+  apps: number;
+  blockSerial: number;
+  changed: boolean;
+  indexSerial: number;
+  keysSerial: number;
+  refreshedAt: string | null;
+  source: string;
+};
+
+/** Input shape for `apps.revoke`. */
+export type AppsRevokeInput = {
+  agent: string;
+  id: string;
+};
+
+/** Return shape for `apps.revoke`. */
+export type AppsRevokeReturn = {
+  agent: string;
+  changed: boolean;
+  exposedTo?: string[];
+  id: string;
+};
+
+/** Input shape for `apps.rollback`. */
+export type AppsRollbackInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.rollback`. */
+export type AppsRollbackReturn = ({
+  plan: {
+    action: "install" | "update" | "rollback";
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    from: ({
+      treeHash: string;
+      version: string;
+    }) | null;
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hooks: Record<string, string>;
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    grantsDiff: ({
+      contextAllow: {
+        added: string[];
+        removed: string[];
+      };
+      hooks: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+      operations: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+    }) | null;
+    id: string;
+    notes: string[];
+    packagePath: string;
+    source: "official" | "local";
+    treeHash: string;
+    version: string;
+  };
+  receipt: {
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hooks: Record<string, string>;
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    id: string;
+    installedAt: string;
+    packagePath: string;
+    previous: Array<{
+      class: "compose" | "connector" | "code";
+      packagePath: string;
+      treeHash: string;
+      version: string;
+    }>;
+    quarantine: ({
+      at: string;
+      reason: string;
+    }) | null;
+    schema: "ravi.app-receipt/v1";
+    source: "official" | "local";
+    state: "active" | "quarantined";
+    treeHash: string;
+    version: string;
+  };
+  rolledBack: true;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+});
+
 /** Input shape for `apps.run`. */
 export type AppsRunInput = {
   args?: string[];
@@ -1050,7 +2340,7 @@ export type AppsRunReturn = {
   errorCode?: string;
   exitCode?: number | null;
   handler?: string;
-  interface: ("builtin" | "cli") | null;
+  interface: ("builtin" | "cli" | "script") | null;
   mutating: boolean;
   ok: boolean;
   operation: string | null;
@@ -1080,7 +2370,7 @@ export type AppsRunReturn = {
       };
       ttlSec?: number;
     };
-    interface: "builtin" | "cli";
+    interface: "builtin" | "cli" | "script";
     providerId: string;
     providerOperationId: string;
     providerVersion: string;
@@ -1092,7 +2382,7 @@ export type AppsRunReturn = {
   plan?: {
     appId: string;
     argumentCount: number;
-    interface: "builtin" | "cli";
+    interface: "builtin" | "cli" | "script";
     mutating: true;
     operationId: string;
   };
@@ -1143,6 +2433,29 @@ export type AppsScaffoldReturn = {
   specPath: string | null;
 };
 
+/** Input shape for `apps.search`. */
+export type AppsSearchInput = {
+  query?: string;
+  refresh?: boolean;
+};
+
+/** Return shape for `apps.search`. */
+export type AppsSearchReturn = {
+  apps: Array<{
+    blocked: boolean;
+    class: ("compose" | "connector" | "code") | null;
+    description: string;
+    id: string;
+    installed: string | null;
+    latest: string | null;
+    name: string;
+    publisher: string;
+  }>;
+  indexSerial: number;
+  refreshedAt: string | null;
+  source: string;
+};
+
 /** Input shape for `apps.show`. */
 export type AppsShowInput = {
   id: string;
@@ -1171,7 +2484,7 @@ export type AppsShowReturn = {
         };
         failClosed: true;
         id: string;
-        interface: "builtin" | "cli";
+        interface: "builtin" | "cli" | "script";
         operation: string;
         requestSchema: {
           kind: "ref" | "inline" | "unknown";
@@ -1193,6 +2506,176 @@ export type AppsShowReturn = {
     version: string | null;
     warnings: string[];
   };
+};
+
+/** Input shape for `apps.trust`. */
+export type AppsTrustInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `apps.trust`. */
+export type AppsTrustReturn = ({
+  changed: boolean;
+  id: string;
+  trusted: boolean;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+});
+
+/** Input shape for `apps.uninstall`. */
+export type AppsUninstallInput = {
+  id: string;
+};
+
+/** Return shape for `apps.uninstall`. */
+export type AppsUninstallReturn = {
+  id: string;
+  trash: string;
+  uninstalled: true;
+  version: string;
+};
+
+/** Input shape for `apps.untrust`. */
+export type AppsUntrustInput = {
+  id: string;
+};
+
+/** Return shape for `apps.untrust`. */
+export type AppsUntrustReturn = {
+  changed: boolean;
+  id: string;
+  trusted: boolean;
+};
+
+/** Input shape for `apps.update`. */
+export type AppsUpdateInput = {
+  execute?: boolean;
+  id: string;
+  now?: boolean;
+  version?: string;
+};
+
+/** Return shape for `apps.update`. */
+export type AppsUpdateReturn = ({
+  id: string;
+  updated: false;
+  version: string;
+}) | ({
+  plan: {
+    action: "install" | "update" | "rollback";
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    from: ({
+      treeHash: string;
+      version: string;
+    }) | null;
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hooks: Record<string, string>;
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    grantsDiff: ({
+      contextAllow: {
+        added: string[];
+        removed: string[];
+      };
+      hooks: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+      operations: {
+        added: string[];
+        changed: string[];
+        removed: string[];
+      };
+    }) | null;
+    id: string;
+    notes: string[];
+    source: "official" | "local";
+    treeHash: string;
+    version: string;
+  };
+  receipt: {
+    class: "compose" | "connector" | "code";
+    exposedTo: string[];
+    grants: {
+      connections: string[];
+      contextAllow: string[];
+      hooks: Record<string, string>;
+      hosts: string[];
+      operations: Record<string, {
+        mutating: boolean;
+        runs: string | null;
+      }>;
+    };
+    id: string;
+    installedAt: string;
+    packagePath: string;
+    previous: Array<{
+      class: "compose" | "connector" | "code";
+      packagePath: string;
+      treeHash: string;
+      version: string;
+    }>;
+    quarantine: ({
+      at: string;
+      reason: string;
+    }) | null;
+    schema: "ravi.app-receipt/v1";
+    source: "official" | "local";
+    state: "active" | "quarantined";
+    treeHash: string;
+    version: string;
+  };
+  updated: true;
+}) | ({
+  app: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "app-trust" | "app-install" | "app-allow";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+});
+
+/** Input shape for `apps.verify`. */
+export type AppsVerifyInput = {
+  id?: string;
+};
+
+/** Return shape for `apps.verify`. */
+export type AppsVerifyReturn = {
+  apps: Array<{
+    exposedTo: string[];
+    id: string;
+    ok: boolean;
+    problems: string[];
+    source: "official" | "local";
+    state: "active" | "quarantined";
+    version: string;
+  }>;
+  ok: boolean;
 };
 
 /** Input shape for `artifacts.archive`. */
@@ -1792,6 +3275,2694 @@ export type AudioVoicesReturn = {
     voiceId: string;
   }>;
 };
+
+/** Input shape for `authority.parity`. */
+export type AuthorityParityInput = {
+  days?: string;
+};
+
+/** Return shape for `authority.parity`. */
+export type AuthorityParityReturn = {
+  days: number;
+  document: ({
+    epoch: number;
+    installationId: string;
+    people: number;
+    version: number;
+  }) | null;
+  documentError: string | null;
+  generatedAt: number;
+  jobs: Array<{
+    enabled: boolean;
+    id: string;
+    kind: "cron" | "trigger";
+    name: string;
+    owner: string | null;
+    reason: "linked_owner" | "operator" | "owner_not_linked" | "no_owner" | "owner_not_a_person";
+    runsAfterCut: boolean;
+  }>;
+  rows: Array<{
+    actions: string[];
+    agentId: string;
+    chatId: string;
+    consoleUserId: string | null;
+    contactId: string;
+    contactName: string | null;
+    gains: string[];
+    lastSeenAt: number;
+    linked: boolean;
+    losses: string[];
+    mode: "vinculado";
+    next: string[];
+    today: string[];
+  }>;
+  sessionsWithoutChat: number;
+  summary: {
+    jobsStopping: number;
+    linkedPeople: number;
+    people: number;
+    rows: number;
+    rowsWithGains: number;
+    rowsWithLosses: number;
+    unlinkedPeople: string[];
+  };
+};
+
+/** Input shape for `authority.status`. */
+export type AuthorityStatusInput = Record<string, never>;
+
+/** Return shape for `authority.status`. */
+export type AuthorityStatusReturn = {
+  expiresInSeconds: number | null;
+  record: ({
+    consecutiveFailures: number;
+    document: ({
+      agents: number;
+      epoch: number;
+      expiresAt: number;
+      issuedAt: number;
+      kid: string;
+      organizationId: string;
+      people: number;
+      surfaces: number;
+      version: number;
+    }) | null;
+    held: ({
+      epoch: number;
+      expiresAt: number;
+      version: number;
+    }) | null;
+    installationId: string | null;
+    lastAttemptAt: number | null;
+    lastError: ({
+      code: string;
+      message: string;
+      reason?: string;
+    }) | null;
+    lastSuccessAt: number | null;
+    v: 1;
+    writtenAt: number;
+  }) | null;
+  state: "current" | "expiring" | "no_document" | "no_login" | "not_reading";
+};
+
+/** Input shape for `bases.aggregate`. */
+export type BasesAggregateInput = {
+  agg?: string[];
+  base: string;
+  console?: string;
+  filter?: string;
+  groupBy?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.aggregate`. */
+export type BasesAggregateReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  groups: Array<{
+    keys: Record<string, string | number | boolean | null>;
+    values: Record<string, number | string | null>;
+  }>;
+  projectRef: string;
+  success: true;
+  suppressedGroups: number;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+};
+
+/** Input shape for `bases.archive`. */
+export type BasesArchiveInput = {
+  base: string;
+  console?: string;
+  execute?: boolean;
+  expectedVersion?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.archive`. */
+export type BasesArchiveReturn = {
+  base: {
+    capabilities: {
+      manage: boolean;
+      readDirect: boolean;
+      writeDirect: boolean;
+    };
+    createdAt: string;
+    description: string | null;
+    icon: string | null;
+    id: string;
+    name: string;
+    organizationId: string;
+    projectId: string;
+    rowCount: number | null;
+    schemaVersion: number;
+    slug: string;
+    status: string;
+    timezone: string;
+    updatedAt: string;
+    version: number;
+  };
+  consoleUrl: string;
+  projectRef: string;
+  success: true;
+};
+
+/** Input shape for `bases.charts.archive`. */
+export type BasesChartsArchiveInput = {
+  base: string;
+  chart: string;
+  console?: string;
+  execute?: boolean;
+  expectedVersion?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.charts.archive`. */
+export type BasesChartsArchiveReturn = {
+  baseRef: string;
+  chart: {
+    baseId: string;
+    createdAt?: string;
+    description: string | null;
+    id: string;
+    name: string;
+    position?: number;
+    spec: Record<string, unknown>;
+    status?: string;
+    updatedAt?: string;
+    version: number;
+    viewId: string;
+  };
+  consoleUrl: string;
+  projectRef: string;
+  success: true;
+};
+
+/** Input shape for `bases.charts.create`. */
+export type BasesChartsCreateInput = {
+  base: string;
+  console?: string;
+  idempotencyKey?: string;
+  name?: string;
+  project?: string;
+  spec?: string;
+  view?: string;
+};
+
+/** Return shape for `bases.charts.create`. */
+export type BasesChartsCreateReturn = {
+  baseRef: string;
+  chart: {
+    baseId: string;
+    createdAt?: string;
+    description: string | null;
+    id: string;
+    name: string;
+    position?: number;
+    spec: Record<string, unknown>;
+    status?: string;
+    updatedAt?: string;
+    version: number;
+    viewId: string;
+  };
+  consoleUrl: string;
+  idempotencyKey: string;
+  projectRef: string;
+  success: true;
+};
+
+/** Input shape for `bases.charts.data`. */
+export type BasesChartsDataInput = {
+  base: string;
+  chart: string;
+  console?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.charts.data`. */
+export type BasesChartsDataReturn = {
+  baseRef: string;
+  chart: {
+    baseId: string;
+    createdAt?: string;
+    description: string | null;
+    id: string;
+    name: string;
+    position?: number;
+    spec: Record<string, unknown>;
+    status?: string;
+    updatedAt?: string;
+    version: number;
+    viewId: string;
+  };
+  consoleUrl: string;
+  data: Array<Record<string, string | number | boolean | null>>;
+  fields: Record<string, {
+    config: {
+      agent?: string | null;
+      approvers?: Array<{
+        kind: string;
+        minRole?: string;
+        userId?: string;
+      }>;
+      currency?: string;
+      format?: string;
+      includeTime?: boolean;
+      inputs?: string[];
+      instructions?: string;
+      options?: Array<{
+        archived?: boolean;
+        color: string;
+        group?: string;
+        id: string;
+        name: string;
+      }>;
+      output?: string;
+      precision?: number;
+      resetOn?: string[];
+    };
+    key: string;
+    name: string;
+    required: boolean;
+    type: string;
+  }>;
+  projectRef: string;
+  success: true;
+  suppressedGroups: number;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+};
+
+/** Input shape for `bases.charts.list`. */
+export type BasesChartsListInput = {
+  base: string;
+  console?: string;
+  fields?: string;
+  limit?: string;
+  offset?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.charts.list`. */
+export type BasesChartsListReturn = {
+  baseRef: string;
+  charts: Array<{
+    baseId?: string;
+    createdAt?: string;
+    description?: string | null;
+    id?: string;
+    name?: string;
+    position?: number;
+    spec?: Record<string, unknown>;
+    status?: string;
+    updatedAt?: string;
+    version?: number;
+    viewId?: string;
+  }>;
+  consoleUrl: string;
+  items: Array<{
+    baseId?: string;
+    createdAt?: string;
+    description?: string | null;
+    id?: string;
+    name?: string;
+    position?: number;
+    spec?: Record<string, unknown>;
+    status?: string;
+    updatedAt?: string;
+    version?: number;
+    viewId?: string;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  projectRef: string;
+  success: true;
+  total: number;
+};
+
+/** Input shape for `bases.charts.show`. */
+export type BasesChartsShowInput = {
+  base: string;
+  chart: string;
+  console?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.charts.show`. */
+export type BasesChartsShowReturn = {
+  baseRef: string;
+  chart: {
+    baseId: string;
+    createdAt?: string;
+    description: string | null;
+    id: string;
+    name: string;
+    position?: number;
+    spec: Record<string, unknown>;
+    status?: string;
+    updatedAt?: string;
+    version: number;
+    viewId: string;
+  };
+  consoleUrl: string;
+  projectRef: string;
+  success: true;
+};
+
+/** Input shape for `bases.charts.update`. */
+export type BasesChartsUpdateInput = {
+  base: string;
+  chart: string;
+  console?: string;
+  expectedVersion?: string;
+  name?: string;
+  project?: string;
+  spec?: string;
+};
+
+/** Return shape for `bases.charts.update`. */
+export type BasesChartsUpdateReturn = {
+  baseRef: string;
+  chart: {
+    baseId: string;
+    createdAt?: string;
+    description: string | null;
+    id: string;
+    name: string;
+    position?: number;
+    spec: Record<string, unknown>;
+    status?: string;
+    updatedAt?: string;
+    version: number;
+    viewId: string;
+  };
+  consoleUrl: string;
+  projectRef: string;
+  success: true;
+};
+
+/** Input shape for `bases.create`. */
+export type BasesCreateInput = {
+  console?: string;
+  description?: string;
+  icon?: string;
+  idempotencyKey?: string;
+  name: string;
+  project?: string;
+  schema?: string;
+  slug?: string;
+  timezone?: string;
+};
+
+/** Return shape for `bases.create`. */
+export type BasesCreateReturn = {
+  base: {
+    capabilities: {
+      manage: boolean;
+      readDirect: boolean;
+      writeDirect: boolean;
+    };
+    charts: Array<{
+      baseId: string;
+      createdAt?: string;
+      description: string | null;
+      id: string;
+      name: string;
+      position?: number;
+      spec: Record<string, unknown>;
+      status?: string;
+      updatedAt?: string;
+      version: number;
+      viewId: string;
+    }>;
+    createdAt: string;
+    description: string | null;
+    icon: string | null;
+    id: string;
+    members: Array<{
+      avatarUrl: string | null;
+      displayName: string | null;
+      id: string;
+    }>;
+    name: string;
+    organizationId: string;
+    projectId: string;
+    properties: Array<{
+      config: {
+        agent?: string | null;
+        approvers?: Array<{
+          kind: string;
+          minRole?: string;
+          userId?: string;
+        }>;
+        currency?: string;
+        format?: string;
+        includeTime?: boolean;
+        inputs?: string[];
+        instructions?: string;
+        options?: Array<{
+          archived?: boolean;
+          color: string;
+          group?: string;
+          id: string;
+          name: string;
+        }>;
+        output?: string;
+        precision?: number;
+        resetOn?: string[];
+      };
+      deletedAt: string | null;
+      description: string | null;
+      id: string;
+      key: string;
+      name: string;
+      position: number;
+      required: boolean;
+      type: string;
+    }>;
+    rowCount: number | null;
+    schemaVersion: number;
+    slug: string;
+    status: string;
+    timezone: string;
+    updatedAt: string;
+    version: number;
+    views: Array<({
+      access: Record<string, unknown>;
+      baseId: string;
+      capabilities: {
+        aggregateOnly: boolean;
+        approve?: string[];
+        archive: boolean;
+        create: boolean;
+        manage: boolean;
+        read: boolean;
+        writeColumns: string[];
+      };
+      columns: string[];
+      createdAt: string;
+      description: string | null;
+      id: string;
+      invalidReason: string | null;
+      layout: Record<string, unknown>;
+      name: string;
+      position: number;
+      query: {
+        filter: unknown | null;
+        sort: Array<{
+          dir: string;
+          prop: string;
+        }>;
+      };
+      status: string;
+      updatedAt: string;
+      valid: boolean;
+      version: number;
+    }) | ({
+      baseId: string;
+      capabilities: {
+        aggregateOnly: boolean;
+        approve?: string[];
+        archive: boolean;
+        create: boolean;
+        manage: boolean;
+        read: boolean;
+        writeColumns: string[];
+      };
+      columns: Array<{
+        config: {
+          agent?: string | null;
+          approvers?: Array<{
+            kind: string;
+            minRole?: string;
+            userId?: string;
+          }>;
+          currency?: string;
+          format?: string;
+          includeTime?: boolean;
+          inputs?: string[];
+          instructions?: string;
+          options?: Array<{
+            archived?: boolean;
+            color: string;
+            group?: string;
+            id: string;
+            name: string;
+          }>;
+          output?: string;
+          precision?: number;
+          resetOn?: string[];
+        };
+        key: string;
+        name: string;
+        required: boolean;
+        type: string;
+      }>;
+      description: string | null;
+      id: string;
+      layout: Record<string, unknown>;
+      name: string;
+      valid: boolean;
+      version: number;
+    })>;
+  };
+  consoleUrl: string;
+  idempotencyKey: string;
+  projectRef: string;
+  success: true;
+};
+
+/** Input shape for `bases.list`. */
+export type BasesListInput = {
+  console?: string;
+  fields?: string;
+  includeArchived?: boolean;
+  limit?: string;
+  offset?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.list`. */
+export type BasesListReturn = {
+  bases: Array<{
+    capabilities?: {
+      manage: boolean;
+      readDirect: boolean;
+      writeDirect: boolean;
+    };
+    createdAt?: string;
+    description?: string | null;
+    icon?: string | null;
+    id?: string;
+    name?: string;
+    organizationId?: string;
+    projectId?: string;
+    rowCount?: number | null;
+    schemaVersion?: number;
+    slug?: string;
+    status?: string;
+    timezone?: string;
+    updatedAt?: string;
+    version?: number;
+  }>;
+  consoleUrl: string;
+  items: Array<{
+    capabilities?: {
+      manage: boolean;
+      readDirect: boolean;
+      writeDirect: boolean;
+    };
+    createdAt?: string;
+    description?: string | null;
+    icon?: string | null;
+    id?: string;
+    name?: string;
+    organizationId?: string;
+    projectId?: string;
+    rowCount?: number | null;
+    schemaVersion?: number;
+    slug?: string;
+    status?: string;
+    timezone?: string;
+    updatedAt?: string;
+    version?: number;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  projectRef: string;
+  success: true;
+  total: number;
+};
+
+/** Input shape for `bases.props.add`. */
+export type BasesPropsAddInput = {
+  agent?: string;
+  approvers?: string;
+  base: string;
+  config?: string;
+  console?: string;
+  description?: string;
+  expectedSchemaVersion?: string;
+  idempotencyKey?: string;
+  inputs?: string;
+  instructions?: string;
+  key?: string;
+  name: string;
+  options?: string;
+  output?: string;
+  position?: string;
+  project?: string;
+  required?: boolean;
+  resetOn?: string;
+  type?: string;
+};
+
+/** Return shape for `bases.props.add`. */
+export type BasesPropsAddReturn = {
+  base: {
+    capabilities: {
+      manage: boolean;
+      readDirect: boolean;
+      writeDirect: boolean;
+    };
+    createdAt: string;
+    description: string | null;
+    icon: string | null;
+    id: string;
+    name: string;
+    organizationId: string;
+    projectId: string;
+    rowCount: number | null;
+    schemaVersion: number;
+    slug: string;
+    status: string;
+    timezone: string;
+    updatedAt: string;
+    version: number;
+  };
+  consoleUrl: string;
+  idempotencyKey: string;
+  projectRef: string;
+  property: {
+    config: {
+      agent?: string | null;
+      approvers?: Array<{
+        kind: string;
+        minRole?: string;
+        userId?: string;
+      }>;
+      currency?: string;
+      format?: string;
+      includeTime?: boolean;
+      inputs?: string[];
+      instructions?: string;
+      options?: Array<{
+        archived?: boolean;
+        color: string;
+        group?: string;
+        id: string;
+        name: string;
+      }>;
+      output?: string;
+      precision?: number;
+      resetOn?: string[];
+    };
+    deletedAt: string | null;
+    description: string | null;
+    id: string;
+    key: string;
+    name: string;
+    position: number;
+    required: boolean;
+    type: string;
+  };
+  report: ({
+    activeRows: number;
+    cleared: number;
+    converted: number;
+    dependents: {
+      charts: Array<{
+        id: string;
+        name: string;
+      }>;
+      views: Array<{
+        id: string;
+        name: string;
+      }>;
+    };
+    dryRun: boolean;
+    missing: number;
+  }) | null;
+  success: true;
+};
+
+/** Input shape for `bases.props.delete`. */
+export type BasesPropsDeleteInput = {
+  base: string;
+  console?: string;
+  execute?: boolean;
+  expectedSchemaVersion?: string;
+  project?: string;
+  prop: string;
+};
+
+/** Return shape for `bases.props.delete`. */
+export type BasesPropsDeleteReturn = {
+  base: {
+    capabilities: {
+      manage: boolean;
+      readDirect: boolean;
+      writeDirect: boolean;
+    };
+    createdAt: string;
+    description: string | null;
+    icon: string | null;
+    id: string;
+    name: string;
+    organizationId: string;
+    projectId: string;
+    rowCount: number | null;
+    schemaVersion: number;
+    slug: string;
+    status: string;
+    timezone: string;
+    updatedAt: string;
+    version: number;
+  };
+  consoleUrl: string;
+  projectRef: string;
+  property: {
+    config: {
+      agent?: string | null;
+      approvers?: Array<{
+        kind: string;
+        minRole?: string;
+        userId?: string;
+      }>;
+      currency?: string;
+      format?: string;
+      includeTime?: boolean;
+      inputs?: string[];
+      instructions?: string;
+      options?: Array<{
+        archived?: boolean;
+        color: string;
+        group?: string;
+        id: string;
+        name: string;
+      }>;
+      output?: string;
+      precision?: number;
+      resetOn?: string[];
+    };
+    deletedAt: string | null;
+    description: string | null;
+    id: string;
+    key: string;
+    name: string;
+    position: number;
+    required: boolean;
+    type: string;
+  };
+  report: ({
+    activeRows: number;
+    cleared: number;
+    converted: number;
+    dependents: {
+      charts: Array<{
+        id: string;
+        name: string;
+      }>;
+      views: Array<{
+        id: string;
+        name: string;
+      }>;
+    };
+    dryRun: boolean;
+    missing: number;
+  }) | null;
+  success: true;
+};
+
+/** Input shape for `bases.props.list`. */
+export type BasesPropsListInput = {
+  base: string;
+  console?: string;
+  fields?: string;
+  includeDeleted?: boolean;
+  limit?: string;
+  offset?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.props.list`. */
+export type BasesPropsListReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  items: Array<{
+    config?: {
+      agent?: string | null;
+      approvers?: Array<{
+        kind: string;
+        minRole?: string;
+        userId?: string;
+      }>;
+      currency?: string;
+      format?: string;
+      includeTime?: boolean;
+      inputs?: string[];
+      instructions?: string;
+      options?: Array<{
+        archived?: boolean;
+        color: string;
+        group?: string;
+        id: string;
+        name: string;
+      }>;
+      output?: string;
+      precision?: number;
+      resetOn?: string[];
+    };
+    deletedAt?: string | null;
+    description?: string | null;
+    id?: string;
+    key?: string;
+    name?: string;
+    position?: number;
+    required?: boolean;
+    type?: string;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  projectRef: string;
+  properties: Array<{
+    config?: {
+      agent?: string | null;
+      approvers?: Array<{
+        kind: string;
+        minRole?: string;
+        userId?: string;
+      }>;
+      currency?: string;
+      format?: string;
+      includeTime?: boolean;
+      inputs?: string[];
+      instructions?: string;
+      options?: Array<{
+        archived?: boolean;
+        color: string;
+        group?: string;
+        id: string;
+        name: string;
+      }>;
+      output?: string;
+      precision?: number;
+      resetOn?: string[];
+    };
+    deletedAt?: string | null;
+    description?: string | null;
+    id?: string;
+    key?: string;
+    name?: string;
+    position?: number;
+    required?: boolean;
+    type?: string;
+  }>;
+  schemaVersion: number;
+  success: true;
+  total: number;
+};
+
+/** Input shape for `bases.props.restore`. */
+export type BasesPropsRestoreInput = {
+  base: string;
+  console?: string;
+  expectedSchemaVersion?: string;
+  project?: string;
+  prop: string;
+};
+
+/** Return shape for `bases.props.restore`. */
+export type BasesPropsRestoreReturn = {
+  base: {
+    capabilities: {
+      manage: boolean;
+      readDirect: boolean;
+      writeDirect: boolean;
+    };
+    createdAt: string;
+    description: string | null;
+    icon: string | null;
+    id: string;
+    name: string;
+    organizationId: string;
+    projectId: string;
+    rowCount: number | null;
+    schemaVersion: number;
+    slug: string;
+    status: string;
+    timezone: string;
+    updatedAt: string;
+    version: number;
+  };
+  consoleUrl: string;
+  projectRef: string;
+  property: {
+    config: {
+      agent?: string | null;
+      approvers?: Array<{
+        kind: string;
+        minRole?: string;
+        userId?: string;
+      }>;
+      currency?: string;
+      format?: string;
+      includeTime?: boolean;
+      inputs?: string[];
+      instructions?: string;
+      options?: Array<{
+        archived?: boolean;
+        color: string;
+        group?: string;
+        id: string;
+        name: string;
+      }>;
+      output?: string;
+      precision?: number;
+      resetOn?: string[];
+    };
+    deletedAt: string | null;
+    description: string | null;
+    id: string;
+    key: string;
+    name: string;
+    position: number;
+    required: boolean;
+    type: string;
+  };
+  report: ({
+    activeRows: number;
+    cleared: number;
+    converted: number;
+    dependents: {
+      charts: Array<{
+        id: string;
+        name: string;
+      }>;
+      views: Array<{
+        id: string;
+        name: string;
+      }>;
+    };
+    dryRun: boolean;
+    missing: number;
+  }) | null;
+  success: true;
+};
+
+/** Input shape for `bases.props.update`. */
+export type BasesPropsUpdateInput = {
+  base: string;
+  config?: string;
+  console?: string;
+  description?: string;
+  execute?: boolean;
+  expectedSchemaVersion?: string;
+  key?: string;
+  name?: string;
+  options?: string;
+  position?: string;
+  project?: string;
+  prop: string;
+  required?: string;
+  type?: string;
+};
+
+/** Return shape for `bases.props.update`. */
+export type BasesPropsUpdateReturn = {
+  base: {
+    capabilities: {
+      manage: boolean;
+      readDirect: boolean;
+      writeDirect: boolean;
+    };
+    createdAt: string;
+    description: string | null;
+    icon: string | null;
+    id: string;
+    name: string;
+    organizationId: string;
+    projectId: string;
+    rowCount: number | null;
+    schemaVersion: number;
+    slug: string;
+    status: string;
+    timezone: string;
+    updatedAt: string;
+    version: number;
+  };
+  consoleUrl: string;
+  projectRef: string;
+  property: {
+    config: {
+      agent?: string | null;
+      approvers?: Array<{
+        kind: string;
+        minRole?: string;
+        userId?: string;
+      }>;
+      currency?: string;
+      format?: string;
+      includeTime?: boolean;
+      inputs?: string[];
+      instructions?: string;
+      options?: Array<{
+        archived?: boolean;
+        color: string;
+        group?: string;
+        id: string;
+        name: string;
+      }>;
+      output?: string;
+      precision?: number;
+      resetOn?: string[];
+    };
+    deletedAt: string | null;
+    description: string | null;
+    id: string;
+    key: string;
+    name: string;
+    position: number;
+    required: boolean;
+    type: string;
+  };
+  report: ({
+    activeRows: number;
+    cleared: number;
+    converted: number;
+    dependents: {
+      charts: Array<{
+        id: string;
+        name: string;
+      }>;
+      views: Array<{
+        id: string;
+        name: string;
+      }>;
+    };
+    dryRun: boolean;
+    missing: number;
+  }) | null;
+  success: true;
+};
+
+/** Input shape for `bases.restore`. */
+export type BasesRestoreInput = {
+  base: string;
+  console?: string;
+  execute?: boolean;
+  expectedVersion?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.restore`. */
+export type BasesRestoreReturn = {
+  base: {
+    capabilities: {
+      manage: boolean;
+      readDirect: boolean;
+      writeDirect: boolean;
+    };
+    createdAt: string;
+    description: string | null;
+    icon: string | null;
+    id: string;
+    name: string;
+    organizationId: string;
+    projectId: string;
+    rowCount: number | null;
+    schemaVersion: number;
+    slug: string;
+    status: string;
+    timezone: string;
+    updatedAt: string;
+    version: number;
+  };
+  consoleUrl: string;
+  projectRef: string;
+  success: true;
+};
+
+/** Input shape for `bases.rows.add`. */
+export type BasesRowsAddInput = {
+  base: string;
+  body?: string;
+  bodyFile?: string;
+  console?: string;
+  idempotencyKey?: string;
+  project?: string;
+  set?: string[];
+  values?: string;
+  view?: string;
+};
+
+/** Return shape for `bases.rows.add`. */
+export type BasesRowsAddReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  idempotencyKey: string;
+  idempotentReplay: boolean;
+  projectRef: string;
+  row: {
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  };
+  success: true;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+  warnings?: string[];
+};
+
+/** Input shape for `bases.rows.approve`. */
+export type BasesRowsApproveInput = {
+  base: string;
+  console?: string;
+  execute?: boolean;
+  expectedVersion?: string;
+  idempotencyKey?: string;
+  note?: string;
+  project?: string;
+  prop: string;
+  row: string;
+  view?: string;
+};
+
+/** Return shape for `bases.rows.approve`. */
+export type BasesRowsApproveReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  idempotencyKey: string;
+  idempotentReplay: boolean;
+  projectRef: string;
+  property: string;
+  row: {
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  };
+  state: "pending" | "approved" | "rejected";
+  success: true;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+};
+
+/** Input shape for `bases.rows.archive`. */
+export type BasesRowsArchiveInput = {
+  base: string;
+  console?: string;
+  expectedVersion?: string;
+  lastWriteWins?: boolean;
+  project?: string;
+  row: string;
+  view?: string;
+};
+
+/** Return shape for `bases.rows.archive`. */
+export type BasesRowsArchiveReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  idempotentReplay: boolean;
+  projectRef: string;
+  row: {
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  };
+  success: true;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+};
+
+/** Input shape for `bases.rows.export`. */
+export type BasesRowsExportInput = {
+  base: string;
+  console?: string;
+  filter?: string;
+  format?: string;
+  includeBody?: boolean;
+  maxRows?: string;
+  out?: string;
+  project?: string;
+  sort?: string;
+  view?: string;
+};
+
+/** Return shape for `bases.rows.export`. */
+export type BasesRowsExportReturn = {
+  baseRef: string;
+  columns: string[];
+  consoleUrl: string;
+  content: string | null;
+  format: string;
+  outFile: string | null;
+  projectRef: string;
+  rowCount: number;
+  success: true;
+  truncated: boolean;
+  viewId: string | null;
+};
+
+/** Input shape for `bases.rows.fill`. */
+export type BasesRowsFillInput = {
+  base: string;
+  console?: string;
+  error?: string;
+  idempotencyKey?: string;
+  inputsHash?: string;
+  project?: string;
+  prop: string;
+  row: string;
+  value?: string;
+};
+
+/** Return shape for `bases.rows.fill`. */
+export type BasesRowsFillReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  idempotencyKey: string;
+  idempotentReplay: boolean;
+  projectRef: string;
+  property: string;
+  row: {
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  };
+  success: true;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+  warnings?: string[];
+};
+
+/** Input shape for `bases.rows.get`. */
+export type BasesRowsGetInput = {
+  base: string;
+  console?: string;
+  includeArchived?: boolean;
+  project?: string;
+  row: string;
+  view?: string;
+};
+
+/** Return shape for `bases.rows.get`. */
+export type BasesRowsGetReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  projectRef: string;
+  row: {
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  };
+  success: true;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+};
+
+/** Input shape for `bases.rows.history`. */
+export type BasesRowsHistoryInput = {
+  base: string;
+  console?: string;
+  cursor?: string;
+  limit?: string;
+  project?: string;
+  row: string;
+  view?: string;
+};
+
+/** Return shape for `bases.rows.history`. */
+export type BasesRowsHistoryReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  entries: Array<{
+    action: string;
+    actorId: string | null;
+    actorType: string | null;
+    after: Record<string, unknown>;
+    agent?: ({
+      id: string;
+      installationId: string | null;
+    }) | null;
+    before: Record<string, unknown>;
+    bodyChanged: boolean;
+    changedKeys: string[];
+    createdAt: string | null;
+    id: string;
+    lastWriteWins: boolean;
+    rowId: string;
+    sequence: number;
+    surface: string | null;
+    version: number;
+    viewId: string | null;
+  }>;
+  nextCursor: string | null;
+  pagination: {
+    count: number;
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextCursor: string | null;
+  };
+  projectRef: string;
+  success: true;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+};
+
+/** Input shape for `bases.rows.import`. */
+export type BasesRowsImportInput = {
+  base: string;
+  batch?: string;
+  console?: string;
+  execute?: boolean;
+  file: string;
+  map?: string[];
+  project?: string;
+};
+
+/** Return shape for `bases.rows.import`. */
+export type BasesRowsImportReturn = {
+  baseRef: string;
+  batchCount: number;
+  batches: Array<{
+    firstRowId: string | null;
+    idempotencyKey: string;
+    idempotentReplay: boolean;
+    index: number;
+    lastRowId: string | null;
+    rowCount: number;
+  }>;
+  columns: Array<{
+    column: string;
+    key: string | null;
+    reason?: string;
+    skipped: boolean;
+    type: string | null;
+  }>;
+  consoleUrl: string;
+  created: number;
+  emptyRowsSkipped: number;
+  file: string;
+  projectRef: string;
+  rowCount: number;
+  success: true;
+};
+
+/** Input shape for `bases.rows.purge`. */
+export type BasesRowsPurgeInput = {
+  base: string;
+  console?: string;
+  execute?: boolean;
+  project?: string;
+  row: string;
+};
+
+/** Return shape for `bases.rows.purge`. */
+export type BasesRowsPurgeReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  projectRef: string;
+  purged: boolean;
+  rowId: string;
+  success: true;
+};
+
+/** Input shape for `bases.rows.query`. */
+export type BasesRowsQueryInput = {
+  all?: boolean;
+  base: string;
+  console?: string;
+  cursor?: string;
+  filter?: string;
+  format?: string;
+  includeArchived?: boolean;
+  includeBody?: boolean;
+  limit?: string;
+  maxRows?: string;
+  project?: string;
+  sort?: string;
+  view?: string;
+};
+
+/** Return shape for `bases.rows.query`. */
+export type BasesRowsQueryReturn = {
+  baseRef: string;
+  columns: string[];
+  consoleUrl: string;
+  nextCursor: string | null;
+  pagination: {
+    count: number;
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextCursor: string | null;
+  };
+  projectRef: string;
+  rows: Array<{
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  }>;
+  success: true;
+  truncated: boolean;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+};
+
+/** Input shape for `bases.rows.reject`. */
+export type BasesRowsRejectInput = {
+  base: string;
+  console?: string;
+  execute?: boolean;
+  expectedVersion?: string;
+  idempotencyKey?: string;
+  note?: string;
+  project?: string;
+  prop: string;
+  row: string;
+  view?: string;
+};
+
+/** Return shape for `bases.rows.reject`. */
+export type BasesRowsRejectReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  idempotencyKey: string;
+  idempotentReplay: boolean;
+  projectRef: string;
+  property: string;
+  row: {
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  };
+  state: "pending" | "approved" | "rejected";
+  success: true;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+};
+
+/** Input shape for `bases.rows.request-approval`. */
+export type BasesRowsRequestApprovalInput = {
+  base: string;
+  console?: string;
+  expectedVersion?: string;
+  idempotencyKey?: string;
+  note?: string;
+  project?: string;
+  prop: string;
+  row: string;
+  view?: string;
+};
+
+/** Return shape for `bases.rows.request-approval`. */
+export type BasesRowsRequestApprovalReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  idempotencyKey: string;
+  idempotentReplay: boolean;
+  projectRef: string;
+  property: string;
+  row: {
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  };
+  state: "pending" | "approved" | "rejected";
+  success: true;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+};
+
+/** Input shape for `bases.rows.rerun`. */
+export type BasesRowsRerunInput = {
+  base: string;
+  console?: string;
+  project?: string;
+  prop: string;
+  row: string;
+};
+
+/** Return shape for `bases.rows.rerun`. */
+export type BasesRowsRerunReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  idempotentReplay: boolean;
+  projectRef: string;
+  property: string;
+  row: {
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  };
+  success: true;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+};
+
+/** Input shape for `bases.rows.restore`. */
+export type BasesRowsRestoreInput = {
+  base: string;
+  console?: string;
+  expectedVersion?: string;
+  lastWriteWins?: boolean;
+  project?: string;
+  row: string;
+};
+
+/** Return shape for `bases.rows.restore`. */
+export type BasesRowsRestoreReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  idempotentReplay: boolean;
+  projectRef: string;
+  row: {
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  };
+  success: true;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+};
+
+/** Input shape for `bases.rows.update`. */
+export type BasesRowsUpdateInput = {
+  base: string;
+  body?: string;
+  bodyFile?: string;
+  console?: string;
+  expectedVersion?: string;
+  idempotencyKey?: string;
+  lastWriteWins?: boolean;
+  project?: string;
+  row: string;
+  set?: string[];
+  values?: string;
+  view?: string;
+};
+
+/** Return shape for `bases.rows.update`. */
+export type BasesRowsUpdateReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  idempotencyKey: string;
+  idempotentReplay: boolean;
+  projectRef: string;
+  row: {
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  };
+  success: true;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+  warnings?: string[];
+};
+
+/** Input shape for `bases.show`. */
+export type BasesShowInput = {
+  base: string;
+  console?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.show`. */
+export type BasesShowReturn = {
+  base: {
+    capabilities: {
+      manage: boolean;
+      readDirect: boolean;
+      writeDirect: boolean;
+    };
+    charts: Array<{
+      baseId: string;
+      createdAt?: string;
+      description: string | null;
+      id: string;
+      name: string;
+      position?: number;
+      spec: Record<string, unknown>;
+      status?: string;
+      updatedAt?: string;
+      version: number;
+      viewId: string;
+    }>;
+    createdAt: string;
+    description: string | null;
+    icon: string | null;
+    id: string;
+    members: Array<{
+      avatarUrl: string | null;
+      displayName: string | null;
+      id: string;
+    }>;
+    name: string;
+    organizationId: string;
+    projectId: string;
+    properties: Array<{
+      config: {
+        agent?: string | null;
+        approvers?: Array<{
+          kind: string;
+          minRole?: string;
+          userId?: string;
+        }>;
+        currency?: string;
+        format?: string;
+        includeTime?: boolean;
+        inputs?: string[];
+        instructions?: string;
+        options?: Array<{
+          archived?: boolean;
+          color: string;
+          group?: string;
+          id: string;
+          name: string;
+        }>;
+        output?: string;
+        precision?: number;
+        resetOn?: string[];
+      };
+      deletedAt: string | null;
+      description: string | null;
+      id: string;
+      key: string;
+      name: string;
+      position: number;
+      required: boolean;
+      type: string;
+    }>;
+    rowCount: number | null;
+    schemaVersion: number;
+    slug: string;
+    status: string;
+    timezone: string;
+    updatedAt: string;
+    version: number;
+    views: Array<({
+      access: Record<string, unknown>;
+      baseId: string;
+      capabilities: {
+        aggregateOnly: boolean;
+        approve?: string[];
+        archive: boolean;
+        create: boolean;
+        manage: boolean;
+        read: boolean;
+        writeColumns: string[];
+      };
+      columns: string[];
+      createdAt: string;
+      description: string | null;
+      id: string;
+      invalidReason: string | null;
+      layout: Record<string, unknown>;
+      name: string;
+      position: number;
+      query: {
+        filter: unknown | null;
+        sort: Array<{
+          dir: string;
+          prop: string;
+        }>;
+      };
+      status: string;
+      updatedAt: string;
+      valid: boolean;
+      version: number;
+    }) | ({
+      baseId: string;
+      capabilities: {
+        aggregateOnly: boolean;
+        approve?: string[];
+        archive: boolean;
+        create: boolean;
+        manage: boolean;
+        read: boolean;
+        writeColumns: string[];
+      };
+      columns: Array<{
+        config: {
+          agent?: string | null;
+          approvers?: Array<{
+            kind: string;
+            minRole?: string;
+            userId?: string;
+          }>;
+          currency?: string;
+          format?: string;
+          includeTime?: boolean;
+          inputs?: string[];
+          instructions?: string;
+          options?: Array<{
+            archived?: boolean;
+            color: string;
+            group?: string;
+            id: string;
+            name: string;
+          }>;
+          output?: string;
+          precision?: number;
+          resetOn?: string[];
+        };
+        key: string;
+        name: string;
+        required: boolean;
+        type: string;
+      }>;
+      description: string | null;
+      id: string;
+      layout: Record<string, unknown>;
+      name: string;
+      valid: boolean;
+      version: number;
+    })>;
+  };
+  consoleUrl: string;
+  projectRef: string;
+  success: true;
+};
+
+/** Input shape for `bases.subscribe`. */
+export type BasesSubscribeInput = {
+  agent?: string;
+  base: string;
+  console?: string;
+  events?: string;
+  message?: string;
+  project?: string;
+  props?: string;
+  session?: string;
+  trigger?: boolean;
+  view?: string;
+};
+
+/** Return shape for `bases.subscribe`. */
+export type BasesSubscribeReturn = {
+  consoleUrl: string;
+  delivery: {
+    category: string;
+    natsSubject: string;
+  };
+  filter: {
+    events: string[];
+    properties: string[];
+    viewId: string | null;
+  };
+  projectRef: string;
+  subscription: {
+    baseId: string;
+    createdAt: string;
+    events?: string[];
+    id: string;
+    installationName: string | null;
+    localInstallationId: string;
+    properties?: string[];
+    revokedAt: string | null;
+    status: string;
+    userId: string;
+    viewId?: string | null;
+  };
+  success: true;
+  trigger?: {
+    agentId: string;
+    created: boolean;
+    draft: boolean;
+    enableCommand: string | null;
+    enabled: boolean;
+    filter: string;
+    id: string;
+    name: string;
+    ownerPrincipal: string;
+    ownsSession: boolean;
+    runsAsOperator: boolean;
+    session: string;
+    topic: string;
+  };
+};
+
+/** Input shape for `bases.subscriptions`. */
+export type BasesSubscriptionsInput = {
+  base: string;
+  console?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.subscriptions`. */
+export type BasesSubscriptionsReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  projectRef: string;
+  subscriptions: Array<{
+    baseId: string;
+    createdAt: string;
+    events?: string[];
+    id: string;
+    installationName: string | null;
+    localInstallationId: string;
+    properties?: string[];
+    revokedAt: string | null;
+    status: string;
+    userId: string;
+    viewId?: string | null;
+  }>;
+  success: true;
+};
+
+/** Input shape for `bases.unsubscribe`. */
+export type BasesUnsubscribeInput = {
+  base: string;
+  console?: string;
+  project?: string;
+  subscription: string;
+};
+
+/** Return shape for `bases.unsubscribe`. */
+export type BasesUnsubscribeReturn = {
+  consoleUrl: string;
+  projectRef: string;
+  subscription: {
+    baseId: string;
+    createdAt: string;
+    events?: string[];
+    id: string;
+    installationName: string | null;
+    localInstallationId: string;
+    properties?: string[];
+    revokedAt: string | null;
+    status: string;
+    userId: string;
+    viewId?: string | null;
+  };
+  success: true;
+};
+
+/** Input shape for `bases.update`. */
+export type BasesUpdateInput = {
+  base: string;
+  console?: string;
+  description?: string;
+  expectedVersion?: string;
+  icon?: string;
+  name?: string;
+  project?: string;
+  slug?: string;
+  timezone?: string;
+};
+
+/** Return shape for `bases.update`. */
+export type BasesUpdateReturn = {
+  base: {
+    capabilities: {
+      manage: boolean;
+      readDirect: boolean;
+      writeDirect: boolean;
+    };
+    createdAt: string;
+    description: string | null;
+    icon: string | null;
+    id: string;
+    name: string;
+    organizationId: string;
+    projectId: string;
+    rowCount: number | null;
+    schemaVersion: number;
+    slug: string;
+    status: string;
+    timezone: string;
+    updatedAt: string;
+    version: number;
+  };
+  consoleUrl: string;
+  projectRef: string;
+  success: true;
+};
+
+/** Input shape for `bases.views.archive`. */
+export type BasesViewsArchiveInput = {
+  base: string;
+  console?: string;
+  execute?: boolean;
+  expectedVersion?: string;
+  project?: string;
+  view: string;
+};
+
+/** Return shape for `bases.views.archive`. */
+export type BasesViewsArchiveReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  projectRef: string;
+  success: true;
+  view: {
+    access: Record<string, unknown>;
+    baseId: string;
+    capabilities: {
+      aggregateOnly: boolean;
+      approve?: string[];
+      archive: boolean;
+      create: boolean;
+      manage: boolean;
+      read: boolean;
+      writeColumns: string[];
+    };
+    columns: string[];
+    createdAt: string;
+    description: string | null;
+    id: string;
+    invalidReason: string | null;
+    layout: Record<string, unknown>;
+    name: string;
+    position: number;
+    query: {
+      filter: unknown | null;
+      sort: Array<{
+        dir: string;
+        prop: string;
+      }>;
+    };
+    status: string;
+    updatedAt: string;
+    valid: boolean;
+    version: number;
+  };
+};
+
+/** Input shape for `bases.views.bind`. */
+export type BasesViewsBindInput = {
+  base: string;
+  console?: string;
+  field?: string[];
+  project?: string;
+  variant?: string;
+  view: string;
+  widget: string;
+};
+
+/** Return shape for `bases.views.bind`. */
+export type BasesViewsBindReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  projectRef: string;
+  success: true;
+  view: {
+    access: Record<string, unknown>;
+    baseId: string;
+    capabilities: {
+      aggregateOnly: boolean;
+      approve?: string[];
+      archive: boolean;
+      create: boolean;
+      manage: boolean;
+      read: boolean;
+      writeColumns: string[];
+    };
+    columns: string[];
+    createdAt: string;
+    description: string | null;
+    id: string;
+    invalidReason: string | null;
+    layout: Record<string, unknown>;
+    name: string;
+    position: number;
+    query: {
+      filter: unknown | null;
+      sort: Array<{
+        dir: string;
+        prop: string;
+      }>;
+    };
+    status: string;
+    updatedAt: string;
+    valid: boolean;
+    version: number;
+  };
+  widget: (Record<string, unknown>) | null;
+};
+
+/** Input shape for `bases.views.create`. */
+export type BasesViewsCreateInput = {
+  base: string;
+  console?: string;
+  idempotencyKey?: string;
+  name?: string;
+  project?: string;
+  spec?: string;
+};
+
+/** Return shape for `bases.views.create`. */
+export type BasesViewsCreateReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  idempotencyKey: string;
+  projectRef: string;
+  success: true;
+  view: {
+    access: Record<string, unknown>;
+    baseId: string;
+    capabilities: {
+      aggregateOnly: boolean;
+      approve?: string[];
+      archive: boolean;
+      create: boolean;
+      manage: boolean;
+      read: boolean;
+      writeColumns: string[];
+    };
+    columns: string[];
+    createdAt: string;
+    description: string | null;
+    id: string;
+    invalidReason: string | null;
+    layout: Record<string, unknown>;
+    name: string;
+    position: number;
+    query: {
+      filter: unknown | null;
+      sort: Array<{
+        dir: string;
+        prop: string;
+      }>;
+    };
+    status: string;
+    updatedAt: string;
+    valid: boolean;
+    version: number;
+  };
+};
+
+/** Input shape for `bases.views.list`. */
+export type BasesViewsListInput = {
+  base: string;
+  console?: string;
+  fields?: string;
+  limit?: string;
+  offset?: string;
+  project?: string;
+};
+
+/** Return shape for `bases.views.list`. */
+export type BasesViewsListReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  items: Array<({
+    access?: Record<string, unknown>;
+    baseId?: string;
+    capabilities?: {
+      aggregateOnly: boolean;
+      approve?: string[];
+      archive: boolean;
+      create: boolean;
+      manage: boolean;
+      read: boolean;
+      writeColumns: string[];
+    };
+    columns?: string[];
+    createdAt?: string;
+    description?: string | null;
+    id?: string;
+    invalidReason?: string | null;
+    layout?: Record<string, unknown>;
+    name?: string;
+    position?: number;
+    query?: {
+      filter: unknown | null;
+      sort: Array<{
+        dir: string;
+        prop: string;
+      }>;
+    };
+    status?: string;
+    updatedAt?: string;
+    valid?: boolean;
+    version?: number;
+  }) | ({
+    baseId?: string;
+    capabilities?: {
+      aggregateOnly: boolean;
+      approve?: string[];
+      archive: boolean;
+      create: boolean;
+      manage: boolean;
+      read: boolean;
+      writeColumns: string[];
+    };
+    columns?: Array<{
+      config: {
+        agent?: string | null;
+        approvers?: Array<{
+          kind: string;
+          minRole?: string;
+          userId?: string;
+        }>;
+        currency?: string;
+        format?: string;
+        includeTime?: boolean;
+        inputs?: string[];
+        instructions?: string;
+        options?: Array<{
+          archived?: boolean;
+          color: string;
+          group?: string;
+          id: string;
+          name: string;
+        }>;
+        output?: string;
+        precision?: number;
+        resetOn?: string[];
+      };
+      key: string;
+      name: string;
+      required: boolean;
+      type: string;
+    }>;
+    description?: string | null;
+    id?: string;
+    layout?: Record<string, unknown>;
+    name?: string;
+    valid?: boolean;
+    version?: number;
+  })>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  projectRef: string;
+  success: true;
+  total: number;
+  views: Array<({
+    access?: Record<string, unknown>;
+    baseId?: string;
+    capabilities?: {
+      aggregateOnly: boolean;
+      approve?: string[];
+      archive: boolean;
+      create: boolean;
+      manage: boolean;
+      read: boolean;
+      writeColumns: string[];
+    };
+    columns?: string[];
+    createdAt?: string;
+    description?: string | null;
+    id?: string;
+    invalidReason?: string | null;
+    layout?: Record<string, unknown>;
+    name?: string;
+    position?: number;
+    query?: {
+      filter: unknown | null;
+      sort: Array<{
+        dir: string;
+        prop: string;
+      }>;
+    };
+    status?: string;
+    updatedAt?: string;
+    valid?: boolean;
+    version?: number;
+  }) | ({
+    baseId?: string;
+    capabilities?: {
+      aggregateOnly: boolean;
+      approve?: string[];
+      archive: boolean;
+      create: boolean;
+      manage: boolean;
+      read: boolean;
+      writeColumns: string[];
+    };
+    columns?: Array<{
+      config: {
+        agent?: string | null;
+        approvers?: Array<{
+          kind: string;
+          minRole?: string;
+          userId?: string;
+        }>;
+        currency?: string;
+        format?: string;
+        includeTime?: boolean;
+        inputs?: string[];
+        instructions?: string;
+        options?: Array<{
+          archived?: boolean;
+          color: string;
+          group?: string;
+          id: string;
+          name: string;
+        }>;
+        output?: string;
+        precision?: number;
+        resetOn?: string[];
+      };
+      key: string;
+      name: string;
+      required: boolean;
+      type: string;
+    }>;
+    description?: string | null;
+    id?: string;
+    layout?: Record<string, unknown>;
+    name?: string;
+    valid?: boolean;
+    version?: number;
+  })>;
+};
+
+/** Input shape for `bases.views.query`. */
+export type BasesViewsQueryInput = {
+  all?: boolean;
+  base: string;
+  console?: string;
+  cursor?: string;
+  filter?: string;
+  format?: string;
+  includeBody?: boolean;
+  limit?: string;
+  maxRows?: string;
+  project?: string;
+  sort?: string;
+  view: string;
+};
+
+/** Return shape for `bases.views.query`. */
+export type BasesViewsQueryReturn = {
+  baseRef: string;
+  columns: string[];
+  consoleUrl: string;
+  nextCursor: string | null;
+  pagination: {
+    count: number;
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextCursor: string | null;
+  };
+  projectRef: string;
+  rows: Array<{
+    archivedAt?: string | null;
+    body?: string | null;
+    rowId: string;
+    values: Record<string, unknown>;
+    version: number;
+  }>;
+  success: true;
+  truncated: boolean;
+  users: Record<string, {
+    avatarUrl: string | null;
+    displayName: string | null;
+    id: string;
+  }>;
+  viewId: string | null;
+};
+
+/** Input shape for `bases.views.share`. */
+export type BasesViewsShareInput = {
+  archive?: boolean;
+  base: string;
+  console?: string;
+  create?: boolean;
+  execute?: boolean;
+  project?: string;
+  site?: string;
+  view: string;
+  write?: string;
+  writeOnly?: boolean;
+};
+
+/** Return shape for `bases.views.share`. */
+export type BasesViewsShareReturn = {
+  baseRef: string;
+  changed: boolean;
+  consoleUrl: string;
+  disclosure: string[];
+  grants: {
+    archive: boolean;
+    create: boolean;
+    read: boolean;
+    writeColumns: string[];
+  };
+  projectRef: string;
+  site: {
+    hostname: string | null;
+    id: string;
+    isDefault: boolean;
+    slug: string | null;
+  };
+  success: true;
+  view: {
+    access: Record<string, unknown>;
+    baseId: string;
+    capabilities: {
+      aggregateOnly: boolean;
+      approve?: string[];
+      archive: boolean;
+      create: boolean;
+      manage: boolean;
+      read: boolean;
+      writeColumns: string[];
+    };
+    columns: string[];
+    createdAt: string;
+    description: string | null;
+    id: string;
+    invalidReason: string | null;
+    layout: Record<string, unknown>;
+    name: string;
+    position: number;
+    query: {
+      filter: unknown | null;
+      sort: Array<{
+        dir: string;
+        prop: string;
+      }>;
+    };
+    status: string;
+    updatedAt: string;
+    valid: boolean;
+    version: number;
+  };
+};
+
+/** Input shape for `bases.views.show`. */
+export type BasesViewsShowInput = {
+  base: string;
+  console?: string;
+  project?: string;
+  view: string;
+};
+
+/** Return shape for `bases.views.show`. */
+export type BasesViewsShowReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  projectRef: string;
+  success: true;
+  view: {
+    baseId: string;
+    capabilities: {
+      aggregateOnly: boolean;
+      approve?: string[];
+      archive: boolean;
+      create: boolean;
+      manage: boolean;
+      read: boolean;
+      writeColumns: string[];
+    };
+    columns: Array<{
+      config: {
+        agent?: string | null;
+        approvers?: Array<{
+          kind: string;
+          minRole?: string;
+          userId?: string;
+        }>;
+        currency?: string;
+        format?: string;
+        includeTime?: boolean;
+        inputs?: string[];
+        instructions?: string;
+        options?: Array<{
+          archived?: boolean;
+          color: string;
+          group?: string;
+          id: string;
+          name: string;
+        }>;
+        output?: string;
+        precision?: number;
+        resetOn?: string[];
+      };
+      key: string;
+      name: string;
+      required: boolean;
+      type: string;
+    }>;
+    description: string | null;
+    id: string;
+    layout: Record<string, unknown>;
+    name: string;
+    valid: boolean;
+    version: number;
+    view?: {
+      access: Record<string, unknown>;
+      baseId: string;
+      capabilities: {
+        aggregateOnly: boolean;
+        approve?: string[];
+        archive: boolean;
+        create: boolean;
+        manage: boolean;
+        read: boolean;
+        writeColumns: string[];
+      };
+      columns: string[];
+      createdAt: string;
+      description: string | null;
+      id: string;
+      invalidReason: string | null;
+      layout: Record<string, unknown>;
+      name: string;
+      position: number;
+      query: {
+        filter: unknown | null;
+        sort: Array<{
+          dir: string;
+          prop: string;
+        }>;
+      };
+      status: string;
+      updatedAt: string;
+      valid: boolean;
+      version: number;
+    };
+  };
+};
+
+/** Input shape for `bases.views.update`. */
+export type BasesViewsUpdateInput = {
+  base: string;
+  console?: string;
+  expectedVersion?: string;
+  name?: string;
+  project?: string;
+  spec?: string;
+  view: string;
+};
+
+/** Return shape for `bases.views.update`. */
+export type BasesViewsUpdateReturn = {
+  baseRef: string;
+  consoleUrl: string;
+  projectRef: string;
+  success: true;
+  view: {
+    access: Record<string, unknown>;
+    baseId: string;
+    capabilities: {
+      aggregateOnly: boolean;
+      approve?: string[];
+      archive: boolean;
+      create: boolean;
+      manage: boolean;
+      read: boolean;
+      writeColumns: string[];
+    };
+    columns: string[];
+    createdAt: string;
+    description: string | null;
+    id: string;
+    invalidReason: string | null;
+    layout: Record<string, unknown>;
+    name: string;
+    position: number;
+    query: {
+      filter: unknown | null;
+      sort: Array<{
+        dir: string;
+        prop: string;
+      }>;
+    };
+    status: string;
+    updatedAt: string;
+    valid: boolean;
+    version: number;
+  };
+};
+
+/** Input shape for `bridge.enroll`. */
+export type BridgeEnrollInput = {
+  execute?: boolean;
+  file: string;
+};
+
+/** Return shape for `bridge.enroll`. */
+export type BridgeEnrollReturn = ({
+  active: boolean;
+  enrollmentId: string;
+  epoch: number;
+  success: true;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+  target: string;
+});
+
+/** Input shape for `bridge.init`. */
+export type BridgeInitInput = {
+  execute?: boolean;
+};
+
+/** Return shape for `bridge.init`. */
+export type BridgeInitReturn = ({
+  publicKey: string;
+  runtimeId: string;
+  success: true;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+  target: string;
+});
+
+/** Input shape for `bridge.revoke`. */
+export type BridgeRevokeInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `bridge.revoke`. */
+export type BridgeRevokeReturn = ({
+  active: false;
+  enrollmentId: string;
+  success: true;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+  target: string;
+});
 
 /** Input shape for `bridges.create`. */
 export type BridgesCreateInput = {
@@ -2750,7 +6921,9 @@ export type ChannelsBackendIngressReturn = {
     category: "validation" | "authentication" | "authorization" | "capacity" | "availability" | "internal";
     code: "INVALID_REQUEST" | "IDEMPOTENCY_CONFLICT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "LOCAL_PERMISSION_DENIED" | "NOT_FOUND" | "RATE_LIMITED" | "OVERLOADED" | "UNAVAILABLE" | "INTERNAL";
     correlationId?: string;
+    reason?: "usage_limit" | "rate_limited" | "provider_unavailable" | "no_credit" | "access_blocked" | "access_unavailable" | "account_problem" | "model_unavailable" | "runtime_unavailable" | "invalid_request" | "internal" | "unknown";
     retryAfterMs?: number;
+    retryAt?: number;
     retryable: boolean;
   };
   protocol: "ravi.channel.backend";
@@ -2786,7 +6959,9 @@ export type ChannelsBackendRuntimeInterruptReturn = {
     category: "validation" | "authentication" | "authorization" | "capacity" | "availability" | "internal";
     code: "INVALID_REQUEST" | "IDEMPOTENCY_CONFLICT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "LOCAL_PERMISSION_DENIED" | "NOT_FOUND" | "RATE_LIMITED" | "OVERLOADED" | "UNAVAILABLE" | "INTERNAL";
     correlationId?: string;
+    reason?: "usage_limit" | "rate_limited" | "provider_unavailable" | "no_credit" | "access_blocked" | "access_unavailable" | "account_problem" | "model_unavailable" | "runtime_unavailable" | "invalid_request" | "internal" | "unknown";
     retryAfterMs?: number;
+    retryAt?: number;
     retryable: boolean;
   };
   protocol: "ravi.channel.runtime-events";
@@ -2844,6 +7019,7 @@ export type ChannelsBackendRuntimeReadbackReturn = {
       causationId?: string;
       correlationId: string;
       ingressRequestId: string;
+      traceTurnId?: string;
     };
     eventId: string;
     kind: "turn.terminal_output";
@@ -2864,7 +7040,9 @@ export type ChannelsBackendRuntimeReadbackReturn = {
         category: "validation" | "authentication" | "authorization" | "capacity" | "availability" | "internal";
         code: "INVALID_REQUEST" | "IDEMPOTENCY_CONFLICT" | "UNAUTHENTICATED" | "PERMISSION_DENIED" | "LOCAL_PERMISSION_DENIED" | "NOT_FOUND" | "RATE_LIMITED" | "OVERLOADED" | "UNAVAILABLE" | "INTERNAL";
         correlationId?: string;
+        reason?: "usage_limit" | "rate_limited" | "provider_unavailable" | "no_credit" | "access_blocked" | "access_unavailable" | "account_problem" | "model_unavailable" | "runtime_unavailable" | "invalid_request" | "internal" | "unknown";
         retryAfterMs?: number;
+        retryAt?: number;
         retryable: boolean;
       };
       state: "completed" | "failed" | "interrupted";
@@ -2878,6 +7056,9 @@ export type ChannelsBackendRuntimeReadbackReturn = {
 /** Input shape for `channels.create`. */
 export type ChannelsCreateInput = {
   credentialConnection?: string;
+  execute?: boolean;
+  force?: boolean;
+  mode?: string;
   name: string;
   provider?: string;
 };
@@ -2891,6 +7072,8 @@ export type ChannelsCreateReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -2914,6 +7097,8 @@ export type ChannelsListReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -2924,6 +7109,8 @@ export type ChannelsListReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
@@ -2962,6 +7149,7 @@ export type ChannelsRestartReturn = {
   action: string;
   changed: boolean;
   pm2Status?: number | null;
+  previousPid?: number;
   reason?: string;
   runnerEnv?: {
     consumeOutbound: string;
@@ -2969,21 +7157,36 @@ export type ChannelsRestartReturn = {
   };
   status?: {
     channels: {
+      bundlePath: string | null;
+      codeStale: boolean;
       cpu: number | null;
+      cwd: string | null;
+      diskVersion: string | null;
+      envStale: boolean;
+      identityVerified: boolean;
       managed: boolean;
+      matchesCli: boolean | null;
       memoryBytes: number | null;
       memoryMb: number | null;
       name: string;
+      online: boolean;
       pid: number | null;
       pmId: number | null;
       running: boolean;
+      runningVersion: string | null;
+      stale: boolean;
+      startedAt: number | null;
       status: string;
+      warnings: string[];
     };
     health?: {
+      attempts?: number;
       checkedAt: number;
+      detail?: string;
       reachable: boolean;
       reason?: string;
       status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+      waitedMs?: number;
     };
     pm2Available: boolean;
     processName: string;
@@ -3002,6 +7205,16 @@ export type ChannelsRestartReturn = {
       adapters: Array<{
         channelId: string;
         connectedAt?: number;
+        detail?: string;
+        held?: {
+          count: number;
+          lastHeldAt?: number;
+          oldestHeldAt?: number;
+          reasons: Array<{
+            count: number;
+            reason: string;
+          }>;
+        };
         id: string;
         lastPongAt?: number;
         reason?: string;
@@ -3037,6 +7250,51 @@ export type ChannelsRestartReturn = {
       schemaVersion: 1;
       startedAt: number | null;
     }) | null;
+    runtime: {
+      alignment: "aligned" | "drifted" | "unknown" | "not_running";
+      channels: {
+        bundlePath: string | null;
+        codeStale: boolean;
+        cwd: string | null;
+        diskVersion: string | null;
+        envStale: boolean;
+        identityVerified: boolean;
+        managed: boolean;
+        matchesCli: boolean | null;
+        name: string;
+        online: boolean;
+        pid: number | null;
+        runningVersion: string | null;
+        stale: boolean;
+        startedAt: number | null;
+        status: string;
+        warnings: string[];
+      };
+      cli: {
+        bundlePath: string | null;
+        cwd: string | null;
+        version: string | null;
+      };
+      daemon: {
+        bundlePath: string | null;
+        codeStale: boolean;
+        cwd: string | null;
+        diskVersion: string | null;
+        envStale: boolean;
+        identityVerified: boolean;
+        managed: boolean;
+        matchesCli: boolean | null;
+        name: string;
+        online: boolean;
+        pid: number | null;
+        runningVersion: string | null;
+        stale: boolean;
+        startedAt: number | null;
+        status: string;
+        warnings: string[];
+      };
+    };
+    warnings: string[];
   };
   target?: {
     bundlePath: string;
@@ -3047,6 +7305,8 @@ export type ChannelsRestartReturn = {
 
 /** Input shape for `channels.set`. */
 export type ChannelsSetInput = {
+  execute?: boolean;
+  force?: boolean;
   key: string;
   name: string;
   value: string;
@@ -3061,11 +7321,55 @@ export type ChannelsSetReturn = {
     defaults?: Record<string, unknown>;
     deletedAt?: number;
     enabled?: boolean;
+    mode?: "active" | "shadow";
+    modeSince?: number;
     name: string;
     provider: string;
     updatedAt: number;
   };
   status: string;
+};
+
+/** Input shape for `channels.shadow-report`. */
+export type ChannelsShadowReportInput = {
+  minGroups?: string;
+  minMessages?: string;
+  name: string;
+  since?: string;
+};
+
+/** Return shape for `channels.shadow-report`. */
+export type ChannelsShadowReportReturn = {
+  report: {
+    account: string;
+    counts: {
+      divergent: number;
+      groupsWithLid: number;
+      history: number;
+      identical: number;
+      matched: number;
+      onlyNative: number;
+      onlyReference: number;
+      pending: number;
+    };
+    divergences: Array<{
+      blocking: boolean;
+      fields: string[];
+      messageKey: string;
+    }>;
+    generatedAt: number;
+    onlyNative: string[];
+    onlyReference: string[];
+    reasons: string[];
+    thresholds: {
+      minGroups: number;
+      minMessages: number;
+      toleranceMs: number;
+    };
+    verdict: "PASSA" | "NAO_PASSA";
+    windowStart: number;
+  };
+  status: "ok";
 };
 
 /** Input shape for `channels.show`. */
@@ -3080,6 +7384,8 @@ export type ChannelsShowReturn = {
   defaults?: Record<string, unknown>;
   deletedAt?: number;
   enabled?: boolean;
+  mode?: "active" | "shadow";
+  modeSince?: number;
   name: string;
   provider: string;
   updatedAt: number;
@@ -3095,6 +7401,7 @@ export type ChannelsStartReturn = {
   action: string;
   changed: boolean;
   pm2Status?: number | null;
+  previousPid?: number;
   reason?: string;
   runnerEnv?: {
     consumeOutbound: string;
@@ -3102,21 +7409,36 @@ export type ChannelsStartReturn = {
   };
   status?: {
     channels: {
+      bundlePath: string | null;
+      codeStale: boolean;
       cpu: number | null;
+      cwd: string | null;
+      diskVersion: string | null;
+      envStale: boolean;
+      identityVerified: boolean;
       managed: boolean;
+      matchesCli: boolean | null;
       memoryBytes: number | null;
       memoryMb: number | null;
       name: string;
+      online: boolean;
       pid: number | null;
       pmId: number | null;
       running: boolean;
+      runningVersion: string | null;
+      stale: boolean;
+      startedAt: number | null;
       status: string;
+      warnings: string[];
     };
     health?: {
+      attempts?: number;
       checkedAt: number;
+      detail?: string;
       reachable: boolean;
       reason?: string;
       status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+      waitedMs?: number;
     };
     pm2Available: boolean;
     processName: string;
@@ -3135,6 +7457,16 @@ export type ChannelsStartReturn = {
       adapters: Array<{
         channelId: string;
         connectedAt?: number;
+        detail?: string;
+        held?: {
+          count: number;
+          lastHeldAt?: number;
+          oldestHeldAt?: number;
+          reasons: Array<{
+            count: number;
+            reason: string;
+          }>;
+        };
         id: string;
         lastPongAt?: number;
         reason?: string;
@@ -3170,6 +7502,51 @@ export type ChannelsStartReturn = {
       schemaVersion: 1;
       startedAt: number | null;
     }) | null;
+    runtime: {
+      alignment: "aligned" | "drifted" | "unknown" | "not_running";
+      channels: {
+        bundlePath: string | null;
+        codeStale: boolean;
+        cwd: string | null;
+        diskVersion: string | null;
+        envStale: boolean;
+        identityVerified: boolean;
+        managed: boolean;
+        matchesCli: boolean | null;
+        name: string;
+        online: boolean;
+        pid: number | null;
+        runningVersion: string | null;
+        stale: boolean;
+        startedAt: number | null;
+        status: string;
+        warnings: string[];
+      };
+      cli: {
+        bundlePath: string | null;
+        cwd: string | null;
+        version: string | null;
+      };
+      daemon: {
+        bundlePath: string | null;
+        codeStale: boolean;
+        cwd: string | null;
+        diskVersion: string | null;
+        envStale: boolean;
+        identityVerified: boolean;
+        managed: boolean;
+        matchesCli: boolean | null;
+        name: string;
+        online: boolean;
+        pid: number | null;
+        runningVersion: string | null;
+        stale: boolean;
+        startedAt: number | null;
+        status: string;
+        warnings: string[];
+      };
+    };
+    warnings: string[];
   };
   target?: {
     bundlePath: string;
@@ -3184,21 +7561,36 @@ export type ChannelsStatusInput = Record<string, never>;
 /** Return shape for `channels.status`. */
 export type ChannelsStatusReturn = {
   channels: {
+    bundlePath: string | null;
+    codeStale: boolean;
     cpu: number | null;
+    cwd: string | null;
+    diskVersion: string | null;
+    envStale: boolean;
+    identityVerified: boolean;
     managed: boolean;
+    matchesCli: boolean | null;
     memoryBytes: number | null;
     memoryMb: number | null;
     name: string;
+    online: boolean;
     pid: number | null;
     pmId: number | null;
     running: boolean;
+    runningVersion: string | null;
+    stale: boolean;
+    startedAt: number | null;
     status: string;
+    warnings: string[];
   };
   health?: {
+    attempts?: number;
     checkedAt: number;
+    detail?: string;
     reachable: boolean;
     reason?: string;
     status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+    waitedMs?: number;
   };
   pm2Available: boolean;
   processName: string;
@@ -3217,6 +7609,16 @@ export type ChannelsStatusReturn = {
     adapters: Array<{
       channelId: string;
       connectedAt?: number;
+      detail?: string;
+      held?: {
+        count: number;
+        lastHeldAt?: number;
+        oldestHeldAt?: number;
+        reasons: Array<{
+          count: number;
+          reason: string;
+        }>;
+      };
       id: string;
       lastPongAt?: number;
       reason?: string;
@@ -3252,6 +7654,51 @@ export type ChannelsStatusReturn = {
     schemaVersion: 1;
     startedAt: number | null;
   }) | null;
+  runtime: {
+    alignment: "aligned" | "drifted" | "unknown" | "not_running";
+    channels: {
+      bundlePath: string | null;
+      codeStale: boolean;
+      cwd: string | null;
+      diskVersion: string | null;
+      envStale: boolean;
+      identityVerified: boolean;
+      managed: boolean;
+      matchesCli: boolean | null;
+      name: string;
+      online: boolean;
+      pid: number | null;
+      runningVersion: string | null;
+      stale: boolean;
+      startedAt: number | null;
+      status: string;
+      warnings: string[];
+    };
+    cli: {
+      bundlePath: string | null;
+      cwd: string | null;
+      version: string | null;
+    };
+    daemon: {
+      bundlePath: string | null;
+      codeStale: boolean;
+      cwd: string | null;
+      diskVersion: string | null;
+      envStale: boolean;
+      identityVerified: boolean;
+      managed: boolean;
+      matchesCli: boolean | null;
+      name: string;
+      online: boolean;
+      pid: number | null;
+      runningVersion: string | null;
+      stale: boolean;
+      startedAt: number | null;
+      status: string;
+      warnings: string[];
+    };
+  };
+  warnings: string[];
 };
 
 /** Input shape for `channels.stop`. */
@@ -3262,6 +7709,7 @@ export type ChannelsStopReturn = {
   action: string;
   changed: boolean;
   pm2Status?: number | null;
+  previousPid?: number;
   reason?: string;
   runnerEnv?: {
     consumeOutbound: string;
@@ -3269,21 +7717,36 @@ export type ChannelsStopReturn = {
   };
   status?: {
     channels: {
+      bundlePath: string | null;
+      codeStale: boolean;
       cpu: number | null;
+      cwd: string | null;
+      diskVersion: string | null;
+      envStale: boolean;
+      identityVerified: boolean;
       managed: boolean;
+      matchesCli: boolean | null;
       memoryBytes: number | null;
       memoryMb: number | null;
       name: string;
+      online: boolean;
       pid: number | null;
       pmId: number | null;
       running: boolean;
+      runningVersion: string | null;
+      stale: boolean;
+      startedAt: number | null;
       status: string;
+      warnings: string[];
     };
     health?: {
+      attempts?: number;
       checkedAt: number;
+      detail?: string;
       reachable: boolean;
       reason?: string;
       status: "ready" | "starting" | "degraded" | "unreachable" | "stopped";
+      waitedMs?: number;
     };
     pm2Available: boolean;
     processName: string;
@@ -3302,6 +7765,16 @@ export type ChannelsStopReturn = {
       adapters: Array<{
         channelId: string;
         connectedAt?: number;
+        detail?: string;
+        held?: {
+          count: number;
+          lastHeldAt?: number;
+          oldestHeldAt?: number;
+          reasons: Array<{
+            count: number;
+            reason: string;
+          }>;
+        };
         id: string;
         lastPongAt?: number;
         reason?: string;
@@ -3337,6 +7810,51 @@ export type ChannelsStopReturn = {
       schemaVersion: 1;
       startedAt: number | null;
     }) | null;
+    runtime: {
+      alignment: "aligned" | "drifted" | "unknown" | "not_running";
+      channels: {
+        bundlePath: string | null;
+        codeStale: boolean;
+        cwd: string | null;
+        diskVersion: string | null;
+        envStale: boolean;
+        identityVerified: boolean;
+        managed: boolean;
+        matchesCli: boolean | null;
+        name: string;
+        online: boolean;
+        pid: number | null;
+        runningVersion: string | null;
+        stale: boolean;
+        startedAt: number | null;
+        status: string;
+        warnings: string[];
+      };
+      cli: {
+        bundlePath: string | null;
+        cwd: string | null;
+        version: string | null;
+      };
+      daemon: {
+        bundlePath: string | null;
+        codeStale: boolean;
+        cwd: string | null;
+        diskVersion: string | null;
+        envStale: boolean;
+        identityVerified: boolean;
+        managed: boolean;
+        matchesCli: boolean | null;
+        name: string;
+        online: boolean;
+        pid: number | null;
+        runningVersion: string | null;
+        stale: boolean;
+        startedAt: number | null;
+        status: string;
+        warnings: string[];
+      };
+    };
+    warnings: string[];
   };
   target?: {
     bundlePath: string;
@@ -3873,10 +8391,778 @@ export type ChatsReadReturn = {
   total: number;
 };
 
+/** Input shape for `cloud.agents.approve`. */
+export type CloudAgentsApproveInput = {
+  agent: string;
+  execute?: boolean;
+  project?: string;
+};
+
+/** Return shape for `cloud.agents.approve`. */
+export type CloudAgentsApproveReturn = {
+  agent: {
+    cap?: ({
+      monthSpentUsd: number;
+      monthlyCapUsd: number | null;
+      pausedAt: string | null;
+      pausedReason: string | null;
+    }) | null;
+    catalogEntryId?: string | null;
+    config: {
+      askHuman?: boolean;
+      budgetUsd: number;
+      mcpServers: string[];
+      memory?: ("agent" | "person") | null;
+      networking: string;
+      office?: string[];
+      outcome?: ({
+        maxIterations: number;
+        rubric: string;
+      }) | null;
+      placement?: "cloud" | "installation";
+      provider?: "anthropic" | "ravi";
+      raviMcp: boolean;
+      repositories: string[];
+      schedule: ({
+        cron: string;
+        timezone: string;
+      }) | null;
+      secrets?: string[];
+      webFetch?: boolean;
+      webSearch: boolean;
+      workflows?: boolean;
+      writes: string;
+    };
+    deployedAt: string | null;
+    deployedBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    id: string;
+    lastError: string | null;
+    library: {
+      itemId: string;
+      scope: string;
+      slug: string;
+      version: number | null;
+    };
+    manifest?: ({
+      approved: boolean;
+      approvedAt: string | null;
+      hash: string | null;
+      value: ({
+        allowedHosts: string[];
+        askHuman: boolean;
+        mcpServers: string[];
+        memory: ("agent" | "person") | null;
+        model: string;
+        networking: "limited" | "unrestricted";
+        office: string[];
+        placement: "cloud" | "installation";
+        provider: "anthropic" | "ravi";
+        raviOps: string[];
+        repositories: string[];
+        secrets: string[];
+        web: {
+          allowedDomains: string[];
+          blockedDomains: string[];
+          fetch: boolean;
+          search: boolean;
+        };
+        workflows: boolean;
+        writes: "ask" | "auto";
+      }) | null;
+    }) | null;
+    model: string | null;
+    name: string;
+    placementInstallationId?: string | null;
+    projectId: string;
+    provider: string;
+    status: string;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.agents.archive`. */
+export type CloudAgentsArchiveInput = {
+  agent: string;
+  project?: string;
+};
+
+/** Return shape for `cloud.agents.archive`. */
+export type CloudAgentsArchiveReturn = {
+  agent: ({
+    config: {
+      budgetUsd: number;
+      mcpServers: string[];
+      networking: string;
+      raviMcp: boolean;
+      repositories: string[];
+      schedule: ({
+        cron: string;
+        timezone: string;
+      }) | null;
+      webSearch: boolean;
+      writes: string;
+    };
+    deployedAt: string | null;
+    deployedBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    id: string;
+    lastError: string | null;
+    library: {
+      itemId: string;
+      scope: string;
+      slug: string;
+      version: number | null;
+    };
+    model: string | null;
+    name: string;
+    projectId: string;
+    provider: string;
+    status: string;
+  }) | null;
+  archived: true;
+  id: string;
+  success: true;
+};
+
+/** Input shape for `cloud.agents.cap`. */
+export type CloudAgentsCapInput = {
+  agent: string;
+  execute?: boolean;
+  project?: string;
+  usd: string;
+};
+
+/** Return shape for `cloud.agents.cap`. */
+export type CloudAgentsCapReturn = {
+  agent: {
+    cap?: ({
+      monthSpentUsd: number;
+      monthlyCapUsd: number | null;
+      pausedAt: string | null;
+      pausedReason: string | null;
+    }) | null;
+    catalogEntryId?: string | null;
+    config: {
+      askHuman?: boolean;
+      budgetUsd: number;
+      mcpServers: string[];
+      memory?: ("agent" | "person") | null;
+      networking: string;
+      office?: string[];
+      outcome?: ({
+        maxIterations: number;
+        rubric: string;
+      }) | null;
+      placement?: "cloud" | "installation";
+      provider?: "anthropic" | "ravi";
+      raviMcp: boolean;
+      repositories: string[];
+      schedule: ({
+        cron: string;
+        timezone: string;
+      }) | null;
+      secrets?: string[];
+      webFetch?: boolean;
+      webSearch: boolean;
+      workflows?: boolean;
+      writes: string;
+    };
+    deployedAt: string | null;
+    deployedBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    id: string;
+    lastError: string | null;
+    library: {
+      itemId: string;
+      scope: string;
+      slug: string;
+      version: number | null;
+    };
+    manifest?: ({
+      approved: boolean;
+      approvedAt: string | null;
+      hash: string | null;
+      value: ({
+        allowedHosts: string[];
+        askHuman: boolean;
+        mcpServers: string[];
+        memory: ("agent" | "person") | null;
+        model: string;
+        networking: "limited" | "unrestricted";
+        office: string[];
+        placement: "cloud" | "installation";
+        provider: "anthropic" | "ravi";
+        raviOps: string[];
+        repositories: string[];
+        secrets: string[];
+        web: {
+          allowedDomains: string[];
+          blockedDomains: string[];
+          fetch: boolean;
+          search: boolean;
+        };
+        workflows: boolean;
+        writes: "ask" | "auto";
+      }) | null;
+    }) | null;
+    model: string | null;
+    name: string;
+    placementInstallationId?: string | null;
+    projectId: string;
+    provider: string;
+    status: string;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.agents.deploy`. */
+export type CloudAgentsDeployInput = {
+  agent: string;
+  execute?: boolean;
+  project?: string;
+  version?: string;
+};
+
+/** Return shape for `cloud.agents.deploy`. */
+export type CloudAgentsDeployReturn = {
+  agent: {
+    config: {
+      budgetUsd: number;
+      mcpServers: string[];
+      networking: string;
+      raviMcp: boolean;
+      repositories: string[];
+      schedule: ({
+        cron: string;
+        timezone: string;
+      }) | null;
+      webSearch: boolean;
+      writes: string;
+    };
+    deployedAt: string | null;
+    deployedBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    id: string;
+    lastError: string | null;
+    library: {
+      itemId: string;
+      scope: string;
+      slug: string;
+      version: number | null;
+    };
+    model: string | null;
+    name: string;
+    projectId: string;
+    provider: string;
+    status: string;
+  };
+  changed: boolean;
+  success: true;
+  warnings: string[];
+};
+
+/** Input shape for `cloud.agents.list`. */
+export type CloudAgentsListInput = {
+  limit?: string;
+  offset?: string;
+  project?: string;
+};
+
+/** Return shape for `cloud.agents.list`. */
+export type CloudAgentsListReturn = {
+  agents: Array<{
+    config: {
+      budgetUsd: number;
+      mcpServers: string[];
+      networking: string;
+      raviMcp: boolean;
+      repositories: string[];
+      schedule: ({
+        cron: string;
+        timezone: string;
+      }) | null;
+      webSearch: boolean;
+      writes: string;
+    };
+    deployedAt: string | null;
+    deployedBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    id: string;
+    lastError: string | null;
+    library: {
+      itemId: string;
+      scope: string;
+      slug: string;
+      version: number | null;
+    };
+    model: string | null;
+    name: string;
+    projectId: string;
+    provider: string;
+    status: string;
+  }>;
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  project: string;
+  success: true;
+};
+
+/** Input shape for `cloud.agents.memory-reset`. */
+export type CloudAgentsMemoryResetInput = {
+  agent: string;
+  execute?: boolean;
+  project?: string;
+};
+
+/** Return shape for `cloud.agents.memory-reset`. */
+export type CloudAgentsMemoryResetReturn = {
+  agentId: string;
+  archivedStores: number;
+  name: string;
+  success: true;
+};
+
+/** Input shape for `cloud.agents.show`. */
+export type CloudAgentsShowInput = {
+  agent: string;
+  project?: string;
+};
+
+/** Return shape for `cloud.agents.show`. */
+export type CloudAgentsShowReturn = {
+  agent: {
+    config: {
+      budgetUsd: number;
+      mcpServers: string[];
+      networking: string;
+      raviMcp: boolean;
+      repositories: string[];
+      schedule: ({
+        cron: string;
+        timezone: string;
+      }) | null;
+      webSearch: boolean;
+      writes: string;
+    };
+    deployedAt: string | null;
+    deployedBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    id: string;
+    lastError: string | null;
+    library: {
+      itemId: string;
+      scope: string;
+      slug: string;
+      version: number | null;
+    };
+    model: string | null;
+    name: string;
+    projectId: string;
+    provider: string;
+    status: string;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.catalog.install`. */
+export type CloudCatalogInstallInput = {
+  entry: string;
+  execute?: boolean;
+  project?: string;
+};
+
+/** Return shape for `cloud.catalog.install`. */
+export type CloudCatalogInstallReturn = {
+  agents: Array<{
+    cap?: ({
+      monthSpentUsd: number;
+      monthlyCapUsd: number | null;
+      pausedAt: string | null;
+      pausedReason: string | null;
+    }) | null;
+    catalogEntryId?: string | null;
+    config: {
+      askHuman?: boolean;
+      budgetUsd: number;
+      mcpServers: string[];
+      memory?: ("agent" | "person") | null;
+      networking: string;
+      office?: string[];
+      outcome?: ({
+        maxIterations: number;
+        rubric: string;
+      }) | null;
+      placement?: "cloud" | "installation";
+      provider?: "anthropic" | "ravi";
+      raviMcp: boolean;
+      repositories: string[];
+      schedule: ({
+        cron: string;
+        timezone: string;
+      }) | null;
+      secrets?: string[];
+      webFetch?: boolean;
+      webSearch: boolean;
+      workflows?: boolean;
+      writes: string;
+    };
+    deployedAt: string | null;
+    deployedBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    id: string;
+    lastError: string | null;
+    library: {
+      itemId: string;
+      scope: string;
+      slug: string;
+      version: number | null;
+    };
+    manifest?: ({
+      approved: boolean;
+      approvedAt: string | null;
+      hash: string | null;
+      value: ({
+        allowedHosts: string[];
+        askHuman: boolean;
+        mcpServers: string[];
+        memory: ("agent" | "person") | null;
+        model: string;
+        networking: "limited" | "unrestricted";
+        office: string[];
+        placement: "cloud" | "installation";
+        provider: "anthropic" | "ravi";
+        raviOps: string[];
+        repositories: string[];
+        secrets: string[];
+        web: {
+          allowedDomains: string[];
+          blockedDomains: string[];
+          fetch: boolean;
+          search: boolean;
+        };
+        workflows: boolean;
+        writes: "ask" | "auto";
+      }) | null;
+    }) | null;
+    model: string | null;
+    name: string;
+    placementInstallationId?: string | null;
+    projectId: string;
+    provider: string;
+    status: string;
+  }>;
+  installed: {
+    id: string;
+    kind: "entry" | "pack";
+    name: string;
+  };
+  project: string;
+  success: true;
+};
+
+/** Input shape for `cloud.catalog.list`. */
+export type CloudCatalogListInput = {
+  limit?: string;
+  offset?: string;
+  sector?: string;
+};
+
+/** Return shape for `cloud.catalog.list`. */
+export type CloudCatalogListReturn = {
+  entries: Array<{
+    id: string;
+    installed: boolean;
+    manifest: ({
+      allowedHosts: string[];
+      askHuman: boolean;
+      mcpServers: string[];
+      memory: ("agent" | "person") | null;
+      model: string;
+      networking: "limited" | "unrestricted";
+      office: string[];
+      placement: "cloud" | "installation";
+      provider: "anthropic" | "ravi";
+      raviOps: string[];
+      repositories: string[];
+      secrets: string[];
+      web: {
+        allowedDomains: string[];
+        blockedDomains: string[];
+        fetch: boolean;
+        search: boolean;
+      };
+      workflows: boolean;
+      writes: "ask" | "auto";
+    }) | null;
+    manifestHash: string | null;
+    name: string;
+    publisher: {
+      id: string;
+      name: string | null;
+    };
+    sector: string | null;
+    slug: string;
+    status: "listed" | "unlisted";
+    summary: string;
+  }>;
+  packs: Array<{
+    entries: Array<{
+      id: string;
+      name: string;
+      slug: string;
+    }>;
+    id: string;
+    name: string;
+    publisher: {
+      id: string;
+      name: string | null;
+    };
+    revenueShareBps: number;
+    sector: string | null;
+    slug: string;
+    status: "listed" | "unlisted";
+    summary: string;
+  }>;
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.catalog.packs.install`. */
+export type CloudCatalogPacksInstallInput = {
+  execute?: boolean;
+  pack: string;
+  project?: string;
+};
+
+/** Return shape for `cloud.catalog.packs.install`. */
+export type CloudCatalogPacksInstallReturn = {
+  agents: Array<{
+    cap?: ({
+      monthSpentUsd: number;
+      monthlyCapUsd: number | null;
+      pausedAt: string | null;
+      pausedReason: string | null;
+    }) | null;
+    catalogEntryId?: string | null;
+    config: {
+      askHuman?: boolean;
+      budgetUsd: number;
+      mcpServers: string[];
+      memory?: ("agent" | "person") | null;
+      networking: string;
+      office?: string[];
+      outcome?: ({
+        maxIterations: number;
+        rubric: string;
+      }) | null;
+      placement?: "cloud" | "installation";
+      provider?: "anthropic" | "ravi";
+      raviMcp: boolean;
+      repositories: string[];
+      schedule: ({
+        cron: string;
+        timezone: string;
+      }) | null;
+      secrets?: string[];
+      webFetch?: boolean;
+      webSearch: boolean;
+      workflows?: boolean;
+      writes: string;
+    };
+    deployedAt: string | null;
+    deployedBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    id: string;
+    lastError: string | null;
+    library: {
+      itemId: string;
+      scope: string;
+      slug: string;
+      version: number | null;
+    };
+    manifest?: ({
+      approved: boolean;
+      approvedAt: string | null;
+      hash: string | null;
+      value: ({
+        allowedHosts: string[];
+        askHuman: boolean;
+        mcpServers: string[];
+        memory: ("agent" | "person") | null;
+        model: string;
+        networking: "limited" | "unrestricted";
+        office: string[];
+        placement: "cloud" | "installation";
+        provider: "anthropic" | "ravi";
+        raviOps: string[];
+        repositories: string[];
+        secrets: string[];
+        web: {
+          allowedDomains: string[];
+          blockedDomains: string[];
+          fetch: boolean;
+          search: boolean;
+        };
+        workflows: boolean;
+        writes: "ask" | "auto";
+      }) | null;
+    }) | null;
+    model: string | null;
+    name: string;
+    placementInstallationId?: string | null;
+    projectId: string;
+    provider: string;
+    status: string;
+  }>;
+  installed: {
+    id: string;
+    kind: "entry" | "pack";
+    name: string;
+  };
+  project: string;
+  success: true;
+};
+
+/** Input shape for `cloud.credits.show`. */
+export type CloudCreditsShowInput = Record<string, never>;
+
+/** Return shape for `cloud.credits.show`. */
+export type CloudCreditsShowReturn = {
+  credits: {
+    balanceBrl: number;
+    entries: Array<{
+      amountBrl: number;
+      createdAt: string | null;
+      fxRate: string | null;
+      id: string;
+      kind: "topup" | "run" | "adjustment" | "refund";
+      paymentUrl: string | null;
+      pixCopyPaste: string | null;
+      postedAt: string | null;
+      runId: string | null;
+      status: "pending" | "posted" | "void";
+      usd: number | null;
+    }>;
+    fxRate: string | null;
+    mode: "byok" | "credits";
+    monthSpentBrl: number;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.credits.topup`. */
+export type CloudCreditsTopupInput = {
+  amount: string;
+  execute?: boolean;
+};
+
+/** Return shape for `cloud.credits.topup`. */
+export type CloudCreditsTopupReturn = {
+  credits: ({
+    balanceBrl: number;
+    entries: Array<{
+      amountBrl: number;
+      createdAt: string | null;
+      fxRate: string | null;
+      id: string;
+      kind: "topup" | "run" | "adjustment" | "refund";
+      paymentUrl: string | null;
+      pixCopyPaste: string | null;
+      postedAt: string | null;
+      runId: string | null;
+      status: "pending" | "posted" | "void";
+      usd: number | null;
+    }>;
+    fxRate: string | null;
+    mode: "byok" | "credits";
+    monthSpentBrl: number;
+  }) | null;
+  entry: {
+    amountBrl: number;
+    createdAt: string | null;
+    fxRate: string | null;
+    id: string;
+    kind: "topup" | "run" | "adjustment" | "refund";
+    paymentUrl: string | null;
+    pixCopyPaste: string | null;
+    postedAt: string | null;
+    runId: string | null;
+    status: "pending" | "posted" | "void";
+    usd: number | null;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.key.remove`. */
+export type CloudKeyRemoveInput = Record<string, never>;
+
+/** Return shape for `cloud.key.remove`. */
+export type CloudKeyRemoveReturn = {
+  credential: {
+    configured: boolean;
+    keyHint: string | null;
+    monthCostUsd: number;
+    monthlyAlertUsd: number | null;
+    provider: string;
+    status: string;
+    verifiedAt: string | null;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.key.status`. */
+export type CloudKeyStatusInput = Record<string, never>;
+
+/** Return shape for `cloud.key.status`. */
+export type CloudKeyStatusReturn = {
+  credential: {
+    configured: boolean;
+    keyHint: string | null;
+    monthCostUsd: number;
+    monthlyAlertUsd: number | null;
+    provider: string;
+    status: string;
+    verifiedAt: string | null;
+  };
+  success: true;
+};
+
 /** Input shape for `cloud.projects.create`. */
 export type CloudProjectsCreateInput = {
   console?: string;
-  defaultPageSite?: string;
+  defaultPageSite?: string | true;
   description?: string;
   execute?: boolean;
   name?: string;
@@ -3916,6 +9202,1144 @@ export type CloudProjectsListReturn = {
   projects: Array<Record<string, unknown>>;
   success: true;
   total: number;
+};
+
+/** Input shape for `cloud.runs.answer`. */
+export type CloudRunsAnswerInput = {
+  execute?: boolean;
+  question: string;
+  run: string;
+  text: string;
+};
+
+/** Return shape for `cloud.runs.answer`. */
+export type CloudRunsAnswerReturn = {
+  question: {
+    answer: string | null;
+    answeredAt: string | null;
+    answeredBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    askedAt: string | null;
+    id: string;
+    options: string[];
+    question: string;
+    status: "pending" | "answered" | "expired";
+  };
+  run: {
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    approvals: Array<{
+      decidedAt: string | null;
+      decidedBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      id: string;
+      inputPreview: string | null;
+      requestedAt: string | null;
+      server: string | null;
+      status: string;
+      tool: string;
+    }>;
+    billingMode?: "byok" | "credits";
+    budgetUsd: number | null;
+    chargedBrl?: number | null;
+    costBrl?: number | null;
+    costUsd: number;
+    deliveredAt?: string | null;
+    delivery?: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    endedAt: string | null;
+    error: ({
+      code: string;
+      message: string;
+    }) | null;
+    files?: Array<{
+      fileId: string;
+      name: string;
+      size: number;
+    }>;
+    id: string;
+    origin: ({
+      deliveredAt: string | null;
+      delivery: string | null;
+      installationId: string | null;
+      kind: string;
+      sessionName: string | null;
+      taskId: string | null;
+    }) | null;
+    outcome?: ({
+      feedback: string | null;
+      iterations: number;
+      lastResult: string | null;
+      maxIterations: number;
+      rubric: string;
+    }) | null;
+    outputs: Array<{
+      id: string;
+      name: string;
+      size: number;
+    }>;
+    projectId: string;
+    prompt: string;
+    questions?: Array<{
+      answer: string | null;
+      answeredAt: string | null;
+      answeredBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      askedAt: string | null;
+      id: string;
+      options: string[];
+      question: string;
+      status: "pending" | "answered" | "expired";
+    }>;
+    result: string | null;
+    runningSeconds: number;
+    startedAt: string | null;
+    status: string;
+    threadKey?: string | null;
+    tokens: {
+      cacheRead: number;
+      cacheWrite: number;
+      input: number;
+      output: number;
+    };
+    trigger: string;
+    triggerId?: string | null;
+    url: string | null;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.runs.approve`. */
+export type CloudRunsApproveInput = {
+  approval: string;
+  execute?: boolean;
+  run: string;
+};
+
+/** Return shape for `cloud.runs.approve`. */
+export type CloudRunsApproveReturn = {
+  approval: {
+    decidedAt: string | null;
+    decidedBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    id: string;
+    inputPreview: string | null;
+    requestedAt: string | null;
+    server: string | null;
+    status: string;
+    tool: string;
+  };
+  run: {
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    approvals: Array<{
+      decidedAt: string | null;
+      decidedBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      id: string;
+      inputPreview: string | null;
+      requestedAt: string | null;
+      server: string | null;
+      status: string;
+      tool: string;
+    }>;
+    billingMode?: "byok" | "credits";
+    budgetUsd: number | null;
+    chargedBrl?: number | null;
+    costBrl?: number | null;
+    costUsd: number;
+    deliveredAt?: string | null;
+    delivery?: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    endedAt: string | null;
+    error: ({
+      code: string;
+      message: string;
+    }) | null;
+    files?: Array<{
+      fileId: string;
+      name: string;
+      size: number;
+    }>;
+    id: string;
+    origin: ({
+      deliveredAt: string | null;
+      delivery: string | null;
+      installationId: string | null;
+      kind: string;
+      sessionName: string | null;
+      taskId: string | null;
+    }) | null;
+    outcome?: ({
+      feedback: string | null;
+      iterations: number;
+      lastResult: string | null;
+      maxIterations: number;
+      rubric: string;
+    }) | null;
+    outputs: Array<{
+      id: string;
+      name: string;
+      size: number;
+    }>;
+    projectId: string;
+    prompt: string;
+    questions?: Array<{
+      answer: string | null;
+      answeredAt: string | null;
+      answeredBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      askedAt: string | null;
+      id: string;
+      options: string[];
+      question: string;
+      status: "pending" | "answered" | "expired";
+    }>;
+    result: string | null;
+    runningSeconds: number;
+    startedAt: string | null;
+    status: string;
+    threadKey?: string | null;
+    tokens: {
+      cacheRead: number;
+      cacheWrite: number;
+      input: number;
+      output: number;
+    };
+    trigger: string;
+    triggerId?: string | null;
+    url: string | null;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.runs.deny`. */
+export type CloudRunsDenyInput = {
+  approval: string;
+  reason?: string;
+  run: string;
+};
+
+/** Return shape for `cloud.runs.deny`. */
+export type CloudRunsDenyReturn = {
+  approval: {
+    decidedAt: string | null;
+    decidedBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    id: string;
+    inputPreview: string | null;
+    requestedAt: string | null;
+    server: string | null;
+    status: string;
+    tool: string;
+  };
+  run: {
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    approvals: Array<{
+      decidedAt: string | null;
+      decidedBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      id: string;
+      inputPreview: string | null;
+      requestedAt: string | null;
+      server: string | null;
+      status: string;
+      tool: string;
+    }>;
+    billingMode?: "byok" | "credits";
+    budgetUsd: number | null;
+    chargedBrl?: number | null;
+    costBrl?: number | null;
+    costUsd: number;
+    deliveredAt?: string | null;
+    delivery?: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    endedAt: string | null;
+    error: ({
+      code: string;
+      message: string;
+    }) | null;
+    files?: Array<{
+      fileId: string;
+      name: string;
+      size: number;
+    }>;
+    id: string;
+    origin: ({
+      deliveredAt: string | null;
+      delivery: string | null;
+      installationId: string | null;
+      kind: string;
+      sessionName: string | null;
+      taskId: string | null;
+    }) | null;
+    outcome?: ({
+      feedback: string | null;
+      iterations: number;
+      lastResult: string | null;
+      maxIterations: number;
+      rubric: string;
+    }) | null;
+    outputs: Array<{
+      id: string;
+      name: string;
+      size: number;
+    }>;
+    projectId: string;
+    prompt: string;
+    questions?: Array<{
+      answer: string | null;
+      answeredAt: string | null;
+      answeredBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      askedAt: string | null;
+      id: string;
+      options: string[];
+      question: string;
+      status: "pending" | "answered" | "expired";
+    }>;
+    result: string | null;
+    runningSeconds: number;
+    startedAt: string | null;
+    status: string;
+    threadKey?: string | null;
+    tokens: {
+      cacheRead: number;
+      cacheWrite: number;
+      input: number;
+      output: number;
+    };
+    trigger: string;
+    triggerId?: string | null;
+    url: string | null;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.runs.list`. */
+export type CloudRunsListInput = {
+  agent?: string;
+  cursor?: string;
+  limit?: string;
+  project?: string;
+  status?: string;
+};
+
+/** Return shape for `cloud.runs.list`. */
+export type CloudRunsListReturn = {
+  cursor: string | null;
+  project: string;
+  runs: Array<{
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    approvals: Array<{
+      decidedAt: string | null;
+      decidedBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      id: string;
+      inputPreview: string | null;
+      requestedAt: string | null;
+      server: string | null;
+      status: string;
+      tool: string;
+    }>;
+    billingMode?: "byok" | "credits";
+    budgetUsd: number | null;
+    chargedBrl?: number | null;
+    costBrl?: number | null;
+    costUsd: number;
+    deliveredAt?: string | null;
+    delivery?: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    endedAt: string | null;
+    error: ({
+      code: string;
+      message: string;
+    }) | null;
+    files?: Array<{
+      fileId: string;
+      name: string;
+      size: number;
+    }>;
+    id: string;
+    origin: ({
+      deliveredAt: string | null;
+      delivery: string | null;
+      installationId: string | null;
+      kind: string;
+      sessionName: string | null;
+      taskId: string | null;
+    }) | null;
+    outcome?: ({
+      feedback: string | null;
+      iterations: number;
+      lastResult: string | null;
+      maxIterations: number;
+      rubric: string;
+    }) | null;
+    outputs: Array<{
+      id: string;
+      name: string;
+      size: number;
+    }>;
+    projectId: string;
+    prompt: string;
+    questions?: Array<{
+      answer: string | null;
+      answeredAt: string | null;
+      answeredBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      askedAt: string | null;
+      id: string;
+      options: string[];
+      question: string;
+      status: "pending" | "answered" | "expired";
+    }>;
+    result: string | null;
+    runningSeconds: number;
+    startedAt: string | null;
+    status: string;
+    threadKey?: string | null;
+    tokens: {
+      cacheRead: number;
+      cacheWrite: number;
+      input: number;
+      output: number;
+    };
+    trigger: string;
+    triggerId?: string | null;
+    url: string | null;
+  }>;
+  success: true;
+};
+
+/** Input shape for `cloud.runs.outputs`. */
+export type CloudRunsOutputsInput = {
+  download?: string;
+  run: string;
+};
+
+/** Return shape for `cloud.runs.outputs`. */
+export type CloudRunsOutputsReturn = {
+  directory: string | null;
+  downloaded: Array<{
+    bytes: number;
+    id: string;
+    name: string;
+    path: string;
+  }>;
+  outputs: Array<{
+    id: string;
+    name: string;
+    size: number;
+  }>;
+  runId: string;
+  success: true;
+};
+
+/** Input shape for `cloud.runs.reply`. */
+export type CloudRunsReplyInput = {
+  execute?: boolean;
+  run: string;
+  text: string;
+};
+
+/** Return shape for `cloud.runs.reply`. */
+export type CloudRunsReplyReturn = {
+  run: {
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    approvals: Array<{
+      decidedAt: string | null;
+      decidedBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      id: string;
+      inputPreview: string | null;
+      requestedAt: string | null;
+      server: string | null;
+      status: string;
+      tool: string;
+    }>;
+    billingMode?: "byok" | "credits";
+    budgetUsd: number | null;
+    chargedBrl?: number | null;
+    costBrl?: number | null;
+    costUsd: number;
+    deliveredAt?: string | null;
+    delivery?: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    endedAt: string | null;
+    error: ({
+      code: string;
+      message: string;
+    }) | null;
+    files?: Array<{
+      fileId: string;
+      name: string;
+      size: number;
+    }>;
+    id: string;
+    origin: ({
+      deliveredAt: string | null;
+      delivery: string | null;
+      installationId: string | null;
+      kind: string;
+      sessionName: string | null;
+      taskId: string | null;
+    }) | null;
+    outcome?: ({
+      feedback: string | null;
+      iterations: number;
+      lastResult: string | null;
+      maxIterations: number;
+      rubric: string;
+    }) | null;
+    outputs: Array<{
+      id: string;
+      name: string;
+      size: number;
+    }>;
+    projectId: string;
+    prompt: string;
+    questions?: Array<{
+      answer: string | null;
+      answeredAt: string | null;
+      answeredBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      askedAt: string | null;
+      id: string;
+      options: string[];
+      question: string;
+      status: "pending" | "answered" | "expired";
+    }>;
+    result: string | null;
+    runningSeconds: number;
+    startedAt: string | null;
+    status: string;
+    threadKey?: string | null;
+    tokens: {
+      cacheRead: number;
+      cacheWrite: number;
+      input: number;
+      output: number;
+    };
+    trigger: string;
+    triggerId?: string | null;
+    url: string | null;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.runs.show`. */
+export type CloudRunsShowInput = {
+  run: string;
+};
+
+/** Return shape for `cloud.runs.show`. */
+export type CloudRunsShowReturn = {
+  run: {
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    approvals: Array<{
+      decidedAt: string | null;
+      decidedBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      id: string;
+      inputPreview: string | null;
+      requestedAt: string | null;
+      server: string | null;
+      status: string;
+      tool: string;
+    }>;
+    billingMode?: "byok" | "credits";
+    budgetUsd: number | null;
+    chargedBrl?: number | null;
+    costBrl?: number | null;
+    costUsd: number;
+    deliveredAt?: string | null;
+    delivery?: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    endedAt: string | null;
+    error: ({
+      code: string;
+      message: string;
+    }) | null;
+    files?: Array<{
+      fileId: string;
+      name: string;
+      size: number;
+    }>;
+    id: string;
+    origin: ({
+      deliveredAt: string | null;
+      delivery: string | null;
+      installationId: string | null;
+      kind: string;
+      sessionName: string | null;
+      taskId: string | null;
+    }) | null;
+    outcome?: ({
+      feedback: string | null;
+      iterations: number;
+      lastResult: string | null;
+      maxIterations: number;
+      rubric: string;
+    }) | null;
+    outputs: Array<{
+      id: string;
+      name: string;
+      size: number;
+    }>;
+    projectId: string;
+    prompt: string;
+    questions?: Array<{
+      answer: string | null;
+      answeredAt: string | null;
+      answeredBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      askedAt: string | null;
+      id: string;
+      options: string[];
+      question: string;
+      status: "pending" | "answered" | "expired";
+    }>;
+    result: string | null;
+    runningSeconds: number;
+    startedAt: string | null;
+    status: string;
+    threadKey?: string | null;
+    tokens: {
+      cacheRead: number;
+      cacheWrite: number;
+      input: number;
+      output: number;
+    };
+    trigger: string;
+    triggerId?: string | null;
+    url: string | null;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.runs.start`. */
+export type CloudRunsStartInput = {
+  agent: string;
+  bindThread?: boolean;
+  budget?: string;
+  execute?: boolean;
+  file?: string[];
+  idempotencyKey?: string;
+  maxIterations?: string;
+  noDeliver?: boolean;
+  outcome?: string;
+  project?: string;
+  prompt: string;
+  repo?: string[];
+  rowsLimit?: string;
+  rowsView?: string;
+};
+
+/** Return shape for `cloud.runs.start`. */
+export type CloudRunsStartReturn = {
+  run: {
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    approvals: Array<{
+      decidedAt: string | null;
+      decidedBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      id: string;
+      inputPreview: string | null;
+      requestedAt: string | null;
+      server: string | null;
+      status: string;
+      tool: string;
+    }>;
+    billingMode?: "byok" | "credits";
+    budgetUsd: number | null;
+    chargedBrl?: number | null;
+    costBrl?: number | null;
+    costUsd: number;
+    deliveredAt?: string | null;
+    delivery?: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    endedAt: string | null;
+    error: ({
+      code: string;
+      message: string;
+    }) | null;
+    files?: Array<{
+      fileId: string;
+      name: string;
+      size: number;
+    }>;
+    id: string;
+    origin: ({
+      deliveredAt: string | null;
+      delivery: string | null;
+      installationId: string | null;
+      kind: string;
+      sessionName: string | null;
+      taskId: string | null;
+    }) | null;
+    outcome?: ({
+      feedback: string | null;
+      iterations: number;
+      lastResult: string | null;
+      maxIterations: number;
+      rubric: string;
+    }) | null;
+    outputs: Array<{
+      id: string;
+      name: string;
+      size: number;
+    }>;
+    projectId: string;
+    prompt: string;
+    questions?: Array<{
+      answer: string | null;
+      answeredAt: string | null;
+      answeredBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      askedAt: string | null;
+      id: string;
+      options: string[];
+      question: string;
+      status: "pending" | "answered" | "expired";
+    }>;
+    result: string | null;
+    runningSeconds: number;
+    startedAt: string | null;
+    status: string;
+    threadKey?: string | null;
+    tokens: {
+      cacheRead: number;
+      cacheWrite: number;
+      input: number;
+      output: number;
+    };
+    trigger: string;
+    triggerId?: string | null;
+    url: string | null;
+  };
+  success: true;
+  thread?: {
+    cardMessageId: string | null;
+    channel: "slack" | "whatsapp";
+    threadKey: string;
+  };
+};
+
+/** Input shape for `cloud.runs.stop`. */
+export type CloudRunsStopInput = {
+  run: string;
+};
+
+/** Return shape for `cloud.runs.stop`. */
+export type CloudRunsStopReturn = {
+  run: {
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    approvals: Array<{
+      decidedAt: string | null;
+      decidedBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      id: string;
+      inputPreview: string | null;
+      requestedAt: string | null;
+      server: string | null;
+      status: string;
+      tool: string;
+    }>;
+    billingMode?: "byok" | "credits";
+    budgetUsd: number | null;
+    chargedBrl?: number | null;
+    costBrl?: number | null;
+    costUsd: number;
+    deliveredAt?: string | null;
+    delivery?: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    endedAt: string | null;
+    error: ({
+      code: string;
+      message: string;
+    }) | null;
+    files?: Array<{
+      fileId: string;
+      name: string;
+      size: number;
+    }>;
+    id: string;
+    origin: ({
+      deliveredAt: string | null;
+      delivery: string | null;
+      installationId: string | null;
+      kind: string;
+      sessionName: string | null;
+      taskId: string | null;
+    }) | null;
+    outcome?: ({
+      feedback: string | null;
+      iterations: number;
+      lastResult: string | null;
+      maxIterations: number;
+      rubric: string;
+    }) | null;
+    outputs: Array<{
+      id: string;
+      name: string;
+      size: number;
+    }>;
+    projectId: string;
+    prompt: string;
+    questions?: Array<{
+      answer: string | null;
+      answeredAt: string | null;
+      answeredBy: ({
+        id: string;
+        name: string | null;
+      }) | null;
+      askedAt: string | null;
+      id: string;
+      options: string[];
+      question: string;
+      status: "pending" | "answered" | "expired";
+    }>;
+    result: string | null;
+    runningSeconds: number;
+    startedAt: string | null;
+    status: string;
+    threadKey?: string | null;
+    tokens: {
+      cacheRead: number;
+      cacheWrite: number;
+      input: number;
+      output: number;
+    };
+    trigger: string;
+    triggerId?: string | null;
+    url: string | null;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.schedules.add`. */
+export type CloudSchedulesAddInput = {
+  agent: string;
+  budget?: string;
+  cron?: string;
+  disabled?: boolean;
+  execute?: boolean;
+  noDeliver?: boolean;
+  project?: string;
+  prompt?: string;
+  timezone?: string;
+};
+
+/** Return shape for `cloud.schedules.add`. */
+export type CloudSchedulesAddReturn = {
+  schedule: {
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    budgetUsd: number | null;
+    cron: string;
+    delivery?: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    enabled: boolean;
+    id: string;
+    lastRunAt: string | null;
+    lastRunId: string | null;
+    nextRunAt: string | null;
+    prompt: string | null;
+    timezone: string;
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.schedules.list`. */
+export type CloudSchedulesListInput = {
+  limit?: string;
+  offset?: string;
+  project?: string;
+};
+
+/** Return shape for `cloud.schedules.list`. */
+export type CloudSchedulesListReturn = {
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  project: string;
+  schedules: Array<{
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    budgetUsd: number | null;
+    cron: string;
+    delivery?: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    enabled: boolean;
+    id: string;
+    lastRunAt: string | null;
+    lastRunId: string | null;
+    nextRunAt: string | null;
+    prompt: string | null;
+    timezone: string;
+  }>;
+  success: true;
+};
+
+/** Input shape for `cloud.schedules.remove`. */
+export type CloudSchedulesRemoveInput = {
+  id: string;
+};
+
+/** Return shape for `cloud.schedules.remove`. */
+export type CloudSchedulesRemoveReturn = {
+  id: string;
+  removed: true;
+  success: true;
+};
+
+/** Input shape for `cloud.schedules.update`. */
+export type CloudSchedulesUpdateInput = {
+  budget?: string;
+  cron?: string;
+  disable?: boolean;
+  enable?: boolean;
+  execute?: boolean;
+  heartbeat?: boolean;
+  id: string;
+  noDeliver?: boolean;
+  project?: string;
+  prompt?: string;
+  timezone?: string;
+};
+
+/** Return shape for `cloud.schedules.update`. */
+export type CloudSchedulesUpdateReturn = {
+  schedule: {
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    budgetUsd: number | null;
+    cron: string;
+    delivery?: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    enabled: boolean;
+    id: string;
+    lastRunAt: string | null;
+    lastRunId: string | null;
+    nextRunAt: string | null;
+    prompt: string | null;
+    timezone: string;
+  };
+  success: true;
 };
 
 /** Input shape for `cloud.scope.clear`. */
@@ -4007,6 +10431,8 @@ export type CloudScopeSetReturn = {
   action: "set";
   scope: {
     consoleUrl: string;
+    createdAt: number;
+    metadata?: (Record<string, unknown>) | null;
     organization?: ({
       id?: string | null;
       name?: string | null;
@@ -4018,7 +10444,10 @@ export type CloudScopeSetReturn = {
       ref: string;
       slug?: string | null;
     }) | null;
-    source: "explicit" | "runtime_context" | "local_project_mapping" | "session_default" | "agent_default" | "workspace_default" | "global_default" | "cloud_credentials" | "env_compat" | "single_remote_project";
+    scopeKey: string;
+    scopeKind: "session" | "agent" | "workspace" | "global";
+    sourceNote?: string | null;
+    updatedAt: number;
   };
   success: true;
   target: {
@@ -4050,6 +10479,419 @@ export type CloudScopeShowReturn = {
     source: "explicit" | "runtime_context" | "local_project_mapping" | "session_default" | "agent_default" | "workspace_default" | "global_default" | "cloud_credentials" | "env_compat" | "single_remote_project";
   };
   success: true;
+};
+
+/** Input shape for `cloud.secrets.list`. */
+export type CloudSecretsListInput = {
+  limit?: string;
+  offset?: string;
+  project?: string;
+};
+
+/** Return shape for `cloud.secrets.list`. */
+export type CloudSecretsListReturn = {
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  project: string | null;
+  secrets: Array<{
+    allowedHosts: string[];
+    id: string;
+    lastUsedAt: string | null;
+    name: string;
+    projectId: string | null;
+    updatedAt: string | null;
+    updatedBy: ({
+      id: string;
+      name: string | null;
+    }) | null;
+    valueHint: string | null;
+  }>;
+  success: true;
+};
+
+/** Input shape for `cloud.secrets.remove`. */
+export type CloudSecretsRemoveInput = {
+  project?: string;
+  secret: string;
+};
+
+/** Return shape for `cloud.secrets.remove`. */
+export type CloudSecretsRemoveReturn = {
+  id: string;
+  name: string;
+  removed: true;
+  success: true;
+};
+
+/** Input shape for `cloud.settings.set`. */
+export type CloudSettingsSetInput = {
+  billingMode?: string;
+  dailyEventRuns?: string;
+  execute?: boolean;
+  monthlyCap?: string;
+};
+
+/** Return shape for `cloud.settings.set`. */
+export type CloudSettingsSetReturn = {
+  changes: string[];
+  settings: {
+    billingMode: "byok" | "credits";
+    dailyEventRunsCap: number;
+    gatewayAvailable: boolean;
+    monthSpentUsd: number;
+    monthlyCapUsd: number | null;
+    pausedAt: string | null;
+    pausedReason: string | null;
+    webhook: {
+      configured: boolean;
+      lastEventAt: string | null;
+      url: string | null;
+    };
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.settings.show`. */
+export type CloudSettingsShowInput = Record<string, never>;
+
+/** Return shape for `cloud.settings.show`. */
+export type CloudSettingsShowReturn = {
+  settings: {
+    billingMode: "byok" | "credits";
+    dailyEventRunsCap: number;
+    gatewayAvailable: boolean;
+    monthSpentUsd: number;
+    monthlyCapUsd: number | null;
+    pausedAt: string | null;
+    pausedReason: string | null;
+    webhook: {
+      configured: boolean;
+      lastEventAt: string | null;
+      url: string | null;
+    };
+  };
+  success: true;
+};
+
+/** Input shape for `cloud.triggers.create`. */
+export type CloudTriggersCreateInput = {
+  agent: string;
+  base?: string;
+  batchWindow?: string;
+  budget?: string;
+  dailyCap?: string;
+  dedupeWindow?: string;
+  deliverTo?: string;
+  disabled?: boolean;
+  events?: string[];
+  execute?: boolean;
+  mailbox?: string;
+  project?: string;
+  prompt?: string;
+  site?: string;
+  source?: string;
+  view?: string;
+};
+
+/** Return shape for `cloud.triggers.create`. */
+export type CloudTriggersCreateReturn = {
+  success: true;
+  trigger: {
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    batchWindowSeconds: number;
+    budgetUsd: number | null;
+    dailyCap: number;
+    dedupeWindowSeconds: number;
+    delivery: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    enabled: boolean;
+    filter: {
+      baseId?: string;
+      events?: string[];
+      mailboxId?: string;
+      siteId?: string;
+      viewId?: string;
+    };
+    firedToday: number;
+    id: string;
+    lastFiredAt: string | null;
+    lastRunId: string | null;
+    pausedReason: string | null;
+    pendingEvents: number;
+    projectId: string;
+    prompt: string;
+    source: "bases" | "mail" | "meetings" | "pages_comments";
+  };
+};
+
+/** Input shape for `cloud.triggers.list`. */
+export type CloudTriggersListInput = {
+  limit?: string;
+  offset?: string;
+  project?: string;
+};
+
+/** Return shape for `cloud.triggers.list`. */
+export type CloudTriggersListReturn = {
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  project: string;
+  success: true;
+  triggers: Array<{
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    batchWindowSeconds: number;
+    budgetUsd: number | null;
+    dailyCap: number;
+    dedupeWindowSeconds: number;
+    delivery: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    enabled: boolean;
+    filter: {
+      baseId?: string;
+      events?: string[];
+      mailboxId?: string;
+      siteId?: string;
+      viewId?: string;
+    };
+    firedToday: number;
+    id: string;
+    lastFiredAt: string | null;
+    lastRunId: string | null;
+    pausedReason: string | null;
+    pendingEvents: number;
+    projectId: string;
+    prompt: string;
+    source: "bases" | "mail" | "meetings" | "pages_comments";
+  }>;
+};
+
+/** Input shape for `cloud.triggers.remove`. */
+export type CloudTriggersRemoveInput = {
+  id: string;
+};
+
+/** Return shape for `cloud.triggers.remove`. */
+export type CloudTriggersRemoveReturn = {
+  id: string;
+  removed: true;
+  success: true;
+};
+
+/** Input shape for `cloud.triggers.test`. */
+export type CloudTriggersTestInput = {
+  id: string;
+};
+
+/** Return shape for `cloud.triggers.test`. */
+export type CloudTriggersTestReturn = {
+  id: string;
+  success: true;
+  test: {
+    blockedBy: string | null;
+    eventCount: number;
+    prompt: string | null;
+    sample: boolean;
+  };
+};
+
+/** Input shape for `cloud.triggers.update`. */
+export type CloudTriggersUpdateInput = {
+  batchWindow?: string;
+  budget?: string;
+  dailyCap?: string;
+  dedupeWindow?: string;
+  deliverTo?: string;
+  disable?: boolean;
+  enable?: boolean;
+  events?: string[];
+  execute?: boolean;
+  id: string;
+  project?: string;
+  prompt?: string;
+};
+
+/** Return shape for `cloud.triggers.update`. */
+export type CloudTriggersUpdateReturn = {
+  success: true;
+  trigger: {
+    actor: {
+      id: string;
+      name: string | null;
+    };
+    agentId: string;
+    agentName: string;
+    batchWindowSeconds: number;
+    budgetUsd: number | null;
+    dailyCap: number;
+    dedupeWindowSeconds: number;
+    delivery: ({
+      chat?: ({
+        channel: string;
+        chatId: string;
+        instanceId?: string | null;
+        threadId?: string | null;
+      }) | null;
+      installationId?: string;
+      kind: "session" | "page_room" | "none";
+      roomId?: string;
+      sessionName?: string;
+      siteId?: string;
+    }) | null;
+    enabled: boolean;
+    filter: {
+      baseId?: string;
+      events?: string[];
+      mailboxId?: string;
+      siteId?: string;
+      viewId?: string;
+    };
+    firedToday: number;
+    id: string;
+    lastFiredAt: string | null;
+    lastRunId: string | null;
+    pausedReason: string | null;
+    pendingEvents: number;
+    projectId: string;
+    prompt: string;
+    source: "bases" | "mail" | "meetings" | "pages_comments";
+  };
+};
+
+/** Input shape for `cloud.webhook.remove`. */
+export type CloudWebhookRemoveInput = Record<string, never>;
+
+/** Return shape for `cloud.webhook.remove`. */
+export type CloudWebhookRemoveReturn = {
+  success: true;
+  webhook: {
+    configured: boolean;
+    lastEventAt: string | null;
+    url: string | null;
+  };
+};
+
+/** Input shape for `cloud.webhook.show`. */
+export type CloudWebhookShowInput = Record<string, never>;
+
+/** Return shape for `cloud.webhook.show`. */
+export type CloudWebhookShowReturn = {
+  success: true;
+  webhook: {
+    configured: boolean;
+    lastEventAt: string | null;
+    url: string | null;
+  };
+};
+
+/** Input shape for `cloud.worker.disable`. */
+export type CloudWorkerDisableInput = Record<string, never>;
+
+/** Return shape for `cloud.worker.disable`. */
+export type CloudWorkerDisableReturn = {
+  changed: boolean;
+  enabled: boolean;
+  enabledAt: string | null;
+  success: true;
+};
+
+/** Input shape for `cloud.worker.key.remove`. */
+export type CloudWorkerKeyRemoveInput = {
+  workerId: string;
+};
+
+/** Return shape for `cloud.worker.key.remove`. */
+export type CloudWorkerKeyRemoveReturn = {
+  removed: boolean;
+  success: true;
+  workerId: string;
+};
+
+/** Input shape for `cloud.worker.list`. */
+export type CloudWorkerListInput = {
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `cloud.worker.list`. */
+export type CloudWorkerListReturn = {
+  enabled: boolean;
+  enabledAt: string | null;
+  orphanKeys: string[];
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  success: true;
+  workers: Array<{
+    agentId: string;
+    agentName: string;
+    id: string;
+    installationId: string;
+    lastError: string | null;
+    lastSeenAt: string | null;
+    local: ({
+      error: string | null;
+      restartAt: string | null;
+      state: "running" | "waiting_key" | "backoff";
+    }) | null;
+    localKey: boolean;
+    projectId: string;
+    providerEnvironmentId: string;
+    status: "waiting_key" | "online" | "offline" | "disabled";
+    thisMachine: boolean;
+    workdir: string;
+  }>;
 };
 
 /** Input shape for `commands.list`. */
@@ -4233,12 +11075,16 @@ export type ConnectorsListInput = {
 /** Return shape for `connectors.list`. */
 export type ConnectorsListReturn = {
   connections: Array<{
+    accessMode?: "full" | "read_only";
     createdAt: string;
     displayName: string;
+    externalAccountLogin?: string | null;
     id: string;
-    projectId: string;
+    isDefault?: boolean;
+    projectId: string | null;
     provider: string;
     requiresReauth: boolean;
+    scopeKind?: "user" | "organization";
     scopes: string[];
     status: string;
   }>;
@@ -4248,6 +11094,24 @@ export type ConnectorsListReturn = {
     returned: number;
     total: number;
   };
+};
+
+/** Input shape for `connectors.mode`. */
+export type ConnectorsModeInput = {
+  agent: string;
+  execute?: boolean;
+  mode?: "owner" | "person-asking" | "person_asking" | "shared";
+  provider: string;
+};
+
+/** Return shape for `connectors.mode`. */
+export type ConnectorsModeReturn = {
+  agentId: string;
+  changed: boolean;
+  label: string;
+  mode: "owner" | "person_asking" | "shared";
+  previousMode: "owner" | "person_asking" | "shared";
+  provider: string;
 };
 
 /** Input shape for `connectors.revoke`. */
@@ -4271,16 +11135,21 @@ export type ConnectorsShowInput = {
 /** Return shape for `connectors.show`. */
 export type ConnectorsShowReturn = {
   connection: {
+    accessMode?: "full" | "read_only";
     capabilities: string[];
     createdAt: string;
     displayName: string;
     externalAccountLogin: string | null;
     grantedAt: string;
     id: string;
+    isDefault?: boolean;
     lastReauthAt: string | null;
-    projectId: string;
+    lastUsedAt?: string | null;
+    projectId: string | null;
     provider: string;
     requiresReauth: boolean;
+    revokedAt?: string | null;
+    scopeKind?: "user" | "organization";
     scopes: string[];
     status: string;
   };
@@ -4346,6 +11215,7 @@ export type ContactsBackfillReturn = Record<string, unknown>;
 /** Input shape for `contacts.block`. */
 export type ContactsBlockInput = {
   contact: string;
+  dryRun?: boolean;
 };
 
 /** Return shape for `contacts.block`. */
@@ -4402,6 +11272,30 @@ export type ContactsLinkInput = {
 
 /** Return shape for `contacts.link`. */
 export type ContactsLinkReturn = Record<string, unknown>;
+
+/** Input shape for `contacts.link-agent`. */
+export type ContactsLinkAgentInput = {
+  agent: string;
+  channel?: string;
+  id?: string;
+  instance?: string;
+  name?: string;
+  reason?: string;
+};
+
+/** Return shape for `contacts.link-agent`. */
+export type ContactsLinkAgentReturn = {
+  agent: string;
+  identity: {
+    channel: string;
+    id: string;
+    instanceId: string;
+    ownerId: string | null;
+    ownerType: string | null;
+    platformUserId: string;
+  };
+  status: "linked";
+};
 
 /** Input shape for `contacts.list`. */
 export type ContactsListInput = {
@@ -4558,6 +11452,29 @@ export type ContactsUnlinkInput = {
 /** Return shape for `contacts.unlink`. */
 export type ContactsUnlinkReturn = Record<string, unknown>;
 
+/** Input shape for `contacts.unlink-agent`. */
+export type ContactsUnlinkAgentInput = {
+  platformIdentity: string;
+  reason?: string;
+};
+
+/** Return shape for `contacts.unlink-agent`. */
+export type ContactsUnlinkAgentReturn = {
+  agent: string;
+  changedCount: number;
+  identity: {
+    channel: string;
+    id: string;
+    instanceId: string;
+    linkReason: string | null;
+    ownerId: string | null;
+    ownerType: string | null;
+    platformUserId: string;
+  };
+  reason: string;
+  status: "unlinked";
+};
+
 /** Input shape for `contacts.untag`. */
 export type ContactsUntagInput = {
   contact: string;
@@ -4586,6 +11503,20 @@ export type ContextAuthorizeReturn = {
   objectType: string;
   permission: string;
   reason: string | null;
+};
+
+/** Input shape for `context.bridge-tool-hook`. */
+export type ContextBridgeToolHookInput = {
+  payload?: string;
+};
+
+/** Return shape for `context.bridge-tool-hook`. */
+export type ContextBridgeToolHookReturn = {
+  hookSpecificOutput?: {
+    hookEventName: "PreToolUse";
+    permissionDecision: "deny";
+    permissionDecisionReason: string;
+  };
 };
 
 /** Input shape for `context.capabilities`. */
@@ -4878,6 +11809,7 @@ export type ContextIssueInput = {
   cliName: string;
   inherit?: boolean;
   ttl?: string;
+  withSessionActor?: boolean;
 };
 
 /** Return shape for `context.issue`. */
@@ -4909,6 +11841,7 @@ export type ContextIssueReturn = {
     instanceId?: string;
     threadId?: string;
   }) | null;
+  warnings?: string[];
 };
 
 /** Input shape for `context.lineage`. */
@@ -5410,7 +12343,7 @@ export type CredentialsConnectionsDisableInput = {
 /** Return shape for `credentials.connections.disable`. */
 export type CredentialsConnectionsDisableReturn = {
   connection: ({
-    backend: "keychain" | "vault";
+    backend: "file" | "keychain" | "vault";
     connection: string;
     createdAt: number;
     id: string;
@@ -5432,7 +12365,7 @@ export type CredentialsConnectionsEnableInput = {
 /** Return shape for `credentials.connections.enable`. */
 export type CredentialsConnectionsEnableReturn = {
   connection: ({
-    backend: "keychain" | "vault";
+    backend: "file" | "keychain" | "vault";
     connection: string;
     createdAt: number;
     id: string;
@@ -5443,6 +12376,58 @@ export type CredentialsConnectionsEnableReturn = {
     status: "active" | "disabled";
     updatedAt: number;
   }) | null;
+};
+
+/** Input shape for `credentials.connections.inventory`. */
+export type CredentialsConnectionsInventoryInput = {
+  auditLimit?: string;
+  skipDescribe?: boolean;
+};
+
+/** Return shape for `credentials.connections.inventory`. */
+export type CredentialsConnectionsInventoryReturn = {
+  audit: Array<{
+    action: string;
+    at: number;
+    connection: string;
+    decision: string;
+    errorCode: string | null;
+    provider: string;
+    resultStatus: string | null;
+  }>;
+  degraded: boolean;
+  degradedReasons: Array<"unsupported" | "not_configured" | "forbidden" | "sealed" | "unreachable" | "invalid_ref" | "redirected" | "error">;
+  generatedAt: number;
+  items: Array<{
+    backend: "file" | "keychain" | "vault";
+    connection: string;
+    createdAt: number;
+    disabledAt: number | null;
+    expiresAt: number | null;
+    id: string;
+    label: string | null;
+    lastUsedAt: number | null;
+    owner: string | null;
+    provider: string;
+    purpose: string | null;
+    rotatedAt: number | null;
+    scopes: string[];
+    secret: (({
+      available: true;
+      createdAt: number | null;
+      deleted: boolean;
+      exists: boolean;
+      updatedAt: number | null;
+      version: number | null;
+    }) | ({
+      available: false;
+      reason: "unsupported" | "not_configured" | "forbidden" | "sealed" | "unreachable" | "invalid_ref" | "redirected" | "error";
+    })) | null;
+    secretRefAlias: string;
+    status: "active" | "disabled";
+    updatedAt: number;
+  }>;
+  total: number;
 };
 
 /** Input shape for `credentials.connections.list`. */
@@ -5458,7 +12443,7 @@ export type CredentialsConnectionsListInput = {
 /** Return shape for `credentials.connections.list`. */
 export type CredentialsConnectionsListReturn = {
   items: Array<{
-    backend: "keychain" | "vault";
+    backend: "file" | "keychain" | "vault";
     connection: string;
     createdAt: number;
     id: string;
@@ -5490,7 +12475,7 @@ export type CredentialsConnectionsShowInput = {
 /** Return shape for `credentials.connections.show`. */
 export type CredentialsConnectionsShowReturn = {
   connection: {
-    backend: "keychain" | "vault";
+    backend: "file" | "keychain" | "vault";
     connection: string;
     createdAt: number;
     id: string;
@@ -5520,6 +12505,42 @@ export type CredentialsPoliciesExplainReturn = {
   connection: string;
   provider: string;
   requiredCapabilities: string[];
+};
+
+/** Input shape for `credentials.request`. */
+export type CredentialsRequestInput = {
+  backend?: string;
+  execute?: boolean;
+  label?: string;
+  reason?: string;
+  scopes?: string;
+  target: string;
+  user?: string;
+};
+
+/** Return shape for `credentials.request`. */
+export type CredentialsRequestReturn = {
+  delivery: "ephemeral" | "link";
+  expiresAt: number;
+  keyFingerprint?: string;
+  requestId: string;
+  target: string;
+  url?: string;
+};
+
+/** Input shape for `credentials.request-status`. */
+export type CredentialsRequestStatusInput = {
+  requestId: string;
+  target: string;
+};
+
+/** Return shape for `credentials.request-status`. */
+export type CredentialsRequestStatusReturn = {
+  activation: "not_requested";
+  receipt?: string;
+  requestId: string;
+  status: string;
+  target: string;
 };
 
 /** Input shape for `crm.account`. */
@@ -6324,6 +13345,32 @@ export type CrmTaskSnoozeReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `cron.ack-failures`. */
+export type CronAckFailuresInput = {
+  execute?: boolean;
+  job?: string;
+};
+
+/** Return shape for `cron.ack-failures`. */
+export type CronAckFailuresReturn = {
+  changedCount: number;
+  denied: number;
+  jobs: Array<{
+    jobId: string;
+    name: string | null;
+    newestAt: string;
+    oldestAt: string;
+    ownerAgentId: string | null;
+    runs: number;
+  }>;
+  pending: number;
+  status: "acknowledged";
+  target: {
+    id: string;
+    type: "cron";
+  };
+};
+
 /** Input shape for `cron.add`. */
 export type CronAddInput = {
   account?: string;
@@ -6340,9 +13387,12 @@ export type CronAddInput = {
   message?: string;
   name: string;
   onError?: string;
+  reportTo?: string;
   shell?: string;
+  thread?: boolean;
   timeout?: string;
   tz?: string;
+  visible?: boolean;
 };
 
 /** Return shape for `cron.add`. */
@@ -6354,6 +13404,7 @@ export type CronAddReturn = {
     type: string;
     [k: string]: unknown;
   };
+  warnings?: string[];
   [k: string]: unknown;
 };
 
@@ -6371,6 +13422,7 @@ export type CronDisableReturn = {
     type: string;
     [k: string]: unknown;
   };
+  warnings?: string[];
   [k: string]: unknown;
 };
 
@@ -6388,6 +13440,7 @@ export type CronEnableReturn = {
     type: string;
     [k: string]: unknown;
   };
+  warnings?: string[];
   [k: string]: unknown;
 };
 
@@ -6434,6 +13487,7 @@ export type CronRmReturn = {
     type: string;
     [k: string]: unknown;
   };
+  warnings?: string[];
   [k: string]: unknown;
 };
 
@@ -6452,6 +13506,7 @@ export type CronRunReturn = {
     type: string;
     [k: string]: unknown;
   };
+  warnings?: string[];
   [k: string]: unknown;
 };
 
@@ -6471,6 +13526,7 @@ export type CronSetReturn = {
     type: string;
     [k: string]: unknown;
   };
+  warnings?: string[];
   [k: string]: unknown;
 };
 
@@ -6538,6 +13594,54 @@ export type DaemonLogsReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `daemon.profile`. */
+export type DaemonProfileInput = {
+  for?: string;
+};
+
+/** Return shape for `daemon.profile`. */
+export type DaemonProfileReturn = {
+  cpuShare: number | null;
+  forMs: number;
+  js: {
+    frames: Array<{
+      at: string;
+      resolved: false;
+      samples: number;
+      share: number;
+    }>;
+    native: Array<{
+      name: string;
+      samples: number;
+      share: number;
+    }>;
+    note: string;
+    samplerActiveSince: number | null;
+    samples: number;
+  };
+  loop: {
+    lateTicks: number;
+    maxLagMs: number;
+    probes: number;
+  };
+  requestedSeconds?: number;
+  sql: {
+    recording: boolean;
+    top: Array<{
+      callers: Array<{
+        at: string;
+        ms: number;
+      }>;
+      calls: number;
+      maxMs: number;
+      sql: string;
+      totalMs: number;
+    }>;
+    totalMs: number;
+    windowMs: number;
+  };
+};
+
 /** Input shape for `daemon.restart`. */
 export type DaemonRestartInput = {
   build?: boolean;
@@ -6575,14 +13679,21 @@ export type DaemonStatusReturn = {
     alignment: "aligned" | "drifted" | "unknown" | "not_running";
     channels: {
       bundlePath: string | null;
+      codeStale: boolean;
       cwd: string | null;
+      diskVersion: string | null;
+      envStale: boolean;
+      identityVerified: boolean;
       managed: boolean;
       matchesCli: boolean | null;
       name: string;
       online: boolean;
       pid: number | null;
+      runningVersion: string | null;
+      stale: boolean;
+      startedAt: number | null;
       status: string;
-      version: string | null;
+      warnings: string[];
     };
     cli: {
       bundlePath: string | null;
@@ -6591,16 +13702,24 @@ export type DaemonStatusReturn = {
     };
     daemon: {
       bundlePath: string | null;
+      codeStale: boolean;
       cwd: string | null;
+      diskVersion: string | null;
+      envStale: boolean;
+      identityVerified: boolean;
       managed: boolean;
       matchesCli: boolean | null;
       name: string;
       online: boolean;
       pid: number | null;
+      runningVersion: string | null;
+      stale: boolean;
+      startedAt: number | null;
       status: string;
-      version: string | null;
+      warnings: string[];
     };
   };
+  warnings: string[];
   [k: string]: unknown;
 };
 
@@ -6622,6 +13741,575 @@ export type DaemonUninstallReturn = {
   action: string;
   changed: boolean;
   [k: string]: unknown;
+};
+
+/** Input shape for `daemon.update`. */
+export type DaemonUpdateInput = {
+  expectedIntegrity?: string;
+  next?: boolean;
+  runningRelease?: string;
+  stable?: boolean;
+  version?: string;
+};
+
+/** Return shape for `daemon.update`. */
+export type DaemonUpdateReturn = {
+  action: "update";
+  changed: true;
+  logPath: string;
+  message: string;
+  mode: "handoff";
+  origin: {
+    sessionName: string;
+  };
+  package: string;
+  requested: string;
+  resultPath: string;
+  runId: string;
+  success: true;
+};
+
+/** Input shape for `db.prune`. */
+export type DbPruneInput = {
+  checkpoint?: boolean;
+  dryRun?: boolean;
+  execute?: boolean;
+  vacuum?: boolean;
+};
+
+/** Return shape for `db.prune`. */
+export type DbPruneReturn = ({
+  auditLog: number;
+  costEvents: number;
+  expiredSessions: number;
+  limitReached?: boolean;
+  messageMetadata: number;
+  sessionEvents: number;
+  sessionTraceBlobs: number;
+  vacuumed: boolean;
+  vacuumedBytesReclaimed?: number;
+  walCheckpointed: boolean;
+}) | ({
+  command: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "owner-command";
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+  target: string;
+});
+
+/** Input shape for `decisions.answer`. */
+export type DecisionsAnswerInput = {
+  by?: string;
+  chosen?: string;
+  confirmRisk?: boolean;
+  execute?: boolean;
+  id: string;
+  revision?: string;
+  scope?: string;
+  sourceMessage?: string;
+  sourceQuote?: string;
+  supersedes?: string;
+  text?: string;
+};
+
+/** Return shape for `decisions.answer`. */
+export type DecisionsAnswerReturn = {
+  created?: boolean;
+  decision: {
+    answer: string | null;
+    answerChoiceId: string | null;
+    answeredAt: number | null;
+    answeredBy: string | null;
+    ask: string;
+    askedAt: number;
+    askedBy: string | null;
+    blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
+    createdAt: number;
+    id: string;
+    key: string;
+    origin: {
+      chatId: string | null;
+      id: string;
+      sessionKey: string | null;
+      type: "task" | "thread";
+    };
+    ownerId: string | null;
+    ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
+    revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
+    status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
+    updatedAt: number;
+  };
+  deliveries: Array<{
+    attempts: number;
+    decisionId: string;
+    deliveredAt: number | null;
+    id: string;
+    kind: "question" | "answer";
+    lastError: string | null;
+    nextAttemptAt: number;
+    revision: number;
+    status: "pending" | "publishing" | "published" | "accepting" | "delivered" | "failed" | "uncertain" | "superseded";
+  }>;
+};
+
+/** Input shape for `decisions.ask`. */
+export type DecisionsAskInput = {
+  ask?: string;
+  blocks?: boolean;
+  choiceJson?: string;
+  execute?: boolean;
+  key?: string;
+  owner?: string;
+  scope?: string;
+  task?: string;
+  thread?: string;
+};
+
+/** Return shape for `decisions.ask`. */
+export type DecisionsAskReturn = {
+  created?: boolean;
+  decision: {
+    answer: string | null;
+    answerChoiceId: string | null;
+    answeredAt: number | null;
+    answeredBy: string | null;
+    ask: string;
+    askedAt: number;
+    askedBy: string | null;
+    blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
+    createdAt: number;
+    id: string;
+    key: string;
+    origin: {
+      chatId: string | null;
+      id: string;
+      sessionKey: string | null;
+      type: "task" | "thread";
+    };
+    ownerId: string | null;
+    ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
+    revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
+    status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
+    updatedAt: number;
+  };
+  deliveries: Array<{
+    attempts: number;
+    decisionId: string;
+    deliveredAt: number | null;
+    id: string;
+    kind: "question" | "answer";
+    lastError: string | null;
+    nextAttemptAt: number;
+    revision: number;
+    status: "pending" | "publishing" | "published" | "accepting" | "delivered" | "failed" | "uncertain" | "superseded";
+  }>;
+};
+
+/** Input shape for `decisions.list`. */
+export type DecisionsListInput = {
+  all?: boolean;
+  answeredSince?: string;
+  limit?: string;
+  offset?: string;
+  scope?: string;
+  task?: string;
+  thread?: string;
+};
+
+/** Return shape for `decisions.list`. */
+export type DecisionsListReturn = {
+  decisions: Array<{
+    answer: string | null;
+    answerChoiceId: string | null;
+    answeredAt: number | null;
+    answeredBy: string | null;
+    ask: string;
+    askedAt: number;
+    askedBy: string | null;
+    blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
+    createdAt: number;
+    id: string;
+    key: string;
+    origin: {
+      chatId: string | null;
+      id: string;
+      sessionKey: string | null;
+      type: "task" | "thread";
+    };
+    ownerId: string | null;
+    ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
+    revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
+    status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
+    updatedAt: number;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+};
+
+/** Input shape for `decisions.resolve-delivery`. */
+export type DecisionsResolveDeliveryInput = {
+  evidence?: string;
+  execute?: boolean;
+  id: string;
+  outcome?: string;
+};
+
+/** Return shape for `decisions.resolve-delivery`. */
+export type DecisionsResolveDeliveryReturn = {
+  created?: boolean;
+  decision: {
+    answer: string | null;
+    answerChoiceId: string | null;
+    answeredAt: number | null;
+    answeredBy: string | null;
+    ask: string;
+    askedAt: number;
+    askedBy: string | null;
+    blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
+    createdAt: number;
+    id: string;
+    key: string;
+    origin: {
+      chatId: string | null;
+      id: string;
+      sessionKey: string | null;
+      type: "task" | "thread";
+    };
+    ownerId: string | null;
+    ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
+    revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
+    status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
+    updatedAt: number;
+  };
+  deliveries: Array<{
+    attempts: number;
+    decisionId: string;
+    deliveredAt: number | null;
+    id: string;
+    kind: "question" | "answer";
+    lastError: string | null;
+    nextAttemptAt: number;
+    revision: number;
+    status: "pending" | "publishing" | "published" | "accepting" | "delivered" | "failed" | "uncertain" | "superseded";
+  }>;
+};
+
+/** Input shape for `decisions.retry`. */
+export type DecisionsRetryInput = {
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `decisions.retry`. */
+export type DecisionsRetryReturn = {
+  created?: boolean;
+  decision: {
+    answer: string | null;
+    answerChoiceId: string | null;
+    answeredAt: number | null;
+    answeredBy: string | null;
+    ask: string;
+    askedAt: number;
+    askedBy: string | null;
+    blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
+    createdAt: number;
+    id: string;
+    key: string;
+    origin: {
+      chatId: string | null;
+      id: string;
+      sessionKey: string | null;
+      type: "task" | "thread";
+    };
+    ownerId: string | null;
+    ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
+    revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
+    status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
+    updatedAt: number;
+  };
+  deliveries: Array<{
+    attempts: number;
+    decisionId: string;
+    deliveredAt: number | null;
+    id: string;
+    kind: "question" | "answer";
+    lastError: string | null;
+    nextAttemptAt: number;
+    revision: number;
+    status: "pending" | "publishing" | "published" | "accepting" | "delivered" | "failed" | "uncertain" | "superseded";
+  }>;
+};
+
+/** Input shape for `decisions.show`. */
+export type DecisionsShowInput = {
+  id: string;
+};
+
+/** Return shape for `decisions.show`. */
+export type DecisionsShowReturn = {
+  created?: boolean;
+  decision: {
+    answer: string | null;
+    answerChoiceId: string | null;
+    answeredAt: number | null;
+    answeredBy: string | null;
+    ask: string;
+    askedAt: number;
+    askedBy: string | null;
+    blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
+    createdAt: number;
+    id: string;
+    key: string;
+    origin: {
+      chatId: string | null;
+      id: string;
+      sessionKey: string | null;
+      type: "task" | "thread";
+    };
+    ownerId: string | null;
+    ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
+    revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
+    status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
+    updatedAt: number;
+  };
+  deliveries: Array<{
+    attempts: number;
+    decisionId: string;
+    deliveredAt: number | null;
+    id: string;
+    kind: "question" | "answer";
+    lastError: string | null;
+    nextAttemptAt: number;
+    revision: number;
+    status: "pending" | "publishing" | "published" | "accepting" | "delivered" | "failed" | "uncertain" | "superseded";
+  }>;
+  history: Array<{
+    actor: string | null;
+    createdAt: number;
+    id: number;
+    snapshot: string;
+    type: string;
+  }>;
+  presentationSummary: ({
+    counts: {
+      closed: number;
+      failed: number;
+      pending: number;
+      sending: number;
+      sent: number;
+      unknown: number;
+    };
+    guidance: string | null;
+    revision: number;
+  }) | null;
+};
+
+/** Input shape for `decisions.supersede`. */
+export type DecisionsSupersedeInput = {
+  by?: string;
+  execute?: boolean;
+  id: string;
+};
+
+/** Return shape for `decisions.supersede`. */
+export type DecisionsSupersedeReturn = {
+  replaced: {
+    id: string;
+    status: "superseded";
+    supersededBy: string;
+  };
+  replacement: {
+    answer: string | null;
+    answerChoiceId: string | null;
+    answeredAt: number | null;
+    answeredBy: string | null;
+    ask: string;
+    askedAt: number;
+    askedBy: string | null;
+    blocks: boolean;
+    choice: ({
+      kind: "single" | "yes_no";
+      options: Array<{
+        fullText: string;
+        id: string;
+        label: string;
+        risk: "none" | "irreversible" | "unknown";
+      }>;
+      question: string;
+      recommendation: ({
+        optionId: string | null;
+        text: string;
+      }) | null;
+    }) | null;
+    createdAt: number;
+    id: string;
+    key: string;
+    origin: {
+      chatId: string | null;
+      id: string;
+      sessionKey: string | null;
+      type: "task" | "thread";
+    };
+    ownerId: string | null;
+    ownerType: "human" | "agent" | "unassigned";
+    revisedAt: number;
+    revision: number;
+    scope: {
+      id: string | null;
+      type: "origin" | "agent" | "project" | "org";
+    };
+    sourceExcerpt: string | null;
+    sourceMessageId: string | null;
+    status: "open" | "answered" | "superseded";
+    supersededBy: string | null;
+    updatedAt: number;
+  };
 };
 
 /** Input shape for `devin.auth.check`. */
@@ -7106,11 +14794,13 @@ export type FeedbackSendReturn = {
 
 /** Input shape for `gmail.list`. */
 export type GmailListInput = {
+  approval?: string;
   connector?: string;
   cursor?: string;
   label?: string;
   max?: string;
   q?: string;
+  shared?: boolean;
 };
 
 /** Return shape for `gmail.list`. */
@@ -7122,9 +14812,11 @@ export type GmailListReturn = {
 
 /** Input shape for `gmail.read`. */
 export type GmailReadInput = {
+  approval?: string;
   connector?: string;
   format?: string;
   id: string;
+  shared?: boolean;
 };
 
 /** Return shape for `gmail.read`. */
@@ -7132,6 +14824,32 @@ export type GmailReadReturn = {
   capability: string;
   refreshed: boolean;
   result?: unknown;
+};
+
+/** Input shape for `gmail.send`. */
+export type GmailSendInput = {
+  approval?: string;
+  bcc?: string;
+  body?: string;
+  cc?: string;
+  connector?: string;
+  execute?: boolean;
+  html?: string;
+  inReplyTo?: string;
+  shared?: boolean;
+  subject?: string;
+  to?: string;
+};
+
+/** Return shape for `gmail.send`. */
+export type GmailSendReturn = {
+  capability: string;
+  refreshed: boolean;
+  result?: {
+    labelIds?: string[];
+    messageId?: string;
+    threadId?: string;
+  };
 };
 
 /** Input shape for `heartbeat.disable`. */
@@ -7471,6 +15189,35 @@ export type HooksTestInput = {
 /** Return shape for `hooks.test`. */
 export type HooksTestReturn = Record<string, unknown>;
 
+/** Input shape for `identity.link`. */
+export type IdentityLinkInput = Record<string, never>;
+
+/** Return shape for `identity.link`. */
+export type IdentityLinkReturn = ({
+  linked: true;
+  status: "already_linked";
+  success: true;
+}) | ({
+  expiresAt: string;
+  linked: false;
+  status: "dm_sent";
+  success: true;
+}) | ({
+  linked: false;
+  status: "awaiting_dm";
+  success: true;
+});
+
+/** Input shape for `identity.unlink`. */
+export type IdentityUnlinkInput = Record<string, never>;
+
+/** Return shape for `identity.unlink`. */
+export type IdentityUnlinkReturn = {
+  linked: false;
+  status: "unlinked" | "not_linked";
+  success: true;
+};
+
 /** Input shape for `image.atlas.split`. */
 export type ImageAtlasSplitInput = {
   account?: string;
@@ -7540,6 +15287,7 @@ export type ImageGenerateReturn = ({
   hint: string;
   status: string;
   success: true;
+  warnings?: string[];
   workerPid?: number;
   [k: string]: unknown;
 }) | ({
@@ -7568,6 +15316,7 @@ export type ImageGenerateReturn = ({
     [k: string]: unknown;
   }>;
   success: true;
+  warnings?: string[];
   [k: string]: unknown;
 });
 
@@ -8030,6 +15779,102 @@ export type InstancesTargetInput = {
 /** Return shape for `instances.target`. */
 export type InstancesTargetReturn = Record<string, unknown>;
 
+/** Input shape for `invites.create`. */
+export type InvitesCreateInput = {
+  console?: string;
+  email?: string;
+  execute?: boolean;
+  reason?: string;
+  role?: string;
+};
+
+/** Return shape for `invites.create`. */
+export type InvitesCreateReturn = {
+  actedBy: ({
+    kind: "operator";
+  }) | ({
+    contactId: string;
+    kind: "contact";
+  });
+  consoleUrl: string;
+  invite: {
+    createdAt: string;
+    email: string;
+    expiresAt: string;
+    id: string;
+    invitedBy: string | null;
+    role: string;
+  };
+  success: true;
+  url: string;
+};
+
+/** Input shape for `invites.list`. */
+export type InvitesListInput = {
+  console?: string;
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `invites.list`. */
+export type InvitesListReturn = {
+  consoleUrl: string;
+  invites: Array<{
+    createdAt: string;
+    email: string;
+    expiresAt: string;
+    id: string;
+    invitedBy: string | null;
+    role: string;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  success: true;
+  total: number;
+};
+
+/** Input shape for `invites.revoke`. */
+export type InvitesRevokeInput = {
+  console?: string;
+  inviteId: string;
+};
+
+/** Return shape for `invites.revoke`. */
+export type InvitesRevokeReturn = {
+  actedBy: ({
+    kind: "operator";
+  }) | ({
+    contactId: string;
+    kind: "contact";
+  });
+  consoleUrl: string;
+  revoked: boolean;
+  success: true;
+};
+
+/** Input shape for `jobs.finish`. */
+export type JobsFinishInput = {
+  exit?: string;
+  id?: string;
+  silent?: boolean;
+};
+
+/** Return shape for `jobs.finish`. */
+export type JobsFinishReturn = {
+  exitCode: number | null;
+  id: string;
+  notified: boolean;
+  signal: string | null;
+  status: string;
+};
+
 /** Input shape for `jobs.kill`. */
 export type JobsKillInput = {
   id: string;
@@ -8077,6 +15922,27 @@ export type JobsListReturn = {
     total: number;
   };
   total: number;
+};
+
+/** Input shape for `jobs.register`. */
+export type JobsRegisterInput = {
+  agent?: string;
+  command?: string;
+  cwd?: string;
+  exit?: string;
+  id?: string;
+  log?: string;
+  pid?: string;
+  session?: string;
+};
+
+/** Return shape for `jobs.register`. */
+export type JobsRegisterReturn = {
+  id: string;
+  logPath: string;
+  origin: string;
+  pid: number | null;
+  status: string;
 };
 
 /** Input shape for `jobs.run`. */
@@ -8149,6 +16015,250 @@ export type JobsWaitReturn = {
   logPath: string;
   signal: string | null;
   status: string;
+};
+
+/** Input shape for `knowledge.forget`. */
+export type KnowledgeForgetInput = {
+  about?: string;
+  execute?: boolean;
+  id?: string;
+  redact?: boolean;
+};
+
+/** Return shape for `knowledge.forget`. */
+export type KnowledgeForgetReturn = {
+  archived: number;
+  ftsRowsDeleted: number;
+  redacted: number;
+};
+
+/** Input shape for `knowledge.marks`. */
+export type KnowledgeMarksInput = {
+  url?: string;
+};
+
+/** Return shape for `knowledge.marks`. */
+export type KnowledgeMarksReturn = {
+  card: ({
+    url: string;
+  }) | null;
+  issues: string[];
+  marks: Array<{
+    approvedAt: string | null;
+    approvedVersion: number;
+    audiences: string[];
+    cardUrl: string;
+    routeId: string;
+    state: "active" | "suspended";
+    url: string;
+  }>;
+  next: string[];
+};
+
+/** Input shape for `knowledge.propose`. */
+export type KnowledgeProposeInput = {
+  audience?: string;
+  correction?: string;
+  execute?: boolean;
+  from?: string[];
+  gap?: string;
+  note?: string;
+  project?: string;
+  supersedes?: string;
+  transcript?: string;
+};
+
+/** Return shape for `knowledge.propose`. */
+export type KnowledgeProposeReturn = {
+  deduped: boolean;
+  next: string[];
+  proposal: {
+    answer: string | null;
+    body: string;
+    cardUrl: string;
+    createdAt: string;
+    decidedAt: string | null;
+    expiresAt: string;
+    faq: ({
+      anchor: string;
+      url: string;
+    }) | null;
+    id: string;
+    kind: "note" | "gap" | "correction" | "transcript";
+    projectId: string | null;
+    status: string;
+    title: string | null;
+    waitingCount: number;
+  };
+};
+
+/** Input shape for `knowledge.read`. */
+export type KnowledgeReadInput = {
+  around?: string;
+  ref: string;
+};
+
+/** Return shape for `knowledge.read`. */
+export type KnowledgeReadReturn = {
+  excerpt: string;
+  header: string;
+  issues: string[];
+  next: string[];
+  nonce: string;
+  ref: string;
+  rule: string;
+  runId: string | null;
+  trust: "approved" | "published" | "said" | "inferred";
+  url: string | null;
+};
+
+/** Input shape for `knowledge.remember`. */
+export type KnowledgeRememberInput = {
+  about?: string;
+  agent?: string;
+  confirm?: string;
+  key?: string;
+  kind?: string;
+  text?: string;
+};
+
+/** Return shape for `knowledge.remember`. */
+export type KnowledgeRememberReturn = {
+  activated: boolean;
+  item: {
+    agentId: string | null;
+    body: string;
+    createdAt: number;
+    createdBy: "operator" | "curator" | "marker";
+    expiresAt: number | null;
+    id: string;
+    key: string;
+    kind: "fact" | "preference" | "open_loop" | "commitment";
+    recordedAt: number;
+    scope: "contact" | "chat";
+    speaker: ("operator" | "contact" | "agent") | null;
+    status: "draft" | "active" | "archived" | "redacted";
+    subjectId: string;
+    supersededBy: string | null;
+    trust: "approved" | "published" | "said" | "inferred";
+    updatedAt: number;
+  };
+  next: string[];
+  reason: string | null;
+};
+
+/** Input shape for `knowledge.search`. */
+export type KnowledgeSearchInput = {
+  about?: string;
+  limit?: string;
+  localOnly?: boolean;
+  project?: string;
+  query: string;
+  since?: string;
+  type?: string;
+  who?: string;
+};
+
+/** Return shape for `knowledge.search`. */
+export type KnowledgeSearchReturn = {
+  audience: "operator";
+  issues: string[];
+  localRunId: string;
+  next: string[];
+  nonce: string;
+  query: string;
+  results: Array<{
+    excerpt: string;
+    header: string;
+    kind: "meeting" | "transcript" | "page" | "note" | "manual" | "chat";
+    origin: "console" | "local";
+    project: ({
+      id: string;
+      name: string;
+      slug: string;
+    }) | null;
+    recordedAt: string | null;
+    ref: string;
+    score: number;
+    speakers: string[];
+    trust: "approved" | "published" | "said" | "inferred";
+    url: string | null;
+  }>;
+  rule: string;
+  runId: string | null;
+  withheld: ({
+    count: number;
+    reasons: Record<string, number>;
+  }) | null;
+};
+
+/** Input shape for `knowledge.sources`. */
+export type KnowledgeSourcesInput = {
+  failing?: boolean;
+};
+
+/** Return shape for `knowledge.sources`. */
+export type KnowledgeSourcesReturn = {
+  console: (Array<{
+    chunks: number;
+    documents: number;
+    id: string;
+    kind: "meeting" | "transcript" | "page" | "note" | "manual";
+    lastJob: ({
+      at: string;
+      failureCode: string | null;
+      status: string;
+      triggerType: string;
+    }) | null;
+    project: ({
+      id: string;
+      name: string;
+      slug: string;
+    }) | null;
+    status: string;
+    title: string;
+    trust: "approved" | "published" | "said" | "inferred";
+  }>) | null;
+  issues: string[];
+  local: {
+    chatRows: number;
+    fts5: boolean;
+    lastIndexedAt: string | null;
+    transcriptRows: number;
+  };
+  next: string[];
+};
+
+/** Input shape for `knowledge.why`. */
+export type KnowledgeWhyInput = {
+  last?: boolean;
+  limit?: string;
+  run?: string;
+  session?: string;
+};
+
+/** Return shape for `knowledge.why`. */
+export type KnowledgeWhyReturn = {
+  issues: string[];
+  next: string[];
+  runs: Array<{
+    audience: "operator";
+    citations: Array<{
+      available: boolean;
+      header: string | null;
+      ref: string;
+      trust: ("approved" | "published" | "said" | "inferred") | null;
+      url: string | null;
+    }>;
+    createdAt: string;
+    id: string;
+    origin: "console" | "local";
+    query: string | null;
+    withheld: ({
+      count: number;
+      reasons: Record<string, number>;
+    }) | null;
+  }>;
 };
 
 /** Input shape for `mail.accounts.create`. */
@@ -9187,6 +17297,595 @@ export type MailThreadsReadReturn = {
   };
 };
 
+/** Input shape for `mcp.add`. */
+export type McpAddInput = {
+  agent?: string[];
+  arg?: string[];
+  auth?: string;
+  command?: string;
+  env?: string[];
+  execute?: boolean;
+  name: string;
+  protocol?: string;
+  url?: string;
+  urlStdin?: boolean;
+};
+
+/** Return shape for `mcp.add`. */
+export type McpAddReturn = {
+  attached: string[];
+  secretStored: boolean;
+  server: {
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  };
+};
+
+/** Input shape for `mcp.attach`. */
+export type McpAttachInput = {
+  agent: string;
+  execute?: boolean;
+  name: string;
+};
+
+/** Return shape for `mcp.attach`. */
+export type McpAttachReturn = {
+  agentId: string;
+  audience: "operator" | "any";
+  created: boolean;
+  server: string;
+  uploads: boolean;
+  warnings: string[];
+};
+
+/** Input shape for `mcp.call`. */
+export type McpCallInput = {
+  agent?: string;
+  execute?: boolean;
+  input?: string;
+  server: string;
+  tool: string;
+  wait?: string;
+};
+
+/** Return shape for `mcp.call`. */
+export type McpCallReturn = {
+  bytes: number;
+  callId: string | null;
+  content: Array<({
+    text: string;
+    type: "text";
+  }) | ({
+    bytes: number;
+    contentType: string;
+    mimeType: string | null;
+    type: "omitted";
+  })>;
+  era: "modern" | "legacy";
+  name: string;
+  outcome: "ok" | "tool_error" | "detached";
+  server: string;
+  structuredContent: (Record<string, unknown>) | null;
+  tool: string;
+  truncated: boolean;
+  waitSeconds: number;
+};
+
+/** Input shape for `mcp.calls.cancel`. */
+export type McpCallsCancelInput = {
+  id: string;
+};
+
+/** Return shape for `mcp.calls.cancel`. */
+export type McpCallsCancelReturn = {
+  call: {
+    agentId: string;
+    cancelRequestedAt: number | null;
+    createdAt: number;
+    deliveredAt: number | null;
+    detachReason: "task" | "budget";
+    expiresAt: number;
+    id: string;
+    lastError: string | null;
+    outcome: ("ok" | "tool_error" | "error" | "cancelled" | "expired" | "lost" | "discarded") | null;
+    server: string;
+    sessionName: string;
+    state: "running" | "task" | "delivering" | "delivered" | "failed";
+    taskStatus: string | null;
+    tool: string;
+    updatedAt: number;
+  };
+  cancelRequested: boolean;
+};
+
+/** Input shape for `mcp.calls.list`. */
+export type McpCallsListInput = {
+  limit?: string;
+  offset?: string;
+  server?: string;
+  session?: string;
+  state?: string;
+};
+
+/** Return shape for `mcp.calls.list`. */
+export type McpCallsListReturn = {
+  calls: Array<{
+    agentId: string;
+    cancelRequestedAt: number | null;
+    createdAt: number;
+    deliveredAt: number | null;
+    detachReason: "task" | "budget";
+    expiresAt: number;
+    id: string;
+    lastError: string | null;
+    outcome: ("ok" | "tool_error" | "error" | "cancelled" | "expired" | "lost" | "discarded") | null;
+    server: string;
+    sessionName: string;
+    state: "running" | "task" | "delivering" | "delivered" | "failed";
+    taskStatus: string | null;
+    tool: string;
+    updatedAt: number;
+  }>;
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  scope: "all" | "session";
+  total: number;
+};
+
+/** Input shape for `mcp.detach`. */
+export type McpDetachInput = {
+  agent: string;
+  name: string;
+};
+
+/** Return shape for `mcp.detach`. */
+export type McpDetachReturn = {
+  agentId: string;
+  detached: boolean;
+  server: string;
+  skillPinsDropped: number;
+};
+
+/** Input shape for `mcp.disable`. */
+export type McpDisableInput = {
+  name: string;
+};
+
+/** Return shape for `mcp.disable`. */
+export type McpDisableReturn = {
+  changed: boolean;
+  server: {
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  };
+};
+
+/** Input shape for `mcp.enable`. */
+export type McpEnableInput = {
+  execute?: boolean;
+  name: string;
+};
+
+/** Return shape for `mcp.enable`. */
+export type McpEnableReturn = {
+  changed: boolean;
+  server: {
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  };
+};
+
+/** Input shape for `mcp.list`. */
+export type McpListInput = {
+  agent?: string;
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `mcp.list`. */
+export type McpListReturn = {
+  items: Array<{
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  }>;
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+};
+
+/** Input shape for `mcp.logout`. */
+export type McpLogoutInput = {
+  name: string;
+};
+
+/** Return shape for `mcp.logout`. */
+export type McpLogoutReturn = {
+  removed: boolean;
+  revocation: "revoked" | "not_confirmed" | "not_offered";
+  server: string;
+  status: "unknown" | "ok" | "needs_login" | "error";
+};
+
+/** Input shape for `mcp.remove`. */
+export type McpRemoveInput = {
+  name: string;
+};
+
+/** Return shape for `mcp.remove`. */
+export type McpRemoveReturn = {
+  callsCancelled: number;
+  detachedAgents: string[];
+  removed: {
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  };
+  secretDeleteFailed: boolean;
+  secretDeleted: boolean;
+  skillPinsDropped: number;
+};
+
+/** Input shape for `mcp.set`. */
+export type McpSetInput = {
+  agent?: string;
+  audience?: string;
+  execute?: boolean;
+  name: string;
+  protocol?: string;
+  uploads?: string;
+};
+
+/** Return shape for `mcp.set`. */
+export type McpSetReturn = {
+  attachments: Array<{
+    agentId: string;
+    audience: "operator" | "any";
+    uploads: boolean;
+  }>;
+  changed: boolean;
+  protocol: ({
+    from: "auto" | "2026-07-28" | "legacy";
+    to: "auto" | "2026-07-28" | "legacy";
+  }) | null;
+  server: {
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    command: string | null;
+    droppedCount: number;
+    enabled: boolean;
+    era: ("modern" | "legacy") | null;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    status: "unknown" | "ok" | "needs_login" | "error";
+    toolCount: number;
+    transport: "http" | "stdio";
+    urlDisplay: string | null;
+  };
+};
+
+/** Input shape for `mcp.show`. */
+export type McpShowInput = {
+  name: string;
+};
+
+/** Return shape for `mcp.show`. */
+export type McpShowReturn = {
+  calls: {
+    lastRateLimitedAt: number | null;
+    open: number;
+    rateLimitedMethod: string | null;
+    rateLimitedUntil: number | null;
+  };
+  server: {
+    args: string[];
+    attachments: Array<{
+      agentId: string;
+      audience: "operator" | "any";
+      uploads: boolean;
+    }>;
+    authKind: "none" | "bearer" | "oauth";
+    catalogFingerprint: string | null;
+    checkedAt: number | null;
+    command: string | null;
+    createdAt: number;
+    createdBy: string | null;
+    dropped: Array<{
+      name: string;
+      reason: string;
+    }>;
+    droppedCount: number;
+    enabled: boolean;
+    envKeys: string[];
+    era: ("modern" | "legacy") | null;
+    extensions: (Record<string, unknown>) | null;
+    login: "not_needed" | "logged_in" | "needs_login" | "unknown";
+    loginExpiresAt: number | null;
+    loginRenews: boolean;
+    name: string;
+    origin: string;
+    protocol: "auto" | "2026-07-28" | "legacy";
+    secretStored: boolean;
+    status: "unknown" | "ok" | "needs_login" | "error";
+    statusDetail: string | null;
+    toolCount: number;
+    tools: Array<{
+      exposedName: string;
+      name: string;
+    }>;
+    transport: "http" | "stdio";
+    updatedAt: number;
+    urlDisplay: string | null;
+  };
+  skills: Array<{
+    agentId: string;
+    externalAllowed: boolean;
+    skillId: string;
+    skillName: string;
+    staleReason: ("manifest_changed" | "digest_mismatch" | "dynamic" | "gone") | null;
+    state: "active" | "stale";
+  }>;
+  uploadCatalog: ({
+    dropped: Array<{
+      name: string;
+      reason: string;
+    }>;
+    tools: Array<{
+      exposedName: string;
+      fileArguments: string[];
+      name: string;
+    }>;
+  }) | null;
+  warnings: string[];
+};
+
+/** Input shape for `mcp.skills.list`. */
+export type McpSkillsListInput = {
+  agent?: string;
+  limit?: string;
+  offset?: string;
+  server: string;
+};
+
+/** Return shape for `mcp.skills.list`. */
+export type McpSkillsListReturn = {
+  agentId: string;
+  invalid: number;
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  pinCheck: "done" | "empty_listing" | "scope_missing";
+  restoredPins: Array<{
+    agent: string;
+    id: string;
+  }>;
+  scopeMissing: boolean;
+  server: string;
+  skills: Array<{
+    bytes: number | null;
+    description: string;
+    dynamic: boolean;
+    files: number | null;
+    id: string | null;
+    libraryRef: string | null;
+    manifestDigest: string | null;
+    name: string;
+    pins: Array<{
+      agent: string;
+      externalAllowed: boolean;
+      skill: string;
+      staleReason: ("manifest_changed" | "digest_mismatch" | "dynamic" | "gone") | null;
+      state: "active" | "stale";
+    }>;
+    uri: string;
+  }>;
+  stalePins: Array<{
+    agent: string;
+    id: string;
+    reason: "manifest_changed" | "digest_mismatch" | "dynamic" | "gone";
+  }>;
+  suggestedAction: string | null;
+  supported: boolean;
+  total: number;
+  unlistedPins: Array<{
+    agent: string;
+    externalAllowed: boolean;
+    id: string;
+    skill: string;
+    staleReason: ("manifest_changed" | "digest_mismatch" | "dynamic" | "gone") | null;
+    state: "active" | "stale";
+  }>;
+};
+
+/** Input shape for `mcp.skills.pin`. */
+export type McpSkillsPinInput = {
+  agent?: string;
+  digest?: string;
+  execute?: boolean;
+  external?: boolean;
+  server: string;
+  skill: string;
+};
+
+/** Return shape for `mcp.skills.pin`. */
+export type McpSkillsPinReturn = {
+  agent: string;
+  created: boolean;
+  externalAllowed: boolean;
+  id: string;
+  manifestDigest: string;
+  pinned: true;
+  pluginRebuilt: boolean;
+  skill: string;
+  warnings: string[];
+};
+
+/** Input shape for `mcp.skills.read`. */
+export type McpSkillsReadInput = {
+  agent?: string;
+  file?: string;
+  id: string;
+};
+
+/** Return shape for `mcp.skills.read`. */
+export type McpSkillsReadReturn = {
+  binary: boolean;
+  cached: boolean;
+  digest: string;
+  file: string;
+  id: string;
+  mimeType: string | null;
+  server: string;
+  size: number;
+  text: string | null;
+  truncated: boolean;
+  uri: string;
+};
+
+/** Input shape for `mcp.skills.unpin`. */
+export type McpSkillsUnpinInput = {
+  agent?: string;
+  id: string;
+};
+
+/** Return shape for `mcp.skills.unpin`. */
+export type McpSkillsUnpinReturn = {
+  agent: string;
+  id: string;
+  pluginRebuilt: boolean;
+  removed: boolean;
+};
+
+/** Input shape for `mcp.tools`. */
+export type McpToolsInput = {
+  agent?: string;
+  query?: string;
+  server?: string;
+};
+
+/** Return shape for `mcp.tools`. */
+export type McpToolsReturn = {
+  agentId: string;
+  note: string | null;
+  omitted: Array<{
+    count: number;
+    server: string;
+  }>;
+  query: string | null;
+  server: string | null;
+  tools: Array<{
+    description: string | null;
+    inputSchema: Record<string, unknown>;
+    name: string;
+    server: string;
+    tool: string;
+  }>;
+  total: number;
+  unavailable: Array<{
+    code: "no_turn" | "not_registered" | "disabled" | "not_attached" | "audience" | "audience_legacy" | "capability" | "needs_login" | "invalid_request" | "error";
+    reason: string;
+    server: string;
+  }>;
+};
+
 /** Input shape for `media.send`. */
 export type MediaSendInput = {
   account?: string;
@@ -9222,6 +17921,71 @@ export type MediaSendReturn = {
   };
 };
 
+/** Input shape for `meetings.fetch`. */
+export type MeetingsFetchInput = {
+  meetingId: string;
+  noNotify?: boolean;
+  out?: string;
+  project?: string;
+  video?: boolean;
+};
+
+/** Return shape for `meetings.fetch`. */
+export type MeetingsFetchReturn = ({
+  meeting: {
+    botName: string;
+    clientRef: string | null;
+    createdAt: string;
+    endedAt: string | null;
+    failureReason: string | null;
+    id: string;
+    joinAt: string | null;
+    maxRecordingSeconds: number;
+    meetingCode: string | null;
+    meetingUrl: string;
+    ready: boolean;
+    recordingSeconds: number | null;
+    recordingStartedAt: string | null;
+    status: string;
+    statusSubCode: string | null;
+    title: string | null;
+  };
+  outcome: "pending";
+}) | ({
+  joinArtifactId: string | null;
+  meeting: {
+    botName: string;
+    clientRef: string | null;
+    createdAt: string;
+    endedAt: string | null;
+    failureReason: string | null;
+    id: string;
+    joinAt: string | null;
+    maxRecordingSeconds: number;
+    meetingCode: string | null;
+    meetingUrl: string;
+    ready: boolean;
+    recordingSeconds: number | null;
+    recordingStartedAt: string | null;
+    status: string;
+    statusSubCode: string | null;
+    title: string | null;
+  };
+  notified: boolean;
+  outcome: "failed";
+}) | ({
+  downloadedMediaCount: number;
+  joinArtifactId: string | null;
+  mediaRefCount: number;
+  meetingId: string;
+  notified: boolean;
+  outcome: "finalized";
+  rawArtifactId: string | null;
+  rawArtifactPath: string | null;
+  status: "finalized" | "already_finalized" | "enriched" | "in_progress";
+  transcriptSegmentCount: number;
+});
+
 /** Input shape for `meetings.finalize`. */
 export type MeetingsFinalizeInput = {
   noPostTranscribe?: boolean;
@@ -9245,6 +18009,174 @@ export type MeetingsFinalizeReturn = {
     title: string | null;
   };
   transcriptSegmentCount: number;
+};
+
+/** Input shape for `meetings.join`. */
+export type MeetingsJoinInput = {
+  agent?: string;
+  artifactId?: string;
+  asyncWorker?: boolean;
+  capture?: string;
+  context?: string;
+  dryRun?: boolean;
+  duration?: string;
+  emptyGrace?: string;
+  includeSessionContext?: boolean;
+  initialPrompt?: string;
+  initialPromptDelay?: string;
+  live?: boolean;
+  local?: boolean;
+  maxDuration?: string;
+  name?: string;
+  out?: string;
+  profile?: string;
+  profileDir?: string;
+  project?: string;
+  provider?: string;
+  skipFinalize?: boolean;
+  sync?: boolean;
+  tools?: string;
+  url?: string;
+  voiceRuntime?: string;
+};
+
+/** Return shape for `meetings.join`. */
+export type MeetingsJoinReturn = ({
+  mode: "dry-run";
+  project: string | null;
+  provider: string;
+  providerRuntime: string;
+  request: {
+    botName?: string;
+    maxMinutes?: number;
+    meetingUrl: string;
+  };
+  runtime: "cloud";
+}) | ({
+  artifactId: string;
+  artifact_id: string;
+  events?: string;
+  hint?: string;
+  kind: string;
+  leave?: string;
+  limits: ({
+    maxConcurrentBots: number;
+    maxRecordingSeconds: number;
+    monthlyBudgetUsd: number;
+  }) | null;
+  meeting: {
+    botName: string;
+    clientRef: string | null;
+    createdAt: string;
+    endedAt: string | null;
+    failureReason: string | null;
+    id: string;
+    joinAt: string | null;
+    maxRecordingSeconds: number;
+    meetingCode: string | null;
+    meetingUrl: string;
+    ready: boolean;
+    recordingSeconds: number | null;
+    recordingStartedAt: string | null;
+    status: string;
+    statusSubCode: string | null;
+    title: string | null;
+  };
+  runtime: "cloud";
+  status: string;
+  success: true;
+}) | ({
+  args?: string[];
+  mode: string;
+  provider: string;
+  providerRuntime: string;
+});
+
+/** Input shape for `meetings.leave`. */
+export type MeetingsLeaveInput = {
+  meetingId: string;
+  project?: string;
+};
+
+/** Return shape for `meetings.leave`. */
+export type MeetingsLeaveReturn = {
+  left: boolean;
+  meeting: {
+    botName: string;
+    clientRef: string | null;
+    createdAt: string;
+    endedAt: string | null;
+    failureReason: string | null;
+    id: string;
+    joinAt: string | null;
+    maxRecordingSeconds: number;
+    meetingCode: string | null;
+    meetingUrl: string;
+    ready: boolean;
+    recordingSeconds: number | null;
+    recordingStartedAt: string | null;
+    status: string;
+    statusSubCode: string | null;
+    title: string | null;
+  };
+};
+
+/** Input shape for `meetings.list`. */
+export type MeetingsListInput = {
+  limit?: string;
+  offset?: string;
+  project?: string;
+};
+
+/** Return shape for `meetings.list`. */
+export type MeetingsListReturn = {
+  items: Array<{
+    botName: string;
+    clientRef: string | null;
+    createdAt: string;
+    endedAt: string | null;
+    failureReason: string | null;
+    id: string;
+    joinAt: string | null;
+    maxRecordingSeconds: number;
+    meetingCode: string | null;
+    meetingUrl: string;
+    ready: boolean;
+    recordingSeconds: number | null;
+    recordingStartedAt: string | null;
+    status: string;
+    statusSubCode: string | null;
+    title: string | null;
+  }>;
+  meetings: Array<{
+    botName: string;
+    clientRef: string | null;
+    createdAt: string;
+    endedAt: string | null;
+    failureReason: string | null;
+    id: string;
+    joinAt: string | null;
+    maxRecordingSeconds: number;
+    meetingCode: string | null;
+    meetingUrl: string;
+    ready: boolean;
+    recordingSeconds: number | null;
+    recordingStartedAt: string | null;
+    status: string;
+    statusSubCode: string | null;
+    title: string | null;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  project: string | null;
+  total: number;
 };
 
 /** Input shape for `meetings.profiles.init`. */
@@ -9399,6 +18331,109 @@ export type MeetingsProfilesValidateReturn = {
     valid: boolean;
   }>;
   valid: boolean;
+};
+
+/** Input shape for `meetings.read`. */
+export type MeetingsReadInput = {
+  maxChars?: string;
+  meeting: string;
+};
+
+/** Return shape for `meetings.read`. */
+export type MeetingsReadReturn = {
+  access: string;
+  chat: Array<{
+    atSeconds: number | null;
+    sender: string | null;
+    senderId: string | null;
+    sentAt: string | null;
+    text: string;
+    to: string | null;
+  }>;
+  consoleUrl: string;
+  contentTrust: "untrusted";
+  crossOrganization: boolean;
+  meeting: {
+    botName: string | null;
+    createdAt: string | null;
+    doneAt: string | null;
+    endedAt: string | null;
+    id: string;
+    joinAt: string | null;
+    language: string | null;
+    meetingCode: string | null;
+    meetingUrl: string | null;
+    platform: string | null;
+    projectId: string | null;
+    ready: boolean;
+    recordingSeconds: number | null;
+    recordingStartedAt: string | null;
+    status: string | null;
+    title: string | null;
+    transcriptStatus: string | null;
+  };
+  note: string;
+  organization: {
+    id: string;
+    name: string | null;
+    slug: string | null;
+  };
+  participants: Array<{
+    id: string;
+    isHost: boolean | null;
+    name: string | null;
+  }>;
+  project: ({
+    id: string;
+    name: string | null;
+    slug: string | null;
+  }) | null;
+  recordings: Array<{
+    completedAt: string | null;
+    expiresAt: string | null;
+    startedAt: string | null;
+  }>;
+  success: true;
+  transcript: {
+    segments: Array<{
+      endSeconds: number | null;
+      isHost: boolean | null;
+      speaker: string | null;
+      speakerId: string | null;
+      startSeconds: number | null;
+      startedAt: string | null;
+      text: string;
+    }>;
+    status: string;
+  };
+};
+
+/** Input shape for `meetings.show`. */
+export type MeetingsShowInput = {
+  meetingId: string;
+  project?: string;
+};
+
+/** Return shape for `meetings.show`. */
+export type MeetingsShowReturn = {
+  meeting: {
+    botName: string;
+    clientRef: string | null;
+    createdAt: string;
+    endedAt: string | null;
+    failureReason: string | null;
+    id: string;
+    joinAt: string | null;
+    maxRecordingSeconds: number;
+    meetingCode: string | null;
+    meetingUrl: string;
+    ready: boolean;
+    recordingSeconds: number | null;
+    recordingStartedAt: string | null;
+    status: string;
+    statusSubCode: string | null;
+    title: string | null;
+  };
 };
 
 /** Input shape for `meetings.voice-runtimes`. */
@@ -9736,6 +18771,208 @@ export type ObserversShowReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `owner.claim`. */
+export type OwnerClaimInput = {
+  execute?: boolean;
+};
+
+/** Return shape for `owner.claim`. */
+export type OwnerClaimReturn = {
+  boundToContactId: string | null;
+  code: string;
+  codeId: string;
+  expiresAt: string;
+  hints: string[];
+  issuedBy: "operator-terminal" | "contact";
+  status: "issued";
+};
+
+/** Input shape for `pages.access`. */
+export type PagesAccessInput = {
+  console?: string;
+  url: string;
+};
+
+/** Return shape for `pages.access`. */
+export type PagesAccessReturn = {
+  actedBy: ({
+    kind: "operator";
+  }) | ({
+    contactId: string;
+    kind: "contact";
+  });
+  consoleUrl: string;
+  grants: Array<{
+    createdAt: string;
+    createdBy: string | null;
+    email: string;
+    expiresAt: string | null;
+    id: string;
+    name: string | null;
+    routeId: string | null;
+    routePath: string | null;
+    scope: "route" | "site";
+    url: string;
+    userId: string;
+  }>;
+  site: {
+    host: string;
+    id: string;
+  };
+  success: true;
+  total: number;
+};
+
+/** Input shape for `pages.assertion.audiences.list`. */
+export type PagesAssertionAudiencesListInput = {
+  console?: string;
+  limit?: string;
+  offset?: string;
+  project?: string;
+  site?: string;
+};
+
+/** Return shape for `pages.assertion.audiences.list`. */
+export type PagesAssertionAudiencesListReturn = {
+  audiences: Array<{
+    aud: string;
+    origins: string[];
+  }>;
+  consoleUrl: string;
+  jwksUrl: string;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  projectRef: string;
+  siteRef: string;
+  success: true;
+  total: number;
+};
+
+/** Input shape for `pages.assertion.audiences.remove`. */
+export type PagesAssertionAudiencesRemoveInput = {
+  aud?: string;
+  console?: string;
+  execute?: boolean;
+  project?: string;
+  site?: string;
+};
+
+/** Return shape for `pages.assertion.audiences.remove`. */
+export type PagesAssertionAudiencesRemoveReturn = {
+  action: "remove" | "set";
+  aud: string;
+  audiences: Array<{
+    aud: string;
+    origins: string[];
+  }>;
+  consoleUrl: string;
+  jwksUrl: string;
+  origins: string[];
+  projectRef: string;
+  siteRef: string;
+  success: true;
+};
+
+/** Input shape for `pages.assertion.audiences.set`. */
+export type PagesAssertionAudiencesSetInput = {
+  aud?: string;
+  console?: string;
+  execute?: boolean;
+  origin?: string[];
+  project?: string;
+  site?: string;
+};
+
+/** Return shape for `pages.assertion.audiences.set`. */
+export type PagesAssertionAudiencesSetReturn = {
+  action: "remove" | "set";
+  aud: string;
+  audiences: Array<{
+    aud: string;
+    origins: string[];
+  }>;
+  consoleUrl: string;
+  jwksUrl: string;
+  origins: string[];
+  projectRef: string;
+  siteRef: string;
+  success: true;
+};
+
+/** Input shape for `pages.chat.set`. */
+export type PagesChatSetInput = {
+  clearInstructions?: boolean;
+  clearName?: boolean;
+  clearRaviAgent?: boolean;
+  clearTextModel?: boolean;
+  console?: string;
+  enabled?: string;
+  execute?: boolean;
+  instructions?: string;
+  language?: string;
+  name?: string;
+  project?: string;
+  raviAgent?: string;
+  replyPolicy?: string;
+  site: string;
+  text?: string;
+  textModel?: string;
+  voice?: string;
+};
+
+/** Return shape for `pages.chat.set`. */
+export type PagesChatSetReturn = {
+  changed: Array<"enabled" | "assistantName" | "voice" | "language" | "instructions">;
+  consoleUrl: string;
+  featureEnabled: boolean;
+  host: string | null;
+  projectRef: string;
+  settings: {
+    assistantName: string | null;
+    enabled: boolean;
+    instructions: string | null;
+    language: string;
+    voice: string;
+  };
+  siteId: string | null;
+  siteRef: string;
+  success: true;
+  voices: string[];
+};
+
+/** Input shape for `pages.chat.show`. */
+export type PagesChatShowInput = {
+  console?: string;
+  project?: string;
+  site: string;
+};
+
+/** Return shape for `pages.chat.show`. */
+export type PagesChatShowReturn = {
+  consoleUrl: string;
+  featureEnabled: boolean;
+  host: string | null;
+  projectRef: string;
+  settings: {
+    assistantName: string | null;
+    enabled: boolean;
+    instructions: string | null;
+    language: string;
+    voice: string;
+  };
+  siteId: string | null;
+  siteRef: string;
+  success: true;
+  voices: string[];
+};
+
 /** Input shape for `pages.create`. */
 export type PagesCreateInput = {
   args: string[];
@@ -9801,6 +19038,40 @@ export type PagesListReturn = {
   };
   projectRef: string;
   sites: Array<Record<string, unknown>>;
+  success: true;
+  total: number;
+};
+
+/** Input shape for `pages.outdated`. */
+export type PagesOutdatedInput = {
+  console?: string;
+  project?: string;
+};
+
+/** Return shape for `pages.outdated`. */
+export type PagesOutdatedReturn = {
+  consoleUrl: string;
+  items: Array<{
+    hostname: string | null;
+    publishedAt: string | null;
+    releaseId: string | null;
+    route: string;
+    runtime: ({
+      current: unknown;
+      pinned: unknown;
+    }) | null;
+    siteSlug: string | null;
+    theme: ({
+      current: unknown;
+      pinned: unknown;
+    }) | null;
+    widgets: Array<{
+      current: unknown;
+      pinned: unknown;
+      ref: string | null;
+    }>;
+  }>;
+  projectRef: string;
   success: true;
   total: number;
 };
@@ -9905,6 +19176,21 @@ export type PagesPublishReturn = {
   publish: unknown;
   release: unknown;
   routes: Array<Record<string, unknown>>;
+  scope: {
+    consoleUrl: string;
+    organization?: ({
+      id?: string | null;
+      name?: string | null;
+      slug?: string | null;
+    }) | null;
+    project?: ({
+      id?: string | null;
+      name?: string | null;
+      ref: string;
+      slug?: string | null;
+    }) | null;
+    source: string;
+  };
   site: unknown;
   success: true;
   upload: {
@@ -9943,6 +19229,130 @@ export type PagesPublishedReturn = {
   total: number;
 };
 
+/** Input shape for `pages.read`. */
+export type PagesReadInput = {
+  console?: string;
+  cursor?: string;
+  customDomain?: boolean;
+  format?: string;
+  maxChars?: string;
+  out?: string;
+  url: string;
+};
+
+/** Return shape for `pages.read`. */
+export type PagesReadReturn = {
+  consoleUrl: string;
+  content: {
+    cursor: number;
+    format: "markdown" | "html" | "files" | "zip";
+    nextCursor: number | null;
+    note: string;
+    representation: "extracted_markdown" | "entry_source" | "file_list";
+    text: string;
+    totalChars: number;
+    truncated: boolean;
+  };
+  contentTrust: "untrusted";
+  download?: {
+    files: Array<{
+      contentType: string;
+      entrypoint: boolean;
+      path: string;
+      sizeBytes: number;
+    }>;
+    kind: "directory" | "zip";
+    path: string;
+    totalBytes: number;
+  };
+  links: Array<{
+    text: string;
+    url: string;
+  }>;
+  page: {
+    artifact: {
+      id: string;
+      versionId: string;
+      versionNumber: number;
+    };
+    description: string | null;
+    file: {
+      contentType: string;
+      path: string;
+      sha256: string | null;
+      sizeBytes: number | null;
+    };
+    host: string;
+    path: string;
+    projectId: string;
+    release: {
+      id: string;
+      number: number;
+    };
+    route: {
+      id: string;
+      matchType: string;
+      path: string;
+    };
+    siteId: string;
+    title: string;
+    url: string;
+    visibility: string;
+  };
+  publicOnly: boolean;
+  routes: Array<{
+    matchType: string;
+    path: string;
+    url: string;
+    visibility: string;
+  }>;
+  signals: {
+    raviElements: string[];
+    renderSuggested: boolean;
+    scripts: number;
+    staticTextChars: number;
+  };
+  success: true;
+};
+
+/** Input shape for `pages.share`. */
+export type PagesShareInput = {
+  console?: string;
+  execute?: boolean;
+  expires?: string;
+  reason?: string;
+  site?: boolean;
+  url: string;
+  with?: string;
+};
+
+/** Return shape for `pages.share`. */
+export type PagesShareReturn = {
+  actedBy: ({
+    kind: "operator";
+  }) | ({
+    contactId: string;
+    kind: "contact";
+  });
+  consoleUrl: string;
+  created: boolean;
+  grant: {
+    createdAt: string;
+    createdBy: string | null;
+    email: string;
+    expiresAt: string | null;
+    id: string;
+    name: string | null;
+    routeId: string | null;
+    routePath: string | null;
+    scope: "route" | "site";
+    url: string;
+    userId: string;
+  };
+  success: true;
+  userCreated: boolean;
+};
+
 /** Input shape for `pages.ship`. */
 export type PagesShipInput = {
   args?: string[];
@@ -9952,21 +19362,74 @@ export type PagesShipInput = {
   entrypoint?: string;
   execute?: boolean;
   html?: string;
+  membersBestEffort?: boolean;
   project?: string;
   route?: string;
+  theme?: string;
   title?: string;
+  uses?: string[];
   visibility?: string;
 };
 
 /** Return shape for `pages.ship`. */
 export type PagesShipReturn = {
   artifactId: string | null;
+  commentFollow: {
+    agentId?: string;
+    filter?: string;
+    ok: boolean;
+    orgId?: string | null;
+    pageId?: string;
+    projectId?: string | null;
+    rebound?: boolean;
+    replacedTriggerId?: string;
+    replySession?: string;
+    reused?: boolean;
+    routePath?: string;
+    session: "main";
+    skipped?: "missing_page" | "missing_creator" | "invalid_filter" | "unbound_agent";
+    topic: string;
+    triggerId?: string;
+    warning?: string;
+  };
+  kit: {
+    changedFiles: string[];
+    status: "applied" | "unavailable" | "skipped";
+    theme: (Record<string, unknown>) | null;
+    warnings: string[];
+    widgets: Array<Record<string, unknown>>;
+  };
+  presentation: (Record<string, unknown>) | null;
   route: string;
   site: Record<string, unknown>;
   slug: string;
   success: true;
   url: string | null;
+  uses?: string[];
   visibility: string;
+  warnings?: string[];
+};
+
+/** Input shape for `pages.unshare`. */
+export type PagesUnshareInput = {
+  console?: string;
+  grant?: string;
+  site?: boolean;
+  url?: string;
+  with?: string;
+};
+
+/** Return shape for `pages.unshare`. */
+export type PagesUnshareReturn = {
+  actedBy: ({
+    kind: "operator";
+  }) | ({
+    contactId: string;
+    kind: "contact";
+  });
+  consoleUrl: string;
+  revoked: boolean;
+  success: true;
 };
 
 /** Input shape for `pages.update`. */
@@ -10024,7 +19487,10 @@ export type PermissionsAllowInput = {
   agent?: string;
   apply?: boolean;
   capabilities?: string;
+  chat?: string;
+  chatTag?: string;
   description?: string;
+  force?: boolean;
   label?: string;
   profile: string;
   to?: string;
@@ -10039,18 +19505,44 @@ export type PermissionsAllowReturn = {
     permission: string;
   }>;
   changedCount: number;
+  confirmation: {
+    action: "allow" | "deny" | "list";
+    agents: string[];
+    capabilities: string[];
+    contacts: string[];
+    dryRun: boolean;
+    force: boolean;
+    global: boolean;
+    message: string;
+    profile?: string;
+    scopes: string[];
+  };
   description?: string;
   dryRun: boolean;
+  force: boolean;
+  hints: string[];
   label: string;
   nextCommand?: string;
   operations: Array<{
     capability?: string;
     kind: string;
     message: string;
-    status: "planned" | "applied" | "unchanged";
+    status: "planned" | "applied" | "unchanged" | "blocked";
     target?: string;
   }>;
   profile: string;
+  scopes: Array<{
+    channel?: string;
+    chatId?: string;
+    chatTag?: string;
+    known?: boolean;
+    label: string;
+    requestedChatId?: string;
+    taggedChatCount?: number;
+    threadChatId?: string;
+    title?: string;
+    type: "chat" | "chat_tag" | "global";
+  }>;
   tagSlug: string;
   targets: Array<{
     id: string;
@@ -10125,6 +19617,244 @@ export type PermissionsCheckReturn = {
   };
 };
 
+/** Input shape for `permissions.deny`. */
+export type PermissionsDenyInput = {
+  apply?: boolean;
+  chat?: string;
+  chatTag?: string;
+  force?: boolean;
+  profile: string;
+  to?: string;
+};
+
+/** Return shape for `permissions.deny`. */
+export type PermissionsDenyReturn = {
+  capabilities: Array<{
+    objectId: string;
+    objectType: string;
+    permission: string;
+  }>;
+  changedCount: number;
+  confirmation: {
+    action: "allow" | "deny" | "list";
+    agents: string[];
+    capabilities: string[];
+    contacts: string[];
+    dryRun: boolean;
+    force: boolean;
+    global: boolean;
+    message: string;
+    profile?: string;
+    scopes: string[];
+  };
+  dryRun: boolean;
+  force: boolean;
+  hints: string[];
+  nextCommand?: string;
+  operations: Array<{
+    capability?: string;
+    kind: string;
+    message: string;
+    status: "planned" | "applied" | "unchanged" | "blocked";
+    target?: string;
+  }>;
+  profile: string;
+  scopes: Array<{
+    channel?: string;
+    chatId?: string;
+    chatTag?: string;
+    known?: boolean;
+    label: string;
+    requestedChatId?: string;
+    taggedChatCount?: number;
+    threadChatId?: string;
+    title?: string;
+    type: "chat" | "chat_tag" | "global";
+  }>;
+  tagSlug: string;
+  targets: Array<{
+    id: string;
+    type: string;
+  }>;
+};
+
+/** Input shape for `permissions.diff`. */
+export type PermissionsDiffInput = {
+  days?: string;
+  replay?: boolean;
+};
+
+/** Return shape for `permissions.diff`. */
+export type PermissionsDiffReturn = {
+  compared: number;
+  coveredDays: number;
+  days: number;
+  different: Array<{
+    accountId: string | null;
+    agentId: string;
+    channel: string | null;
+    chatId: string;
+    contactId: string;
+    currentHash: string;
+    recordedAt: number;
+    recordedHash: string;
+    turnId: string | null;
+  }>;
+  excludedTaskSelf: number;
+  missingDecision: Array<{
+    agentId: string;
+    chatId: string;
+    contactId: string;
+    reason: "no_decision" | "decision_without_hash" | "decision_unreadable" | "request_unreadable";
+    startedAt: number;
+    turnId: string;
+  }>;
+  readyToMove: boolean;
+  recordingStartedAt: number | null;
+  same: number;
+  sinceMs: number;
+  truncated: boolean;
+  unavailable: Array<{
+    accountId: string | null;
+    agentId: string;
+    channel: string | null;
+    chatId: string;
+    code: string;
+    contactId: string;
+    message: string;
+    recordedAt: number;
+    recordedHash: string;
+    turnId: string | null;
+  }>;
+  windowCovered: boolean;
+};
+
+/** Input shape for `permissions.inventory`. */
+export type PermissionsInventoryInput = {
+  code?: boolean;
+  root?: string;
+};
+
+/** Return shape for `permissions.inventory`. */
+export type PermissionsInventoryReturn = {
+  code: ({
+    families: Array<{
+      byFile: Array<{
+        file: string;
+        lines: number;
+      }>;
+      files: number;
+      id: string;
+      label: string;
+      lines: number;
+    }>;
+    method: string;
+    root: string;
+    scannedFiles: number;
+  }) | null;
+  data: {
+    agents: {
+      byProfile: Array<{
+        count: number;
+        profile: string;
+      }>;
+      total: number;
+      withContactSandbox: number;
+    };
+    chatGrants: {
+      byProfileAndScope: Array<{
+        count: number;
+        profile: string;
+        scope: string;
+      }>;
+      onBlockedOrOptedOut: number;
+      orphaned: number;
+      total: number;
+    };
+    contacts: {
+      byStatus: Array<{
+        count: number;
+        status: string;
+      }>;
+    };
+    owners: {
+      inertOwnerTag: number;
+      withOwnerTag: number;
+    };
+  };
+};
+
+/** Input shape for `permissions.list`. */
+export type PermissionsListInput = {
+  chat?: string;
+  chatTag?: string;
+  force?: boolean;
+  limit?: string;
+  offset?: string;
+  profile?: string;
+  to?: string;
+};
+
+/** Return shape for `permissions.list`. */
+export type PermissionsListReturn = {
+  confirmation: {
+    action: "allow" | "deny" | "list";
+    agents: string[];
+    capabilities: string[];
+    contacts: string[];
+    dryRun: boolean;
+    force: boolean;
+    global: boolean;
+    message: string;
+    profile?: string;
+    scopes: string[];
+  };
+  everyScope?: boolean;
+  force: boolean;
+  grants: Array<{
+    capabilities: string[];
+    contact: string;
+    profile: string;
+    scope: string;
+    scopeType: "chat" | "chat_tag" | "global";
+    source: "contact-chat-grant" | "contact-tag";
+  }>;
+  hints: string[];
+  overlays: Array<{
+    capabilities: string[];
+    chat: string;
+    contact: string;
+    eligible: boolean;
+    governed: boolean;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  scopes: Array<{
+    channel?: string;
+    chatId?: string;
+    chatTag?: string;
+    known?: boolean;
+    label: string;
+    requestedChatId?: string;
+    taggedChatCount?: number;
+    threadChatId?: string;
+    title?: string;
+    type: "chat" | "chat_tag" | "global";
+  }>;
+  targets: Array<{
+    id: string;
+    type: string;
+  }>;
+  total: number;
+};
+
 /** Input shape for `permissions.materialize`. */
 export type PermissionsMaterializeInput = {
   subjectId?: string;
@@ -10139,8 +19869,17 @@ export type PermissionsMaterializeReturn = {
     permission: string;
     source?: string;
   }>;
+  chatGrants?: Array<{
+    breakGlass: string[];
+    capabilities: string[];
+    grantId: string;
+    profile: string;
+    scope: string;
+    scopeType: "chat" | "chat_tag";
+  }>;
   guidance: {
     breakGlass: string;
+    chatGrants?: string;
     chatOnly?: string;
     recurringAccess: string;
   };
@@ -10151,11 +19890,81 @@ export type PermissionsMaterializeReturn = {
   };
 };
 
+/** Input shape for `permissions.request`. */
+export type PermissionsRequestInput = ({
+  agent: string;
+  chat?: string;
+  execute?: boolean;
+  profile: string;
+  to?: string;
+}) | ({
+  agent?: string;
+  chat: string;
+  execute?: boolean;
+  profile: string;
+  to?: string;
+}) | ({
+  agent?: string;
+  chat?: string;
+  execute?: boolean;
+  profile: string;
+  to: string;
+});
+
+/** Return shape for `permissions.request`. */
+export type PermissionsRequestReturn = {
+  agent: string;
+  chatId?: string;
+  contactId?: string;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  hints: string[];
+  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox";
+  raiseExecutorCeiling?: boolean;
+  requestId: string;
+  reused: boolean;
+  status: "pending" | "approved" | "rejected";
+};
+
+/** Input shape for `permissions.request-status`. */
+export type PermissionsRequestStatusInput = {
+  requestId: string;
+};
+
+/** Return shape for `permissions.request-status`. */
+export type PermissionsRequestStatusReturn = {
+  agent: string;
+  app?: string;
+  applied: boolean;
+  chatId?: string;
+  command?: string;
+  contactId?: string;
+  decidedByContactId: string | null;
+  decidedVia: string | null;
+  deliveries: Array<{
+    channel: string;
+    contactId: string;
+  }>;
+  expiresAt: number;
+  profile: "full-access" | "agent-full-access" | "agent-contact-sandbox" | "app-trust" | "app-install" | "app-allow" | "owner-command";
+  raiseExecutorCeiling?: boolean;
+  reason?: string | null;
+  requestId: string;
+  status: "pending" | "approved" | "rejected" | "expired" | "failed";
+  target?: string;
+};
+
 /** Input shape for `permissions.resolve`. */
 export type PermissionsResolveInput = {
   apply?: boolean;
   capabilities?: string;
+  chat?: string;
+  chatTag?: string;
   denialId: string;
+  force?: boolean;
   profile?: string;
 };
 
@@ -10168,6 +19977,18 @@ export type PermissionsResolveReturn = {
     permission: string;
   }>;
   changedCount: number;
+  confirmation: {
+    action: "allow" | "deny" | "list";
+    agents: string[];
+    capabilities: string[];
+    contacts: string[];
+    dryRun: boolean;
+    force: boolean;
+    global: boolean;
+    message: string;
+    profile?: string;
+    scopes: string[];
+  };
   denial: {
     agentId: string | null;
     contextId: string | null;
@@ -10178,6 +19999,7 @@ export type PermissionsResolveReturn = {
   };
   description?: string;
   dryRun: boolean;
+  force: boolean;
   guidance?: {
     breakGlass: string;
     candidateCapabilities?: string[];
@@ -10205,21 +20027,58 @@ export type PermissionsResolveReturn = {
     };
     scope: string;
   };
+  hints: string[];
   label: string;
   nextCommand?: string;
   operations: Array<{
     capability?: string;
     kind: string;
     message: string;
-    status: "planned" | "applied" | "unchanged";
+    status: "planned" | "applied" | "unchanged" | "blocked";
     target?: string;
   }>;
   profile: string;
+  scopes: Array<{
+    channel?: string;
+    chatId?: string;
+    chatTag?: string;
+    known?: boolean;
+    label: string;
+    requestedChatId?: string;
+    taggedChatCount?: number;
+    threadChatId?: string;
+    title?: string;
+    type: "chat" | "chat_tag" | "global";
+  }>;
   tagSlug: string;
   targets: Array<{
     id: string;
     type: string;
   }>;
+};
+
+/** Input shape for `permissions.show`. */
+export type PermissionsShowInput = {
+  agent?: string;
+  chat?: string;
+  contact: string;
+};
+
+/** Return shape for `permissions.show`. */
+export type PermissionsShowReturn = {
+  agentId: string;
+  breakGlass: "held" | "withheld" | "none";
+  capabilityCount: number;
+  ceilingCount: number;
+  chatId: string;
+  chatLabel: string;
+  contactId: string;
+  contactName: string | null;
+  denied: string[];
+  hash: string;
+  sentence: string;
+  source: "local";
+  sources: string[];
 };
 
 /** Input shape for `permissions.status`. */
@@ -10249,301 +20108,91 @@ export type PermissionsStatusReturn = {
   status: "provider-runtime";
 };
 
+/** Input shape for `pr.publish`. */
+export type PrPublishInput = {
+  base?: string;
+  bodyFile?: string;
+  dryRun?: boolean;
+  execute?: boolean;
+  expectSha?: string;
+  replySession?: string;
+  repo?: string;
+  title?: string;
+};
+
+/** Return shape for `pr.publish`. */
+export type PrPublishReturn = {
+  attemptId: string;
+  base: string;
+  checks: {
+    count: number;
+    state: "pending" | "success" | "failure";
+  };
+  follow: {
+    ciWatchId: string;
+    replySession: string;
+    triggerId: string;
+    verifiedAt: string;
+    watchId: string;
+  };
+  head: string;
+  localSha: string;
+  pr: {
+    bodyHead?: "current" | "stale" | "unmarked";
+    number: number;
+    ready: true;
+    reused: boolean;
+    url: string;
+  };
+  publicationId: string;
+  remoteSha: string;
+  repo: string;
+  treeSha: string;
+};
+
 /** Input shape for `projects.create`. */
 export type ProjectsCreateInput = {
-  hypothesis?: string;
-  lastSignalAt?: string;
-  nextStep?: string;
-  ownerAgent?: string;
-  session?: string;
-  slug?: string;
-  status?: string;
-  summary?: string;
-  title: string;
+  console?: string;
+  defaultPageSite?: string | true;
+  description?: string;
+  execute?: boolean;
+  name?: string;
+  slug: string;
+  visibility?: string;
 };
 
 /** Return shape for `projects.create`. */
-export type ProjectsCreateReturn = Record<string, unknown>;
-
-/** Input shape for `projects.fixtures.seed`. */
-export type ProjectsFixturesSeedInput = {
-  execute?: boolean;
-  ownerAgent?: string;
+export type ProjectsCreateReturn = {
+  consoleUrl: string;
+  project: Record<string, unknown>;
+  redirectTo: string | null;
+  success: true;
 };
-
-/** Return shape for `projects.fixtures.seed`. */
-export type ProjectsFixturesSeedReturn = {
-  fixtures: Array<Record<string, unknown>>;
-  total: number;
-  [k: string]: unknown;
-};
-
-/** Input shape for `projects.init`. */
-export type ProjectsInitInput = {
-  hypothesis?: string;
-  lastSignalAt?: string;
-  nextStep?: string;
-  ownerAgent?: string;
-  resource?: string[];
-  session?: string;
-  slug?: string;
-  status?: string;
-  summary?: string;
-  title: string;
-  workflowRun?: string[];
-  workflowTemplate?: string[];
-};
-
-/** Return shape for `projects.init`. */
-export type ProjectsInitReturn = {
-  details: Record<string, unknown>;
-  workflows: Array<Record<string, unknown>>;
-  [k: string]: unknown;
-};
-
-/** Input shape for `projects.link`. */
-export type ProjectsLinkInput = {
-  assetType: string;
-  label?: string;
-  meta?: string;
-  project: string;
-  resourceType?: string;
-  role?: string;
-  target: string;
-};
-
-/** Return shape for `projects.link`. */
-export type ProjectsLinkReturn = Record<string, unknown>;
 
 /** Input shape for `projects.list`. */
 export type ProjectsListInput = {
+  console?: string;
   fields?: string;
   limit?: string;
   offset?: string;
-  status?: string;
-  tag?: string;
 };
 
 /** Return shape for `projects.list`. */
 export type ProjectsListReturn = {
-  filters: Record<string, unknown>;
+  consoleUrl: string;
   items: Array<Record<string, unknown>>;
   pagination: {
-    hasMore: boolean;
+    hasMore?: boolean;
     limit: number;
-    nextCommand: string | null;
-    nextOffset: number | null;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
     offset: number;
     returned: number;
     total: number;
-    [k: string]: unknown;
   };
   projects: Array<Record<string, unknown>>;
+  success: true;
   total: number;
-  [k: string]: unknown;
-};
-
-/** Input shape for `projects.next`. */
-export type ProjectsNextInput = {
-  fields?: string;
-  status?: string;
-  tag?: string;
-};
-
-/** Return shape for `projects.next`. */
-export type ProjectsNextReturn = {
-  filters: Record<string, unknown>;
-  projects: Array<Record<string, unknown>>;
-  total: number;
-  [k: string]: unknown;
-};
-
-/** Input shape for `projects.resources.add`. */
-export type ProjectsResourcesAddInput = {
-  label?: string;
-  meta?: string;
-  project: string;
-  role?: string;
-  target: string;
-  type?: string;
-};
-
-/** Return shape for `projects.resources.add`. */
-export type ProjectsResourcesAddReturn = Record<string, unknown>;
-
-/** Input shape for `projects.resources.import`. */
-export type ProjectsResourcesImportInput = {
-  group?: string[];
-  meta?: string;
-  project: string;
-  repo?: string[];
-  role?: string;
-  url?: string[];
-  worktree?: string[];
-};
-
-/** Return shape for `projects.resources.import`. */
-export type ProjectsResourcesImportReturn = {
-  resources: Array<Record<string, unknown>>;
-  total: number;
-  [k: string]: unknown;
-};
-
-/** Input shape for `projects.resources.list`. */
-export type ProjectsResourcesListInput = {
-  fields?: string;
-  limit?: string;
-  offset?: string;
-  project: string;
-  type?: string;
-};
-
-/** Return shape for `projects.resources.list`. */
-export type ProjectsResourcesListReturn = {
-  items: Array<Record<string, unknown>>;
-  pagination: {
-    hasMore: boolean;
-    limit: number;
-    nextCommand: string | null;
-    nextOffset: number | null;
-    offset: number;
-    returned: number;
-    total: number;
-    [k: string]: unknown;
-  };
-  resources: Array<Record<string, unknown>>;
-  total: number;
-  [k: string]: unknown;
-};
-
-/** Input shape for `projects.resources.show`. */
-export type ProjectsResourcesShowInput = {
-  project: string;
-  resource: string;
-};
-
-/** Return shape for `projects.resources.show`. */
-export type ProjectsResourcesShowReturn = Record<string, unknown>;
-
-/** Input shape for `projects.show`. */
-export type ProjectsShowInput = {
-  project: string;
-};
-
-/** Return shape for `projects.show`. */
-export type ProjectsShowReturn = Record<string, unknown>;
-
-/** Input shape for `projects.status`. */
-export type ProjectsStatusInput = {
-  project: string;
-};
-
-/** Return shape for `projects.status`. */
-export type ProjectsStatusReturn = Record<string, unknown>;
-
-/** Input shape for `projects.tasks.attach`. */
-export type ProjectsTasksAttachInput = {
-  agent?: string;
-  dispatch?: boolean;
-  nodeKey: string;
-  project: string;
-  session?: string;
-  taskId: string;
-  workflow?: string;
-};
-
-/** Return shape for `projects.tasks.attach`. */
-export type ProjectsTasksAttachReturn = {
-  defaults: Record<string, unknown>;
-  details: Record<string, unknown>;
-  workflow: Record<string, unknown>;
-  [k: string]: unknown;
-};
-
-/** Input shape for `projects.tasks.create`. */
-export type ProjectsTasksCreateInput = {
-  agent?: string;
-  dispatch?: boolean;
-  instructions?: string;
-  nodeKey: string;
-  priority?: string;
-  profile?: string;
-  project: string;
-  session?: string;
-  title: string;
-  workflow?: string;
-};
-
-/** Return shape for `projects.tasks.create`. */
-export type ProjectsTasksCreateReturn = {
-  defaults: Record<string, unknown>;
-  details: Record<string, unknown>;
-  workflow: Record<string, unknown>;
-  [k: string]: unknown;
-};
-
-/** Input shape for `projects.tasks.dispatch`. */
-export type ProjectsTasksDispatchInput = {
-  agent?: string;
-  execute?: boolean;
-  project: string;
-  session?: string;
-  taskId: string;
-};
-
-/** Return shape for `projects.tasks.dispatch`. */
-export type ProjectsTasksDispatchReturn = {
-  defaults: Record<string, unknown>;
-  details: Record<string, unknown>;
-  workflow: Record<string, unknown>;
-  [k: string]: unknown;
-};
-
-/** Input shape for `projects.update`. */
-export type ProjectsUpdateInput = {
-  hypothesis?: string;
-  lastSignalAt?: string;
-  nextStep?: string;
-  ownerAgent?: string;
-  project: string;
-  session?: string;
-  status?: string;
-  summary?: string;
-  title?: string;
-  touchSignal?: boolean;
-};
-
-/** Return shape for `projects.update`. */
-export type ProjectsUpdateReturn = Record<string, unknown>;
-
-/** Input shape for `projects.workflows.attach`. */
-export type ProjectsWorkflowsAttachInput = {
-  project: string;
-  role?: string;
-  runId: string;
-};
-
-/** Return shape for `projects.workflows.attach`. */
-export type ProjectsWorkflowsAttachReturn = {
-  details: Record<string, unknown>;
-  workflow: Record<string, unknown>;
-  [k: string]: unknown;
-};
-
-/** Input shape for `projects.workflows.start`. */
-export type ProjectsWorkflowsStartInput = {
-  execute?: boolean;
-  project: string;
-  role?: string;
-  runId?: string;
-  specId: string;
-};
-
-/** Return shape for `projects.workflows.start`. */
-export type ProjectsWorkflowsStartReturn = {
-  details: Record<string, unknown>;
-  workflow: Record<string, unknown>;
-  [k: string]: unknown;
 };
 
 /** Input shape for `prox.calls.cancel`. */
@@ -11167,6 +20816,65 @@ export type RuntimeCredentialsRefreshReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `runtime.credentials.rename`. */
+export type RuntimeCredentialsRenameInput = {
+  execute?: boolean;
+  id: string;
+  label: string;
+};
+
+/** Return shape for `runtime.credentials.rename`. */
+export type RuntimeCredentialsRenameReturn = {
+  credential: {
+    agentAllowlist: string[];
+    authMethod: string | null;
+    authProfileRef: string | null;
+    bindings: Array<{
+      id: string;
+      remoteForward: boolean;
+      secretRef: string;
+      sensitive: boolean;
+      sourceHint: string | null;
+      sourceKind: string;
+      targetKind: string;
+      targetName: string;
+    }>;
+    createdAt: number;
+    enabled: boolean;
+    fingerprint: string;
+    id: string;
+    label: string;
+    lastErrorCode: string | null;
+    lastErrorMessageRedacted: string | null;
+    lastErrorReason: string | null;
+    modelAllowlist: string[];
+    modelDenylist: string[];
+    notes: string | null;
+    priority: number;
+    remoteForwardEnvKeys: string[];
+    resetAt: number | null;
+    runtimeProvider: string;
+    sensitiveEnvKeys: string[];
+    sessionCompatibilityKey: string | null;
+    sourceKind: string | null;
+    status: string;
+    strategyHint: string | null;
+    taskProfileAllowlist: string[];
+    updatedAt: number;
+    upstreamProvider: string | null;
+    weight: number | null;
+  };
+  executed: boolean;
+  notices: string[];
+  rename: {
+    changed: boolean;
+    credentialId: string;
+    label: string;
+    previousLabel: string;
+    runtimeProvider: string;
+  };
+};
+
 /** Input shape for `runtime.credentials.reset-health`. */
 export type RuntimeCredentialsResetHealthInput = {
   id: string;
@@ -11203,9 +20911,64 @@ export type RuntimeCredentialsStatusInput = {
 
 /** Return shape for `runtime.credentials.status`. */
 export type RuntimeCredentialsStatusReturn = {
-  credential: Record<string, unknown>;
-  health: (Record<string, unknown>) | null;
+  credential?: Record<string, unknown>;
+  credentials?: Array<Record<string, unknown>>;
+  health?: (Record<string, unknown>) | null;
+  pagination?: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+    [k: string]: unknown;
+  };
+  providerHealth?: Array<Record<string, unknown>>;
+  total?: number;
   [k: string]: unknown;
+};
+
+/** Input shape for `runtime.credentials.usage`. */
+export type RuntimeCredentialsUsageInput = {
+  id?: string;
+};
+
+/** Return shape for `runtime.credentials.usage`. */
+export type RuntimeCredentialsUsageReturn = {
+  total: number;
+  truncated: boolean;
+  usage: Array<{
+    account: ({
+      email: string | null;
+      type: string | null;
+    }) | null;
+    checkedAt: number;
+    credentialId: string;
+    credits: ({
+      balance: string | null;
+      hasCredits: boolean;
+      unlimited: boolean;
+    }) | null;
+    error: ({
+      code: "unsupported" | "disabled" | "secret_unavailable" | "provider_rate_limited" | "provider_auth_rejected" | "provider_error" | "unknown_shape" | "timeout";
+      message: string;
+      retryAfterMs: number | null;
+      retryable: boolean;
+    }) | null;
+    label: string;
+    limitReached: string | null;
+    plan: string | null;
+    provider: string;
+    source: "provider-live";
+    usageAllowed: boolean | null;
+    windows: Array<{
+      name: string;
+      resetAt: number | null;
+      usedPercent: number | null;
+      windowMinutes: number | null;
+    }>;
+  }>;
 };
 
 /** Input shape for `runtime.env.get`. */
@@ -11216,8 +20979,10 @@ export type RuntimeEnvGetInput = {
 /** Return shape for `runtime.env.get`. */
 export type RuntimeEnvGetReturn = {
   key: string;
+  origin: "file" | "process" | "file+process" | "absent";
   path: string;
   present: boolean;
+  processPresent: boolean;
   redacted: boolean;
   secret: boolean;
   value: string | null;
@@ -11235,11 +21000,14 @@ export type RuntimeEnvSetReturn = {
   action: "set" | "unset";
   daemonReloadRequired: boolean;
   key: string;
+  origin: "file" | "process" | "file+process" | "absent";
   path: string;
   present: boolean;
+  processPresent: boolean;
   redacted: boolean;
   secret: boolean;
   value: string | null;
+  warnings?: string[];
 };
 
 /** Input shape for `runtime.env.unset`. */
@@ -11252,11 +21020,14 @@ export type RuntimeEnvUnsetReturn = {
   action: "set" | "unset";
   daemonReloadRequired: boolean;
   key: string;
+  origin: "file" | "process" | "file+process" | "absent";
   path: string;
   present: boolean;
+  processPresent: boolean;
   redacted: boolean;
   secret: boolean;
   value: string | null;
+  warnings?: string[];
 };
 
 /** Input shape for `runtime.presets.create`. */
@@ -11532,11 +21303,14 @@ export type RuntimeProvidersClaudeConfigureReturn = {
     action: "set" | "unset";
     daemonReloadRequired: boolean;
     key: string;
+    origin: "file" | "process" | "file+process" | "absent";
     path: string;
     present: boolean;
+    processPresent: boolean;
     redacted: boolean;
     secret: boolean;
     value: string | null;
+    warnings?: string[];
   };
 };
 
@@ -11844,6 +21618,7 @@ export type SdkClientCheckReturn = {
 /** Input shape for `sdk.client.generate`. */
 export type SdkClientGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 
@@ -11878,6 +21653,7 @@ export type SdkDartCheckReturn = {
 /** Input shape for `sdk.dart.generate`. */
 export type SdkDartGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 
@@ -11941,6 +21717,7 @@ export type SdkSwiftCheckReturn = {
 /** Input shape for `sdk.swift.generate`. */
 export type SdkSwiftGenerateInput = {
   out?: string;
+  stamp?: boolean;
   version?: string;
 };
 
@@ -11953,6 +21730,46 @@ export type SdkSwiftGenerateReturn = {
     path: string;
   }>;
   status: "written";
+};
+
+/** Input shape for `security.audit`. */
+export type SecurityAuditInput = Record<string, never>;
+
+/** Return shape for `security.audit`. */
+export type SecurityAuditReturn = {
+  checks: Array<{
+    findings: number;
+    id: string;
+    note: string | null;
+    status: "pass" | "finding" | "skip";
+    title: string;
+  }>;
+  findings: Array<{
+    check: string;
+    evidence: Array<{
+      label: string;
+      value: string;
+    }>;
+    fix: string;
+    id: string;
+    severity: "high" | "medium" | "low" | "info";
+    title: string;
+  }>;
+  generatedAt: string;
+  ok: boolean;
+  stateDir: string;
+  summary: {
+    checks: {
+      finding: number;
+      pass: number;
+      skip: number;
+      total: number;
+    };
+    high: number;
+    info: number;
+    low: number;
+    medium: number;
+  };
 };
 
 /** Input shape for `self.chat`. */
@@ -12169,14 +21986,49 @@ export type SessionsAttachInput = {
 /** Return shape for `sessions.attach`. */
 export type SessionsAttachReturn = Record<string, unknown>;
 
+/** Input shape for `sessions.clone`. */
+export type SessionsCloneInput = {
+  execute?: boolean;
+  invite?: string;
+  messages?: string;
+  name: string;
+  session?: string;
+};
+
+/** Return shape for `sessions.clone`. */
+export type SessionsCloneReturn = {
+  agentId: string;
+  clone: ({
+    chatId: string;
+    inviteFailed: boolean;
+    invited: number;
+    seedDelivered: boolean;
+    sessionKey: string;
+    sessionName: string;
+  }) | null;
+  name: string;
+  origin: {
+    channel: string;
+    sessionKey: string;
+    sessionName: string;
+  };
+  seed: {
+    messages: number;
+    redacted: boolean;
+    truncated: boolean;
+  };
+  status: "planned" | "cloned";
+};
+
 /** Input shape for `sessions.close-thread`. */
 export type SessionsCloseThreadInput = {
   return?: string;
   session?: string;
+  thread?: string;
 };
 
 /** Return shape for `sessions.close-thread`. */
-export type SessionsCloseThreadReturn = {
+export type SessionsCloseThreadReturn = ({
   actionId: "thread.close";
   changed: boolean;
   childSession: {
@@ -12200,21 +22052,366 @@ export type SessionsCloseThreadReturn = {
     threadTs: string | null;
   };
   status: "closed";
+}) | ({
+  actionId: "thread.close";
+  changed: boolean;
+  childSession: {
+    sessionKey: string;
+    sessionName: string;
+  };
+  closed: true;
+  parentReturn: {
+    delivered: boolean;
+    pending: boolean;
+    requested: boolean;
+  };
+  parentSession: {
+    sessionKey: string;
+    sessionName: string;
+  };
+  runId: string;
+  status: "closed";
+  surface: "headless";
+});
+
+/** Input shape for `sessions.conversations.agents`. */
+export type SessionsConversationsAgentsInput = {
+  createdAt: number;
+  projectId: string;
+  requestId: string;
+};
+
+/** Return shape for `sessions.conversations.agents`. */
+export type SessionsConversationsAgentsReturn = Array<{
+  id: string;
+  name: string;
+}>;
+
+/** Input shape for `sessions.conversations.cancel`. */
+export type SessionsConversationsCancelInput = {
+  conversationId: string;
+  createdAt: number;
+  projectId: string;
+  requestId: string;
+  turnId: string;
+};
+
+/** Return shape for `sessions.conversations.cancel`. */
+export type SessionsConversationsCancelReturn = {
+  cancelRequested: boolean;
+  conversationId: string;
+  status: "queued" | "running" | "awaiting_approval" | "completed" | "failed" | "cancelled" | "authorization_expired" | "interrupted_unknown";
+  turnId: string;
+};
+
+/** Input shape for `sessions.conversations.create`. */
+export type SessionsConversationsCreateInput = {
+  agentId: string;
+  createdAt: number;
+  projectId: string;
+  requestId: string;
+};
+
+/** Return shape for `sessions.conversations.create`. */
+export type SessionsConversationsCreateReturn = {
+  conversation: {
+    agentId: string;
+    id: string;
+    title: string;
+    updatedAt: number;
+    version: number;
+  };
+  conversationId: string;
+};
+
+/** Input shape for `sessions.conversations.decide`. */
+export type SessionsConversationsDecideInput = {
+  actionDigest: string;
+  approvalId: string;
+  conversationId: string;
+  createdAt: number;
+  decision: "approve" | "reject";
+  expectedVersion: number;
+  projectId: string;
+  requestId: string;
+};
+
+/** Return shape for `sessions.conversations.decide`. */
+export type SessionsConversationsDecideReturn = {
+  approvalId: string;
+  conversationId: string;
+  state: "approved" | "rejected";
+  version: number;
+};
+
+/** Input shape for `sessions.conversations.events`. */
+export type SessionsConversationsEventsInput = {
+  conversationId: string;
+  createdAt: number;
+  cursor: string | null;
+  projectId: string;
+  requestId: string;
+};
+
+/** Return shape for `sessions.conversations.events`. */
+export type SessionsConversationsEventsReturn = {
+  cursor: string;
+  events: Array<({
+    createdAt: number;
+    data: {
+      createdAt: number;
+      id: string;
+      role: "user" | "assistant";
+      text: string;
+      turnId: string;
+    };
+    sequence: number;
+    type: "message.accepted";
+  }) | ({
+    createdAt: number;
+    data: {
+      createdAt: number;
+      id: string;
+      role: "user" | "assistant";
+      text: string;
+      turnId: string;
+    };
+    sequence: number;
+    type: "message.finalized";
+  }) | ({
+    createdAt: number;
+    data: {
+      cancelRequested: boolean;
+      id: string;
+      status: "queued" | "running" | "awaiting_approval" | "completed" | "failed" | "cancelled" | "authorization_expired" | "interrupted_unknown";
+    };
+    sequence: number;
+    type: "turn.state";
+  }) | ({
+    createdAt: number;
+    data: {
+      status: string;
+      turnId: string;
+    };
+    sequence: number;
+    type: "turn.activity";
+  }) | ({
+    createdAt: number;
+    data: {
+      turnId: string;
+    };
+    sequence: number;
+    type: "cancel.requested";
+  }) | ({
+    createdAt: number;
+    data: {
+      actionDigest: string;
+      capability: {
+        objectId: string;
+        objectType: string;
+        permission: string;
+      };
+      description: string;
+      expiresAt: number;
+      id: string;
+      state: "pending" | "approved" | "rejected" | "expired" | "invalidated";
+      turnId: string;
+      version: number;
+    };
+    sequence: number;
+    type: "approval.opened";
+  }) | ({
+    createdAt: number;
+    data: {
+      id: string;
+      state: "approved" | "rejected" | "expired" | "invalidated";
+      version?: number;
+    };
+    sequence: number;
+    type: "approval.state";
+  })>;
+};
+
+/** Input shape for `sessions.conversations.history`. */
+export type SessionsConversationsHistoryInput = {
+  before: string | null;
+  conversationId: string;
+  createdAt: number;
+  projectId: string;
+  requestId: string;
+};
+
+/** Return shape for `sessions.conversations.history`. */
+export type SessionsConversationsHistoryReturn = {
+  hasOlder: boolean;
+  messages: Array<{
+    createdAt: number;
+    id: string;
+    role: "user" | "assistant";
+    text: string;
+    turnId: string;
+  }>;
+};
+
+/** Input shape for `sessions.conversations.list`. */
+export type SessionsConversationsListInput = {
+  createdAt: number;
+  limit?: number;
+  offset?: number;
+  projectId: string;
+  requestId: string;
+};
+
+/** Return shape for `sessions.conversations.list`. */
+export type SessionsConversationsListReturn = Array<{
+  agentId: string;
+  id: string;
+  title: string;
+  updatedAt: number;
+  version: number;
+}>;
+
+/** Input shape for `sessions.conversations.open`. */
+export type SessionsConversationsOpenInput = {
+  conversationId: string;
+  createdAt: number;
+  projectId: string;
+  requestId: string;
+};
+
+/** Return shape for `sessions.conversations.open`. */
+export type SessionsConversationsOpenReturn = {
+  approvals: Array<{
+    actionDigest: string;
+    capability: {
+      objectId: string;
+      objectType: string;
+      permission: string;
+    };
+    description: string;
+    expiresAt: number;
+    id: string;
+    state: "pending" | "approved" | "rejected" | "expired" | "invalidated";
+    turnId: string;
+    version: number;
+  }>;
+  conversation: {
+    agentId: string;
+    id: string;
+    title: string;
+    updatedAt: number;
+    version: number;
+  };
+  cursor: string;
+  hasOlder: boolean;
+  messages: Array<{
+    createdAt: number;
+    id: string;
+    role: "user" | "assistant";
+    text: string;
+    turnId: string;
+  }>;
+  turn: ({
+    cancelRequested: boolean;
+    id: string;
+    status: "queued" | "running" | "awaiting_approval" | "completed" | "failed" | "cancelled" | "authorization_expired" | "interrupted_unknown";
+  }) | null;
+};
+
+/** Input shape for `sessions.conversations.receipt`. */
+export type SessionsConversationsReceiptInput = {
+  createdAt: number;
+  projectId: string;
+  requestId: string;
+  targetRequestId: string;
+};
+
+/** Return shape for `sessions.conversations.receipt`. */
+export type SessionsConversationsReceiptReturn = ({
+  conversation: {
+    agentId: string;
+    id: string;
+    title: string;
+    updatedAt: number;
+    version: number;
+  };
+  conversationId: string;
+}) | ({
+  accepted: true;
+  conversationId: string;
+  messageId: string;
+  turnId: string;
+  version: number;
+}) | ({
+  cancelRequested: boolean;
+  conversationId: string;
+  status: "queued" | "running" | "awaiting_approval" | "completed" | "failed" | "cancelled" | "authorization_expired" | "interrupted_unknown";
+  turnId: string;
+}) | ({
+  approvalId: string;
+  conversationId: string;
+  state: "approved" | "rejected";
+  version: number;
+});
+
+/** Input shape for `sessions.conversations.renew`. */
+export type SessionsConversationsRenewInput = {
+  conversationId: string;
+  createdAt: number;
+  projectId: string;
+  requestId: string;
+};
+
+/** Return shape for `sessions.conversations.renew`. */
+export type SessionsConversationsRenewReturn = {
+  conversationId: string;
+  renewed: boolean;
+};
+
+/** Input shape for `sessions.conversations.send`. */
+export type SessionsConversationsSendInput = {
+  conversationId: string;
+  createdAt: number;
+  expectedVersion: number;
+  projectId: string;
+  requestId: string;
+  text: string;
+};
+
+/** Return shape for `sessions.conversations.send`. */
+export type SessionsConversationsSendReturn = {
+  accepted: true;
+  conversationId: string;
+  messageId: string;
+  turnId: string;
+  version: number;
 };
 
 /** Input shape for `sessions.create-thread`. */
 export type SessionsCreateThreadInput = {
+  agent?: string;
+  cleanContext?: boolean;
+  effort?: string;
+  from?: string;
+  idempotencyKey?: string;
   message: string;
   model?: string;
+  provider?: string;
   session?: string;
+  thinking?: string;
 };
 
 /** Return shape for `sessions.create-thread`. */
 export type SessionsCreateThreadReturn = {
   actionId: "thread.create";
   child: {
+    agentId: string | null;
+    cleanContext: boolean;
+    effortOverride: string | null;
     modelOverride: string | null;
+    providerOverride: string | null;
     status: "pending_root_delivery";
+    thinkingLevel: string | null;
   };
   executionMode: "durable";
   idempotencyKey: string;
@@ -12223,6 +22420,10 @@ export type SessionsCreateThreadReturn = {
     sessionName: string | null;
   };
   nextAttemptAt?: number;
+  origin: ({
+    canonicalChatId: string | null;
+    channel: string;
+  }) | null;
   parentSession: {
     sessionKey: string;
     sessionName: string | null;
@@ -12230,6 +22431,7 @@ export type SessionsCreateThreadReturn = {
   publishPending: boolean;
   publishedNow: boolean;
   queued: true;
+  replayed?: boolean;
   requestId: string;
   slack: {
     accountId: string;
@@ -12238,6 +22440,7 @@ export type SessionsCreateThreadReturn = {
     instanceId: string;
   };
   status: "queued";
+  title: string | null;
 };
 
 /** Input shape for `sessions.delete`. */
@@ -12517,6 +22720,68 @@ export type SessionsGoalReturn = {
   };
 };
 
+/** Input shape for `sessions.handoff-ack`. */
+export type SessionsHandoffAckInput = {
+  handoff: string;
+  reason?: string;
+};
+
+/** Return shape for `sessions.handoff-ack`. */
+export type SessionsHandoffAckReturn = {
+  changed: boolean;
+  id: string;
+  status: "open" | "acknowledged" | "superseded";
+};
+
+/** Input shape for `sessions.handoffs`. */
+export type SessionsHandoffsInput = {
+  all?: boolean;
+  audit?: boolean;
+  session?: string;
+};
+
+/** Return shape for `sessions.handoffs`. */
+export type SessionsHandoffsReturn = {
+  audit?: {
+    counts: {
+      headMoved: number;
+      live: number;
+      prEnded: number;
+      unread: number;
+      untied: number;
+    };
+    findings: Array<{
+      handoffId: string;
+      pr: string | null;
+      reason: string | null;
+      verdict: "live" | "pr-ended" | "head-moved" | "untied" | "unread";
+    }>;
+    prsRead: number;
+    readFailures: number;
+  };
+  handoffs: Array<{
+    ackReason: string | null;
+    acknowledgedAt: number | null;
+    ageMin: number;
+    id: string;
+    kind: "review" | "decision" | "merge" | "dispatch" | "instruction";
+    note: string | null;
+    ownerEscalatedAt: number | null;
+    parentNudgedAt: number | null;
+    parentSession: {
+      sessionKey: string;
+      sessionName: string;
+    };
+    ref: string | null;
+    since: number;
+    status: "open" | "acknowledged" | "superseded";
+    thread: {
+      sessionKey: string;
+      sessionName: string;
+    };
+  }>;
+};
+
 /** Input shape for `sessions.info`. */
 export type SessionsInfoInput = {
   nameOrKey: string;
@@ -12575,6 +22840,42 @@ export type SessionsListReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `sessions.observe`. */
+export type SessionsObserveInput = {
+  follow?: boolean;
+  source: string;
+  to?: string;
+  when?: string;
+};
+
+/** Return shape for `sessions.observe`. */
+export type SessionsObserveReturn = {
+  observing: {
+    mode: "alerts" | "follow";
+    ruleId: string;
+    source: string;
+    to: string;
+    when: string[];
+  };
+  success: true;
+};
+
+/** Input shape for `sessions.observing`. */
+export type SessionsObservingInput = Record<string, never>;
+
+/** Return shape for `sessions.observing`. */
+export type SessionsObservingReturn = {
+  observing: Array<{
+    mode: "alerts" | "follow";
+    ruleId: string;
+    source: string;
+    to: string;
+    when: string[];
+  }>;
+  success: true;
+  total: number;
+};
+
 /** Input shape for `sessions.prune`. */
 export type SessionsPruneInput = {
   agent?: string;
@@ -12586,6 +22887,139 @@ export type SessionsPruneInput = {
 
 /** Return shape for `sessions.prune`. */
 export type SessionsPruneReturn = Record<string, unknown>;
+
+/** Input shape for `sessions.queue`. */
+export type SessionsQueueInput = {
+  session?: string;
+};
+
+/** Return shape for `sessions.queue`. */
+export type SessionsQueueReturn = {
+  coverage: {
+    live: {
+      error: string | null;
+      status: "ok" | "unavailable";
+    };
+    retained: {
+      error: string | null;
+      status: "ok" | "unavailable";
+    };
+    waits: {
+      error: string | null;
+      status: "ok" | "unavailable";
+    };
+  };
+  focus: ({
+    activity: "running" | "idle" | "unknown";
+    activityDetail: ("starting" | "turn" | "tool" | "compacting") | null;
+    activitySince: number | null;
+    activityUnknownReason: string | null;
+    reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+    requests: {
+      behindOwnTurn: ({
+        count: number;
+        since: number | null;
+      }) | null;
+      noCredential: ({
+        model: string | null;
+        provider: string | null;
+        since: number;
+      }) | null;
+      pendingStart: ({
+        lane: "interactive" | "background";
+        since: number | null;
+      }) | null;
+      saved: ({
+        ahead: number | null;
+        claimed: number;
+        closing: number;
+        count: number;
+        eligible: number;
+        eligibleSince: number | null;
+        lane: ("interactive" | "background") | null;
+        oldestSince: number;
+        position: number | null;
+      }) | null;
+    };
+    sessionName: string;
+    since: number | null;
+    source: "explicit" | "current";
+    state: "running" | "queued" | "waiting" | "idle" | "unknown";
+    text: string;
+    toolName: string | null;
+    waiting: ({
+      kind: string;
+      reason: "no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task";
+      ref: string | null;
+      since: number | null;
+    }) | null;
+  }) | null;
+  hiddenSessions: number;
+  live: {
+    error: string | null;
+    known: boolean;
+    pool: ({
+      active: number;
+      backgroundLimit: number;
+      interactiveReserved: number;
+      limit: number;
+      pendingStarts: number;
+    }) | null;
+  };
+  observedAt: number | null;
+  readAt: number;
+  retained: {
+    claimed: number;
+    closing: number;
+    eligible: number;
+    open: number;
+    truncated: boolean;
+  };
+  sessions: Array<{
+    activity: "running" | "idle" | "unknown";
+    activityDetail: ("starting" | "turn" | "tool" | "compacting") | null;
+    activitySince: number | null;
+    activityUnknownReason: string | null;
+    reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+    requests: {
+      behindOwnTurn: ({
+        count: number;
+        since: number | null;
+      }) | null;
+      noCredential: ({
+        model: string | null;
+        provider: string | null;
+        since: number;
+      }) | null;
+      pendingStart: ({
+        lane: "interactive" | "background";
+        since: number | null;
+      }) | null;
+      saved: ({
+        ahead: number | null;
+        claimed: number;
+        closing: number;
+        count: number;
+        eligible: number;
+        eligibleSince: number | null;
+        lane: ("interactive" | "background") | null;
+        oldestSince: number;
+        position: number | null;
+      }) | null;
+    };
+    sessionName: string;
+    since: number | null;
+    state: "running" | "queued" | "waiting" | "idle" | "unknown";
+    text: string;
+    toolName: string | null;
+    waiting: ({
+      kind: string;
+      reason: "no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task";
+      ref: string | null;
+      since: number | null;
+    }) | null;
+  }>;
+};
 
 /** Input shape for `sessions.read`. */
 export type SessionsReadInput = {
@@ -12702,6 +23136,84 @@ export type SessionsRenameInput = {
 /** Return shape for `sessions.rename`. */
 export type SessionsRenameReturn = Record<string, unknown>;
 
+/** Input shape for `sessions.report`. */
+export type SessionsReportInput = {
+  ask?: string;
+  awaiting?: string;
+  choiceJson?: string;
+  message: string;
+  options?: string;
+  pr?: string;
+  recommend?: string;
+  ref?: string;
+  session?: string;
+};
+
+/** Return shape for `sessions.report`. */
+export type SessionsReportReturn = ({
+  actionId: "thread.report";
+  decisionError?: string;
+  handoff?: {
+    decisionId?: string;
+    id: string;
+    kind: "review" | "decision" | "merge" | "dispatch" | "instruction";
+    ref: string | null;
+    status: "open" | "acknowledged" | "superseded";
+  };
+  handoffError?: string;
+  messageId: string;
+  parentSession: {
+    sessionKey: string;
+    sessionName: string;
+  };
+  requestId: string;
+  reviewDispatch?: ({
+    gate: {
+      checkRunId: number | null;
+      completedAt: string | null;
+      name: string;
+    };
+    lenses?: Array<{
+      lens: "security" | "correctness";
+      model: string;
+      provider: string;
+      publishPending: boolean;
+      replayed: boolean;
+      requestId: string;
+    }>;
+    model: string;
+    provider: string;
+    publishPending: boolean;
+    replayed: boolean;
+    requestId: string;
+    riskReasons?: string[];
+    runtimeNote?: string;
+    status: "dispatched";
+  }) | ({
+    lenses: Array<{
+      lens: "security" | "correctness";
+      requestId: string;
+    }>;
+    pending: Array<"security" | "correctness">;
+    reason: string;
+    status: "partial";
+    uncertain: Array<"security" | "correctness">;
+  }) | ({
+    reason: string;
+    status: "skipped";
+  });
+  status: "published";
+}) | ({
+  actionId: "thread.report";
+  messageId: string;
+  parentSession: {
+    sessionKey: string;
+    sessionName: string;
+  };
+  runId: string;
+  status: "published";
+});
+
 /** Input shape for `sessions.reset`. */
 export type SessionsResetInput = {
   execute?: boolean;
@@ -12710,6 +23222,51 @@ export type SessionsResetInput = {
 
 /** Return shape for `sessions.reset`. */
 export type SessionsResetReturn = Record<string, unknown>;
+
+/** Input shape for `sessions.retained.list`. */
+export type SessionsRetainedListInput = {
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `sessions.retained.list`. */
+export type SessionsRetainedListReturn = {
+  items: Array<{
+    ageMinutes: number;
+    itemId: string;
+    plan: "resumed" | "superseded" | "expired" | "deferred" | "failed" | "invalid" | "claimed";
+    preview: string;
+    refusedAt: string;
+    sessionName: string;
+    status: string;
+  }>;
+  pagination: {
+    hasMore: boolean;
+    limit: number;
+    nextCommand: string | null;
+    nextOffset: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+  ttlMinutes: number;
+};
+
+/** Input shape for `sessions.retained.resume`. */
+export type SessionsRetainedResumeInput = {
+  execute?: boolean;
+  force?: boolean;
+  item: string;
+};
+
+/** Return shape for `sessions.retained.resume`. */
+export type SessionsRetainedResumeReturn = {
+  itemId: string;
+  ok: boolean;
+  requeuedAt: string;
+  sessionName: string;
+};
 
 /** Input shape for `sessions.runtime.follow-up`. */
 export type SessionsRuntimeFollowUpInput = {
@@ -13080,6 +23637,7 @@ export type SessionsSetModelReturn = {
 
 /** Input shape for `sessions.set-provider`. */
 export type SessionsSetProviderInput = {
+  model?: string;
   nameOrKey: string;
   propagate?: boolean;
   provider: string;
@@ -13207,6 +23765,435 @@ export type SessionsSubscriptionsInput = {
 /** Return shape for `sessions.subscriptions`. */
 export type SessionsSubscriptionsReturn = Record<string, unknown>;
 
+/** Input shape for `sessions.thread-configure`. */
+export type SessionsThreadConfigureInput = ({
+  effort: string;
+  model?: string;
+  provider?: string;
+  session?: string;
+  thinking?: string;
+  thread: string;
+}) | ({
+  effort?: string;
+  model: string;
+  provider?: string;
+  session?: string;
+  thinking?: string;
+  thread: string;
+}) | ({
+  effort?: string;
+  model?: string;
+  provider: string;
+  session?: string;
+  thinking?: string;
+  thread: string;
+}) | ({
+  effort?: string;
+  model?: string;
+  provider?: string;
+  session?: string;
+  thinking: string;
+  thread: string;
+});
+
+/** Return shape for `sessions.thread-configure`. */
+export type SessionsThreadConfigureReturn = {
+  actionId: "thread.configure";
+  after: {
+    effort: string | null;
+    model: string | null;
+    provider: string | null;
+    thinking: string | null;
+  };
+  appliesOn: "next-turn";
+  before: {
+    effort: string | null;
+    model: string | null;
+    provider: string | null;
+    thinking: string | null;
+  };
+  changed: boolean;
+  status: "configured";
+  thread: {
+    childSessionKey: string | null;
+    childSessionMissing: boolean;
+    childSessionName: string | null;
+    closedAt: number | null;
+    createdAt: number;
+    link: string | null;
+    openDecisionCount: number;
+    parentReturn: {
+      pending: boolean;
+      requested: boolean;
+    };
+    pendingAnswerCount: number;
+    queue?: {
+      activity: "running" | "idle" | "unknown";
+      activityDetail: ("starting" | "turn" | "tool" | "compacting") | null;
+      activitySince: number | null;
+      activityUnknownReason: string | null;
+      reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+      requests: {
+        behindOwnTurn: ({
+          count: number;
+          since: number | null;
+        }) | null;
+        noCredential: ({
+          model: string | null;
+          provider: string | null;
+          since: number;
+        }) | null;
+        pendingStart: ({
+          lane: "interactive" | "background";
+          since: number | null;
+        }) | null;
+        saved: ({
+          ahead: number | null;
+          claimed: number;
+          closing: number;
+          count: number;
+          eligible: number;
+          eligibleSince: number | null;
+          lane: ("interactive" | "background") | null;
+          oldestSince: number;
+          position: number | null;
+        }) | null;
+      };
+      sessionName: string;
+      since: number | null;
+      state: "running" | "queued" | "waiting" | "idle" | "unknown";
+      text: string;
+      toolName: string | null;
+      waiting: ({
+        kind: string;
+        reason: "no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task";
+        ref: string | null;
+        since: number | null;
+      }) | null;
+    };
+    requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
+    runtime: {
+      effort: string;
+      effortSource: string;
+      model: string | null;
+      modelSource: string | null;
+      provider: string;
+      providerSource: string;
+      requested: {
+        effort: string | null;
+        model: string | null;
+        provider: string | null;
+        thinking: string | null;
+      };
+      thinking: string | null;
+      thinkingSource: string | null;
+    };
+    slackThreadTs: string | null;
+    source: "action" | "inbound";
+    status: "queued" | "root_delivered" | "starting" | "open" | "closed" | "failed";
+    title: string | null;
+    turnHealth?: ({
+      checkedAt: number;
+      lastSignalAt: number | null;
+      reason: ("no_signal" | "no_reply" | "owner_lost" | "failed") | null;
+      since: number;
+      state: "idle" | "running" | "interrupted" | "attention" | "closed";
+      turnId: string | null;
+    }) | null;
+    uncertainAnswerCount: number;
+    updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
+  };
+};
+
+/** Input shape for `sessions.thread-send`. */
+export type SessionsThreadSendInput = {
+  barrier?: string;
+  continue?: boolean;
+  idempotencyKey?: string;
+  immediate?: boolean;
+  message: string;
+  session?: string;
+  steer?: boolean;
+  thread: string;
+};
+
+/** Return shape for `sessions.thread-send`. */
+export type SessionsThreadSendReturn = {
+  actionId: "thread.send";
+  continued?: boolean;
+  delivery?: {
+    barrier: "immediate_interrupt" | "after_tool" | "after_response" | "after_task";
+    barrierSource: "explicit" | "default" | "inferred";
+  };
+  messageId: string;
+  openDecisionWaits?: Array<{
+    decisionId: string;
+    handoffId: string;
+  }>;
+  receipt?: {
+    confirmedAfterTimeout?: true;
+    dedupeWindowSeconds: number;
+    deduplicatedBy: "key" | "content";
+    idempotencyKey: string | null;
+    messageId: string;
+    state: "queued" | "duplicate";
+  };
+  reopened: boolean;
+  requestId: string;
+  status: "published";
+  thread: {
+    childSessionKey: string | null;
+    childSessionMissing: boolean;
+    childSessionName: string | null;
+    closedAt: number | null;
+    createdAt: number;
+    link: string | null;
+    openDecisionCount: number;
+    parentReturn: {
+      pending: boolean;
+      requested: boolean;
+    };
+    pendingAnswerCount: number;
+    queue?: {
+      activity: "running" | "idle" | "unknown";
+      activityDetail: ("starting" | "turn" | "tool" | "compacting") | null;
+      activitySince: number | null;
+      activityUnknownReason: string | null;
+      reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+      requests: {
+        behindOwnTurn: ({
+          count: number;
+          since: number | null;
+        }) | null;
+        noCredential: ({
+          model: string | null;
+          provider: string | null;
+          since: number;
+        }) | null;
+        pendingStart: ({
+          lane: "interactive" | "background";
+          since: number | null;
+        }) | null;
+        saved: ({
+          ahead: number | null;
+          claimed: number;
+          closing: number;
+          count: number;
+          eligible: number;
+          eligibleSince: number | null;
+          lane: ("interactive" | "background") | null;
+          oldestSince: number;
+          position: number | null;
+        }) | null;
+      };
+      sessionName: string;
+      since: number | null;
+      state: "running" | "queued" | "waiting" | "idle" | "unknown";
+      text: string;
+      toolName: string | null;
+      waiting: ({
+        kind: string;
+        reason: "no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task";
+        ref: string | null;
+        since: number | null;
+      }) | null;
+    };
+    requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
+    runtime: {
+      effort: string;
+      effortSource: string;
+      model: string | null;
+      modelSource: string | null;
+      provider: string;
+      providerSource: string;
+      requested: {
+        effort: string | null;
+        model: string | null;
+        provider: string | null;
+        thinking: string | null;
+      };
+      thinking: string | null;
+      thinkingSource: string | null;
+    };
+    slackThreadTs: string | null;
+    source: "action" | "inbound";
+    status: "queued" | "root_delivered" | "starting" | "open" | "closed" | "failed";
+    title: string | null;
+    turnHealth?: ({
+      checkedAt: number;
+      lastSignalAt: number | null;
+      reason: ("no_signal" | "no_reply" | "owner_lost" | "failed") | null;
+      since: number;
+      state: "idle" | "running" | "interrupted" | "attention" | "closed";
+      turnId: string | null;
+    }) | null;
+    uncertainAnswerCount: number;
+    updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
+  };
+};
+
+/** Input shape for `sessions.threads`. */
+export type SessionsThreadsInput = {
+  all?: boolean;
+  audit?: boolean;
+  limit?: string;
+  offset?: string;
+  session?: string;
+  state?: string;
+};
+
+/** Return shape for `sessions.threads`. */
+export type SessionsThreadsReturn = {
+  audit?: {
+    counts: {
+      headMoved: number;
+      live: number;
+      prEnded: number;
+      targetConflict: number;
+      unread: number;
+      untied: number;
+    };
+    findings: Array<{
+      childSessionName: string | null;
+      pr: string | null;
+      reason: string | null;
+      requestId: string;
+      title: string | null;
+      verdict: "live" | "pr-ended" | "head-moved" | "untied" | "unread" | "target-conflict";
+      via: ("wait" | "review") | null;
+    }>;
+    openTotal: number;
+    prsRead: number;
+    readFailures: number;
+  };
+  includeClosed: boolean;
+  limit: number;
+  offset: number;
+  openTotal: number;
+  parentSession: {
+    sessionKey: string;
+    sessionName: string;
+  };
+  state: "open" | "closed" | "all";
+  threads: Array<{
+    childSessionKey: string | null;
+    childSessionMissing: boolean;
+    childSessionName: string | null;
+    closedAt: number | null;
+    createdAt: number;
+    link: string | null;
+    openDecisionCount: number;
+    parentReturn: {
+      pending: boolean;
+      requested: boolean;
+    };
+    pendingAnswerCount: number;
+    queue?: {
+      activity: "running" | "idle" | "unknown";
+      activityDetail: ("starting" | "turn" | "tool" | "compacting") | null;
+      activitySince: number | null;
+      activityUnknownReason: string | null;
+      reason: ("no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task") | null;
+      requests: {
+        behindOwnTurn: ({
+          count: number;
+          since: number | null;
+        }) | null;
+        noCredential: ({
+          model: string | null;
+          provider: string | null;
+          since: number;
+        }) | null;
+        pendingStart: ({
+          lane: "interactive" | "background";
+          since: number | null;
+        }) | null;
+        saved: ({
+          ahead: number | null;
+          claimed: number;
+          closing: number;
+          count: number;
+          eligible: number;
+          eligibleSince: number | null;
+          lane: ("interactive" | "background") | null;
+          oldestSince: number;
+          position: number | null;
+        }) | null;
+      };
+      sessionName: string;
+      since: number | null;
+      state: "running" | "queued" | "waiting" | "idle" | "unknown";
+      text: string;
+      toolName: string | null;
+      waiting: ({
+        kind: string;
+        reason: "no_slot" | "no_credential" | "behind_own_turn" | "ci" | "review" | "decision" | "parent" | "task";
+        ref: string | null;
+        since: number | null;
+      }) | null;
+    };
+    requestId: string;
+    rootIssue?: "refused" | "suppressed" | "unconfirmed" | "retrying" | "conflict";
+    runtime: {
+      effort: string;
+      effortSource: string;
+      model: string | null;
+      modelSource: string | null;
+      provider: string;
+      providerSource: string;
+      requested: {
+        effort: string | null;
+        model: string | null;
+        provider: string | null;
+        thinking: string | null;
+      };
+      thinking: string | null;
+      thinkingSource: string | null;
+    };
+    slackThreadTs: string | null;
+    source: "action" | "inbound";
+    status: "queued" | "root_delivered" | "starting" | "open" | "closed" | "failed";
+    title: string | null;
+    turnHealth?: ({
+      checkedAt: number;
+      lastSignalAt: number | null;
+      reason: ("no_signal" | "no_reply" | "owner_lost" | "failed") | null;
+      since: number;
+      state: "idle" | "running" | "interrupted" | "attention" | "closed";
+      turnId: string | null;
+    }) | null;
+    uncertainAnswerCount: number;
+    updatedAt: number;
+    wait?: ({
+      deadlineAt: number;
+      kind: "ci" | "task" | "review" | "decision" | "merge" | "dispatch" | "instruction";
+      parentInformed: boolean;
+      rechecks: number;
+      ref: string | null;
+      since: number;
+    }) | null;
+  }>;
+  total: number;
+};
+
 /** Input shape for `sessions.trace`. */
 export type SessionsTraceInput = {
   correlation?: string;
@@ -13227,6 +24214,87 @@ export type SessionsTraceInput = {
 
 /** Return shape for `sessions.trace`. */
 export type SessionsTraceReturn = Record<string, unknown>;
+
+/** Input shape for `sessions.unobserve`. */
+export type SessionsUnobserveInput = {
+  source: string;
+  to?: string;
+};
+
+/** Return shape for `sessions.unobserve`. */
+export type SessionsUnobserveReturn = {
+  removed: boolean;
+  ruleId: string;
+  source: string;
+  success: true;
+  to: string;
+};
+
+/** Input shape for `sessions.update`. */
+export type SessionsUpdateInput = {
+  effort?: string;
+  model?: string;
+  nameOrKey: string;
+  probeTimeout?: string;
+  provider?: string;
+  skipProbe?: boolean;
+  thinking?: string;
+};
+
+/** Return shape for `sessions.update`. */
+export type SessionsUpdateReturn = {
+  action: "update";
+  after: {
+    effortOverride: string | null;
+    modelOverride: string | null;
+    runtimeProviderOverride: string | null;
+    thinkingLevel: string | null;
+  };
+  appliesOn: "next-turn-runtime-restart";
+  before: {
+    effortOverride: string | null;
+    modelOverride: string | null;
+    runtimeProviderOverride: string | null;
+    thinkingLevel: string | null;
+  };
+  changed: {
+    effort: boolean;
+    model: boolean;
+    provider: boolean;
+    thinking: boolean;
+  };
+  clearedProviderSession: boolean;
+  effective: {
+    effort: string | null;
+    model: string | null;
+    provider: string;
+    thinking: string | null;
+  };
+  notification?: {
+    delivered: boolean;
+    error: string | null;
+    topic: string;
+  };
+  probe: ({
+    credentialId?: string;
+    credentialLabel?: string;
+    durationMs: number;
+    effort?: string;
+    error?: string;
+    model: string;
+    ok: boolean;
+    provider: string;
+    thinking?: string;
+    timedOut?: boolean;
+  }) | null;
+  rematerializedToAgentRuntime: boolean;
+  rolledBack: boolean;
+  session: {
+    sessionKey: string;
+    sessionName: string | null;
+  };
+  superseded: boolean;
+};
 
 /** Input shape for `sessions.visibility`. */
 export type SessionsVisibilityInput = {
@@ -13374,6 +24442,895 @@ export type SettingsSetReturn = {
     type: string;
     [k: string]: unknown;
   };
+};
+
+/** Input shape for `signals.ack`. */
+export type SignalsAckInput = {
+  by?: string;
+  idOrKey: string;
+  note?: string;
+};
+
+/** Return shape for `signals.ack`. */
+export type SignalsAckReturn = {
+  changed?: boolean;
+  created?: boolean;
+  reopened?: boolean;
+  signal: {
+    acknowledgedAt?: number | null;
+    acknowledgedBy?: string | null;
+    clearSince?: number | null;
+    clearWhen: ({
+      expr: string;
+      grace_ms: number;
+      probe: string;
+      recheck_ms: number;
+      type: "probe";
+    }) | ({
+      field: string;
+      op: string;
+      recheck_ms: number;
+      type: "metric";
+      value: number;
+    }) | ({
+      ttl_ms: number;
+      type: "producer_resolve";
+    }) | ({
+      after_ms: number;
+      type: "decay";
+    }) | ({
+      owner?: string;
+      type: "manual";
+    });
+    closeReason?: string | null;
+    closedAt?: number | null;
+    cooldownMs: number;
+    createdAt: number;
+    dedupeKey?: string;
+    detail?: string;
+    escalateAfterMs?: number | null;
+    escalationCount: number;
+    evidence?: Record<string, unknown>;
+    id: string;
+    key: string;
+    kind: string;
+    lastEvalAt?: number | null;
+    lastEvalError?: string | null;
+    lastSeenAt: number;
+    maxSurfaces: number;
+    muteReason?: string;
+    mutedUntil?: number | null;
+    openedAt: number;
+    previousState?: string;
+    producerClass: string;
+    producerId: string;
+    producerType: string;
+    renotifyAfterMs: number;
+    reopenAfterMs: number;
+    schemaVersion: number;
+    scopeId: string;
+    scopeType: string;
+    severity: string;
+    state: string;
+    subjectId?: string;
+    subjectType?: string;
+    surfaceCount: number;
+    surfacedAt?: number | null;
+    targetSessions?: string[];
+    title: string;
+    ttlMs: number;
+    updatedAt: number;
+    version: number;
+  };
+  status: string;
+  suppressed?: string;
+  updated?: boolean;
+};
+
+/** Input shape for `signals.budget`. */
+export type SignalsBudgetInput = Record<string, never>;
+
+/** Return shape for `signals.budget`. */
+export type SignalsBudgetReturn = {
+  budget: {
+    day: string;
+    held: number;
+    limit: number;
+    oobLimit: number;
+    oobUsed: number;
+    used: number;
+  };
+};
+
+/** Input shape for `signals.explain`. */
+export type SignalsExplainInput = {
+  idOrKey: string;
+};
+
+/** Return shape for `signals.explain`. */
+export type SignalsExplainReturn = {
+  budget: {
+    day: string;
+    held: number;
+    limit: number;
+    oobLimit: number;
+    oobUsed: number;
+    used: number;
+  };
+  clearRule: string;
+  effectiveSeverity: string;
+  events: Array<{
+    actorId?: string;
+    actorType?: string;
+    createdAt: number;
+    fromState?: string;
+    id: number;
+    message?: string;
+    payload?: Record<string, unknown>;
+    signalId: string;
+    toState?: string;
+    type: string;
+    version?: number;
+  }>;
+  keyMute: ({
+    mutedUntil: number;
+    reason?: string;
+  }) | null;
+  lastEvaluation: {
+    at: number | null;
+    cleared: boolean | null;
+    error: string | null;
+    fields?: Record<string, unknown>;
+    status: string;
+  };
+  lastOobAt: number | null;
+  lastSurfaceAt: number | null;
+  ledgerToday: {
+    failed: number;
+    pending: number;
+    sent: number;
+  };
+  nextSurfaceAt: number | null;
+  signal: {
+    acknowledgedAt?: number | null;
+    acknowledgedBy?: string | null;
+    clearSince?: number | null;
+    clearWhen: ({
+      expr: string;
+      grace_ms: number;
+      probe: string;
+      recheck_ms: number;
+      type: "probe";
+    }) | ({
+      field: string;
+      op: string;
+      recheck_ms: number;
+      type: "metric";
+      value: number;
+    }) | ({
+      ttl_ms: number;
+      type: "producer_resolve";
+    }) | ({
+      after_ms: number;
+      type: "decay";
+    }) | ({
+      owner?: string;
+      type: "manual";
+    });
+    closeReason?: string | null;
+    closedAt?: number | null;
+    cooldownMs: number;
+    createdAt: number;
+    dedupeKey?: string;
+    detail?: string;
+    escalateAfterMs?: number | null;
+    escalationCount: number;
+    evidence?: Record<string, unknown>;
+    id: string;
+    key: string;
+    kind: string;
+    lastEvalAt?: number | null;
+    lastEvalError?: string | null;
+    lastSeenAt: number;
+    maxSurfaces: number;
+    muteReason?: string;
+    mutedUntil?: number | null;
+    openedAt: number;
+    previousState?: string;
+    producerClass: string;
+    producerId: string;
+    producerType: string;
+    renotifyAfterMs: number;
+    reopenAfterMs: number;
+    schemaVersion: number;
+    scopeId: string;
+    scopeType: string;
+    severity: string;
+    state: string;
+    subjectId?: string;
+    subjectType?: string;
+    surfaceCount: number;
+    surfacedAt?: number | null;
+    targetSessions?: string[];
+    title: string;
+    ttlMs: number;
+    updatedAt: number;
+    version: number;
+  };
+  targetSessions: string[];
+  tick: {
+    lastSuccessfulTickAt: number | null;
+    staleAfterMs: number;
+    staleAfterSource: string;
+  };
+};
+
+/** Input shape for `signals.list`. */
+export type SignalsListInput = {
+  key?: string;
+  limit?: string;
+  offset?: string;
+  scope?: string;
+  state?: string;
+};
+
+/** Return shape for `signals.list`. */
+export type SignalsListReturn = {
+  items: Array<{
+    acknowledgedAt?: number | null;
+    acknowledgedBy?: string | null;
+    clearSince?: number | null;
+    clearWhen: ({
+      expr: string;
+      grace_ms: number;
+      probe: string;
+      recheck_ms: number;
+      type: "probe";
+    }) | ({
+      field: string;
+      op: string;
+      recheck_ms: number;
+      type: "metric";
+      value: number;
+    }) | ({
+      ttl_ms: number;
+      type: "producer_resolve";
+    }) | ({
+      after_ms: number;
+      type: "decay";
+    }) | ({
+      owner?: string;
+      type: "manual";
+    });
+    closeReason?: string | null;
+    closedAt?: number | null;
+    cooldownMs: number;
+    createdAt: number;
+    dedupeKey?: string;
+    detail?: string;
+    escalateAfterMs?: number | null;
+    escalationCount: number;
+    evidence?: Record<string, unknown>;
+    id: string;
+    key: string;
+    kind: string;
+    lastEvalAt?: number | null;
+    lastEvalError?: string | null;
+    lastSeenAt: number;
+    maxSurfaces: number;
+    muteReason?: string;
+    mutedUntil?: number | null;
+    openedAt: number;
+    previousState?: string;
+    producerClass: string;
+    producerId: string;
+    producerType: string;
+    renotifyAfterMs: number;
+    reopenAfterMs: number;
+    schemaVersion: number;
+    scopeId: string;
+    scopeType: string;
+    severity: string;
+    state: string;
+    subjectId?: string;
+    subjectType?: string;
+    surfaceCount: number;
+    surfacedAt?: number | null;
+    targetSessions?: string[];
+    title: string;
+    ttlMs: number;
+    updatedAt: number;
+    version: number;
+  }>;
+  total: number;
+};
+
+/** Input shape for `signals.mute`. */
+export type SignalsMuteInput = {
+  by?: string;
+  for?: string;
+  idOrKey: string;
+  reason?: string;
+};
+
+/** Return shape for `signals.mute`. */
+export type SignalsMuteReturn = {
+  changed?: boolean;
+  created?: boolean;
+  reopened?: boolean;
+  signal: {
+    acknowledgedAt?: number | null;
+    acknowledgedBy?: string | null;
+    clearSince?: number | null;
+    clearWhen: ({
+      expr: string;
+      grace_ms: number;
+      probe: string;
+      recheck_ms: number;
+      type: "probe";
+    }) | ({
+      field: string;
+      op: string;
+      recheck_ms: number;
+      type: "metric";
+      value: number;
+    }) | ({
+      ttl_ms: number;
+      type: "producer_resolve";
+    }) | ({
+      after_ms: number;
+      type: "decay";
+    }) | ({
+      owner?: string;
+      type: "manual";
+    });
+    closeReason?: string | null;
+    closedAt?: number | null;
+    cooldownMs: number;
+    createdAt: number;
+    dedupeKey?: string;
+    detail?: string;
+    escalateAfterMs?: number | null;
+    escalationCount: number;
+    evidence?: Record<string, unknown>;
+    id: string;
+    key: string;
+    kind: string;
+    lastEvalAt?: number | null;
+    lastEvalError?: string | null;
+    lastSeenAt: number;
+    maxSurfaces: number;
+    muteReason?: string;
+    mutedUntil?: number | null;
+    openedAt: number;
+    previousState?: string;
+    producerClass: string;
+    producerId: string;
+    producerType: string;
+    renotifyAfterMs: number;
+    reopenAfterMs: number;
+    schemaVersion: number;
+    scopeId: string;
+    scopeType: string;
+    severity: string;
+    state: string;
+    subjectId?: string;
+    subjectType?: string;
+    surfaceCount: number;
+    surfacedAt?: number | null;
+    targetSessions?: string[];
+    title: string;
+    ttlMs: number;
+    updatedAt: number;
+    version: number;
+  };
+  status: string;
+  suppressed?: string;
+  updated?: boolean;
+};
+
+/** Input shape for `signals.mute-key`. */
+export type SignalsMuteKeyInput = {
+  for?: string;
+  key: string;
+  reason?: string;
+};
+
+/** Return shape for `signals.mute-key`. */
+export type SignalsMuteKeyReturn = {
+  key: string;
+  mutedUntil: number;
+  reason?: string;
+  status: string;
+};
+
+/** Input shape for `signals.raise`. */
+export type SignalsRaiseInput = {
+  clearDecay?: string;
+  clearExpr?: string;
+  clearManual?: boolean;
+  clearMetric?: string;
+  clearProbe?: string;
+  clearProducerResolve?: boolean;
+  cooldown?: string;
+  dedupeKey?: string;
+  detail?: string;
+  escalateAfter?: string;
+  evidence?: string;
+  grace?: string;
+  key: string;
+  kind?: string;
+  maxSurfaces?: string;
+  recheck?: string;
+  renotifyAfter?: string;
+  reopenAfter?: string;
+  scope?: string;
+  severity?: string;
+  source?: string;
+  subject?: string;
+  targetSession?: string;
+  title?: string;
+  ttl?: string;
+};
+
+/** Return shape for `signals.raise`. */
+export type SignalsRaiseReturn = {
+  changed?: boolean;
+  created?: boolean;
+  reopened?: boolean;
+  signal: {
+    acknowledgedAt?: number | null;
+    acknowledgedBy?: string | null;
+    clearSince?: number | null;
+    clearWhen: ({
+      expr: string;
+      grace_ms: number;
+      probe: string;
+      recheck_ms: number;
+      type: "probe";
+    }) | ({
+      field: string;
+      op: string;
+      recheck_ms: number;
+      type: "metric";
+      value: number;
+    }) | ({
+      ttl_ms: number;
+      type: "producer_resolve";
+    }) | ({
+      after_ms: number;
+      type: "decay";
+    }) | ({
+      owner?: string;
+      type: "manual";
+    });
+    closeReason?: string | null;
+    closedAt?: number | null;
+    cooldownMs: number;
+    createdAt: number;
+    dedupeKey?: string;
+    detail?: string;
+    escalateAfterMs?: number | null;
+    escalationCount: number;
+    evidence?: Record<string, unknown>;
+    id: string;
+    key: string;
+    kind: string;
+    lastEvalAt?: number | null;
+    lastEvalError?: string | null;
+    lastSeenAt: number;
+    maxSurfaces: number;
+    muteReason?: string;
+    mutedUntil?: number | null;
+    openedAt: number;
+    previousState?: string;
+    producerClass: string;
+    producerId: string;
+    producerType: string;
+    renotifyAfterMs: number;
+    reopenAfterMs: number;
+    schemaVersion: number;
+    scopeId: string;
+    scopeType: string;
+    severity: string;
+    state: string;
+    subjectId?: string;
+    subjectType?: string;
+    surfaceCount: number;
+    surfacedAt?: number | null;
+    targetSessions?: string[];
+    title: string;
+    ttlMs: number;
+    updatedAt: number;
+    version: number;
+  };
+  status: string;
+  suppressed?: string;
+  updated?: boolean;
+};
+
+/** Input shape for `signals.resolve`. */
+export type SignalsResolveInput = {
+  by?: string;
+  idOrKey: string;
+  reason?: string;
+};
+
+/** Return shape for `signals.resolve`. */
+export type SignalsResolveReturn = {
+  changed?: boolean;
+  created?: boolean;
+  reopened?: boolean;
+  signal: {
+    acknowledgedAt?: number | null;
+    acknowledgedBy?: string | null;
+    clearSince?: number | null;
+    clearWhen: ({
+      expr: string;
+      grace_ms: number;
+      probe: string;
+      recheck_ms: number;
+      type: "probe";
+    }) | ({
+      field: string;
+      op: string;
+      recheck_ms: number;
+      type: "metric";
+      value: number;
+    }) | ({
+      ttl_ms: number;
+      type: "producer_resolve";
+    }) | ({
+      after_ms: number;
+      type: "decay";
+    }) | ({
+      owner?: string;
+      type: "manual";
+    });
+    closeReason?: string | null;
+    closedAt?: number | null;
+    cooldownMs: number;
+    createdAt: number;
+    dedupeKey?: string;
+    detail?: string;
+    escalateAfterMs?: number | null;
+    escalationCount: number;
+    evidence?: Record<string, unknown>;
+    id: string;
+    key: string;
+    kind: string;
+    lastEvalAt?: number | null;
+    lastEvalError?: string | null;
+    lastSeenAt: number;
+    maxSurfaces: number;
+    muteReason?: string;
+    mutedUntil?: number | null;
+    openedAt: number;
+    previousState?: string;
+    producerClass: string;
+    producerId: string;
+    producerType: string;
+    renotifyAfterMs: number;
+    reopenAfterMs: number;
+    schemaVersion: number;
+    scopeId: string;
+    scopeType: string;
+    severity: string;
+    state: string;
+    subjectId?: string;
+    subjectType?: string;
+    surfaceCount: number;
+    surfacedAt?: number | null;
+    targetSessions?: string[];
+    title: string;
+    ttlMs: number;
+    updatedAt: number;
+    version: number;
+  };
+  status: string;
+  suppressed?: string;
+  updated?: boolean;
+};
+
+/** Input shape for `signals.show`. */
+export type SignalsShowInput = {
+  idOrKey: string;
+};
+
+/** Return shape for `signals.show`. */
+export type SignalsShowReturn = {
+  signal: {
+    acknowledgedAt?: number | null;
+    acknowledgedBy?: string | null;
+    clearSince?: number | null;
+    clearWhen: ({
+      expr: string;
+      grace_ms: number;
+      probe: string;
+      recheck_ms: number;
+      type: "probe";
+    }) | ({
+      field: string;
+      op: string;
+      recheck_ms: number;
+      type: "metric";
+      value: number;
+    }) | ({
+      ttl_ms: number;
+      type: "producer_resolve";
+    }) | ({
+      after_ms: number;
+      type: "decay";
+    }) | ({
+      owner?: string;
+      type: "manual";
+    });
+    closeReason?: string | null;
+    closedAt?: number | null;
+    cooldownMs: number;
+    createdAt: number;
+    dedupeKey?: string;
+    detail?: string;
+    escalateAfterMs?: number | null;
+    escalationCount: number;
+    evidence?: Record<string, unknown>;
+    id: string;
+    key: string;
+    kind: string;
+    lastEvalAt?: number | null;
+    lastEvalError?: string | null;
+    lastSeenAt: number;
+    maxSurfaces: number;
+    muteReason?: string;
+    mutedUntil?: number | null;
+    openedAt: number;
+    previousState?: string;
+    producerClass: string;
+    producerId: string;
+    producerType: string;
+    renotifyAfterMs: number;
+    reopenAfterMs: number;
+    schemaVersion: number;
+    scopeId: string;
+    scopeType: string;
+    severity: string;
+    state: string;
+    subjectId?: string;
+    subjectType?: string;
+    surfaceCount: number;
+    surfacedAt?: number | null;
+    targetSessions?: string[];
+    title: string;
+    ttlMs: number;
+    updatedAt: number;
+    version: number;
+  };
+};
+
+/** Input shape for `signals.tick`. */
+export type SignalsTickInput = {
+  execute?: boolean;
+};
+
+/** Return shape for `signals.tick`. */
+export type SignalsTickReturn = {
+  candidates: Array<{
+    id: string;
+    route: string;
+    sessionName: string;
+    severity: string;
+  }>;
+  errors: Array<{
+    error: string;
+    id: string;
+  }>;
+  escalated: number;
+  evaluated: number;
+  executed: boolean;
+  expired: number;
+  outbox: {
+    failed: number;
+    retried: number;
+    sent: number;
+  };
+  resolved: number;
+  skipped: Array<{
+    id: string;
+    reason: string;
+    sessionName: string;
+  }>;
+  tickState: {
+    lastSuccessfulTickAt: number | null;
+    lastTickAt: number | null;
+    lastTickError: string | null;
+    staleAfterMs: number;
+    staleAfterSource: string;
+    tickIntervalMs: number;
+  };
+  watchers: Array<{
+    error?: string;
+    id: string;
+    raised: boolean;
+    resolved: boolean;
+  }>;
+};
+
+/** Input shape for `signals.unmute`. */
+export type SignalsUnmuteInput = {
+  idOrKey: string;
+};
+
+/** Return shape for `signals.unmute`. */
+export type SignalsUnmuteReturn = {
+  changed?: boolean;
+  created?: boolean;
+  reopened?: boolean;
+  signal: {
+    acknowledgedAt?: number | null;
+    acknowledgedBy?: string | null;
+    clearSince?: number | null;
+    clearWhen: ({
+      expr: string;
+      grace_ms: number;
+      probe: string;
+      recheck_ms: number;
+      type: "probe";
+    }) | ({
+      field: string;
+      op: string;
+      recheck_ms: number;
+      type: "metric";
+      value: number;
+    }) | ({
+      ttl_ms: number;
+      type: "producer_resolve";
+    }) | ({
+      after_ms: number;
+      type: "decay";
+    }) | ({
+      owner?: string;
+      type: "manual";
+    });
+    closeReason?: string | null;
+    closedAt?: number | null;
+    cooldownMs: number;
+    createdAt: number;
+    dedupeKey?: string;
+    detail?: string;
+    escalateAfterMs?: number | null;
+    escalationCount: number;
+    evidence?: Record<string, unknown>;
+    id: string;
+    key: string;
+    kind: string;
+    lastEvalAt?: number | null;
+    lastEvalError?: string | null;
+    lastSeenAt: number;
+    maxSurfaces: number;
+    muteReason?: string;
+    mutedUntil?: number | null;
+    openedAt: number;
+    previousState?: string;
+    producerClass: string;
+    producerId: string;
+    producerType: string;
+    renotifyAfterMs: number;
+    reopenAfterMs: number;
+    schemaVersion: number;
+    scopeId: string;
+    scopeType: string;
+    severity: string;
+    state: string;
+    subjectId?: string;
+    subjectType?: string;
+    surfaceCount: number;
+    surfacedAt?: number | null;
+    targetSessions?: string[];
+    title: string;
+    ttlMs: number;
+    updatedAt: number;
+    version: number;
+  };
+  status: string;
+  suppressed?: string;
+  updated?: boolean;
+};
+
+/** Input shape for `signals.unmute-key`. */
+export type SignalsUnmuteKeyInput = {
+  key: string;
+};
+
+/** Return shape for `signals.unmute-key`. */
+export type SignalsUnmuteKeyReturn = {
+  key: string;
+  status: string;
+};
+
+/** Input shape for `signals.update`. */
+export type SignalsUpdateInput = {
+  by?: string;
+  detail?: string;
+  evidence?: string;
+  idOrKey: string;
+  severity?: string;
+  title?: string;
+};
+
+/** Return shape for `signals.update`. */
+export type SignalsUpdateReturn = {
+  changed?: boolean;
+  created?: boolean;
+  reopened?: boolean;
+  signal: {
+    acknowledgedAt?: number | null;
+    acknowledgedBy?: string | null;
+    clearSince?: number | null;
+    clearWhen: ({
+      expr: string;
+      grace_ms: number;
+      probe: string;
+      recheck_ms: number;
+      type: "probe";
+    }) | ({
+      field: string;
+      op: string;
+      recheck_ms: number;
+      type: "metric";
+      value: number;
+    }) | ({
+      ttl_ms: number;
+      type: "producer_resolve";
+    }) | ({
+      after_ms: number;
+      type: "decay";
+    }) | ({
+      owner?: string;
+      type: "manual";
+    });
+    closeReason?: string | null;
+    closedAt?: number | null;
+    cooldownMs: number;
+    createdAt: number;
+    dedupeKey?: string;
+    detail?: string;
+    escalateAfterMs?: number | null;
+    escalationCount: number;
+    evidence?: Record<string, unknown>;
+    id: string;
+    key: string;
+    kind: string;
+    lastEvalAt?: number | null;
+    lastEvalError?: string | null;
+    lastSeenAt: number;
+    maxSurfaces: number;
+    muteReason?: string;
+    mutedUntil?: number | null;
+    openedAt: number;
+    previousState?: string;
+    producerClass: string;
+    producerId: string;
+    producerType: string;
+    renotifyAfterMs: number;
+    reopenAfterMs: number;
+    schemaVersion: number;
+    scopeId: string;
+    scopeType: string;
+    severity: string;
+    state: string;
+    subjectId?: string;
+    subjectType?: string;
+    surfaceCount: number;
+    surfacedAt?: number | null;
+    targetSessions?: string[];
+    title: string;
+    ttlMs: number;
+    updatedAt: number;
+    version: number;
+  };
+  status: string;
+  suppressed?: string;
+  updated?: boolean;
 };
 
 /** Input shape for `skill-gates.disable`. */
@@ -13672,10 +25629,12 @@ export type SkillsInspectReturn = {
   agentId: string;
   allowlist: string[];
   hasConfiguration: boolean;
+  libraryGrants: string[];
   provenance: {
     baseline: string[];
     fromCapabilities: string[];
     fromGrants: string[];
+    fromPins: string[];
   };
 };
 
@@ -13746,6 +25705,404 @@ export type SkillsListReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `skills.pin`. */
+export type SkillsPinInput = {
+  agent?: string;
+  execute?: boolean;
+  ref: string;
+};
+
+/** Return shape for `skills.pin`. */
+export type SkillsPinReturn = {
+  agent: string;
+  created: boolean;
+  local: {
+    pinned: boolean;
+    refreshed: boolean;
+    revision: string | null;
+    skill: string | null;
+  };
+  pin: {
+    agent: {
+      id: string;
+      name: string | null;
+      project: string | null;
+      reported: boolean;
+    };
+    createdAt: string | null;
+    id: string;
+    installation: {
+      id: string;
+      name: string | null;
+    };
+    pinnedBy: ({
+      name: string | null;
+    }) | null;
+  };
+  ref: string;
+  success: true;
+};
+
+/** Input shape for `skills.pins`. */
+export type SkillsPinsInput = {
+  agent?: string;
+  ref?: string;
+};
+
+/** Return shape for `skills.pins`. */
+export type SkillsPinsReturn = ({
+  agent: string | null;
+  error?: {
+    code: string;
+    message: string;
+  };
+  hint?: string;
+  installation: {
+    id: string | null;
+    name: string | null;
+  };
+  pins: Array<{
+    agent: string;
+    description: string;
+    externalAllowed: boolean;
+    id: string;
+    name: string;
+    ref: string;
+    skill: string;
+    version: number;
+  }>;
+  revision: string | null;
+  stale: boolean;
+  syncedAt: string | null;
+  total: number;
+  unavailable: Array<{
+    agentId: string;
+    code: string;
+    ref: string;
+  }>;
+}) | ({
+  can: {
+    pin: boolean;
+  };
+  installationId: string;
+  pins: Array<{
+    agent: {
+      id: string;
+      name: string | null;
+      project: string | null;
+      reported: boolean;
+    };
+    createdAt: string | null;
+    id: string;
+    installation: {
+      id: string;
+      name: string | null;
+    };
+    pinnedBy: ({
+      name: string | null;
+    }) | null;
+  }>;
+  ref: string;
+});
+
+/** Input shape for `skills.proposal`. */
+export type SkillsProposalInput = {
+  number: string;
+  ref: string;
+};
+
+/** Return shape for `skills.proposal`. */
+export type SkillsProposalReturn = {
+  base: ({
+    files: Array<{
+      bytes: number;
+      path: string;
+      sha256: string;
+    }>;
+    number: number;
+  }) | null;
+  comments: Array<{
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    body: string;
+    can: {
+      resolve: boolean;
+    };
+    createdAt: string | null;
+    id: string;
+    line: number | null;
+    outdated: boolean;
+    parentId: string | null;
+    path: string | null;
+    resolvedAt: string | null;
+    resolvedBy: ({
+      name: string | null;
+    }) | null;
+    round: number;
+  }>;
+  contentsVisible: boolean;
+  files: Array<{
+    bytes: number;
+    content?: string;
+    path: string;
+    sha256: string;
+  }>;
+  item: {
+    archived: boolean;
+    contentHash: string | null;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number | null;
+  };
+  number: number;
+  proposal: {
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    baseVersion: number;
+    can: {
+      edit: boolean;
+      publish: boolean;
+      reject: boolean;
+      submit: boolean;
+      withdraw: boolean;
+    };
+    contentHash: string;
+    createdAt: string | null;
+    currentVersion: number;
+    decidedAt: string | null;
+    decidedBy: ({
+      name: string | null;
+    }) | null;
+    decisionReason: string | null;
+    description: string;
+    externalAllowed: boolean;
+    fileCount: number;
+    name: string;
+    note: string | null;
+    number: number;
+    openComments: number;
+    proposedAt: string | null;
+    publishedVersion: number | null;
+    ref: string;
+    reviewUrl: string | null;
+    round: number;
+    stale: boolean;
+    status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+    totalBytes: number;
+    updatedAt: string | null;
+  };
+  ref: string;
+};
+
+/** Input shape for `skills.proposals`. */
+export type SkillsProposalsInput = {
+  mine?: boolean;
+  project?: string;
+  ref?: string;
+  state?: string;
+};
+
+/** Return shape for `skills.proposals`. */
+export type SkillsProposalsReturn = {
+  item: ({
+    archived: boolean;
+    contentHash: string | null;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number | null;
+  }) | null;
+  mine: boolean;
+  project: string | null;
+  proposals: Array<{
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    baseVersion: number;
+    can: {
+      edit: boolean;
+      publish: boolean;
+      reject: boolean;
+      submit: boolean;
+      withdraw: boolean;
+    };
+    contentHash: string;
+    createdAt: string | null;
+    currentVersion: number;
+    decidedAt: string | null;
+    decidedBy: ({
+      name: string | null;
+    }) | null;
+    decisionReason: string | null;
+    description: string;
+    externalAllowed: boolean;
+    fileCount: number;
+    name: string;
+    next: string;
+    note: string | null;
+    number: number;
+    openComments: number;
+    proposedAt: string | null;
+    publishedVersion: number | null;
+    ref: string;
+    reviewUrl: string | null;
+    round: number;
+    stale: boolean;
+    status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+    totalBytes: number;
+    updatedAt: string | null;
+  }>;
+  ref: string | null;
+  state: "open" | "closed" | "all";
+  total: number;
+};
+
+/** Input shape for `skills.propose`. */
+export type SkillsProposeInput = {
+  dir: string;
+  draft?: boolean;
+  execute?: boolean;
+  external?: boolean;
+  name?: string;
+  note?: string;
+  rebase?: boolean;
+  scope?: string;
+  slug?: string;
+  update?: string;
+};
+
+/** Return shape for `skills.propose`. */
+export type SkillsProposeReturn = {
+  baseVersion: number;
+  created: boolean;
+  currentVersion: number;
+  next: string;
+  number: number;
+  proposal: {
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    baseVersion: number;
+    can: {
+      edit: boolean;
+      publish: boolean;
+      reject: boolean;
+      submit: boolean;
+      withdraw: boolean;
+    };
+    contentHash: string;
+    createdAt: string | null;
+    currentVersion: number;
+    decidedAt: string | null;
+    decidedBy: ({
+      name: string | null;
+    }) | null;
+    decisionReason: string | null;
+    description: string;
+    externalAllowed: boolean;
+    fileCount: number;
+    name: string;
+    note: string | null;
+    number: number;
+    openComments: number;
+    proposedAt: string | null;
+    publishedVersion: number | null;
+    ref: string;
+    reviewUrl: string | null;
+    round: number;
+    stale: boolean;
+    status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+    totalBytes: number;
+    updatedAt: string | null;
+  };
+  ref: string;
+  round: number;
+  stale: boolean;
+  status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+  success: true;
+};
+
+/** Input shape for `skills.publish`. */
+export type SkillsPublishInput = {
+  dir: string;
+  execute?: boolean;
+  external?: boolean;
+  name?: string;
+  note?: string;
+  scope?: string;
+  slug?: string;
+};
+
+/** Return shape for `skills.publish`. */
+export type SkillsPublishReturn = {
+  contentHash: string;
+  item: {
+    archived: boolean;
+    contentHash: string;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number;
+  };
+  ref: string;
+  success: true;
+  unchanged: boolean;
+  version: number;
+};
+
 /** Input shape for `skills.revoke`. */
 export type SkillsRevokeInput = {
   agent: string;
@@ -13791,15 +26148,60 @@ export type SkillsRevokeBatchReturn = {
   skillsTargeted: number;
 };
 
+/** Input shape for `skills.search`. */
+export type SkillsSearchInput = {
+  limit?: string;
+  local?: boolean;
+  project?: string;
+  query: string;
+};
+
+/** Return shape for `skills.search`. */
+export type SkillsSearchReturn = {
+  items: Array<{
+    authorized?: boolean;
+    description: string | null;
+    externalAllowed?: boolean;
+    name: string;
+    next: string;
+    project: string | null;
+    ref: string;
+    scope: ("org" | "project") | null;
+    score: number;
+    source: "system" | "installed" | "library";
+    version: number | null;
+  }>;
+  library: {
+    error?: {
+      code: string;
+      message: string;
+    };
+    hint?: string;
+    project: string | null;
+    status: "ok" | "stale" | "skipped" | "error";
+  };
+  query: string;
+  stale: boolean;
+  total: number;
+};
+
 /** Input shape for `skills.show`. */
 export type SkillsShowInput = {
+  file?: string;
   installed?: boolean;
   name: string;
+  project?: string;
+  raw?: boolean;
   source?: string;
 };
 
 /** Return shape for `skills.show`. */
 export type SkillsShowReturn = {
+  file?: {
+    content: string;
+    path: string;
+  };
+  files: string[];
   skill: {
     content: string;
     description: string | null;
@@ -13822,6 +26224,25 @@ export type SkillsSyncReturn = {
   success: true;
   total: number;
   [k: string]: unknown;
+};
+
+/** Input shape for `skills.unpin`. */
+export type SkillsUnpinInput = {
+  agent?: string;
+  ref: string;
+};
+
+/** Return shape for `skills.unpin`. */
+export type SkillsUnpinReturn = {
+  agent: string;
+  local: {
+    pinned: boolean;
+    refreshed: boolean;
+    revision: string | null;
+  };
+  ref: string;
+  removed: boolean;
+  success: true;
 };
 
 /** Input shape for `skills.who`. */
@@ -14173,8 +26594,14 @@ export type SlackCanvasShowcaseReturn = {
 
 /** Input shape for `slack.channels-create`. */
 export type SlackChannelsCreateInput = {
+  agent?: string;
+  agentCwd?: string;
+  agentModel?: string;
+  agentProvider?: string;
   channel?: string;
+  createAgent?: boolean;
   execute?: boolean;
+  invite?: string;
   name: string;
   private?: boolean;
 };
@@ -14324,6 +26751,35 @@ export type SlackFilesListReturn = {
   };
   provider: "slack";
   raw?: Record<string, unknown>;
+  source: string;
+};
+
+/** Input shape for `slack.files-read`. */
+export type SlackFilesReadInput = {
+  channel?: string;
+  maxBytes?: string;
+  ref: string;
+};
+
+/** Return shape for `slack.files-read`. */
+export type SlackFilesReadReturn = {
+  connection: string;
+  item: {
+    content: "text" | "omitted_binary" | "omitted_external" | "omitted_no_download_url" | "omitted_untrusted_origin" | "omitted_too_large" | "omitted_download_failed";
+    contentNote?: string;
+    contentTrust: "untrusted_data";
+    filetype?: string;
+    id: string;
+    kind: "canvas" | "file";
+    mimetype?: string;
+    name?: string;
+    permalink?: string;
+    size?: number;
+    text?: string;
+    title?: string;
+  };
+  ok: boolean;
+  provider: "slack";
   source: string;
 };
 
@@ -14526,6 +26982,12 @@ export type SlackTopologyReturn = {
   channels: unknown[];
   connection: string;
   ok: true;
+  pagination: {
+    cursor: string | null;
+    hasMore: boolean;
+    limit: number;
+    nextCursor: string | null;
+  };
   provider: "slack";
   source: string;
   ungroupedChannelIds: string[];
@@ -14786,6 +27248,7 @@ export type StickersSendInput = {
 
 /** Return shape for `stickers.send`. */
 export type StickersSendReturn = {
+  delivery?: Record<string, unknown>;
   event: Record<string, unknown>;
   sticker: {
     id: string;
@@ -14797,7 +27260,7 @@ export type StickersSendReturn = {
     channel: string;
     chatId: string;
   };
-  topic: "ravi.stickers.send";
+  topic: string;
 };
 
 /** Input shape for `stickers.show`. */
@@ -15194,6 +27657,83 @@ export type TagsDetachReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `tags.doctor`. */
+export type TagsDoctorInput = {
+  limit?: string;
+};
+
+/** Return shape for `tags.doctor`. */
+export type TagsDoctorReturn = {
+  bindingsByAssetType: Array<{
+    assetType: string;
+    assets: number;
+    bindings: number;
+    tags: number;
+  }>;
+  chatGrantPower?: Array<{
+    breakGlass: string[];
+    capabilities: string[];
+    contactId: string;
+    profile: string;
+    scope: string;
+  }>;
+  consumers: Array<{
+    enabled: boolean;
+    kinds: Array<"observer_rule" | "tag_rule" | "permission_provider">;
+    slug: string;
+  }>;
+  generatedAt: number;
+  legacyMirrors: Array<{
+    bindings: number;
+    rewrites: number;
+    source: string;
+  }>;
+  limit: number;
+  orphanBindings: {
+    checked: Array<{
+      assetType: string;
+      bindings: number;
+      orphans: number;
+      sampleAssetIds: string[];
+    }>;
+    uncheckedAssetTypes: string[];
+  };
+  power?: "included" | "withheld";
+  powerTags: Array<{
+    breakGlass: string[];
+    capabilities: string[];
+    contactId: string;
+    sources: string[];
+  }>;
+  summary: {
+    bindings: number;
+    boundTagsWithoutConsumer: number;
+    chatGrantsWithBreakGlass?: number | null;
+    chatGrantsWithCapabilities?: number | null;
+    contactsWithBreakGlass: number | null;
+    contactsWithCapabilities: number | null;
+    definitions: number;
+    legacyMirrorBindings: number;
+    orphanBindings: number;
+    unboundDefinitions: number;
+  };
+  tagRuleErrors: Array<{
+    error: string;
+    source: string;
+  }>;
+  tagsWithoutConsumer: Array<{
+    assetTypes: string[];
+    bindings: number;
+    slug: string;
+  }>;
+  unboundDefinitions: Array<{
+    createdAt: number;
+    kind: string;
+    slug: string;
+    source: string;
+  }>;
+};
+
 /** Input shape for `tags.list`. */
 export type TagsListInput = {
   cursor?: string;
@@ -15328,6 +27868,50 @@ export type TasksArchiveReturn = {
   [k: string]: unknown;
 };
 
+/** Input shape for `tasks.attention`. */
+export type TasksAttentionInput = {
+  agent?: string;
+  owner?: string;
+  task?: string;
+};
+
+/** Return shape for `tasks.attention`. */
+export type TasksAttentionReturn = {
+  decisionCount: number;
+  entries: Array<{
+    ageSeconds: number;
+    assigneeAgentId: string | null;
+    assigneeSessionName: string | null;
+    decisionCount: number;
+    decisions: Array<{
+      ageSeconds: number;
+      ask: string;
+      askedAt: number;
+      askedBy: string | null;
+      blocks: boolean;
+      id: string;
+      key: string;
+      ownerId: string | null;
+      ownerType: "human" | "agent" | "unassigned";
+    }>;
+    parked: boolean;
+    taskId: string;
+    taskPriority: string;
+    taskStatus: string;
+    taskTitle: string;
+    waitingFor: "human" | "agent" | "unassigned";
+  }>;
+  filters: {
+    agentId?: string;
+    ownerType?: "human" | "agent" | "unassigned";
+    taskId?: string;
+  };
+  generatedAt: number;
+  kind: "task.decision.attention";
+  parkedCount: number;
+  total: number;
+};
+
 /** Input shape for `tasks.automations.add`. */
 export type TasksAutomationsAddInput = {
   agent?: string;
@@ -15459,6 +28043,7 @@ export type TasksAutomationsShowReturn = {
 
 /** Input shape for `tasks.block`. */
 export type TasksBlockInput = {
+  idempotencyKey?: string;
   reason?: string;
   taskId: string;
 };
@@ -15473,6 +28058,7 @@ export type TasksBlockReturn = {
 /** Input shape for `tasks.comment`. */
 export type TasksCommentInput = {
   body: string;
+  idempotencyKey?: string;
   taskId: string;
 };
 
@@ -15491,6 +28077,7 @@ export type TasksCreateInput = {
   checkpoint?: string;
   dependsOn?: string[];
   effort?: string;
+  idempotencyKey?: string;
   input?: string[];
   instructions?: string;
   model?: string;
@@ -15582,10 +28169,13 @@ export type TasksDepsRmReturn = {
 export type TasksDispatchInput = {
   actorSession?: string;
   agent?: string;
+  budget?: string;
   checkpoint?: string;
+  cloud?: boolean;
   effort?: string;
   execute?: boolean;
   model?: string;
+  project?: string;
   reportEvents?: string;
   reportTo?: string;
   session?: string;
@@ -15604,6 +28194,7 @@ export type TasksDispatchReturn = {
 
 /** Input shape for `tasks.done`. */
 export type TasksDoneInput = {
+  idempotencyKey?: string;
   summary?: string;
   taskId: string;
 };
@@ -15617,6 +28208,7 @@ export type TasksDoneReturn = {
 
 /** Input shape for `tasks.fail`. */
 export type TasksFailInput = {
+  idempotencyKey?: string;
   reason?: string;
   taskId: string;
 };
@@ -15746,6 +28338,8 @@ export type TasksProfilesValidateReturn = {
 
 /** Input shape for `tasks.report`. */
 export type TasksReportInput = {
+  checklist?: string;
+  idempotencyKey?: string;
   message?: string;
   progress?: string;
   taskId: string;
@@ -15787,6 +28381,534 @@ export type TasksUnarchiveReturn = {
   event: Record<string, unknown>;
   task: Record<string, unknown>;
   [k: string]: unknown;
+};
+
+/** Input shape for `themes.active`. */
+export type ThemesActiveInput = {
+  project?: string;
+};
+
+/** Return shape for `themes.active`. */
+export type ThemesActiveReturn = {
+  effective: ({
+    hash: string;
+    itemId: string;
+    name: string;
+    ref: string;
+    scope: "org" | "project";
+    setAt: string | null;
+    setBy: string | null;
+    slug: string;
+    source: "project" | "org";
+    version: number;
+  }) | null;
+  org: ({
+    itemId: string;
+    name: string;
+    ref: string;
+    scope: "org" | "project";
+    setAt: string | null;
+    setBy: string | null;
+    slug: string;
+  }) | null;
+  project: ({
+    itemId: string;
+    name: string;
+    ref: string;
+    scope: "org" | "project";
+    setAt: string | null;
+    setBy: string | null;
+    slug: string;
+  }) | null;
+  projectRef: string | null;
+  warnings: string[];
+};
+
+/** Input shape for `themes.check`. */
+export type ThemesCheckInput = {
+  dir: string;
+};
+
+/** Return shape for `themes.check`. */
+export type ThemesCheckReturn = {
+  contrast: ({
+    checks: Array<{
+      min: number;
+      mode: "light" | "dark";
+      ok: boolean;
+      pair: string[];
+      ratio: number;
+    }>;
+    ok: boolean;
+  }) | null;
+  css: string | null;
+  diagnostics: Array<{
+    code: string;
+    column: number | null;
+    file: string | null;
+    line: number | null;
+    message: string;
+    severity: "error" | "warning";
+  }>;
+  files: Array<{
+    bytes: number;
+    file: string;
+  }>;
+  kind: "theme";
+  ok: boolean;
+};
+
+/** Input shape for `themes.init`. */
+export type ThemesInitInput = {
+  dir: string;
+  force?: boolean;
+};
+
+/** Return shape for `themes.init`. */
+export type ThemesInitReturn = {
+  diagnostics: Array<{
+    code: string;
+    column: number | null;
+    file: string | null;
+    line: number | null;
+    message: string;
+    severity: "error" | "warning";
+  }>;
+  dir: string;
+  files: Array<{
+    bytes: number;
+    file: string;
+    overwritten: boolean;
+  }>;
+  kind: "theme" | "widget";
+  next: string;
+  slug: string | null;
+  success: true;
+};
+
+/** Input shape for `themes.proposal`. */
+export type ThemesProposalInput = {
+  number: string;
+  ref: string;
+};
+
+/** Return shape for `themes.proposal`. */
+export type ThemesProposalReturn = {
+  base: ({
+    files: Array<{
+      bytes: number;
+      path: string;
+      sha256: string;
+    }>;
+    number: number;
+  }) | null;
+  comments: Array<{
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    body: string;
+    can: {
+      resolve: boolean;
+    };
+    createdAt: string | null;
+    id: string;
+    line: number | null;
+    outdated: boolean;
+    parentId: string | null;
+    path: string | null;
+    resolvedAt: string | null;
+    resolvedBy: ({
+      name: string | null;
+    }) | null;
+    round: number;
+  }>;
+  contentsVisible: boolean;
+  files: Array<{
+    bytes: number;
+    content?: string;
+    path: string;
+    sha256: string;
+  }>;
+  item: {
+    archived: boolean;
+    contentHash: string | null;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number | null;
+  };
+  number: number;
+  proposal: {
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    baseVersion: number;
+    can: {
+      edit: boolean;
+      publish: boolean;
+      reject: boolean;
+      submit: boolean;
+      withdraw: boolean;
+    };
+    contentHash: string;
+    createdAt: string | null;
+    currentVersion: number;
+    decidedAt: string | null;
+    decidedBy: ({
+      name: string | null;
+    }) | null;
+    decisionReason: string | null;
+    description: string;
+    externalAllowed: boolean;
+    fileCount: number;
+    name: string;
+    note: string | null;
+    number: number;
+    openComments: number;
+    proposedAt: string | null;
+    publishedVersion: number | null;
+    ref: string;
+    reviewUrl: string | null;
+    round: number;
+    stale: boolean;
+    status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+    totalBytes: number;
+    updatedAt: string | null;
+  };
+  ref: string;
+};
+
+/** Input shape for `themes.proposals`. */
+export type ThemesProposalsInput = {
+  mine?: boolean;
+  project?: string;
+  ref?: string;
+  state?: string;
+};
+
+/** Return shape for `themes.proposals`. */
+export type ThemesProposalsReturn = {
+  item: ({
+    archived: boolean;
+    contentHash: string | null;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number | null;
+  }) | null;
+  mine: boolean;
+  project: string | null;
+  proposals: Array<{
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    baseVersion: number;
+    can: {
+      edit: boolean;
+      publish: boolean;
+      reject: boolean;
+      submit: boolean;
+      withdraw: boolean;
+    };
+    contentHash: string;
+    createdAt: string | null;
+    currentVersion: number;
+    decidedAt: string | null;
+    decidedBy: ({
+      name: string | null;
+    }) | null;
+    decisionReason: string | null;
+    description: string;
+    externalAllowed: boolean;
+    fileCount: number;
+    name: string;
+    next: string;
+    note: string | null;
+    number: number;
+    openComments: number;
+    proposedAt: string | null;
+    publishedVersion: number | null;
+    ref: string;
+    reviewUrl: string | null;
+    round: number;
+    stale: boolean;
+    status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+    totalBytes: number;
+    updatedAt: string | null;
+  }>;
+  ref: string | null;
+  state: "open" | "closed" | "all";
+  total: number;
+};
+
+/** Input shape for `themes.propose`. */
+export type ThemesProposeInput = {
+  dir: string;
+  draft?: boolean;
+  execute?: boolean;
+  name?: string;
+  note?: string;
+  rebase?: boolean;
+  scope?: string;
+  slug?: string;
+  update?: string;
+};
+
+/** Return shape for `themes.propose`. */
+export type ThemesProposeReturn = {
+  baseVersion: number;
+  created: boolean;
+  currentVersion: number;
+  diagnostics: Array<{
+    code: string;
+    column: number | null;
+    file: string | null;
+    line: number | null;
+    message: string;
+    severity: "error" | "warning";
+  }>;
+  next: string;
+  number: number;
+  proposal: {
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    baseVersion: number;
+    can: {
+      edit: boolean;
+      publish: boolean;
+      reject: boolean;
+      submit: boolean;
+      withdraw: boolean;
+    };
+    contentHash: string;
+    createdAt: string | null;
+    currentVersion: number;
+    decidedAt: string | null;
+    decidedBy: ({
+      name: string | null;
+    }) | null;
+    decisionReason: string | null;
+    description: string;
+    externalAllowed: boolean;
+    fileCount: number;
+    name: string;
+    note: string | null;
+    number: number;
+    openComments: number;
+    proposedAt: string | null;
+    publishedVersion: number | null;
+    ref: string;
+    reviewUrl: string | null;
+    round: number;
+    stale: boolean;
+    status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+    totalBytes: number;
+    updatedAt: string | null;
+  };
+  ref: string;
+  round: number;
+  stale: boolean;
+  status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+  success: true;
+};
+
+/** Input shape for `themes.publish`. */
+export type ThemesPublishInput = {
+  dir: string;
+  execute?: boolean;
+  name?: string;
+  note?: string;
+  scope?: string;
+  slug?: string;
+};
+
+/** Return shape for `themes.publish`. */
+export type ThemesPublishReturn = {
+  contentHash: string;
+  diagnostics: Array<{
+    code: string;
+    column: number | null;
+    file: string | null;
+    line: number | null;
+    message: string;
+    severity: "error" | "warning";
+  }>;
+  item: {
+    archived: boolean;
+    contentHash: string;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number;
+  };
+  ref: string;
+  success: true;
+  unchanged: boolean;
+  version: number;
+};
+
+/** Input shape for `themes.search`. */
+export type ThemesSearchInput = {
+  limit?: string;
+  project?: string;
+  query?: string;
+};
+
+/** Return shape for `themes.search`. */
+export type ThemesSearchReturn = {
+  items: Array<{
+    description: string;
+    name: string;
+    next: string;
+    project: string | null;
+    ref: string;
+    scope: "org" | "project";
+    version: number;
+  }>;
+  project: string | null;
+  query: string;
+  total: number;
+};
+
+/** Input shape for `themes.show`. */
+export type ThemesShowInput = {
+  project?: string;
+  ref: string;
+  version?: string;
+};
+
+/** Return shape for `themes.show`. */
+export type ThemesShowReturn = {
+  contentHash: string;
+  files: Array<{
+    bytes: number;
+    content: string;
+    path: string;
+    sha256: string;
+  }>;
+  item: {
+    archived: boolean;
+    contentHash: string;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number;
+  };
+  kind: "theme" | "widget";
+  note: string | null;
+  publishedAt: string | null;
+  ref: string;
+  version: number;
+};
+
+/** Input shape for `themes.use`. */
+export type ThemesUseInput = {
+  execute?: boolean;
+  project?: string;
+  ref: string;
+};
+
+/** Return shape for `themes.use`. */
+export type ThemesUseReturn = {
+  applied: boolean;
+  plan: {
+    affectedHosts: Array<{
+      hostname: string;
+      routes: number;
+      siteSlug: string;
+    }>;
+    from: ({
+      itemId: string;
+      name: string;
+      ref: string;
+      scope: "org" | "project";
+      setAt: string | null;
+      setBy: string | null;
+      slug: string;
+    }) | null;
+    project: ({
+      id: string;
+      name: string | null;
+      slug: string;
+    }) | null;
+    scope: "org" | "project";
+    to: ({
+      itemId: string;
+      name: string;
+      ref: string;
+      scope: "org" | "project";
+      setAt: string | null;
+      setBy: string | null;
+      slug: string;
+    }) | null;
+  };
+  success: true;
+  unchanged: boolean;
 };
 
 /** Input shape for `threads.brief`. */
@@ -15979,6 +29101,7 @@ export type ToolsInvokeReturn = {
       options: Array<Record<string, unknown>>;
       scope?: string;
       skillGate?: {
+        ruleId?: string;
         skill: string;
         source: string;
       };
@@ -16104,6 +29227,7 @@ export type ToolsTestReturn = {
       options: Array<Record<string, unknown>>;
       scope?: string;
       skillGate?: {
+        ruleId?: string;
         skill: string;
         source: string;
       };
@@ -16146,6 +29270,7 @@ export type TriggersAddInput = {
   account?: string;
   agent?: string;
   cooldown?: string;
+  debounce?: string;
   envFile?: string;
   exec?: string;
   filter?: string;
@@ -16153,10 +29278,13 @@ export type TriggersAddInput = {
   name: string;
   onError?: string;
   replySession?: string;
+  reportTo?: string;
   session?: string;
   shell?: string;
+  thread?: boolean;
   timeout?: string;
   topic?: string;
+  visible?: boolean;
 };
 
 /** Return shape for `triggers.add`. */
@@ -16334,6 +29462,727 @@ export type VideoAnalyzeReturn = {
     [k: string]: unknown;
   };
   [k: string]: unknown;
+};
+
+/** Input shape for `voice.calls.activity`. */
+export type VoiceCallsActivityInput = {
+  call: string;
+  state: "speaking" | "quiet";
+};
+
+/** Return shape for `voice.calls.activity`. */
+export type VoiceCallsActivityReturn = {
+  callId: string;
+  speaking: boolean;
+};
+
+/** Input shape for `voice.calls.approve`. */
+export type VoiceCallsApproveInput = {
+  approval: string;
+  call: string;
+  digest?: string;
+  execute?: boolean;
+  version?: string;
+};
+
+/** Return shape for `voice.calls.approve`. */
+export type VoiceCallsApproveReturn = {
+  approvalId: string;
+  callId: string;
+  decision: "approved" | "rejected" | "pending";
+};
+
+/** Input shape for `voice.calls.audio`. */
+export type VoiceCallsAudioInput = {
+  call: string;
+  item: string;
+  out?: string;
+};
+
+/** Return shape for `voice.calls.audio`. */
+export type VoiceCallsAudioReturn = {
+  audioBase64?: string;
+  bytes: number;
+  callId: string;
+  item: string;
+  mime: string;
+  path?: string;
+};
+
+/** Input shape for `voice.calls.cancel-turn`. */
+export type VoiceCallsCancelTurnInput = {
+  call: string;
+  turn?: string;
+};
+
+/** Return shape for `voice.calls.cancel-turn`. */
+export type VoiceCallsCancelTurnReturn = {
+  callId: string;
+  cancelRequested: true;
+  turnId: string;
+};
+
+/** Input shape for `voice.calls.connect`. */
+export type VoiceCallsConnectInput = {
+  call: string;
+  offer?: string;
+};
+
+/** Return shape for `voice.calls.connect`. */
+export type VoiceCallsConnectReturn = {
+  callId: string;
+  connectionKind: "none" | "webrtc" | "room";
+  lastSeq: number;
+  roomToken: string | null;
+  roomUrl: string | null;
+  sdpAnswer: string | null;
+};
+
+/** Input shape for `voice.calls.deny`. */
+export type VoiceCallsDenyInput = {
+  approval: string;
+  call: string;
+};
+
+/** Return shape for `voice.calls.deny`. */
+export type VoiceCallsDenyReturn = {
+  approvalId: string;
+  callId: string;
+  decision: "approved" | "rejected" | "pending";
+};
+
+/** Input shape for `voice.calls.end`. */
+export type VoiceCallsEndInput = {
+  call: string;
+};
+
+/** Return shape for `voice.calls.end`. */
+export type VoiceCallsEndReturn = {
+  callId: string;
+  ended: true;
+};
+
+/** Input shape for `voice.calls.events`. */
+export type VoiceCallsEventsInput = {
+  after?: string;
+  call: string;
+  limit?: string;
+};
+
+/** Return shape for `voice.calls.events`. */
+export type VoiceCallsEventsReturn = {
+  callId: string;
+  events: Array<{
+    callId: string;
+    createdAt: number;
+    data: Record<string, unknown>;
+    seq: number;
+    type: "call.snapshot" | "call.state" | "call.ended" | "agent.state" | "work.state" | "work.tool" | "user.transcript" | "agent.transcript" | "turn.accepted" | "turn.completed" | "turn.approval_requested" | "turn.approval_resolved" | "usage" | "error";
+  }>;
+  lastSeq: number;
+};
+
+/** Input shape for `voice.calls.list`. */
+export type VoiceCallsListInput = {
+  active?: boolean;
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `voice.calls.list`. */
+export type VoiceCallsListReturn = {
+  calls: Array<{
+    agentState: "listening" | "thinking" | "speaking" | "idle";
+    connectionKind: "none" | "webrtc" | "room";
+    createdAt: string;
+    endedAt?: string;
+    endedReason?: string;
+    engine: "push" | "live" | "handsfree" | "mock";
+    id: string;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overrides?: {
+      language?: string;
+      liveVoice?: string;
+      ttsModel?: string;
+      voice?: string;
+    };
+    profileId: string;
+    sessionName: string;
+    speaker: {
+      contactId?: string;
+      id: string;
+      kind: "operator" | "device" | "guest";
+      label?: string;
+    };
+    state: "starting" | "active" | "ending" | "ended";
+    updatedAt: string;
+    usage: {
+      audioInSeconds: number;
+      audioOutSeconds: number;
+      charactersSpoken: number;
+      engineSeconds: number;
+      estimatedCostUsd: number;
+    };
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+};
+
+/** Input shape for `voice.calls.push`. */
+export type VoiceCallsPushInput = {
+  audio?: string;
+  audioData?: string;
+  call: string;
+  mime?: string;
+};
+
+/** Return shape for `voice.calls.push`. */
+export type VoiceCallsPushReturn = {
+  callId: string;
+  text: string;
+  turnId: string | null;
+};
+
+/** Input shape for `voice.calls.send`. */
+export type VoiceCallsSendInput = {
+  call: string;
+  guest?: string;
+  text: string[];
+};
+
+/** Return shape for `voice.calls.send`. */
+export type VoiceCallsSendReturn = {
+  callId: string;
+  text: string;
+  turnId: string;
+};
+
+/** Input shape for `voice.calls.show`. */
+export type VoiceCallsShowInput = {
+  call: string;
+};
+
+/** Return shape for `voice.calls.show`. */
+export type VoiceCallsShowReturn = {
+  call: {
+    agentState: "listening" | "thinking" | "speaking" | "idle";
+    connectionKind: "none" | "webrtc" | "room";
+    createdAt: string;
+    endedAt?: string;
+    endedReason?: string;
+    engine: "push" | "live" | "handsfree" | "mock";
+    id: string;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overrides?: {
+      language?: string;
+      liveVoice?: string;
+      ttsModel?: string;
+      voice?: string;
+    };
+    profileId: string;
+    sessionName: string;
+    speaker: {
+      contactId?: string;
+      id: string;
+      kind: "operator" | "device" | "guest";
+      label?: string;
+    };
+    state: "starting" | "active" | "ending" | "ended";
+    updatedAt: string;
+    usage: {
+      audioInSeconds: number;
+      audioOutSeconds: number;
+      charactersSpoken: number;
+      engineSeconds: number;
+      estimatedCostUsd: number;
+    };
+  };
+  engine: {
+    capabilities: {
+      bargeIn: boolean;
+      exactSpeech: boolean;
+      needs: string[];
+      serverAudio: boolean;
+      streamingAudio: boolean;
+    };
+    id: "push" | "live" | "handsfree" | "mock";
+    label: string;
+  };
+  lastSeq: number;
+  openApprovals: Array<{
+    approvalId: string;
+    digest: string;
+    text: string;
+    version: number;
+  }>;
+  turns: Array<{
+    createdAt: string;
+    id: string;
+    speaker: {
+      contactId?: string;
+      id: string;
+      kind: "operator" | "device" | "guest";
+      label?: string;
+    };
+    state: "queued" | "running" | "done" | "failed" | "cancelled";
+  }>;
+};
+
+/** Input shape for `voice.calls.silence`. */
+export type VoiceCallsSilenceInput = {
+  call: string;
+};
+
+/** Return shape for `voice.calls.silence`. */
+export type VoiceCallsSilenceReturn = {
+  callId: string;
+  silenced: true;
+};
+
+/** Input shape for `voice.calls.start`. */
+export type VoiceCallsStartInput = {
+  language?: string;
+  liveVoice?: string;
+  mode?: string;
+  offer?: string;
+  profile?: string;
+  session: string;
+  ttsModel?: string;
+  voice?: string;
+};
+
+/** Return shape for `voice.calls.start`. */
+export type VoiceCallsStartReturn = {
+  callId: string;
+  capabilities: {
+    bargeIn: boolean;
+    exactSpeech: boolean;
+    needs: string[];
+    serverAudio: boolean;
+    streamingAudio: boolean;
+  };
+  connectionKind: "none" | "webrtc" | "room";
+  lastSeq: number;
+  mode: "push" | "live" | "handsfree" | "mock";
+  overrides?: {
+    language?: string;
+    liveVoice?: string;
+    ttsModel?: string;
+    voice?: string;
+  };
+  profileId: string;
+  roomToken: string | null;
+  roomUrl: string | null;
+  sdpAnswer: string | null;
+  sessionName: string;
+  state: string;
+};
+
+/** Input shape for `voice.calls.transcript`. */
+export type VoiceCallsTranscriptInput = {
+  call: string;
+};
+
+/** Return shape for `voice.calls.transcript`. */
+export type VoiceCallsTranscriptReturn = {
+  callId: string;
+  lines: Array<{
+    role: "user" | "assistant";
+    seq: number;
+    text: string;
+  }>;
+};
+
+/** Input shape for `voice.devices.list`. */
+export type VoiceDevicesListInput = {
+  all?: boolean;
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `voice.devices.list`. */
+export type VoiceDevicesListReturn = {
+  devices: Array<({
+    contactId: string;
+    createdAt: string;
+    expiresAt: string;
+    id: string;
+    label: string;
+    lastSeenAt?: string;
+    profiles: string[];
+    revoked: boolean;
+    sessions: string[];
+  }) | null>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+};
+
+/** Input shape for `voice.devices.pair`. */
+export type VoiceDevicesPairInput = {
+  contact?: string;
+  execute?: boolean;
+  label?: string;
+  profiles?: string;
+  session?: string;
+  worker?: boolean;
+};
+
+/** Return shape for `voice.devices.pair`. */
+export type VoiceDevicesPairReturn = {
+  contextKey: string;
+  device: ({
+    contactId: string;
+    createdAt: string;
+    expiresAt: string;
+    id: string;
+    label: string;
+    lastSeenAt?: string;
+    profiles: string[];
+    revoked: boolean;
+    sessions: string[];
+  }) | null;
+  shownOnce: true;
+};
+
+/** Input shape for `voice.devices.revoke`. */
+export type VoiceDevicesRevokeInput = {
+  device: string;
+};
+
+/** Return shape for `voice.devices.revoke`. */
+export type VoiceDevicesRevokeReturn = {
+  device: ({
+    contactId: string;
+    createdAt: string;
+    expiresAt: string;
+    id: string;
+    label: string;
+    lastSeenAt?: string;
+    profiles: string[];
+    revoked: boolean;
+    sessions: string[];
+  }) | null;
+  endDeferred: string[];
+  endRequested: string[];
+};
+
+/** Input shape for `voice.engines.check`. */
+export type VoiceEnginesCheckInput = Record<string, never>;
+
+/** Return shape for `voice.engines.check`. */
+export type VoiceEnginesCheckReturn = {
+  checks: Array<{
+    engine: "push" | "live" | "handsfree" | "mock";
+    missing: string[];
+    notes: string[];
+    ready: boolean;
+  }>;
+};
+
+/** Input shape for `voice.engines.list`. */
+export type VoiceEnginesListInput = {
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `voice.engines.list`. */
+export type VoiceEnginesListReturn = {
+  engines: Array<{
+    capabilities: {
+      bargeIn: boolean;
+      exactSpeech: boolean;
+      needs: string[];
+      serverAudio: boolean;
+      streamingAudio: boolean;
+    };
+    connectionKind: "none" | "webrtc" | "room";
+    costPerMinuteUsd: number;
+    id: "push" | "live" | "handsfree" | "mock";
+    label: string;
+  }>;
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+};
+
+/** Input shape for `voice.profiles.bind`. */
+export type VoiceProfilesBindInput = {
+  id: string;
+  session: string;
+};
+
+/** Return shape for `voice.profiles.bind`. */
+export type VoiceProfilesBindReturn = {
+  profileId: string;
+  sessionKey: string;
+  sessionName: string;
+};
+
+/** Input shape for `voice.profiles.create`. */
+export type VoiceProfilesCreateInput = {
+  allowGuests?: boolean;
+  allowedVoices?: string;
+  delivery?: string;
+  id: string;
+  label?: string;
+  language?: string;
+  liveModel?: string;
+  liveVoice?: string;
+  maxCallCost?: string;
+  maxCallMinutes?: string;
+  maxDailyCost?: string;
+  mode?: string;
+  overridable?: string;
+  sttLanguage?: string;
+  sttModel?: string;
+  sttProvider?: string;
+  ttsModel?: string;
+  voice?: string;
+};
+
+/** Return shape for `voice.profiles.create`. */
+export type VoiceProfilesCreateReturn = {
+  profile: {
+    allowGuests: boolean;
+    allowedVoices?: string[];
+    createdAt: number;
+    delivery: "speak" | "when_idle" | "silent";
+    id: string;
+    label: string;
+    language: string;
+    liveModel?: string;
+    liveVoice?: string;
+    maxCallCostUsd: number;
+    maxCallMinutes: number;
+    maxDailyCostUsd: number;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
+    ttsModel?: string;
+    updatedAt: number;
+    voice?: string;
+  };
+};
+
+/** Input shape for `voice.profiles.delete`. */
+export type VoiceProfilesDeleteInput = {
+  id: string;
+};
+
+/** Return shape for `voice.profiles.delete`. */
+export type VoiceProfilesDeleteReturn = {
+  deleted: true;
+  id: string;
+};
+
+/** Input shape for `voice.profiles.list`. */
+export type VoiceProfilesListInput = {
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `voice.profiles.list`. */
+export type VoiceProfilesListReturn = {
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  profiles: Array<{
+    allowGuests: boolean;
+    allowedVoices?: string[];
+    createdAt: number;
+    delivery: "speak" | "when_idle" | "silent";
+    id: string;
+    label: string;
+    language: string;
+    liveModel?: string;
+    liveVoice?: string;
+    maxCallCostUsd: number;
+    maxCallMinutes: number;
+    maxDailyCostUsd: number;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
+    ttsModel?: string;
+    updatedAt: number;
+    voice?: string;
+  }>;
+  total: number;
+};
+
+/** Input shape for `voice.profiles.show`. */
+export type VoiceProfilesShowInput = {
+  id: string;
+};
+
+/** Return shape for `voice.profiles.show`. */
+export type VoiceProfilesShowReturn = {
+  profile: {
+    allowGuests: boolean;
+    allowedVoices?: string[];
+    createdAt: number;
+    delivery: "speak" | "when_idle" | "silent";
+    id: string;
+    label: string;
+    language: string;
+    liveModel?: string;
+    liveVoice?: string;
+    maxCallCostUsd: number;
+    maxCallMinutes: number;
+    maxDailyCostUsd: number;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
+    ttsModel?: string;
+    updatedAt: number;
+    voice?: string;
+  };
+};
+
+/** Input shape for `voice.profiles.unbind`. */
+export type VoiceProfilesUnbindInput = {
+  session: string;
+};
+
+/** Return shape for `voice.profiles.unbind`. */
+export type VoiceProfilesUnbindReturn = {
+  sessionKey: string;
+  unbound: boolean;
+};
+
+/** Input shape for `voice.profiles.update`. */
+export type VoiceProfilesUpdateInput = {
+  allowGuests?: boolean;
+  allowedVoices?: string;
+  delivery?: string;
+  id: string;
+  label?: string;
+  language?: string;
+  liveModel?: string;
+  liveVoice?: string;
+  maxCallCost?: string;
+  maxCallMinutes?: string;
+  maxDailyCost?: string;
+  mode?: string;
+  noGuests?: boolean;
+  overridable?: string;
+  sttLanguage?: string;
+  sttModel?: string;
+  sttProvider?: string;
+  ttsModel?: string;
+  voice?: string;
+};
+
+/** Return shape for `voice.profiles.update`. */
+export type VoiceProfilesUpdateReturn = {
+  profile: {
+    allowGuests: boolean;
+    allowedVoices?: string[];
+    createdAt: number;
+    delivery: "speak" | "when_idle" | "silent";
+    id: string;
+    label: string;
+    language: string;
+    liveModel?: string;
+    liveVoice?: string;
+    maxCallCostUsd: number;
+    maxCallMinutes: number;
+    maxDailyCostUsd: number;
+    mode: "push" | "live" | "handsfree" | "mock";
+    overridable?: Array<"voice" | "language" | "ttsModel" | "liveVoice">;
+    sttLanguage?: string;
+    sttModel?: string;
+    sttProvider?: "groq" | "openai";
+    ttsModel?: string;
+    updatedAt: number;
+    voice?: string;
+  };
+};
+
+/** Input shape for `voice.targets.list`. */
+export type VoiceTargetsListInput = {
+  limit?: string;
+  offset?: string;
+};
+
+/** Return shape for `voice.targets.list`. */
+export type VoiceTargetsListReturn = {
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  targets: Array<{
+    activeCalls: number;
+    agentId: string | null;
+    sessionName: string;
+  }>;
+  total: number;
+};
+
+/** Input shape for `voice.voices.list`. */
+export type VoiceVoicesListInput = {
+  limit?: string;
+  offset?: string;
+  search?: string;
+};
+
+/** Return shape for `voice.voices.list`. */
+export type VoiceVoicesListReturn = {
+  pagination: {
+    hasMore?: boolean;
+    limit: number;
+    nextCommand?: string | null;
+    nextOffset?: number | null;
+    offset: number;
+    returned: number;
+    total: number;
+  };
+  total: number;
+  voices: Array<{
+    category?: string;
+    labels?: Record<string, string>;
+    name: string;
+    voiceId: string;
+  }>;
 };
 
 /** Input shape for `watch.connectors`. */
@@ -16677,6 +30526,518 @@ export type WhatsappGroupSettingsInput = {
 
 /** Return shape for `whatsapp.group.settings`. */
 export type WhatsappGroupSettingsReturn = Record<string, unknown>;
+
+/** Input shape for `whatsapp.link`. */
+export type WhatsappLinkInput = {
+  account: string;
+  phone?: string;
+};
+
+/** Return shape for `whatsapp.link`. */
+export type WhatsappLinkReturn = {
+  account: string;
+  deliveredBy: string;
+  expiresInSeconds: number;
+  mode: "code";
+  session: string;
+  state: "waiting";
+};
+
+/** Input shape for `widgets.catalog`. */
+export type WidgetsCatalogInput = {
+  project?: string;
+};
+
+/** Return shape for `widgets.catalog`. */
+export type WidgetsCatalogReturn = {
+  project: string | null;
+  text: string;
+  widgets: Array<{
+    description: string;
+    fields: Record<string, {
+      description: string | null;
+      label: string | null;
+      required: boolean;
+      role: string | null;
+      type: string;
+    }>;
+    name: string;
+    ref: string;
+    script: boolean;
+    variants: string[];
+  }>;
+};
+
+/** Input shape for `widgets.check`. */
+export type WidgetsCheckInput = {
+  dir: string;
+};
+
+/** Return shape for `widgets.check`. */
+export type WidgetsCheckReturn = {
+  diagnostics: Array<{
+    code: string;
+    column: number | null;
+    file: string | null;
+    line: number | null;
+    message: string;
+    severity: "error" | "warning";
+  }>;
+  files: Array<{
+    bytes: number;
+    file: string;
+  }>;
+  kind: "widget";
+  ok: boolean;
+  widget: ({
+    actions: number;
+    description: string;
+    fields: Record<string, {
+      description: string | null;
+      label: string | null;
+      required: boolean;
+      role: string | null;
+      type: string;
+    }>;
+    hash: string | null;
+    name: string;
+    variants: string[];
+  }) | null;
+};
+
+/** Input shape for `widgets.init`. */
+export type WidgetsInitInput = {
+  dir: string;
+  force?: boolean;
+  fromView?: string;
+  project?: string;
+  slug?: string;
+};
+
+/** Return shape for `widgets.init`. */
+export type WidgetsInitReturn = {
+  diagnostics: Array<{
+    code: string;
+    column: number | null;
+    file: string | null;
+    line: number | null;
+    message: string;
+    severity: "error" | "warning";
+  }>;
+  dir: string;
+  files: Array<{
+    bytes: number;
+    file: string;
+    overwritten: boolean;
+  }>;
+  kind: "theme" | "widget";
+  next: string;
+  slug: string | null;
+  success: true;
+};
+
+/** Input shape for `widgets.preview`. */
+export type WidgetsPreviewInput = {
+  data?: string;
+  dir: string;
+  out?: string;
+  theme?: string;
+};
+
+/** Return shape for `widgets.preview`. */
+export type WidgetsPreviewReturn = {
+  bytes: number;
+  diagnostics: Array<{
+    code: string;
+    column: number | null;
+    file: string | null;
+    line: number | null;
+    message: string;
+    severity: "error" | "warning";
+  }>;
+  out: string;
+  success: true;
+};
+
+/** Input shape for `widgets.proposal`. */
+export type WidgetsProposalInput = {
+  number: string;
+  ref: string;
+};
+
+/** Return shape for `widgets.proposal`. */
+export type WidgetsProposalReturn = {
+  base: ({
+    files: Array<{
+      bytes: number;
+      path: string;
+      sha256: string;
+    }>;
+    number: number;
+  }) | null;
+  comments: Array<{
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    body: string;
+    can: {
+      resolve: boolean;
+    };
+    createdAt: string | null;
+    id: string;
+    line: number | null;
+    outdated: boolean;
+    parentId: string | null;
+    path: string | null;
+    resolvedAt: string | null;
+    resolvedBy: ({
+      name: string | null;
+    }) | null;
+    round: number;
+  }>;
+  contentsVisible: boolean;
+  files: Array<{
+    bytes: number;
+    content?: string;
+    path: string;
+    sha256: string;
+  }>;
+  item: {
+    archived: boolean;
+    contentHash: string | null;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number | null;
+  };
+  number: number;
+  proposal: {
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    baseVersion: number;
+    can: {
+      edit: boolean;
+      publish: boolean;
+      reject: boolean;
+      submit: boolean;
+      withdraw: boolean;
+    };
+    contentHash: string;
+    createdAt: string | null;
+    currentVersion: number;
+    decidedAt: string | null;
+    decidedBy: ({
+      name: string | null;
+    }) | null;
+    decisionReason: string | null;
+    description: string;
+    externalAllowed: boolean;
+    fileCount: number;
+    name: string;
+    note: string | null;
+    number: number;
+    openComments: number;
+    proposedAt: string | null;
+    publishedVersion: number | null;
+    ref: string;
+    reviewUrl: string | null;
+    round: number;
+    stale: boolean;
+    status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+    totalBytes: number;
+    updatedAt: string | null;
+  };
+  ref: string;
+};
+
+/** Input shape for `widgets.proposals`. */
+export type WidgetsProposalsInput = {
+  mine?: boolean;
+  project?: string;
+  ref?: string;
+  state?: string;
+};
+
+/** Return shape for `widgets.proposals`. */
+export type WidgetsProposalsReturn = {
+  item: ({
+    archived: boolean;
+    contentHash: string | null;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number | null;
+  }) | null;
+  mine: boolean;
+  project: string | null;
+  proposals: Array<{
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    baseVersion: number;
+    can: {
+      edit: boolean;
+      publish: boolean;
+      reject: boolean;
+      submit: boolean;
+      withdraw: boolean;
+    };
+    contentHash: string;
+    createdAt: string | null;
+    currentVersion: number;
+    decidedAt: string | null;
+    decidedBy: ({
+      name: string | null;
+    }) | null;
+    decisionReason: string | null;
+    description: string;
+    externalAllowed: boolean;
+    fileCount: number;
+    name: string;
+    next: string;
+    note: string | null;
+    number: number;
+    openComments: number;
+    proposedAt: string | null;
+    publishedVersion: number | null;
+    ref: string;
+    reviewUrl: string | null;
+    round: number;
+    stale: boolean;
+    status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+    totalBytes: number;
+    updatedAt: string | null;
+  }>;
+  ref: string | null;
+  state: "open" | "closed" | "all";
+  total: number;
+};
+
+/** Input shape for `widgets.propose`. */
+export type WidgetsProposeInput = {
+  dir: string;
+  draft?: boolean;
+  execute?: boolean;
+  name?: string;
+  note?: string;
+  rebase?: boolean;
+  scope?: string;
+  slug?: string;
+  update?: string;
+};
+
+/** Return shape for `widgets.propose`. */
+export type WidgetsProposeReturn = {
+  baseVersion: number;
+  created: boolean;
+  currentVersion: number;
+  diagnostics: Array<{
+    code: string;
+    column: number | null;
+    file: string | null;
+    line: number | null;
+    message: string;
+    severity: "error" | "warning";
+  }>;
+  next: string;
+  number: number;
+  proposal: {
+    author: {
+      agentId: string | null;
+      name: string | null;
+      self: boolean;
+    };
+    baseVersion: number;
+    can: {
+      edit: boolean;
+      publish: boolean;
+      reject: boolean;
+      submit: boolean;
+      withdraw: boolean;
+    };
+    contentHash: string;
+    createdAt: string | null;
+    currentVersion: number;
+    decidedAt: string | null;
+    decidedBy: ({
+      name: string | null;
+    }) | null;
+    decisionReason: string | null;
+    description: string;
+    externalAllowed: boolean;
+    fileCount: number;
+    name: string;
+    note: string | null;
+    number: number;
+    openComments: number;
+    proposedAt: string | null;
+    publishedVersion: number | null;
+    ref: string;
+    reviewUrl: string | null;
+    round: number;
+    stale: boolean;
+    status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+    totalBytes: number;
+    updatedAt: string | null;
+  };
+  ref: string;
+  round: number;
+  stale: boolean;
+  status: "draft" | "proposed" | "published" | "superseded" | "rejected" | "withdrawn";
+  success: true;
+};
+
+/** Input shape for `widgets.publish`. */
+export type WidgetsPublishInput = {
+  dir: string;
+  execute?: boolean;
+  name?: string;
+  note?: string;
+  scope?: string;
+  slug?: string;
+};
+
+/** Return shape for `widgets.publish`. */
+export type WidgetsPublishReturn = {
+  contentHash: string;
+  diagnostics: Array<{
+    code: string;
+    column: number | null;
+    file: string | null;
+    line: number | null;
+    message: string;
+    severity: "error" | "warning";
+  }>;
+  item: {
+    archived: boolean;
+    contentHash: string;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number;
+  };
+  ref: string;
+  success: true;
+  unchanged: boolean;
+  version: number;
+};
+
+/** Input shape for `widgets.search`. */
+export type WidgetsSearchInput = {
+  limit?: string;
+  project?: string;
+  query?: string;
+};
+
+/** Return shape for `widgets.search`. */
+export type WidgetsSearchReturn = {
+  items: Array<{
+    description: string;
+    name: string;
+    next: string;
+    project: string | null;
+    ref: string;
+    scope: "org" | "project";
+    version: number;
+  }>;
+  project: string | null;
+  query: string;
+  total: number;
+};
+
+/** Input shape for `widgets.show`. */
+export type WidgetsShowInput = {
+  project?: string;
+  ref: string;
+  version?: string;
+};
+
+/** Return shape for `widgets.show`. */
+export type WidgetsShowReturn = {
+  contentHash: string;
+  files: Array<{
+    bytes: number;
+    content: string;
+    path: string;
+    sha256: string;
+  }>;
+  item: {
+    archived: boolean;
+    contentHash: string;
+    description: string;
+    externalAllowed: boolean;
+    kind: string;
+    name: string;
+    project: ({
+      id: string;
+      name?: string | null;
+      slug: string;
+    }) | null;
+    publishedAt: string | null;
+    publishedBy: ({
+      name?: string | null;
+    }) | null;
+    ref: string;
+    scope: "org" | "project";
+    slug: string;
+    updatedAt: string | null;
+    version: number;
+  };
+  kind: "theme" | "widget";
+  note: string | null;
+  publishedAt: string | null;
+  ref: string;
+  version: number;
+};
 
 /** Input shape for `work-objects.action`. */
 export type WorkObjectsActionInput = {

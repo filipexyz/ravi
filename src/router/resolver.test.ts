@@ -4,12 +4,24 @@
  * Tests pure routing functions (matchRoute, findRoute, matchPattern) and
  * the thread: pattern priority introduced in the instances architecture.
  *
- * No DB access — all tests use in-memory RouterConfig.
+ * The routing functions use an in-memory RouterConfig. Only
+ * previewCommittedSessionKey reads the session table (it never writes), so its
+ * block runs on an isolated state dir.
  */
 
-import { describe, it, expect } from "bun:test";
-import { matchPattern, findRoute, matchRoute, resolveCommittedSessionKey } from "./resolver.js";
+import { afterEach, beforeEach, describe, it, expect } from "bun:test";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import {
+  commitMatchedRoute,
+  matchPattern,
+  findRoute,
+  matchRoute,
+  previewCommittedSessionKey,
+  resolveCommittedSessionKey,
+  RouteAgentExpectationError,
+} from "./resolver.js";
 import { parseSessionKey } from "./session-key.js";
+import { getOrCreateSession, listSessions } from "./sessions.js";
 import type { RouterConfig, RouteConfig, AgentConfig } from "./types.js";
 
 // ============================================================================
@@ -320,6 +332,63 @@ describe("matchRoute — WhatsApp LID identity", () => {
     expect(result?.route?.pattern).toBe("lid:224420715061374");
   });
 
+  it("matches a lid: route through phoneAliases when the LID resolved to a phone", () => {
+    const config = makeConfig(
+      [
+        { pattern: "lid:178035101794451", accountId: "main", agent: "john", priority: 0 },
+        { pattern: "*", accountId: "main", agent: "main", priority: -1 },
+      ],
+      { accountAgents: { main: "main" } },
+    );
+
+    const withAlias = matchRoute(config, {
+      phone: "5511947879044",
+      phoneAliases: ["lid:178035101794451"],
+      accountId: "main",
+      channel: "whatsapp",
+    });
+    expect(withAlias?.route?.pattern).toBe("lid:178035101794451");
+    expect(withAlias?.agentId).toBe("john");
+    // session key still keys on the resolved phone, not on the alias
+    expect(withAlias?.sessionKey).toContain("5511947879044");
+
+    // without the alias the resolved phone only reaches the catch-all (the 29/11 bug)
+    const withoutAlias = matchRoute(config, { phone: "5511947879044", accountId: "main", channel: "whatsapp" });
+    expect(withoutAlias?.route?.pattern).toBe("*");
+  });
+
+  it("an alias never outranks a higher-priority route on the primary identity", () => {
+    const config = makeConfig(
+      [
+        { pattern: "5511947879044", accountId: "main", agent: "john", priority: 10 },
+        { pattern: "lid:178035101794451", accountId: "main", agent: "main", priority: 0 },
+      ],
+      { accountAgents: { main: "main" } },
+    );
+    const result = matchRoute(config, {
+      phone: "5511947879044",
+      phoneAliases: ["lid:178035101794451"],
+      accountId: "main",
+      channel: "whatsapp",
+    });
+    expect(result?.agentId).toBe("john");
+  });
+
+  it("ignores phoneAliases for groups", () => {
+    const config = makeConfig([{ pattern: "lid:178035101794451", accountId: "main", agent: "john", priority: 10 }], {
+      accountAgents: { main: "main" },
+    });
+    const result = matchRoute(config, {
+      phone: "120363000000000001@g.us",
+      phoneAliases: ["lid:178035101794451"],
+      groupId: "120363000000000001@g.us",
+      isGroup: true,
+      accountId: "main",
+      channel: "whatsapp",
+    });
+    expect(result?.agentId).toBe("main");
+  });
+
   it("does not match bare digits against a lid: route", () => {
     const config = makeConfig(
       [
@@ -461,6 +530,124 @@ describe("resolveCommittedSessionKey", () => {
         forcedRouteSessionName: "ravi-hil",
       }),
     ).toBe("agent:main:dm:5511999999999");
+  });
+});
+
+// ============================================================================
+// previewCommittedSessionKey — the key commitMatchedRoute will land in
+// ============================================================================
+// The commit side is checked in src/channels/owner-dm-guard.routing.test.ts:
+// in this process `src/omni/consumer-context.test.ts` mocks commitMatchedRoute.
+
+describe("previewCommittedSessionKey", () => {
+  let previewState: string | null = null;
+  const thread = "1783200000.000001";
+  const peer = { phone: "U0PEER", accountId: "acc", channel: "slack", isGroup: false, peerKind: "dm" };
+
+  function configForcing(session?: string): RouterConfig {
+    return {
+      agents: { main: { id: "main", cwd: "/tmp/main", dmScope: "per-peer" } },
+      routes: [{ pattern: "*", accountId: "acc", agent: "main", ...(session ? { session } : {}) }],
+      defaultAgent: "main",
+      defaultDmScope: "per-peer",
+      accountAgents: { acc: "main" },
+      instanceToAccount: {},
+      instances: {},
+    };
+  }
+
+  beforeEach(async () => {
+    previewState = await createIsolatedRaviState("ravi-preview-session-key-");
+    getOrCreateSession("agent:main:main", "main", "/tmp/main", { name: "main" });
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(previewState);
+    previewState = null;
+  });
+
+  it("keeps the matched key when the route forces no session", () => {
+    const matched = matchRoute(configForcing(), peer)!;
+    expect(previewCommittedSessionKey(matched, {})).toBe(matched.sessionKey);
+    expect(previewCommittedSessionKey(matched, { threadId: thread })).toBe(matched.sessionKey);
+  });
+
+  it("names the existing session a route forces, and its thread fork", () => {
+    const matched = matchRoute(configForcing("main"), peer)!;
+    expect(matched.sessionKey).not.toBe("agent:main:main");
+    expect(previewCommittedSessionKey(matched, {})).toBe("agent:main:main");
+    expect(previewCommittedSessionKey(matched, { threadId: thread })).toBe(`agent:main:main:thread:${thread}`);
+  });
+
+  it("follows the commit for a forced session that does not exist yet", () => {
+    const matched = matchRoute(configForcing("not-created-yet"), peer)!;
+    expect(previewCommittedSessionKey(matched, {})).toBe(matched.sessionKey);
+    expect(previewCommittedSessionKey(matched, { threadId: ` ${thread} ` })).toBe(`not-created-yet:thread:${thread}`);
+  });
+
+  it("writes nothing", () => {
+    const before = listSessions().length;
+    previewCommittedSessionKey(matchRoute(configForcing("main"), peer)!, { threadId: thread });
+    previewCommittedSessionKey(matchRoute(configForcing("not-created-yet"), peer)!, {});
+    expect(listSessions()).toHaveLength(before);
+  });
+});
+
+describe("commitMatchedRoute — expectedAgentId", () => {
+  let commitState: string | null = null;
+  const peer = { phone: "U0PEER", accountId: "acc", channel: "slack", isGroup: false, peerKind: "dm" };
+  const params = { phone: "U0PEER", isGroup: false, peerKind: "dm" };
+
+  function config(session?: string): RouterConfig {
+    return {
+      agents: { main: { id: "main", cwd: "/tmp/main", dmScope: "per-peer" } },
+      routes: [{ pattern: "*", accountId: "acc", agent: "main", ...(session ? { session } : {}) }],
+      defaultAgent: "main",
+      defaultDmScope: "per-peer",
+      accountAgents: { acc: "main" },
+      instanceToAccount: {},
+      instances: {},
+    };
+  }
+
+  beforeEach(async () => {
+    commitState = await createIsolatedRaviState("ravi-commit-expected-agent-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(commitState);
+    commitState = null;
+  });
+
+  it("commits as before when the agent is the one expected, and when nothing is expected", () => {
+    const withExpectation = commitMatchedRoute(matchRoute(config(), peer)!, params, { expectedAgentId: "main" });
+    expect(withExpectation.agent.id).toBe("main");
+    const withoutExpectation = commitMatchedRoute(matchRoute(config(), peer)!, params);
+    expect(withoutExpectation.sessionKey).toBe(withExpectation.sessionKey);
+  });
+
+  it("refuses before it creates any session when the agent it would choose is not the expected one", () => {
+    const matched = matchRoute(config(), peer)!;
+    const before = listSessions().length;
+    expect(() => commitMatchedRoute(matched, params, { expectedAgentId: "vendas" })).toThrow(
+      RouteAgentExpectationError,
+    );
+    expect(listSessions()).toHaveLength(before);
+  });
+
+  it("refuses the redirect to an existing session a route forces, with nothing written", () => {
+    getOrCreateSession("agent:main:forced", "main", "/tmp/main", { name: "forced" });
+    const matched = matchRoute(config("forced"), peer)!;
+    const before = listSessions().length;
+    let error: unknown;
+    try {
+      commitMatchedRoute(matched, params, { expectedAgentId: "vendas" });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(RouteAgentExpectationError);
+    expect((error as RouteAgentExpectationError).details).toMatchObject({ expectedAgentId: "vendas", agentId: "main" });
+    expect(listSessions()).toHaveLength(before);
   });
 });
 

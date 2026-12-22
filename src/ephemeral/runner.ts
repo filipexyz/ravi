@@ -9,7 +9,12 @@
 import { nats } from "../nats.js";
 import { publishSessionPrompt } from "../omni/session-stream.js";
 import { logger } from "../utils/logger.js";
-import { expireEphemeralSession, getExpiringSessions, getExpiredSessions, listSessions } from "../router/sessions.js";
+import {
+  expireEphemeralSession,
+  getExpiringSessions,
+  getExpiredSessions,
+  listEphemeralSessionIdentities,
+} from "../router/sessions.js";
 import { dbCleanupMessageMeta, dbCleanupExpiredSessions, dbPruneStaleRows } from "../router/router-db.js";
 import { rollupDailyMetrics } from "../metrics/rollup.js";
 import { isTaskSessionName } from "../runtime/session-pool.js";
@@ -30,11 +35,12 @@ const ROLLUP_INTERVAL_MS = 60 * 60_000; // 1 hour
 const PRUNE_INTERVAL_MS = 24 * 60 * 60_000;
 
 /**
- * Delay the first TTL prune until the crash-recovery boot lease (30s) has been
- * renewed. An immediate unbounded prune on this same event loop is what expired
- * the lease on large production DBs.
+ * Delay the first TTL prune until the crash-recovery boot lease has been
+ * renewed at least once, so a large first prune never competes with boot
+ * recovery for the write lock. Must stay above
+ * `DEFAULT_CRASH_RECOVERY_LEASE_MS` (120s).
  */
-export const PRUNE_BOOT_DELAY_MS = 60_000;
+export const PRUNE_BOOT_DELAY_MS = 150_000;
 
 export interface StartEphemeralRunnerOptions {
   /** Override the post-boot delay before the first TTL prune. */
@@ -128,8 +134,7 @@ Sem ação = sessão será excluída automaticamente.`;
 
 function reapOrphanEphemeralTaskSessions(): number {
   let reaped = 0;
-  for (const session of listSessions()) {
-    if (session.ephemeral !== true) continue;
+  for (const session of listEphemeralSessionIdentities()) {
     const sessionName = session.name ?? session.sessionKey;
     if (!isTaskSessionName(sessionName)) continue;
     if (dbHasServingTaskForSession(sessionName)) continue;

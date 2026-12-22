@@ -61,6 +61,7 @@ mock.module("../context.js", () => ({
 }));
 
 mock.module("../../runtime/context-registry.js", () => ({
+  resolveRuntimeContext: () => undefined,
   RAVI_CONTEXT_KEY_ENV: "RAVI_CONTEXT_KEY",
 }));
 
@@ -221,6 +222,9 @@ mock.module("../../contacts.js", () => ({
 
 mock.module("../../router/router-db.js", () => ({
   getRaviDbPath: () => "/tmp/ravi.db",
+  dbGetSetting: () => null,
+  // The Knowledge egress guard (imported by the outbound consumer) maps Omni ids to instances.
+  dbGetInstanceByInstanceId: () => null,
   getDb: () => ({
     prepare: () => ({
       all: () => [],
@@ -229,8 +233,12 @@ mock.module("../../router/router-db.js", () => ({
     }),
   }),
   getFirstAccountName: () => firstAccountName,
+  // The WhatsApp account resolver lists the instances: the single WhatsApp account is the one the tests set up.
+  dbListInstances: () => [{ name: firstAccountName, channel: "whatsapp", enabled: true }],
   dbGetInstance: (accountId: string) => ({ instanceId: `instance-${accountId}` }),
   dbGetAgent: (id: string) => knownAgents.get(id) ?? null,
+  // The held-workspace check (imported through the app router) walks the context lineage.
+  dbGetContext: () => null,
   dbFindChat: () => ({
     id: "chat-whatsapp-instance-main-group-120363",
     channel: "whatsapp",
@@ -240,6 +248,9 @@ mock.module("../../router/router-db.js", () => ({
     chatType: "group",
     title: "Launch",
   }),
+  dbGetChat: () => null,
+  dbGetThreadParentChat: () => null,
+  dbListChatsByRef: () => [],
   dbListChats: () => ({
     total: 1,
     limit: 500,

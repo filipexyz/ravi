@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => mock.restore());
 
@@ -11,16 +12,7 @@ const missingHeartbeatCwd = `/tmp/ravi-heartbeat-json-missing-${process.pid}`;
 
 let agents: Array<Record<string, unknown>> = [];
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   // Real hasContext checks RAVI_* envs; the contract helpers use it to throw
@@ -262,7 +254,7 @@ describe("HeartbeatCommands agent-first contract", () => {
     await expectContractError(() => new HeartbeatCommands().enable("ghost", "1h", true), "AGENT_NOT_FOUND", 1);
 
     expect(emitMock).not.toHaveBeenCalled();
-    expect((agents[0]?.heartbeat as Record<string, unknown>).enabled).toBe(false);
+    expect((agents[0]?.heartbeat as Record<string, unknown> | undefined)?.enabled).toBe(false);
   });
 
   it("trigger on an unknown agent exits 1 with AGENT_NOT_FOUND and publishes no prompt", async () => {

@@ -1,8 +1,10 @@
 import { afterAll, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 
 const actualRouterIndexModule = await import("../router/index.js");
-const actualContactsModule = await import("../contacts.js");
+const actualContactsModule = { ...(await import("../contacts.js")) };
 const actualSessionStreamModule = await import("./session-stream.js");
+// Cópia: o namespace é mutado in-place por mock.module.
+const actualNatsModule = { ...(await import("../nats.js")) };
 const { logger } = await import("../utils/logger.js");
 
 const publishCalls: Array<[string, Record<string, unknown>]> = [];
@@ -85,7 +87,11 @@ const capturedLogger = {
 
 const loggerChildSpy = spyOn(logger, "child").mockImplementation(() => capturedLogger as never);
 
+// Spread the real module: a partial mock leaks to later files in the same process and breaks any import
+// of an export it left out (MAX_MEDIA_BYTES broke the CLI registry in src/permissions tests).
+const actualMediaModule = { ...(await import("../utils/media.js")) };
 mock.module("../utils/media.js", () => ({
+  ...actualMediaModule,
   fetchCachedOmniMedia: mock(async () => null),
   fetchOmniMedia: mock(async () => null),
   saveToAgentAttachments: mock(async () => null),
@@ -101,6 +107,12 @@ const { OmniConsumer } = await import("./consumer.js");
 afterAll(() => {
   loggerChildSpy.mockRestore();
   mock.restore();
+  // mock.restore() não desfaz mock.module: sem isso o `nats` fake vaza para
+  // outros arquivos, e um spyOn(nats, "emit") + mockRestore() posterior zera o
+  // mock() de emit (passa a retornar undefined e quebra `nats.emit(...).catch`).
+  mock.module("../nats.js", () => actualNatsModule);
+  // Same for contacts: a later file reading getContact() would get null.
+  mock.module("../contacts.js", () => actualContactsModule);
 });
 
 function makeEvent(instanceId: string) {
@@ -168,6 +180,105 @@ describe("OmniConsumer instance gating", () => {
     );
 
     expect(publishCalls).toHaveLength(0);
+  });
+
+  describe("accounts owned by a native channel", () => {
+    // The gate runs before the instance's `enabled` flag is read, so a read of it proves the event got past the gate.
+    // (The debug log is not a safe witness: the consumer binds its logger when the module is first imported.)
+    let enabledReads = 0;
+
+    function registeredWhatsAppAccount(channels: Record<string, Record<string, unknown>>) {
+      enabledReads = 0;
+      const instance = new Proxy(
+        { name: "luis", channel: "whatsapp", dmPolicy: "open", groupPolicy: "open", enabled: true } as Record<
+          string,
+          unknown
+        >,
+        {
+          get(target, key) {
+            if (key === "enabled") enabledReads += 1;
+            return target[key as string];
+          },
+        },
+      );
+      configValue = {
+        ...configValue,
+        instanceToAccount: { "luis-instance": "luis" },
+        instances: { luis: instance },
+        channels,
+      } as typeof configValue;
+    }
+
+    async function receive(metadata: Record<string, unknown> = {}, messageAtMs?: number) {
+      const consumer = new OmniConsumer({} as never, "http://omni.local", "test-key");
+      const event = makeEvent("luis-instance");
+      // The message's own instant (the provider timestamp) is what the handover decides on.
+      if (messageAtMs !== undefined) {
+        (event.payload as Record<string, unknown>).platformTimestamp = messageAtMs;
+      }
+      // Past the gate the consumer needs the whole pipeline, which this harness does not mock: only the gate matters.
+      await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.luis-instance", {
+        ...event,
+        metadata: { ...event.metadata, ...metadata },
+      }).catch(() => {});
+    }
+
+    it("discards the event of a registered account whose native channel row is active", async () => {
+      registeredWhatsAppAccount({ luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "active" } });
+
+      await receive();
+
+      expect(enabledReads).toBe(0);
+      expect(publishCalls).toHaveLength(0);
+    });
+
+    it("hands the account over by the message's own instant: before the switch it is still delivered here, from it on it is discarded", async () => {
+      const SINCE = Date.now() - 60_000;
+      registeredWhatsAppAccount({
+        luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "active", modeSince: SINCE },
+      });
+
+      // Sent before `mode` became `active`: the reference path still owns it (the native driver only records it).
+      await receive({}, SINCE - 1);
+      expect(enabledReads).toBeGreaterThan(0);
+
+      // Sent at the switch and after it: the native channel owns it, this path discards it.
+      enabledReads = 0;
+      await receive({}, SINCE);
+      await receive({}, SINCE + 30_000);
+      expect(enabledReads).toBe(0);
+      expect(publishCalls).toHaveLength(0);
+    });
+
+    it("lets the native driver's legacy bridge event through for an active account, and only that event", async () => {
+      registeredWhatsAppAccount({ luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "active" } });
+
+      await receive({ nativeBridge: true });
+      expect(enabledReads).toBeGreaterThan(0);
+
+      // Anything else of the same account stays discarded: a plain event, a flag that is not the literal true.
+      for (const metadata of [{}, { nativeBridge: false }, { nativeBridge: "true" }, { nativeBridge: 1 }]) {
+        registeredWhatsAppAccount({ luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "active" } });
+        await receive(metadata);
+        expect(enabledReads).toBe(0);
+      }
+    });
+
+    it("keeps delivering a shadow account, a disabled row, a row of another provider and an account without a row", async () => {
+      const scenarios: Array<Record<string, Record<string, unknown>>> = [
+        { luis: { name: "luis", provider: "whatsapp", enabled: true, mode: "shadow" } },
+        { luis: { name: "luis", provider: "whatsapp", enabled: false, mode: "active" } },
+        { luis: { name: "luis", provider: "slack", enabled: true, mode: "active" } },
+        {},
+      ];
+      for (const channels of scenarios) {
+        registeredWhatsAppAccount(channels);
+
+        await receive();
+
+        expect(enabledReads).toBeGreaterThan(0);
+      }
+    });
   });
 
   it("still warns and emits for unknown unregistered instances", async () => {

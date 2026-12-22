@@ -1,9 +1,12 @@
+import "../channels/slack/grantors.js";
+import { isInstallationOwnerContact } from "../permissions/source/owner-contacts.js";
 import { actorCanGrantRequestedPermission } from "./grantor.js";
 import { slackApprovalDecisionFromActionId } from "./slack-blocks.js";
 import {
   getApprovalRequest,
   getApprovalRequestByMessageId,
   isApprovalRequestOpen,
+  listApprovalDeliveries,
   type ApprovalDecisionValue,
   type ApprovalRequestRecord,
 } from "./store.js";
@@ -18,7 +21,8 @@ export type ApprovalInboundIgnoreReason =
   | "wrong_chat"
   | "wrong_channel"
   | "unauthorized_grantor"
-  | "missing_actor";
+  | "missing_actor"
+  | "not_an_approval";
 
 export type ApprovalInboundEvaluation =
   | { readonly kind: "ignore"; readonly reason: ApprovalInboundIgnoreReason }
@@ -28,6 +32,8 @@ export type ApprovalInboundEvaluation =
       readonly decision: ApprovalDecisionValue;
       readonly actorId: string;
       readonly reason?: string;
+      /** Handle to answer the click privately (Slack `response_url`), when there is one. */
+      readonly responseUrlId?: string;
     };
 
 export interface ApprovalInboundEvent {
@@ -45,6 +51,9 @@ export function evaluateApprovalInboundEvent(event: ApprovalInboundEvent, now: n
     (candidate.requestId ? getApprovalRequest(candidate.requestId) : null) ??
     (candidate.messageId ? getApprovalRequestByMessageId(candidate.messageId) : null);
   if (!request) return { kind: "ignore", reason: "unknown_request" };
+  // A question asked of one person (an MCP elicitation) is answered only by
+  // that person through its own waiter; no reaction, reply or click decides it here.
+  if (request.type === "elicitation") return { kind: "ignore", reason: "not_an_approval" };
   if (!isApprovalRequestOpen(request, now)) return { kind: "ignore", reason: "not_open" };
 
   if (candidate.channel && candidate.channel !== request.channel) {
@@ -56,18 +65,37 @@ export function evaluateApprovalInboundEvent(event: ApprovalInboundEvent, now: n
   if (request.channel === SLACK_CHANNEL && event.topic !== "ravi.inbound.interaction") {
     return { kind: "ignore", reason: "wrong_channel" };
   }
-  if (candidate.messageId && request.messageId && candidate.messageId !== request.messageId) {
-    return { kind: "ignore", reason: "wrong_message" };
-  }
   if (candidate.accountId && candidate.accountId !== request.accountId) {
     return { kind: "ignore", reason: "wrong_account" };
   }
-  if (candidate.chatId && candidate.chatId !== request.chatId) {
-    return { kind: "ignore", reason: "wrong_chat" };
+  const deliveries = event.topic === "ravi.inbound.interaction" ? listApprovalDeliveries(request.id) : [];
+  if (deliveries.length > 0) {
+    // Private cards: each one belongs to one person. A click counts only from
+    // the person the card was sent to, in the chat it was sent to. Ephemeral
+    // cards are correlated by person rather than message ts, because only that
+    // person can see or click them.
+    if (!candidate.actorId) return { kind: "ignore", reason: "missing_actor" };
+    const actorId = candidate.actorId.toUpperCase();
+    const delivery = deliveries.find((entry) => entry.userId.toUpperCase() === actorId);
+    if (!delivery) return { kind: "ignore", reason: "unauthorized_grantor" };
+    if (candidate.chatId && candidate.chatId !== delivery.chatId) {
+      return { kind: "ignore", reason: "wrong_chat" };
+    }
+    if (delivery.kind === "dm" && candidate.messageId && candidate.messageId !== delivery.messageId) {
+      return { kind: "ignore", reason: "wrong_message" };
+    }
+  } else {
+    if (candidate.messageId && request.messageId && candidate.messageId !== request.messageId) {
+      return { kind: "ignore", reason: "wrong_message" };
+    }
+    if (candidate.chatId && candidate.chatId !== request.chatId) {
+      return { kind: "ignore", reason: "wrong_chat" };
+    }
   }
   if (candidate.requestId && candidate.requestId !== request.id) {
     return { kind: "ignore", reason: "unknown_request" };
   }
+  if (!candidate.actorId) return { kind: "ignore", reason: "missing_actor" };
 
   const grantor = actorCanGrantRequestedPermission({
     channel: request.channel,
@@ -78,8 +106,15 @@ export function evaluateApprovalInboundEvent(event: ApprovalInboundEvent, now: n
     objectType: request.objectType,
     objectId: request.objectId,
   });
-  if (!candidate.actorId) return { kind: "ignore", reason: "missing_actor" };
   if (!grantor.allowed) return { kind: "ignore", reason: "unauthorized_grantor" };
+  // The exit of a plan or a spec is the installation owner's to answer: another admin who holds the capability is not
+  // the person it was asked of (it is asked in the owner's private chat and nowhere else, so this is the second lock).
+  if (
+    (request.type === "plan" || request.type === "spec") &&
+    !(grantor.subjectType === "contact" && isInstallationOwnerContact(grantor.subjectId))
+  ) {
+    return { kind: "ignore", reason: "unauthorized_grantor" };
+  }
 
   return {
     kind: "decide",
@@ -87,6 +122,7 @@ export function evaluateApprovalInboundEvent(event: ApprovalInboundEvent, now: n
     decision: candidate.decision,
     actorId: candidate.actorId,
     ...(candidate.reason ? { reason: candidate.reason } : {}),
+    ...(candidate.responseUrlId ? { responseUrlId: candidate.responseUrlId } : {}),
   };
 }
 
@@ -100,12 +136,12 @@ interface ApprovalCandidate {
   readonly channel?: string;
   readonly decision: ApprovalDecisionValue;
   readonly reason?: string;
+  readonly responseUrlId?: string;
 }
 
 function parseApprovalCandidate(event: ApprovalInboundEvent): ApprovalCandidate | null {
   if (event.topic === "ravi.inbound.interaction") {
-    const actionId = stringField(event.data, "actionId");
-    const decision = slackApprovalDecisionFromActionId(actionId);
+    const decision = slackApprovalDecisionFromActionId(stringField(event.data, "actionId"));
     if (!decision) return null;
     return {
       requestId: stringField(event.data, "value"),
@@ -116,6 +152,7 @@ function parseApprovalCandidate(event: ApprovalInboundEvent): ApprovalCandidate 
       actorId: stringField(event.data, "userId"),
       channel: SLACK_CHANNEL,
       decision,
+      responseUrlId: stringField(event.data, "responseUrlId"),
     };
   }
 

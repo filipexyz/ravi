@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
+import { claimCardEdit, deliverCardEdit, dueCardRetries } from "../channels/slack/thread-card-store.js";
+import { createSlackThreadLifecycle } from "../channels/slack/thread-lifecycle-store.js";
+import { openStateDatabase } from "../db/state-boundary.js";
+import { prepareThreadFence } from "../threads/schema-fence.js";
 import {
   dbAddChatToReadingList,
   dbCanonicalizeDmChatForContact,
@@ -14,6 +18,7 @@ import {
   dbGetAgentChatActionCounts,
   dbContactDmNormalizedChatId,
   dbGetChatReadingDelta,
+  dbGetThreadParentChat,
   dbListAgentChatMessagesPage,
   dbListChatIdsByContactIds,
   dbListChats,
@@ -25,14 +30,17 @@ import {
   dbUpsertChat,
   dbFindChatMessage,
   dbListChatMessages,
+  dbListChatMessagesByProviderId,
   dbListChatMessagesPage,
   dbListChatMessagesPageByContactId,
   dbMarkChatMessageDeleted,
   dbMarkChatMessageEdited,
+  dbRecordChatMessageDeliveredPlatformId,
   dbUpsertChatMessage,
   dbUpsertChatParticipant,
   dbUpsertSessionParticipant,
   closeRouterDb,
+  dropRedundantSessionEventIndexes,
   getDb,
 } from "./router-db.js";
 import { recomputeChatReadingListMembers } from "../chats/reading-lists.js";
@@ -75,8 +83,27 @@ describe("identity chat schema", () => {
     ]);
   });
 
+  it("adds the told-PR columns to slack_thread_wait_watch", () => {
+    const columns = (
+      getDb().prepare("PRAGMA table_info(slack_thread_wait_watch)").all() as Array<{ name: string }>
+    ).map((column) => column.name);
+    expect(columns).toContain("informed_state");
+    expect(columns).toContain("state_checked_at");
+    expect(columns).toContain("reinforms");
+  });
+
+  it("adds the thread workspace columns to slack_thread_lifecycle", () => {
+    const columns = (getDb().prepare("PRAGMA table_info(slack_thread_lifecycle)").all() as Array<{ name: string }>).map(
+      (column) => column.name,
+    );
+    expect(columns).toContain("workspace_instructions");
+    expect(columns).toContain("workspace_agent_id");
+    expect(columns).toContain("child_agent_id");
+  });
+
   it("migrates existing chat rows before installing canonical-write indexes", () => {
-    const legacyDb = new Database(join(stateDir!, "ravi.db"));
+    const legacyDb = openStateDatabase(join(stateDir!, "ravi.db"));
+    prepareThreadFence(legacyDb);
     legacyDb.exec(`
       CREATE TABLE chats (
         id TEXT PRIMARY KEY,
@@ -286,6 +313,38 @@ describe("identity chat schema", () => {
     ).toBe(groupThreadB.id);
   });
 
+  it("resolves a thread chat to its container chat on the same channel instance", () => {
+    const group = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformChatId: "120363424772797713@g.us",
+      chatType: "group",
+    });
+    const thread = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformChatId: "120363424772797713@g.us#topic-a",
+      chatType: "thread",
+    });
+    const otherInstanceThread = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "instance-2",
+      platformChatId: "120363424772797713@g.us#topic-a",
+      chatType: "thread",
+    });
+    const orphanThread = dbUpsertChat({
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformChatId: "120363499999999999@g.us#topic-a",
+      chatType: "thread",
+    });
+
+    expect(dbGetThreadParentChat(thread)?.id).toBe(group.id);
+    expect(dbGetThreadParentChat(group)).toBeNull();
+    expect(dbGetThreadParentChat(otherInstanceThread)).toBeNull();
+    expect(dbGetThreadParentChat(orphanThread)).toBeNull();
+  });
+
   it("stores channel messages durably and idempotently per provider message", () => {
     const chat = dbUpsertChat({
       channel: "whatsapp",
@@ -347,6 +406,126 @@ describe("identity chat schema", () => {
       })?.id,
     ).toBe(first.message.id);
     expect(dbListChatMessages(chat.id)).toHaveLength(1);
+  });
+
+  it("finds stored messages by provider id across chats, and the decision column exists on waits", () => {
+    const first = dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: "D1", chatType: "dm" });
+    const second = dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: "D2", chatType: "dm" });
+    const one = dbUpsertChatMessage({
+      chatId: first.id,
+      channel: "slack",
+      instanceId: "i1",
+      providerMessageId: "1795720122.922989",
+      rawChatId: "D1",
+      actorType: "contact",
+      contactId: "contact_owner",
+    }).message;
+    expect(dbListChatMessagesByProviderId("1795720122.922989").map((m) => m.id)).toEqual([one.id]);
+    // A provider id is unique only within a chat: the same id in another chat is a second match.
+    dbUpsertChatMessage({
+      chatId: second.id,
+      channel: "slack",
+      instanceId: "i1",
+      providerMessageId: "1795720122.922989",
+      rawChatId: "D2",
+      actorType: "agent",
+      agentId: "main",
+    });
+    expect(dbListChatMessagesByProviderId("1795720122.922989")).toHaveLength(2);
+    expect(dbListChatMessagesByProviderId("missing")).toEqual([]);
+    // A busy provider id is not cut at a handful of chats: callers filter the eligible ones themselves.
+    for (let i = 0; i < 5; i++) {
+      const chat = dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: `G${i}`, chatType: "group" });
+      dbUpsertChatMessage({
+        chatId: chat.id,
+        channel: "slack",
+        instanceId: "i1",
+        providerMessageId: "1795720122.922989",
+        rawChatId: `G${i}`,
+        actorType: "contact",
+        contactId: `contact_${i}`,
+      });
+    }
+    expect(dbListChatMessagesByProviderId("1795720122.922989")).toHaveLength(7);
+    const columns = getDb().prepare("PRAGMA table_info(session_handoffs)").all() as Array<{ name: string }>;
+    expect(columns.map((c) => c.name)).toContain("decision_id");
+  });
+
+  it("filters a provider-id lookup by writer, time and chat before the row limit", () => {
+    const dm = dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: "D-owner", chatType: "dm" });
+    const decisionChat = dbUpsertChat({
+      channel: "slack",
+      instanceId: "i1",
+      platformChatId: "C1#t",
+      chatType: "thread",
+    });
+    const write = (chatId: string, contactId: string, providerTimestamp: number | null, raw: string) =>
+      dbUpsertChatMessage({
+        chatId,
+        channel: "slack",
+        instanceId: "i1",
+        providerMessageId: "1795720122.922989",
+        providerTimestamp,
+        rawChatId: raw,
+        actorType: "contact",
+        contactId,
+      }).message;
+    for (let i = 0; i < 25; i++) {
+      const group = dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: `G${i}`, chatType: "group" });
+      write(group.id, "owner", null, `G${i}`);
+    }
+    const since = 1_795_720_000_000;
+    const inThread = write(decisionChat.id, "owner", 1_795_720_122, "C1#t"); // seconds, after `since`
+    const other = dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: "D-x", chatType: "dm" });
+    write(other.id, "someone", null, "D-x");
+    const old = write(dm.id, "owner", since - 1, "D-owner");
+    const filter = { contactId: "owner", since, chatId: decisionChat.id };
+    expect(dbListChatMessagesByProviderId("1795720122.922989", filter).map((m) => m.id)).toEqual([inThread.id]);
+    expect(old.id).toBeTruthy();
+  });
+
+  it("a provider-id lookup filtered by writer includes a thread of a DM, not a thread of a group (27/11)", () => {
+    dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: "D-owner", chatType: "dm" });
+    dbUpsertChat({ channel: "slack", instanceId: "i1", platformChatId: "C-team", chatType: "group" });
+    const dmThread = dbUpsertChat({
+      channel: "slack",
+      instanceId: "i1",
+      platformChatId: "D-owner#1795807146.082739",
+      chatType: "thread",
+    });
+    const groupThread = dbUpsertChat({
+      channel: "slack",
+      instanceId: "i1",
+      platformChatId: "C-team#1795807146.082739",
+      chatType: "thread",
+    });
+    const write = (chatId: string, raw: string) =>
+      dbUpsertChatMessage({
+        chatId,
+        channel: "slack",
+        instanceId: "i1",
+        providerMessageId: "1795807404.718439",
+        providerTimestamp: null,
+        rawChatId: raw,
+        actorType: "contact",
+        contactId: "owner",
+      }).message;
+    const orphanDmThread = dbUpsertChat({
+      channel: "slack",
+      instanceId: "i1",
+      platformChatId: "D-unseen#1795807146.082739",
+      chatType: "thread",
+      metadata: { parentChatType: "dm" },
+    });
+    const inDmThread = write(dmThread.id, "D-owner#1795807146.082739");
+    const inOrphanDmThread = write(orphanDmThread.id, "D-unseen#1795807146.082739");
+    write(groupThread.id, "C-team#1795807146.082739");
+    const filter = { contactId: "owner", since: 0, chatId: null };
+    expect(
+      dbListChatMessagesByProviderId("1795807404.718439", filter)
+        .map((m) => m.id)
+        .sort(),
+    ).toEqual([inDmThread.id, inOrphanDmThread.id].sort());
   });
 
   it("ensures one durable chat per actor and agent across retries and restarts", () => {
@@ -573,6 +752,37 @@ describe("identity chat schema", () => {
     expect(
       dbFindAgentChatMessageByRef({ agentId: "dev", messageRef: "outbound-edit-1", chatIds: [chat.id] })?.content,
     ).toMatchObject({ text: "texto novo" });
+  });
+
+  it("records the delivered platform id in provenance without changing the semantic provider id", () => {
+    const chat = dbUpsertChat({
+      channel: "slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C555",
+      chatType: "channel",
+    });
+    const own = dbUpsertChatMessage({
+      chatId: chat.id,
+      channel: "slack",
+      instanceId: "ravi-slack",
+      providerMessageId: "channel_runtime_assistant_abc",
+      rawChatId: "C555",
+      actorType: "agent",
+      agentId: "dev",
+      messageType: "text",
+      content: { blocks: [{ type: "text", text: "resposta final" }] },
+      rawProvenance: { source: "channel.runtime", turnId: "turn-1" },
+    }).message;
+
+    const recorded = dbRecordChatMessageDeliveredPlatformId(own.id, "1796137630.316709");
+    expect(recorded?.providerMessageId).toBe("channel_runtime_assistant_abc");
+    expect(recorded?.rawProvenance).toMatchObject({
+      source: "channel.runtime",
+      turnId: "turn-1",
+      deliveredPlatformMessageId: "1796137630.316709",
+    });
+    expect(dbRecordChatMessageDeliveredPlatformId(own.id, "  ")).toBeNull();
+    expect(dbRecordChatMessageDeliveredPlatformId("cm_missing", "1796137630.316709")).toBeNull();
   });
 
   it("scopes mutable own messages to their origin session and fails closed on an empty chat scope", () => {
@@ -1267,5 +1477,178 @@ describe("identity chat schema", () => {
       resolvedSenderId: "5511947879044",
     });
     expect(dbListChatParticipants(chat.id)).toHaveLength(1);
+  });
+});
+
+describe("slack thread lifecycle schema", () => {
+  function lifecycleColumns(db: Database): string[] {
+    return (db.prepare("PRAGMA table_info(slack_thread_lifecycle)").all() as Array<{ name: string }>).map(
+      (row) => row.name,
+    );
+  }
+
+  it("upgrades existing thread roots and preserves the current card revision through restart", async () => {
+    const record = createSlackThreadLifecycle({
+      requestId: "slack-thread:card-schema",
+      parentSessionKey: "parent",
+      parentSessionName: "parent",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C1",
+      initialPrompt: "brief",
+    });
+    getDb().exec("DROP TABLE slack_thread_card_updates");
+    closeRouterDb();
+    const now = Date.now();
+    const first = claimCardEdit(record, "queued", "queued", now)!;
+    expect(first.requestId).toBe(record.requestId);
+    expect(dueCardRetries(now)).toEqual([]);
+    expect(dueCardRetries(now + 120_000)).toEqual([record.requestId]);
+    const current = claimCardEdit(record, "running", "running", now + 1)!;
+    closeRouterDb();
+    expect(await deliverCardEdit(first, async () => "obsolete")).toBeNull();
+    expect(await deliverCardEdit(current, async () => "accepted")).toBe("accepted");
+    closeRouterDb();
+    expect(dueCardRetries(now + 600_000)).toEqual([]);
+    expect(claimCardEdit(record, "running", "running", now + 600_000)).toBeNull();
+  });
+
+  it("adds requested_by to a ravi.db created before the thread card named who asked", () => {
+    expect(lifecycleColumns(getDb())).toContain("requested_by");
+    closeRouterDb();
+
+    const legacyDb = new Database(join(stateDir!, "ravi.db"));
+    legacyDb.exec("ALTER TABLE slack_thread_lifecycle DROP COLUMN requested_by");
+    expect(lifecycleColumns(legacyDb)).not.toContain("requested_by");
+    legacyDb.close();
+
+    expect(lifecycleColumns(getDb())).toContain("requested_by");
+  });
+
+  it("adds origin_json to a ravi.db written by the protocol-1 writer, which keeps inserting without it", () => {
+    expect(lifecycleColumns(getDb())).toContain("origin_json");
+    closeRouterDb();
+
+    const legacyDb = new Database(join(stateDir!, "ravi.db"));
+    legacyDb.exec("ALTER TABLE slack_thread_lifecycle DROP COLUMN origin_json");
+    expect(lifecycleColumns(legacyDb)).not.toContain("origin_json");
+    legacyDb.close();
+
+    const upgraded = getDb();
+    expect(lifecycleColumns(upgraded)).toContain("origin_json");
+    // A row written without an origin (what the protocol-1 writer produces) stays null.
+    createSlackThreadLifecycle({
+      requestId: "slack-thread:legacy",
+      parentSessionKey: "p",
+      parentSessionName: "p",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C1",
+      initialPrompt: "x",
+    });
+    const row = upgraded
+      .prepare("SELECT origin_json FROM slack_thread_lifecycle WHERE request_id = 'slack-thread:legacy'")
+      .get() as { origin_json: string | null };
+    expect(row.origin_json).toBeNull();
+  });
+
+  it("adds root_session_name to a ravi.db created before the root name was frozen, leaving older rows null", () => {
+    expect(lifecycleColumns(getDb())).toContain("root_session_name");
+    createSlackThreadLifecycle({
+      requestId: "slack-thread:before-freeze",
+      parentSessionKey: "p",
+      parentSessionName: "p",
+      accountId: "ravi-slack",
+      instanceId: "ravi-slack",
+      platformChatId: "C1",
+      initialPrompt: "x",
+    });
+    closeRouterDb();
+
+    // Dropping the column turns the row into one written before the column existed.
+    const legacyDb = new Database(join(stateDir!, "ravi.db"));
+    legacyDb.exec("ALTER TABLE slack_thread_lifecycle DROP COLUMN root_session_name");
+    expect(lifecycleColumns(legacyDb)).not.toContain("root_session_name");
+    legacyDb.close();
+
+    const upgraded = getDb();
+    expect(lifecycleColumns(upgraded)).toContain("root_session_name");
+    // Rows accepted before the column existed fall back to the staged evidence; the migration never invents a name.
+    const row = upgraded
+      .prepare("SELECT root_session_name FROM slack_thread_lifecycle WHERE request_id = 'slack-thread:before-freeze'")
+      .get() as { root_session_name: string | null };
+    expect(row.root_session_name).toBeNull();
+  });
+
+  it("adds the thread runtime columns to a ravi.db created before threads could pin them", () => {
+    const columns = ["provider_override", "effort_override", "thinking_level", "review_start_claim"];
+    for (const column of columns) {
+      expect(lifecycleColumns(getDb())).toContain(column);
+    }
+    closeRouterDb();
+
+    const legacyDb = new Database(join(stateDir!, "ravi.db"));
+    for (const column of columns) {
+      legacyDb.exec(`ALTER TABLE slack_thread_lifecycle DROP COLUMN ${column}`);
+      expect(lifecycleColumns(legacyDb)).not.toContain(column);
+    }
+    legacyDb.close();
+
+    for (const column of columns) {
+      expect(lifecycleColumns(getDb())).toContain(column);
+    }
+  });
+});
+
+describe("session_events index budget", () => {
+  const REDUNDANT_INDEXES = [
+    "idx_session_events_key_time",
+    "idx_session_events_name_time",
+    "idx_session_events_type_time",
+    "idx_session_events_chat_time",
+    "idx_session_events_rollup_turns",
+    "idx_session_events_canonical_chat",
+  ];
+
+  it("drops the redundant indexes on boot and is idempotent", () => {
+    const db = getDb();
+    for (const name of REDUNDANT_INDEXES) {
+      db.exec(`CREATE INDEX IF NOT EXISTS ${name} ON session_events(session_key)`);
+    }
+    const placeholders = REDUNDANT_INDEXES.map(() => "?").join(", ");
+    const present = () =>
+      (
+        db
+          .prepare(`SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name IN (${placeholders})`)
+          .get(...REDUNDANT_INDEXES) as { n: number }
+      ).n;
+
+    expect(present()).toBe(REDUNDANT_INDEXES.length);
+
+    dropRedundantSessionEventIndexes(db);
+    expect(present()).toBe(0);
+
+    // Every daemon/CLI boot repeats the drop; a second run must stay a no-op.
+    dropRedundantSessionEventIndexes(db);
+    expect(present()).toBe(0);
+  });
+});
+
+describe("router decision migration", () => {
+  it("migrates legacy task questions on DB open without changing the chat or its message ledger", () => {
+    const chat = dbUpsertChat({ channel: "slack", instanceId: "fixture", platformChatId: "C123", chatType: "channel" });
+    getDb().exec(`CREATE TABLE task_decisions(id TEXT PRIMARY KEY,task_id TEXT,key TEXT,status TEXT,owner_type TEXT,owner_id TEXT,ask TEXT,asked_by TEXT,asked_at INTEGER,answer TEXT,answered_by TEXT,answered_at INTEGER,blocks INTEGER,created_at INTEGER,updated_at INTEGER);
+      INSERT INTO task_decisions VALUES('legacy-decision','task-fixture','window','answered','human','person-fixture','When?','worker',1,'Later','operator',2,1,1,2)`);
+    closeRouterDb();
+    const migrated = getDb().query("SELECT * FROM decisions WHERE id='legacy-decision'").get() as {
+      origin_type: string;
+      origin_id: string;
+      answer: string;
+    };
+    expect(migrated).toMatchObject({ origin_type: "task", origin_id: "task-fixture", answer: "Later" });
+    expect(dbFindChat({ channel: "slack", instanceId: "fixture", platformChatId: "C123" })?.id).toBe(chat.id);
+    expect(getDb().query("SELECT name FROM sqlite_master WHERE name='task_decisions'").get()).toBeNull();
+    closeRouterDb();
+    expect(getDb().query("SELECT * FROM decisions").all()).toHaveLength(1);
   });
 });

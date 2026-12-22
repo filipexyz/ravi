@@ -214,6 +214,15 @@ function buildScaffoldManifest(input: {
         command: `${input.command} list {args} --json`,
         mutating: false,
         outputSchema: `schemas/${input.appSlug}-list.v1.json`,
+        help: {
+          usage: `ravi ${input.appSlug} list [--limit <n>]`,
+          summary: `Lists ${input.name} records.`,
+          options: [
+            { flag: "--limit <n>", description: "Maximum number of records to return." },
+            { flag: "--json", description: "Print the raw JSON result." },
+          ],
+          examples: [`ravi ${input.appSlug} list --json`],
+        },
       },
       [`${input.operationPrefix}.check`]: {
         interface: "builtin",
@@ -501,6 +510,8 @@ function operationPrefixForAppId(id: string): string {
   return id.replace(/\//g, ".");
 }
 
+import { untrustApp } from "./trust.js";
+
 export function deleteApp(options: RaviAppDeleteOptions): RaviAppDeleteResult {
   const id = normalizeAppId(options.id);
   const repoRoot = findRepoRoot(resolve(options.cwd ?? process.cwd()));
@@ -520,6 +531,7 @@ export function deleteApp(options: RaviAppDeleteOptions): RaviAppDeleteResult {
     ]);
   }
 
+  if (!dryRun) untrustApp(id);
   const files: RaviAppDeleteFileResult[] = candidates.map((c) => {
     const exists = existsSync(c.path);
     if (!exists) return { kind: c.kind, path: c.path, action: "not_found" as const };

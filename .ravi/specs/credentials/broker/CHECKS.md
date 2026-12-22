@@ -1,5 +1,9 @@
 # Credential Broker Checks
 
+- `bun test --preload ./src/test/isolated-runtime-preload.ts src/credentials/file-backend.test.ts src/credentials/backends.test.ts src/credentials/intake.test.ts`
+- Verify private-file connection intake resolves through the existing broker and
+  no token appears in connection metadata, logs, errors or audit.
+
 ## PoC Regression
 
 ```bash
@@ -39,8 +43,62 @@ Tests MUST cover:
 - Disabled connection denies before backend read.
 - Missing `use:credential:<provider>:<connection>` denies before backend read.
 - Missing `execute:<provider>:<action>` denies before backend read.
-- Sensitive action requests approval before backend read.
-- Approval denial prevents backend read.
+- A sensitive write from an agent turn fails as `approval_required` before
+  backend read: no approval request, no secret read, audit
+  `needs_approval/refused_in_turn/failed` (`broker-authorization.test.ts` "fails a
+  write that needs approval at once in an agent turn, and asks nobody";
+  mutant `if (false && ...)` fails it).
+- The same write from the operator's terminal (`local-operator`, no agent
+  context) runs without asking, audited `operator_control` (test "runs the
+  same write from the operator's terminal"; mutant: `&& authorization.context`
+  removed fails it).
+- Slack never asks: every bot action (`chat.postMessage`, `chat.update`,
+  `chat.delete`, `files.getUploadURLExternal`, `conversations.create`,
+  `conversations.rename`, `conversations.invite`, `conversations.kick`,
+  `conversations.archive`, `canvases.edit`, `canvases.delete`, `files.list`,
+  `slack.topology`) reads without calling the approval service on a human,
+  daemon-restart, cron, agent-relay and provenance-less turn, audited with
+  `approval_required = 0` and no `approval_status`; `explainCredentialPolicy`
+  says `provider_without_approval` for each, and still
+  `write_or_destructive_provider_action` for the same name on another
+  provider (mutant: `slack` removed from `PROVIDERS_WITHOUT_APPROVAL`).
+- A Slack caller without `execute:slack:<action>` is still denied before any
+  secret read.
+- Sensitive upload refusal (`src/security/sensitive-upload-path.test.ts`,
+  `src/channels/slack/media.test.ts`): state directory and `~/.ravi`,
+  credentials directories and files under home, secrets by name (env
+  templates and `.pub` allowed), a symlink with an innocent name into any of
+  them, and a hard link are refused; `sendSlackMedia` refuses before
+  resolving credentials or calling the transport (mutants: hard-link check
+  removed; guard removed from `sendSlackMedia`).
+- A refusal keeps `detail` only for fixed `approval_required` text (the
+  broker's in-turn refusal or the external authority's pending text), with its
+  cause in `approval` (`refused_in_turn` or `pending_external`); an
+  arbitrary reason (exception text) is dropped (`broker-authorization.test.ts`
+  "keeps external provider approval pending and never reads or grants locally").
+- YouTube: the read list is exactly the client's GET actions, and each of its
+  seven writes is refused in a granted agent turn before the secret is read
+  (`src/apps/youtube/credential-authority.test.ts`, "derives the reads and the
+  writes from what the client sends" and "runs every entry point's reads in a
+  granted agent turn"; mutants: a read removed from the list, a write added).
+- Conversation reads (`conversations.history` and the rest of the read set)
+  ask nobody.
+- An invalid key never falls back to default credentials or operator-control.
+- Stale in-process context copies cannot survive revocation or capability removal.
+- A missing executor or blocked invocation actor cannot use a saved snapshot.
+- Both the issued scope and current executor ceiling apply, including narrowed children.
+- External provider `deny` and `needs_approval` prevent backend read.
+- Revocation or connection changes during the host guard prevent backend read.
+- Named internal Slack bootstrap authority works without an invocation and
+  cannot override an invocation, select another provider or run unrelated actions.
+- Slack adapter resolution uses the checked broker path and does not expose the
+  token in action output, audit or diagnostic errors (including nested causes).
+
+Focused host-safe regression:
+
+```bash
+bun test --preload ./src/test/isolated-runtime-preload.ts src/credentials/broker-authorization.test.ts src/credentials/credentials.test.ts
+```
 
 ## Lifecycle Checks
 
@@ -48,8 +106,30 @@ Tests SHOULD cover:
 
 - Disabled connection denies before backend read.
 - Expired connection denies before backend read.
-- Successful broker execution updates `lastUsedAt`.
-- Rotation updates `rotatedAt` and keeps output redacted.
+- Successful broker execution is visible as `lastUsedAt` in the inventory
+  (derived from the latest `secret_resolved` audit row; a failed attempt does
+  not count): `src/credentials/inventory.test.ts`.
+- Rotation (`connections add --secret-stdin` over an existing connection)
+  sets `rotatedAt`; creation and `--secret-ref` do not:
+  `src/cli/commands/credentials.test.ts`.
+- `disabledAt` is set on disable, kept on re-disable and cleared on enable;
+  lifecycle fields survive updates that do not mention them; a database from
+  before the lifecycle columns gains them and keeps its rows:
+  `src/credentials/inventory.test.ts`.
+
+## Inventory Checks
+
+`src/credentials/inventory.test.ts` MUST prove, each with a mutant that fails it:
+
+- `describeSecret` calls only `GET .../metadata/...` (mutant: data endpoint);
+- 403, 503, network failure and missing config degrade with fixed reasons
+  (mutant: 403 accepted);
+- the snapshot carries no secret value, Vault path, key or Vault token even when
+  the backend would return the value from the data endpoint (mutant: raw ref as
+  alias);
+- `unsupported` (file/keychain) is not a degradation (mutant: every
+  unavailable reason degrades);
+- `lastUsedAt` counts only `secret_resolved` (mutant: any audit row).
 - Removing a connection can optionally delete backend secret material.
 
 ## Secret Redaction Checks
@@ -123,3 +203,62 @@ Audit rows MUST NOT include:
 - `items`
 
 All commands MUST have `@CommandAccess` metadata.
+
+## Slack action classification
+
+```bash
+bun test src/cli/commands/slack-credential-actions.test.ts
+```
+
+Reads the TypeScript AST of `src/cli/commands/slack.ts` and fails when: a
+credential entry point is called outside the four known forwarding calls and
+the classified sites; a forwarding call's arguments differ from the pinned
+text; an entry-point name is used other than as its declaration or a direct
+call (alias, other receiver, value); a mutation call's object has a spread;
+an entry point is exported or re-exported, or a mutation method is not
+`private`; a site's action is not a string literal (or a
+conditional / same-function `const` of literals); the number of sites for an
+action or in total differs from the table; or an action explains as
+requiring approval. Comments never count.
+
+Out of reach of this test (code review owns them): string or computed keys
+(`this["mutationOpsContext"](...)`) and mutation of the argument after it is
+built.
+
+## Native Omie guard regression
+
+- `bun test --preload ./src/test/isolated-runtime-preload.ts src/credentials/broker-authorization.test.ts`
+  proves the host guard runs after authorization and before secret access; denial,
+  revoked caller and changed/disabled connection prevent backend resolution.
+- `bun run test:omie-orders` proves exact provider read classification, secrets
+  remain inside the host, echo values are redacted, and identity/membership/live
+  contact permissions are rechecked after awaited work before provider HTTP.
+- `identity.test.ts` keeps child capabilities and channel membership intact while
+  removing a real permission tag through the contacts API. Neither secret access
+  nor provider HTTP may occur after that revocation.
+- The private scope chooses only the broker connection name. Raw credentials and
+  appHash MUST NOT enter source, manifests, argv, fixture artifacts or reports.
+- Connection authentication and real provider results require separately
+  authorized operational evidence; the fake HTTP suite does not certify them.
+
+## Console Publication Checks
+
+`src/credentials/inventory-sync.test.ts` and `src/sync/runner.test.ts` MUST prove, each with a mutant that fails it:
+
+- nothing is enqueued without `RAVI_SYNC_CREDENTIALS_INVENTORY=1` (mutants: opt-in removed in the enqueue; env read ignored);
+- `storage` survives the sync redactor and no `[REDACTED`, secret value, Vault path, key or actor id appears in the outbox row (mutants: key back to `secret`; raw ref added);
+- the payload is a fixed point of `sanitizeSyncPayload`;
+- an unchanged inventory waits for the 6 h heartbeat and a change waits 15 min (mutants: heartbeat and throttle removed);
+- a linked runner tick enqueues only with the flag (mutant: runner call removed).
+- the Vault is asked at most once per 15 min, even when the inventory has not changed (mutant: throttle after the build);
+- with the flag off the describer is never called (mutant: opt-in checked after the build);
+- a runner tick never waits on the snapshot and starts at most one at a time (mutants: tick awaits; single-flight removed);
+- a snapshot that throws synchronously or rejects never stops push and is retried on the next tick (mutant: sync throw escapes);
+- person-typed text is capped and token-shaped values are replaced (mutants: purpose or scopes unscrubbed; cap removed).
+- a 400-connection snapshot is split into pages under 48 KiB (below the Console 64 KiB limit) with every item exactly once and the audit only on page 1 (mutants: no paging; audit on every page; same page number).
+- page 1 goes up with the audit alone when the first item fits by itself but not beside the audit; an oversized audit loses its oldest entries; an item that cannot fit alone throws; scopes are capped at 50 plus `+N more`; pages are measured after the sync redactor ("Bearer token" labels); a cursor hashed by the unpaged format does not hold back the first paged publication (mutants: empty-page exception kept; no audit trim; no final size check; no scope cap; no pre-sanitize; no format in the hash).
+- a 200-character cut never leaves a lone surrogate (N9; mutant: no surrogate check); a 181-character connection name goes up at 100 (mutant: identifiers uncapped).
+- the bounds come after the sync redactor: text at its limit that the redactor lengthens ("Bearer x" in `purpose` at 200 and `connection` at 100, and in every other text field), in the payload builder and end to end through the store and the outbox, still passes a copy of the Console `pageSchema`, and the payload stays a fixed point of `sanitizeSyncPayload` (B1 of the #971 review; mutants: the bounds before the redactor; no redactor in the builder).
+- every bounded string goes up cut to the Console limit and a value at the limit goes up as it is, checked against that copy of the Console `pageSchema`: item `id` 200, `provider` 100, `connection` 100, `secretRefAlias` 250, `label`, `owner` and `purpose` 200, each scope 100; audit `provider` 100, `connection` 100, `action`, `decision`, `resultStatus` and `errorCode` 200 (N1 of the #971 review; mutants: each bound removed, one at a time; each limit moved by one, both ways). The copy of the schema is refreshed whenever ravi-console `src/server/console/vault-inventory.ts` changes.
+
+- Relay a credential write from Slack and WhatsApp: it must fail as `approval_required` with nothing posted in either chat, and caller invalidation must be `caller_invalid`.

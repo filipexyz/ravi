@@ -4,6 +4,7 @@
  * CRUD operations for event triggers stored in SQLite.
  */
 
+import { assertAutomationStoreWrite } from "../permissions/user-overlay-automation.js";
 import { randomUUID } from "node:crypto";
 import { getDb, getDbChanges } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
@@ -31,12 +32,17 @@ interface TriggerRow {
   message_template_id: string | null;
   session: string;
   reply_session: string | null;
+  thread_visible?: number | null;
   reply_source: string | null;
   enabled: number;
   cooldown_ms: number;
+  debounce_ms?: number | null;
   filter: string | null;
+  owner_principal?: string | null;
   last_fired_at: number | null;
   fire_count: number;
+  filter_reject_count?: number | null;
+  last_filter_reject_at?: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -66,7 +72,7 @@ function parseReplySource(raw: string | null): TriggerReplySource | undefined {
   return undefined;
 }
 
-function serializeReplySource(source: TriggerReplySource | undefined): string | null {
+export function serializeReplySource(source: TriggerReplySource | undefined): string | null {
   if (!source) return null;
   if (!source.channel || !source.accountId || !source.chatId) return null;
   const payload: TriggerReplySource = {
@@ -93,6 +99,7 @@ function rowToTrigger(row: TriggerRow): Trigger {
     session: row.session as SessionTarget,
     enabled: row.enabled === 1,
     cooldownMs: row.cooldown_ms,
+    debounceMs: row.debounce_ms ?? 0,
     fireCount: row.fire_count,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -106,10 +113,14 @@ function rowToTrigger(row: TriggerRow): Trigger {
   if (row.on_error !== null) trigger.onError = row.on_error;
   if (row.message_template_id !== null) trigger.messageTemplateId = row.message_template_id;
   if (row.reply_session !== null) trigger.replySession = row.reply_session;
+  if (row.thread_visible) trigger.threadVisible = true;
   const replySource = parseReplySource(row.reply_source);
   if (replySource) trigger.replySource = replySource;
   if (row.filter !== null) trigger.filter = row.filter;
+  if (row.owner_principal) trigger.ownerPrincipal = row.owner_principal;
   if (row.last_fired_at !== null) trigger.lastFiredAt = row.last_fired_at;
+  if (row.filter_reject_count) trigger.filterRejectCount = row.filter_reject_count;
+  if (row.last_filter_reject_at != null) trigger.lastFilterRejectAt = row.last_filter_reject_at;
 
   return trigger;
 }
@@ -122,6 +133,7 @@ function rowToTrigger(row: TriggerRow): Trigger {
  * Create a new trigger.
  */
 export function dbCreateTrigger(input: TriggerInput): Trigger {
+  assertAutomationStoreWrite("trigger");
   const db = getDb();
   const id = randomUUID().slice(0, 8);
   const now = Date.now();
@@ -129,9 +141,9 @@ export function dbCreateTrigger(input: TriggerInput): Trigger {
   const stmt = db.prepare(`
     INSERT INTO triggers (
       id, name, agent_id, account_id, topic, message, execution_type, shell_command, shell_timeout_ms,
-      shell_env_file, on_error, message_source, message_template_id, session, reply_session,
-      reply_source, enabled, cooldown_ms, filter, fire_count, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      shell_env_file, on_error, message_source, message_template_id, session, reply_session, thread_visible,
+      reply_source, enabled, cooldown_ms, debounce_ms, filter, owner_principal, fire_count, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   stmt.run(
@@ -150,10 +162,13 @@ export function dbCreateTrigger(input: TriggerInput): Trigger {
     input.messageTemplateId ?? null,
     input.session ?? "isolated",
     input.replySession ?? null,
+    input.threadVisible ? 1 : 0,
     serializeReplySource(input.replySource),
     input.enabled !== false ? 1 : 0,
     input.cooldownMs ?? 5000,
+    input.debounceMs ?? 0,
     input.filter ?? null,
+    normalizeTriggerOwner(input.ownerPrincipal),
     0,
     now,
     now,
@@ -187,23 +202,134 @@ export function dbListTriggers(opts?: { enabledOnly?: boolean }): Trigger[] {
 }
 
 /**
- * Update a trigger.
+ * The triggers that reply into any of the given sessions (key or name), newest first. The same rows `dbListTriggers`
+ * would return for those sessions, read without scanning and decoding the whole table: hot paths (thread waits,
+ * auto-close) call this many times a second, and the table holds a row per published Page.
  */
-export function dbUpdateTrigger(
-  id: string,
-  updates: Omit<
-    Partial<Trigger>,
-    "replySession" | "messageTemplateId" | "shellCommand" | "shellTimeoutMs" | "shellEnvFile" | "onError" | "filter"
-  > & {
-    filter?: string | null;
-    messageTemplateId?: string | null;
-    replySession?: string | null;
-    shellCommand?: string | null;
-    shellTimeoutMs?: number | null;
-    shellEnvFile?: string | null;
-    onError?: string | null;
-  },
-): Trigger {
+export function dbListTriggersByReplySession(
+  replySessions: ReadonlyArray<string | null | undefined>,
+  opts?: { enabledOnly?: boolean },
+): Trigger[] {
+  const targets = uniqueSessionTargets(replySessions);
+  if (targets.length === 0) return [];
+  const placeholders = targets.map(() => "?").join(", ");
+  const sql = `SELECT * FROM triggers WHERE reply_session IN (${placeholders})${
+    opts?.enabledOnly ? " AND enabled = 1" : ""
+  } ORDER BY created_at DESC`;
+  const rows = getDb()
+    .prepare(sql)
+    .all(...targets) as TriggerRow[];
+  return rows.map(rowToTrigger);
+}
+
+/** The triggers that run in any of the given sessions (key or name), newest first; see `dbListTriggersByReplySession`. */
+export function dbListTriggersBySession(
+  sessions: ReadonlyArray<string | null | undefined>,
+  opts?: { enabledOnly?: boolean },
+): Trigger[] {
+  const targets = uniqueSessionTargets(sessions);
+  if (targets.length === 0) return [];
+  const placeholders = targets.map(() => "?").join(", ");
+  const sql = `SELECT * FROM triggers WHERE session IN (${placeholders})${
+    opts?.enabledOnly ? " AND enabled = 1" : ""
+  } ORDER BY created_at DESC`;
+  const rows = getDb()
+    .prepare(sql)
+    .all(...targets) as TriggerRow[];
+  return rows.map(rowToTrigger);
+}
+
+/** The triggers whose name starts with `prefix` (a literal prefix, not a pattern), newest first. */
+export function dbListTriggersByNamePrefix(prefix: string, opts?: { enabledOnly?: boolean }): Trigger[] {
+  if (prefix.length === 0) return dbListTriggers(opts);
+  const sql = `SELECT * FROM triggers WHERE substr(name, 1, ?) = ?${
+    opts?.enabledOnly ? " AND enabled = 1" : ""
+  } ORDER BY created_at DESC`;
+  const rows = getDb().prepare(sql).all(prefix.length, prefix) as TriggerRow[];
+  return rows.map(rowToTrigger);
+}
+
+function uniqueSessionTargets(values: ReadonlyArray<string | null | undefined>): string[] {
+  return [...new Set(values.filter((value): value is string => typeof value === "string" && value.length > 0))];
+}
+
+/** An owner is a principal; an unattributable turn (`unknown`) owns nothing. */
+function normalizeTriggerOwner(ownerPrincipal: string | null | undefined): string | null {
+  const owner = ownerPrincipal?.trim();
+  return owner && owner !== "unknown" ? owner : null;
+}
+
+export type TriggerUpdate = Omit<
+  Partial<Trigger>,
+  | "replySession"
+  | "messageTemplateId"
+  | "shellCommand"
+  | "shellTimeoutMs"
+  | "shellEnvFile"
+  | "onError"
+  | "filter"
+  | "ownerPrincipal"
+> & {
+  filter?: string | null;
+  messageTemplateId?: string | null;
+  replySession?: string | null;
+  shellCommand?: string | null;
+  shellTimeoutMs?: number | null;
+  shellEnvFile?: string | null;
+  onError?: string | null;
+};
+
+export interface TriggerUpdateOptions {
+  /**
+   * The principal making this change. The trigger keeps its owner only when
+   * that owner is this same principal; checked in the same statement, so a
+   * concurrent change of owner is never overwritten.
+   */
+  keepOwnerFor?: string;
+}
+
+/**
+ * Whether a patch leaves alone what a trigger runs, on which events, with
+ * which agent and session, and where it answers: its frequency, a shell
+ * timeout, or turning it off.
+ */
+export function isOwnerNeutralTriggerUpdate(updates: TriggerUpdate): boolean {
+  return Object.entries(updates).every(([key, value]) => {
+    if (value === undefined) return true;
+    if (key === "cooldownMs" || key === "shellTimeoutMs") return true;
+    return key === "enabled" && value === false;
+  });
+}
+
+/**
+ * Update a trigger.
+ *
+ * A trigger's owner is written only when it is created. Any change here that
+ * is not owner-neutral takes the owner away, unless the owner is the one
+ * making it (`keepOwnerFor`): whatever a trigger runs, sees or answers into
+ * was then chosen by someone else, so nobody's authority goes with it. No
+ * update can give a trigger an owner.
+ */
+/**
+ * Turns off a shell trigger whose owner does not act as the operator. Only the
+ * call that changes the row returns true, so only one runner sends the notice,
+ * also across reloads and competing daemons.
+ */
+export function dbDisableShellTriggerForOwner(trigger: Pick<Trigger, "id" | "ownerPrincipal">): boolean {
+  const result = getDb()
+    .prepare(
+      `UPDATE triggers SET enabled = 0, updated_at = ?
+       WHERE id = ? AND enabled = 1 AND execution_type = 'shell' AND owner_principal IS ?`,
+    )
+    .run(Date.now(), trigger.id, trigger.ownerPrincipal ?? null);
+  return result.changes > 0;
+}
+
+export function dbUpdateTrigger(id: string, updates: TriggerUpdate, options: TriggerUpdateOptions = {}): Trigger {
+  const disablesOnly = Object.entries(updates as Record<string, unknown>).every(
+    ([key, value]) => value === undefined || (key === "enabled" && value === false),
+  );
+  assertAutomationStoreWrite("trigger", { disablesOnly });
   const db = getDb();
   const existing = dbGetTrigger(id);
 
@@ -273,6 +399,10 @@ export function dbUpdateTrigger(
     fields.push("reply_session = ?");
     values.push(updates.replySession ?? null);
   }
+  if (updates.threadVisible !== undefined) {
+    fields.push("thread_visible = ?");
+    values.push(updates.threadVisible ? 1 : 0);
+  }
   if (updates.replySource !== undefined) {
     fields.push("reply_source = ?");
     values.push(serializeReplySource(updates.replySource));
@@ -285,6 +415,10 @@ export function dbUpdateTrigger(
     fields.push("cooldown_ms = ?");
     values.push(updates.cooldownMs);
   }
+  if (updates.debounceMs !== undefined) {
+    fields.push("debounce_ms = ?");
+    values.push(updates.debounceMs);
+  }
   if (updates.filter !== undefined) {
     fields.push("filter = ?");
     values.push(updates.filter ?? null);
@@ -292,6 +426,21 @@ export function dbUpdateTrigger(
 
   if (fields.length === 0) {
     return existing;
+  }
+
+  if (!isOwnerNeutralTriggerUpdate(updates)) {
+    const keeper = normalizeTriggerOwner(options.keepOwnerFor);
+    if (keeper) {
+      fields.push("owner_principal = CASE WHEN owner_principal = ? THEN owner_principal ELSE NULL END");
+      values.push(keeper);
+    } else {
+      fields.push("owner_principal = NULL");
+    }
+  }
+
+  // Reject counters describe the previous filter/topic; start over when either changes.
+  if (updates.filter !== undefined || updates.topic !== undefined) {
+    fields.push("filter_reject_count = 0", "last_filter_reject_at = NULL");
   }
 
   fields.push("updated_at = ?");
@@ -336,4 +485,21 @@ export function dbUpdateTriggerState(id: string, state: { lastFiredAt: number; i
   stmt.run(state.lastFiredAt, state.incrementFire ? 1 : 0, now, id);
 
   log.debug("Updated trigger state", { id });
+}
+
+/**
+ * Add filter rejects counted by the runner. Matching on topic and filter keeps a
+ * late flush from charging rejects of an old filter to a trigger that was edited.
+ */
+export function dbRecordTriggerFilterRejects(
+  id: string,
+  rejects: { count: number; lastRejectAt: number; topic: string; filter: string | undefined },
+): void {
+  const db = getDb();
+  db.prepare(`
+    UPDATE triggers SET
+      filter_reject_count = COALESCE(filter_reject_count, 0) + ?,
+      last_filter_reject_at = ?
+    WHERE id = ? AND topic = ? AND filter IS ?
+  `).run(rejects.count, rejects.lastRejectAt, id, rejects.topic, rejects.filter ?? null);
 }

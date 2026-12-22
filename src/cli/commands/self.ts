@@ -2,6 +2,8 @@
  * Self Commands - read-only orientation for the current agent/session context.
  */
 
+import { resolveSessionWorkspaceInstructions } from "../../runtime/workspace-instructions-mode.js";
+import { resolveAgentSkills } from "../../runtime/allowed-skills.js";
 import "reflect-metadata";
 import { Command, CommandAccess, Group, Option } from "../decorators.js";
 import { fail, getContext } from "../context.js";
@@ -15,6 +17,10 @@ import {
 } from "./operational-return-schemas.js";
 import { RAVI_CONTEXT_KEY_ENV, resolveRuntimeContextOrThrow } from "../../runtime/context-registry.js";
 import { resolveSession } from "../../router/sessions.js";
+import { readCloudCredentials } from "../../cloud-auth/storage.js";
+import { type KnowledgeExposureReport, inspectKnowledgeExposure } from "../../knowledge/safety/exposure.js";
+import { type KnowledgeTurnVerdict, classifyKnowledgeTurn } from "../../knowledge/safety/turn.js";
+import { knowledgeSettings } from "../../knowledge/settings.js";
 import type { RouteConfig, SessionEntry } from "../../router/types.js";
 import {
   dbGetChat,
@@ -75,6 +81,18 @@ interface SelfSessionSummary {
   name: string | null;
   agentId: string;
   agentCwd: string;
+  /**
+   * Where this session's workspace instructions come from: `load` (the instruction files of `agentCwd`, the
+   * directory of the agent the session runs as; a `create-thread --agent` child runs as that agent) or `skip`
+   * (`--clean-context`), with the reason when nobody asked for it.
+   */
+  workspaceInstructions: {
+    mode: "load" | "skip";
+    cwd: string;
+    reason: string | null;
+  };
+  /** The skills visible to this session's agent: `all` when it has no allowlist, otherwise the allowlist. */
+  skills: { mode: "all" | "allowlist"; names: string[] };
   runtimeProvider: string | null;
   runtimeSessionDisplayId: string | null;
   modelOverride: string | null;
@@ -183,10 +201,45 @@ interface SelfPermissionsSummary {
 }
 
 interface SelfKnowledgeSummary {
-  status: "not_implemented";
+  status: "available" | "blocked" | "unavailable";
+  audience: "operator" | "none";
+  reason: "turn_not_operator" | "exposure_unsafe" | "not_logged_in" | null;
+  /** Commands usable now; [] when blocked. */
+  commands: string[];
+  /** This agent is opted in to contact memory (`knowledge.contactMemory.agents`). */
+  contactMemory: boolean;
+  exposure: { ok: boolean; offenders: number };
   specIds: string[];
-  expectedCommandFamily: string;
 }
+
+/** Lookups behind `ravi self knowledge`; tests replace them. */
+export interface SelfKnowledgeDeps {
+  exposure: () => KnowledgeExposureReport;
+  classify: () => KnowledgeTurnVerdict;
+  loggedIn: () => boolean;
+  contactMemoryAgents: () => string[];
+}
+
+const defaultSelfKnowledgeDeps: SelfKnowledgeDeps = {
+  exposure: () => inspectKnowledgeExposure(),
+  classify: () => classifyKnowledgeTurn(),
+  loggedIn: () => readCloudCredentials() !== null,
+  contactMemoryAgents: () => knowledgeSettings().contactMemoryAgents,
+};
+
+export const selfKnowledgeDeps: SelfKnowledgeDeps = { ...defaultSelfKnowledgeDeps };
+
+export function resetSelfKnowledgeDeps(): void {
+  Object.assign(selfKnowledgeDeps, defaultSelfKnowledgeDeps);
+}
+
+const KNOWLEDGE_READ_COMMANDS = [
+  "ravi knowledge search",
+  "ravi knowledge read",
+  "ravi knowledge why",
+  "ravi knowledge sources",
+  "ravi knowledge marks",
+];
 
 interface SelfExplainStep {
   step: string;
@@ -336,10 +389,10 @@ export class SelfCommands {
     const recent = this.buildRecentSection(context, attachment, chatRecord, options.limit);
     const actor = this.buildActorSection(context, recent);
     const permissions = this.buildPermissionsSection(context);
-    const knowledge = this.buildKnowledgeSection();
+    const knowledge = this.buildKnowledgeSection(context.agentId ?? null);
     const sessionSection: SelfSection<SelfSessionSummary> =
       session.status === "ok" && session.data
-        ? { status: "ok", data: serializeSession(session.data) }
+        ? { status: "ok", data: serializeSession(session.data, context.capabilities) }
         : { status: session.status, reason: session.reason };
 
     const packet: SelfContextPacket = {
@@ -508,14 +561,72 @@ export class SelfCommands {
     };
   }
 
-  private buildKnowledgeSection(): SelfSection<SelfKnowledgeSummary> {
+  /** Mirrors the `ravi knowledge` gate (spec knowledge): exposure first, then the turn, then the login. */
+  private buildKnowledgeSection(agentId: string | null): SelfSection<SelfKnowledgeSummary> {
+    const deps = selfKnowledgeDeps;
+    let exposure: { ok: boolean; offenders: number };
+    try {
+      const report = deps.exposure();
+      exposure = { ok: report.ok, offenders: report.offenders.length };
+    } catch {
+      exposure = { ok: false, offenders: 0 };
+    }
+    let operatorTurn = false;
+    try {
+      operatorTurn = deps.classify().ok;
+    } catch {
+      operatorTurn = false;
+    }
+    let contactMemory = false;
+    try {
+      contactMemory = agentId !== null && deps.contactMemoryAgents().includes(agentId);
+    } catch {
+      contactMemory = false;
+    }
+    const base = { exposure, contactMemory, specIds: ["knowledge"] };
+
+    if (!exposure.ok) {
+      return {
+        status: "partial",
+        reason: `ravi knowledge refuses everywhere (exit 3): ${exposure.offenders} agent(s) reachable by outsiders can run tools; see ravi doctor`,
+        data: { status: "blocked", audience: "none", reason: "exposure_unsafe", commands: [], ...base },
+      };
+    }
+    if (!operatorTurn) {
+      return {
+        status: "partial",
+        reason: "ravi knowledge refuses on this turn (exit 3): only the operator's own turns may use it",
+        data: { status: "blocked", audience: "none", reason: "turn_not_operator", commands: [], ...base },
+      };
+    }
+    let loggedIn = false;
+    try {
+      loggedIn = deps.loggedIn();
+    } catch {
+      loggedIn = false;
+    }
+    if (!loggedIn) {
+      return {
+        status: "unavailable",
+        reason: "not logged in to Ravi Console; only local history is searchable (ravi knowledge search --local-only)",
+        data: {
+          status: "unavailable",
+          audience: "operator",
+          reason: "not_logged_in",
+          commands: ["ravi knowledge search --local-only", "ravi knowledge read", "ravi knowledge why"],
+          ...base,
+        },
+      };
+    }
     return {
-      status: "unavailable",
-      reason: "knowledge specs exist, but the knowledge runtime/CLI has not been implemented yet",
+      status: "ok",
+      reason: "ravi knowledge is available on this turn",
       data: {
-        status: "not_implemented",
-        specIds: ["knowledge", "knowledge/threads", "knowledge/profiles", "knowledge/publishers"],
-        expectedCommandFamily: "ravi knowledge",
+        status: "available",
+        audience: "operator",
+        reason: null,
+        commands: [...KNOWLEDGE_READ_COMMANDS],
+        ...base,
       },
     };
   }
@@ -608,12 +719,35 @@ function serializeContext(context: ContextRecord): SelfContextSummary {
   };
 }
 
-function serializeSession(session: SessionEntry): SelfSessionSummary {
+function serializeWorkspaceInstructions(session: SessionEntry): SelfSessionSummary["workspaceInstructions"] {
+  const source = resolveSessionWorkspaceInstructions(session.sessionKey);
+  return {
+    mode: source.mode,
+    cwd: session.agentCwd,
+    reason: source.mode === "skip" ? (source.reason ?? null) : null,
+  };
+}
+
+function serializeSkills(
+  session: SessionEntry,
+  capabilities: readonly ContextCapability[] | undefined,
+): SelfSessionSummary["skills"] {
+  const resolved = resolveAgentSkills(session.agentId, {
+    capabilitiesOverride: capabilities && capabilities.length > 0 ? capabilities : undefined,
+  });
+  return resolved.hasConfiguration && resolved.allowlist.length > 0
+    ? { mode: "allowlist", names: [...resolved.allowlist].sort() }
+    : { mode: "all", names: [] };
+}
+
+function serializeSession(session: SessionEntry, capabilities?: readonly ContextCapability[]): SelfSessionSummary {
   return {
     sessionKey: session.sessionKey,
     name: session.name ?? null,
     agentId: session.agentId,
     agentCwd: session.agentCwd,
+    workspaceInstructions: serializeWorkspaceInstructions(session),
+    skills: serializeSkills(session, capabilities),
     runtimeProvider: session.runtimeProvider ?? null,
     runtimeSessionDisplayId: session.runtimeSessionDisplayId ?? null,
     modelOverride: session.modelOverride ?? null,

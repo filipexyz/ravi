@@ -17,6 +17,7 @@ tags:
 applies_to:
   - src/cli/commands/instances.ts
   - src/cli/commands/routes.test.ts
+  - src/cli/commands/instances-pending.test.ts
   - src/cli/agent-contract.ts
   - src/cli/registry.ts
   - src/plugins/internal/ravi-system/skills/instances/SKILL.md
@@ -74,6 +75,46 @@ bundle/database.
    `ContractError` MUST preserve its exit code through the registry dispatcher.
 9. Without `--json`, error output keeps the legacy text path (exit 1), except
    usage errors which exit 2 and teach the correct syntax inline.
+10. Pending review lookup, listed chat patterns and approval MUST use the same
+    channel-safe identity normalization as route persistence. Opaque ids MUST
+    retain their letters and punctuation (lowercased for route keys); only
+    phone-shaped values and recognized WhatsApp JIDs receive phone/JID
+    normalization. Group entries MUST produce a `group:` pattern, including
+    Slack channels. A listed pattern MUST select the same pending entry on
+    approval; ids with equal digit subsequences MUST NOT alias each other.
+11. Re-approving a full explicit `group:<id>` MUST work after a previous approval
+    consumed the pending entry. Approval MUST NOT infer the original chat from
+    a truncated numeric route, rename it or delete it automatically. Existing
+    ambiguous routes require an explicit, evidence-backed repair and removal.
+12. A WhatsApp LID DM whose sender resolved to a phone MUST be routed on the
+    phone AND on `lid:<id>`: a route written as `lid:<id>` MUST keep matching
+    it, with channel-then-priority ordering unchanged (an alias never outranks
+    a higher-priority route). `routes explain` / the `liveEffect` echo only
+    knows the pattern it was given, so for `lid:` patterns it MUST carry a
+    `caveat` instead of presenting `verified` as proof of the live inbound.
+    Origin: 29/11, a `lid:` route reported `verified` while the live DM, resolved
+    to its phone, fell through to the instance default.
+13. `routes add` / `routes set session` MUST refuse a forced `--session` on a DM
+    pattern when no `--dm-scope` is given and the agent's scope resolves to
+    `main`: the forced name renames the shared `agent:<id>:main` session instead
+    of creating one, and every DM on the route then re-attaches its chat to it.
+    `--dm-scope per-peer` (own session) or `--dm-scope main` (rename on purpose)
+    makes the choice explicit. Groups and threads are exempt.
+14. `ravi sessions rename` MUST move only the routes whose forced session name
+    targets the renamed session's own key (the route's agent, scope and pattern
+    resolve to that key), and MUST report both lists
+    (`routePatternsUpdated`, `routePatternsSkipped`, `<instance>:<pattern>`).
+    Routes force a session by name; dragging along a route written for another
+    session under the same name sent the DM to the main session (29/11:
+    renaming `agent:main:main` from `luis-dm` back to `main` repointed the DM
+    routes). Wildcard patterns of a non-`main` scope cannot be resolved and are
+    left alone.
+15. `routes set <pattern> agent|dmScope -` MUST apply the same refusal as rule 13
+    when the route keeps a forced session and the resulting scope is `main`.
+    `routes set <pattern> dmScope main` on a route that forces a session MUST
+    print a warning (it is the explicit, on-purpose rename of the shared main
+    session, so it is allowed). Rule 14 resolves a `lid:` route through its
+    contact to the phone its DMs key their session on (since #1093).
 
 ## Write classification (brake decision per op)
 
@@ -86,6 +127,12 @@ bundle/database.
 | connect | interactive QR pairing, human in the loop | not braked (declared) |
 | routes add / set / restore | reversible config with live-effect echo | not braked (declared) |
 | pending approve | additive (allows contact / creates route) | not braked (declared) |
+
+`instances connect` on an existing instance MUST change only its Omni id,
+channel and agent (when `--agent` is given or resolved). It MUST NOT reset
+`dmPolicy`, `groupPolicy`, `contactIntakeMode`, `dmScope`, `enabled`,
+`defaults` or `defaultContactTags`: re-pairing never widens access. A new
+instance is created with the schema defaults.
 
 ## Official error cases
 
@@ -104,8 +151,8 @@ bundle/database.
 only on `instances pending reject`; delete/route-remove examples stay
 brake-free. The `architect` skill's teardown recipe must likewise remove the
 obsolete flag from `instances routes remove`. `docs/cli/overview.mdx`,
-`docs/guides/instances.mdx`, `docs/start/configuration.mdx` and
-`docs/plan-instances.md` teach the same flags. Runtime consumers resolve routes
+`docs/guides/routing.mdx`, `docs/reference/configuration.mdx` and
+`design/plan-instances.md` teach the same flags. Runtime consumers resolve routes
 through `src/router` (`matchRoute`), not through the CLI, so the brake does not
 affect live message routing.
 

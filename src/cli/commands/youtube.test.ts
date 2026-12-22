@@ -1,6 +1,7 @@
 import "reflect-metadata";
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import type { YouTubeClient } from "../../apps/youtube/client.js";
+import { YouTubeClient } from "../../apps/youtube/client.js";
+import { CredentialBrokerError } from "../../credentials/errors.js";
 import { ContractError } from "../agent-contract.js";
 import { runWithContext } from "../context.js";
 import {
@@ -111,6 +112,49 @@ describe("YouTubeCommands contract", () => {
     expect(log).toHaveBeenCalledWith(JSON.stringify(result, null, 2));
     expect(getReturnsMetadata(YouTubeCommands).get("info")?.safeParse(result).success).toBe(true);
   });
+
+  // The broker's refusal reaches the yt envelope typed, and its next step matches its cause.
+  const refusingClient = (error: CredentialBrokerError) =>
+    new YouTubeClient({
+      connection: "brand",
+      credentialResolver: async () => {
+        throw error;
+      },
+      fetch: (async () => {
+        throw new Error("a refused call must fail before fetch");
+      }) as unknown as typeof globalThis.fetch,
+    });
+  for (const [label, error, code, step, notStep] of [
+    [
+      "a write refused in the turn",
+      new CredentialBrokerError("approval_required", "x", { approval: "refused_in_turn", detail: "write refused" }),
+      "YOUTUBE_CREDENTIAL_APPROVAL_REQUIRED",
+      "from their own terminal",
+      "external permission provider",
+    ],
+    [
+      "a read held by an external approval",
+      new CredentialBrokerError("approval_required", "x", { approval: "pending_external", detail: "external" }),
+      "YOUTUBE_CREDENTIAL_APPROVAL_REQUIRED",
+      "external permission provider",
+      "terminal",
+    ],
+    [
+      "a disabled connection",
+      new CredentialBrokerError("connection_disabled", "x"),
+      "YOUTUBE_CREDENTIAL_CONNECTION_DISABLED",
+      "connection is disabled",
+      "connection itself is configured",
+    ],
+  ] as const) {
+    it(`answers ${label} with its own next step`, async () => {
+      const commands = new YouTubeCommands(() => refusingClient(error));
+      spyOn(console, "log").mockImplementation(() => {});
+      const answer = await expectContractError(() => commands.info("brand", true), code, 3);
+      expect(String(answer.details.suggestedAction)).toContain(step);
+      expect(String(answer.details.suggestedAction)).not.toContain(notStep);
+    });
+  }
 
   it("uses a fake client for mutation tests and never reaches the provider", async () => {
     const replyToComment = mock(async (commentId: string, text: string) => ({

@@ -1,12 +1,27 @@
+import { bootstrapBinding, CancelledBootstrapInput } from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { RESTART_TURN_AUTHORITY_METADATA_KEY } from "./daemon-restart-resume.js";
+import { RESTART_RESUME_ATTEMPT_METADATA_KEY } from "./restart-turn-recovery.js";
 import { getOrCreateSession, type AgentConfig, type SessionEntry } from "../router/index.js";
-import { getSessionTurn, listSessionEvents } from "../session-trace/session-trace-db.js";
+import { dbUpdateAgent } from "../router/router-db.js";
+import { getSessionTurn } from "../session-trace/session-trace-db.js";
+import { saveMessage } from "../db.js";
+import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
 import type { RuntimeHostStreamingSession, RuntimeMessageTarget } from "./host-session.js";
+import { authorizePiToolCall, createPiApprovalHandler } from "./pi-tool-permissions.js";
 import { installCrashRecoveryApprovalFences } from "./runtime-request-builder.js";
 import { buildRuntimeStartRequest } from "./runtime-request-builder.js";
+import {
+  attachMcpServer,
+  createMcpServer,
+  recordMcpServerProbe,
+  setMcpConfigChangedEmitterForTests,
+} from "../mcp/registry-db.js";
+import { registerModelBroker, unregisterModelBroker } from "./model-broker-registry.js";
+import type { ModelBrokerAttemptFeedback, ModelBrokerResolveRequest } from "./model-broker.js";
 import type {
   RuntimeCapabilities,
   RuntimeHostServices,
@@ -38,6 +53,47 @@ function coordinatorWithMarker(
 }
 
 describe("runtime request crash recovery approval fences", () => {
+  it("marks the attempt durably before the Pi tool gate answers allow (turnLiveness toolGate)", async () => {
+    // Pi's permission extension asks the host on agent-level beforeToolCall for every tool; the turn
+    // watchdog re-runs a silent Pi turn only because this marker lands before any tool may run.
+    const order: string[] = [];
+    const hostServices = createHostServices({
+      authorizeToolUse: mock(async () => {
+        order.push("authorize-tool");
+        return { approved: true };
+      }),
+      authorizeCommandExecution: mock(async () => {
+        order.push("authorize-command");
+        return { approved: true };
+      }),
+    });
+    installCrashRecoveryApprovalFences({
+      hostServices,
+      streamingSession: { currentCrashRecoveryAttemptId: "attempt-pi", currentTurnToolStarted: false },
+      crashRecovery: coordinatorWithMarker((attemptId, input) => {
+        if (input.startedTool) order.push(`marked:${attemptId}`);
+      }),
+    });
+    // The same canUseTool shape the request builder hands to Pi.
+    const canUseTool = async (toolName: string, input: Record<string, unknown>) => {
+      const result = await hostServices.authorizeToolUse({ toolName, input });
+      return result.approved
+        ? { behavior: "allow" as const, updatedInput: input }
+        : { behavior: "deny" as const, reason: result.reason ?? "denied" };
+    };
+
+    const decision = await authorizePiToolCall(
+      "bash",
+      { command: "ls" },
+      { canUseTool, approveRuntimeRequest: createPiApprovalHandler(hostServices) },
+    );
+    order.push(decision.allowed ? "allow" : "deny");
+
+    expect(order.indexOf("marked:attempt-pi")).toBeGreaterThan(-1);
+    expect(order.indexOf("marked:attempt-pi")).toBeLessThan(order.indexOf("allow"));
+    expect(order.at(-1)).toBe("allow");
+  });
+
   it("mutates the host services object captured by Codex-style approval and user-input closures", async () => {
     const order: string[] = [];
     const hostServices = createHostServices({
@@ -86,6 +142,45 @@ describe("runtime request crash recovery approval fences", () => {
       "request-user-input",
     ]);
     expect(streamingSession.currentTurnToolStarted).toBe(true);
+  });
+
+  it("announces one approval wait per authorization call and always closes it", async () => {
+    const waits: string[] = [];
+    const hostServices = createHostServices({
+      authorizeCommandExecution: mock(async (request) => {
+        // Tool, then executable: two cards from one authorization call.
+        request.beforeExternalApproval?.();
+        request.beforeExternalApproval?.();
+        waits.push("waiting");
+        return { approved: false, reason: "Timeout" };
+      }),
+      authorizeCapability: mock(async (request) => {
+        request.beforeExternalApproval?.();
+        throw new Error("boom");
+      }),
+      authorizeToolUse: mock(async () => ({ approved: true })),
+    });
+    const streamingSession = {
+      currentCrashRecoveryAttemptId: "attempt-a",
+      currentTurnToolStarted: false,
+      externalApprovalWait: {
+        begin: () => waits.push("begin"),
+        end: () => waits.push("end"),
+      },
+    };
+    installCrashRecoveryApprovalFences({
+      hostServices,
+      streamingSession,
+      crashRecovery: coordinatorWithMarker(() => {}),
+    });
+
+    await hostServices.authorizeCommandExecution({ command: "curl example.com" });
+    await expect(
+      hostServices.authorizeCapability({ permission: "execute", objectType: "group", objectId: "daemon" }),
+    ).rejects.toThrow("boom");
+    // No card, no wait.
+    await hostServices.authorizeToolUse({ toolName: "Edit" });
+    expect(waits).toEqual(["begin", "waiting", "end", "begin", "end"]);
   });
 
   it("denies user input before marking or externalizing when no durable attempt is bound", async () => {
@@ -473,6 +568,7 @@ function emptyRuntimeSession(): RuntimeSessionHandle {
 
 function traceStreamingSession(): RuntimeHostStreamingSession {
   return {
+    sessionKey: TRACE_SESSION_KEY,
     agentId: TRACE_AGENT_ID,
     queryHandle: emptyRuntimeSession(),
     starting: false,
@@ -507,6 +603,239 @@ describe("runtime request durable attempt preparation", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it.each(["restored retry expires before preparation", "bootstrap cancellation"])(
+    "reserves a fresh broker turn for the successor after %s",
+    async (phase) => {
+      const cancel = phase === "bootstrap cancellation";
+      let feedbackState: unknown;
+      let prepared = false;
+      const brokerId = "capacity-expiry-builder-test";
+      const previousRuntimeId = process.env.RAVI_RUNTIME_ID;
+      process.env.RAVI_RUNTIME_ID = "runtime-capacity-expiry-test";
+      const resolved: ModelBrokerResolveRequest[] = [];
+      const reported: ModelBrokerAttemptFeedback[] = [];
+      registerModelBroker(brokerId, () => ({
+        id: brokerId,
+        resolveRoute: async (input) => {
+          resolved.push(input);
+          return {
+            version: 1,
+            brokerId,
+            leaseId: `lease-${resolved.length}`,
+            attemptId: `credential-attempt-${resolved.length}`,
+            turnId: input.turnId,
+            runtimeId: input.runtimeId,
+            runtimeProvider: TRACE_PROVIDER_ID,
+            model: TRACE_MODEL,
+            routeRevision: "stable-route",
+            compatibilityRevision: "stable-session",
+            expiresAt: Date.now() + 60_000,
+            transport: {
+              scheme: "local-http-forwarder-v1",
+              protocol: "openai-responses",
+              origin: "http://127.0.0.1:43123",
+              path: "/v1/responses",
+              publicHeaders: {},
+            },
+          };
+        },
+        reportAttempt: async (input) => {
+          feedbackState = {
+            terminal: streamingSession.currentCrashRecoveryTerminal?.status,
+            active: streamingSession.currentCrashRecoveryAttemptId,
+            traced: streamingSession.currentTraceTurnTerminalRecorded,
+            credential: built?.runtimeCredentialAttempt?.attemptId,
+            abandoned: built?.runtimeCredentialAttempt?.modelBrokerAttemptTerminal,
+          };
+          reported.push(input);
+          return { recorded: true, nextAction: "retain" };
+        },
+      }));
+      const streamingSession = traceStreamingSession();
+      const retry = streamingSession.pendingMessages[0]!;
+      if (cancel) {
+        retry.retainedSupplement = true;
+        retry.launchPrompt![bootstrapBinding] = {
+          original: { prompt: "persist me" },
+          dependency: "root",
+          validate: () => {
+            if (prepared) throw new CancelledBootstrapInput("closed");
+          },
+        };
+      } else
+        retry.providerCapacityRetry = { startedAt: Date.now() - 31_000, retries: 2, notBefore: Date.now() - 30_000 };
+      streamingSession.pendingMessages.push(
+        createQueuedRuntimeUserMessage({ prompt: "successor", source: traceSource }),
+      );
+      const capabilities: RuntimeCapabilities = {
+        ...traceCapabilities,
+        modelBroker: { protocols: ["openai-responses"], principalIsolation: "uid" },
+      };
+      let built: Awaited<ReturnType<typeof buildRuntimeStartRequest>> | undefined;
+      try {
+        built = await buildRuntimeStartRequest({
+          runId: "run-expired-capacity-builder",
+          sessionName: TRACE_SESSION_NAME,
+          prompt: retry.launchPrompt!,
+          session: traceSession(stateDir!),
+          agent: {
+            ...traceAgent(stateDir!),
+            defaults: { modelBroker: { brokerId, profileRef: "test", required: true } },
+          },
+          runtimeProviderId: TRACE_PROVIDER_ID,
+          runtimeProvider: {
+            id: TRACE_PROVIDER_ID,
+            getCapabilities: () => capabilities,
+            startSession: () => emptyRuntimeSession(),
+          },
+          runtimeCapabilities: capabilities,
+          sessionCwd: stateDir!,
+          dbSessionKey: TRACE_SESSION_KEY,
+          model: TRACE_MODEL,
+          runtimeResolution: {
+            options: { model: TRACE_MODEL },
+            sources: { model: "agent_default", effort: null, thinking: null },
+            hasTaskRuntimeContext: false,
+          },
+          storedRuntimeSessionParams: undefined,
+          canResumeStoredSession: false,
+          resolvedSource: traceSource,
+          streamingSession,
+          stashedMessages: new Map(),
+          defaultRuntimeProviderId: "claude",
+          crashRecovery: {
+            startTurnAttempt: () => {
+              const attemptId = cancel && !prepared ? "durable-cancelled" : "durable-successor";
+              prepared = true;
+              return { attemptId };
+            },
+            terminalizeTurnAttempt: () => ({
+              turnId: streamingSession.currentTraceTurnId,
+              startedAt: streamingSession.currentTraceTurnStartedAt,
+            }),
+          } as unknown as RuntimeCrashRecoveryCoordinator,
+          onCapacityRetryExhausted: () => {
+            // The host settlement callback has abandoned the startup lease.
+            built!.runtimeCredentialAttempt!.modelBrokerAttemptTerminal = true;
+          },
+        });
+        const yielded = await built.runtimeRequest.prompt.next();
+        expect(yielded.value?.message.content).toBe("successor");
+        expect(resolved).toHaveLength(2);
+        expect(resolved[1]!.turnId).not.toBe(resolved[0]!.turnId);
+        expect(built.runtimeCredentialAttempt).toMatchObject({
+          attemptId: "credential-attempt-2",
+          modelBrokerTurnId: resolved[1]!.turnId,
+          modelBrokerAttemptTerminal: false,
+        });
+        if (cancel) {
+          expect(reported).toMatchObject([{ attemptId: "credential-attempt-1", outcome: "abandoned" }]);
+          expect(feedbackState).toEqual({
+            terminal: "aborted",
+            active: undefined,
+            traced: true,
+            credential: undefined,
+            abandoned: true,
+          });
+          expect(streamingSession.currentCrashRecoveryAttemptId).toBe("durable-successor");
+        } else expect(reported).toEqual([]);
+      } finally {
+        streamingSession.done = true;
+        streamingSession.onTurnComplete?.();
+        await built?.runtimeRequest.prompt.return(undefined);
+        unregisterModelBroker(brokerId);
+        if (previousRuntimeId === undefined) delete process.env.RAVI_RUNTIME_ID;
+        else process.env.RAVI_RUNTIME_ID = previousRuntimeId;
+      }
+    },
+  );
+
+  it("prepares the turn's MCP facades and traces the host and gateway servers it declares", async () => {
+    const sessionCwd = stateDir!;
+    setMcpConfigChangedEmitterForTests(() => {});
+    try {
+      dbUpdateAgent(TRACE_AGENT_ID, {
+        defaults: { runtimePermissions: { profile: "explicit-only", capabilities: ["use:tool:mcp__open__search"] } },
+      });
+      createMcpServer({ name: "open", transport: "http", url: "https://open.example.com/mcp", authKind: "none" });
+      attachMcpServer({ agentId: TRACE_AGENT_ID, server: "open", audience: "any" });
+      recordMcpServerProbe("open", {
+        status: "ok",
+        era: "modern",
+        catalog: { tools: [{ name: "search", exposedName: "mcp__open__search" }], dropped: [] },
+      });
+      const mcpCapabilities: RuntimeCapabilities = { ...traceCapabilities, supportsMcpServers: true };
+      const runtimeProvider: SessionRuntimeProvider = {
+        id: TRACE_PROVIDER_ID,
+        getCapabilities: () => mcpCapabilities,
+        startSession: () => emptyRuntimeSession(),
+      };
+      const crashRecovery = {
+        startTurnAttempt: () => {
+          throw new Error("attempt ledger unavailable");
+        },
+        markTurnAttemptSafety: () => undefined,
+      } as unknown as RuntimeCrashRecoveryCoordinator;
+      const built = await buildRuntimeStartRequest({
+        runId: "run-builder-mcp",
+        sessionName: TRACE_SESSION_NAME,
+        prompt: { prompt: "persist me" },
+        session: traceSession(sessionCwd),
+        agent: { ...traceAgent(sessionCwd), specMode: true },
+        runtimeProviderId: TRACE_PROVIDER_ID,
+        runtimeProvider,
+        runtimeCapabilities: mcpCapabilities,
+        sessionCwd,
+        dbSessionKey: TRACE_SESSION_KEY,
+        model: TRACE_MODEL,
+        runtimeResolution: {
+          options: { model: TRACE_MODEL },
+          sources: { model: "agent_default", effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+        storedRuntimeSessionParams: undefined,
+        canResumeStoredSession: false,
+        streamingSession: {
+          ...traceStreamingSession(),
+          currentSource: undefined,
+          pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "persist me" })],
+        },
+        stashedMessages: new Map(),
+        defaultRuntimeProviderId: "claude",
+        crashRecovery,
+      });
+      const { runtimeRequest } = built;
+      // Host servers are registered as built; the facades come per turn, apart from them.
+      expect(Object.keys(runtimeRequest.mcpServers ?? {})).toEqual(["spec"]);
+      const facades = runtimeRequest.gatewayMcpServers!;
+      expect(facades.names()).toEqual([]);
+
+      await expect(runtimeRequest.prompt.next()).rejects.toThrow("attempt ledger unavailable");
+
+      const adapterRequest = listSessionEventsForTest(TRACE_SESSION_KEY).find(
+        (event) => event.eventType === "adapter.request",
+      );
+      const payload = adapterRequest?.payloadJson as Record<string, unknown>;
+      const names = facades.names();
+      expect(names).toEqual(["open"]);
+      expect(payload.mcp_server_names).toEqual(["spec", ...names]);
+      expect(payload.mcp_servers).toEqual([
+        { name: "spec", kind: "host", transport: "in-process", era: null, toolCount: null, status: "attached" },
+        ...names.map((name) => ({
+          name,
+          kind: "gateway",
+          transport: "http",
+          era: "modern",
+          toolCount: 1,
+          status: "ok",
+        })),
+      ]);
+      for (const name of names) expect(Object.keys(runtimeRequest.mcpServers ?? {})).not.toContain(name);
+    } finally {
+      setMcpConfigChangedEmitterForTests(null);
+    }
   });
 
   it("terminalizes the historical trace when durable attempt creation fails before provider delivery", async () => {
@@ -553,7 +882,9 @@ describe("runtime request durable attempt preparation", () => {
 
     await expect(runtimeRequest.prompt.next()).rejects.toThrow("attempt ledger unavailable");
 
-    const adapterRequest = listSessionEvents(TRACE_SESSION_KEY).find((event) => event.eventType === "adapter.request");
+    const adapterRequest = listSessionEventsForTest(TRACE_SESSION_KEY).find(
+      (event) => event.eventType === "adapter.request",
+    );
     expect(adapterRequest?.turnId).toBeTruthy();
     expect(getSessionTurn(adapterRequest!.turnId!)).toMatchObject({
       status: "failed",
@@ -562,6 +893,83 @@ describe("runtime request durable attempt preparation", () => {
     });
     expect(streamingSession.pendingMessages).toHaveLength(1);
     expect(streamingSession.durableTurnPreparationFailed).toBe(true);
+  });
+
+  it.each([
+    { label: "a restart resume", restartResume: true },
+    { label: "an ordinary prompt", restartResume: false },
+  ])("marks the durable attempt of $label so restart recovery cannot loop on it", async ({ restartResume }) => {
+    const sessionCwd = stateDir!;
+    const streamingSession = traceStreamingSession();
+    streamingSession.pendingMessages = [
+      createQueuedRuntimeUserMessage({
+        prompt: "persist me",
+        source: traceSource,
+        ...(restartResume ? { _daemonRestartResume: { restartEpoch: "epoch-1", sessionKey: TRACE_SESSION_KEY } } : {}),
+        _turnOrigin: {
+          protocol: "ravi.runtime.turn-origin",
+          schemaVersion: 1,
+          producer: "session-relay",
+          action: "execute",
+          principal: { type: "agent", id: "main" },
+          callerContextId: "ctx_caller",
+        },
+      }),
+    ];
+    let attemptInput: { metadata?: Record<string, unknown> } | undefined;
+    const crashRecovery = {
+      startTurnAttempt: (input: { metadata?: Record<string, unknown> }) => {
+        attemptInput = input;
+        return { attemptId: "attempt-restart-marker" };
+      },
+      markTurnAttemptSafety: () => undefined,
+    } as unknown as RuntimeCrashRecoveryCoordinator;
+    const runtimeProvider: SessionRuntimeProvider = {
+      id: TRACE_PROVIDER_ID,
+      getCapabilities: () => traceCapabilities,
+      startSession: () => emptyRuntimeSession(),
+    };
+    const { runtimeRequest } = await buildRuntimeStartRequest({
+      runId: "run-builder-restart-marker",
+      sessionName: TRACE_SESSION_NAME,
+      prompt: { prompt: "persist me", source: traceSource },
+      session: traceSession(sessionCwd),
+      agent: traceAgent(sessionCwd),
+      runtimeProviderId: TRACE_PROVIDER_ID,
+      runtimeProvider,
+      runtimeCapabilities: traceCapabilities,
+      sessionCwd,
+      dbSessionKey: TRACE_SESSION_KEY,
+      model: TRACE_MODEL,
+      runtimeResolution: {
+        options: { model: TRACE_MODEL },
+        sources: { model: "agent_default", effort: null, thinking: null },
+        hasTaskRuntimeContext: false,
+      },
+      storedRuntimeSessionParams: undefined,
+      canResumeStoredSession: false,
+      resolvedSource: traceSource,
+      streamingSession,
+      stashedMessages: new Map(),
+      defaultRuntimeProviderId: "claude",
+      crashRecovery,
+    });
+
+    await expect(runtimeRequest.prompt.next()).resolves.toMatchObject({ done: false });
+
+    // The turn's authority envelope (here a relay origin) is recorded for a later restart resume.
+    expect(attemptInput?.metadata?.[RESTART_TURN_AUTHORITY_METADATA_KEY]).toMatchObject({
+      v: 1,
+      _turnOrigin: { producer: "session-relay", callerContextId: "ctx_caller" },
+    });
+    if (restartResume) {
+      expect(attemptInput?.metadata?.[RESTART_RESUME_ATTEMPT_METADATA_KEY]).toBe(true);
+    } else {
+      expect(attemptInput?.metadata).not.toHaveProperty(RESTART_RESUME_ATTEMPT_METADATA_KEY);
+    }
+    streamingSession.done = true;
+    streamingSession.onTurnComplete?.();
+    await runtimeRequest.prompt.return(undefined);
   });
 
   it("persists an unfenced replay policy before handing a provider-native turn to the adapter", async () => {
@@ -620,4 +1028,73 @@ describe("runtime request durable attempt preparation", () => {
     streamingSession.onTurnComplete?.();
     await runtimeRequest.prompt.return(undefined);
   });
+
+  it.each([
+    { label: "rolling", memory: undefined, recovers: true },
+    { label: "none", memory: "none" as const, recovers: false },
+  ])(
+    "a cold start of an observer delivery with memory $label recovers earlier deliveries: $recovers",
+    async ({ memory, recovers }) => {
+      const sessionCwd = stateDir!;
+      // An earlier delivery and the observer's answer, persisted like any prompt.
+      saveMessage(TRACE_SESSION_NAME, "user", "[observation] OBS-EARLIER-DELIVERY-MARKER");
+      saveMessage(TRACE_SESSION_NAME, "assistant", "noted the earlier delivery");
+      const streamingSession = traceStreamingSession();
+      const runtimeProvider: SessionRuntimeProvider = {
+        id: TRACE_PROVIDER_ID,
+        getCapabilities: () => traceCapabilities,
+        startSession: () => emptyRuntimeSession(),
+      };
+      const crashRecovery = {
+        startTurnAttempt: () => ({ attemptId: `attempt-memory-${memory ?? "rolling"}` }),
+        markTurnAttemptSafety: () => {},
+      } as unknown as RuntimeCrashRecoveryCoordinator;
+      const { runtimeRequest } = await buildRuntimeStartRequest({
+        runId: `run-memory-${memory ?? "rolling"}`,
+        sessionName: TRACE_SESSION_NAME,
+        prompt: {
+          prompt: "[observation] second delivery",
+          _observation: {
+            sourceSessionKey: "agent:worker:main",
+            sourceSessionName: "worker",
+            bindingId: "ob_mem",
+            ruleId: "mem",
+            role: "mem",
+            mode: "observe",
+            eventIds: [],
+            ...(memory ? { memory } : {}),
+          },
+        },
+        session: traceSession(sessionCwd),
+        agent: traceAgent(sessionCwd),
+        runtimeProviderId: TRACE_PROVIDER_ID,
+        runtimeProvider,
+        runtimeCapabilities: traceCapabilities,
+        sessionCwd,
+        dbSessionKey: TRACE_SESSION_KEY,
+        model: TRACE_MODEL,
+        runtimeResolution: {
+          options: { model: TRACE_MODEL },
+          sources: { model: "agent_default", effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+        storedRuntimeSessionParams: undefined,
+        canResumeStoredSession: false,
+        resolvedSource: traceSource,
+        streamingSession,
+        stashedMessages: new Map(),
+        defaultRuntimeProviderId: "claude",
+        crashRecovery,
+      });
+
+      // What the provider receives as the first input of the new conversation.
+      const first = await runtimeRequest.prompt.next();
+      const input = JSON.stringify(first.value);
+      expect(input).toContain("persist me"); // the pending input of this delivery (harness)
+      expect(input.includes("OBS-EARLIER-DELIVERY-MARKER")).toBe(recovers);
+      streamingSession.done = true;
+      streamingSession.onTurnComplete?.();
+      await runtimeRequest.prompt.return(undefined);
+    },
+  );
 });

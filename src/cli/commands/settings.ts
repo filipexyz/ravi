@@ -1,3 +1,10 @@
+import { callerIsInstallationOwner } from "../../permissions/source/owner-check.js";
+import {
+  DISK_CRITICAL_FREE_GIB_SETTING,
+  DISK_WARN_FREE_GIB_SETTING,
+  validateFreeGibSetting,
+} from "../../runtime/disk-space.js";
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 /**
  * Settings Commands - Global settings management CLI
  */
@@ -21,6 +28,77 @@ import {
 } from "../../runtime/runtime-defaults.js";
 import { DEFAULT_RUNTIME_PROVIDER_ID, listRegisteredRuntimeProviderIds } from "../../runtime/provider-registry.js";
 import { validateRuntimeModelSelector } from "../../runtime/model-validation.js";
+import { getScopeContext, isScopeEnforced } from "../../permissions/scope.js";
+import {
+  PERMISSION_PROVIDER_IDS_SETTING,
+  listRegisteredPermissionProviderIds,
+  parsePermissionProviderIds,
+} from "../../permissions/provider-registry.js";
+import { isConnectorModeSettingKey } from "../../link/connector-mode.js";
+import {
+  EXTERNAL_AUTHORITY_ASSERTION_SETTING,
+  EXTERNAL_AUTHORITY_AUDIENCE_SETTING,
+  EXTERNAL_AUTHORITY_PUBKEY_SETTING,
+} from "../../permissions/external-authority-provider.js";
+import {
+  DEFAULT_KNOWLEDGE_DIGEST_TIME,
+  KNOWLEDGE_CONTACT_MEMORY_AGENTS_SETTING,
+  KNOWLEDGE_CURATOR_AGENT_SETTING,
+  KNOWLEDGE_DIGEST_TIME_SETTING,
+  KNOWLEDGE_DIGEST_TIMEZONE_SETTING,
+  KNOWLEDGE_EGRESS_ALLOW_SETTING,
+  KNOWLEDGE_OWNER_TARGET_SETTING,
+  KNOWLEDGE_PROJECT_SETTING,
+  validateContactMemoryAgents,
+  validateCuratorAgent,
+  validateDigestTime,
+  validateDigestTimezone,
+  validateEgressAllow,
+  validateKnowledgeProject,
+  validateOwnerTarget,
+} from "../../knowledge/settings.js";
+
+/**
+ * Settings `permissions.*` definem QUEM tem autoridade (cadeia de providers e
+ * raiz de confiança externa). Mudar isso equivale a conceder admin system:*,
+ * então exige superadmin — `settings` como grupo exige só admin.
+ */
+const PERMISSION_SETTINGS_PREFIX = "permissions.";
+
+/**
+ * The grace period of an installation with no owner (`permissions.no_owner.*`) decides when the DM of that
+ * installation closes: stretching it, or resetting its clock, keeps the door open. Holding `admin:system:*` is not
+ * enough to change it: only the installation owner (the local operator, or the owner's own direct turn) may.
+ */
+const NO_OWNER_SETTINGS_PREFIX = "permissions.no_owner.";
+
+function assertCanMutatePermissionSetting(key: string): void {
+  if (!key.startsWith(PERMISSION_SETTINGS_PREFIX)) return;
+  if (isScopeEnforced(getScopeContext())) {
+    fail(`Permission denied: ${key} requires admin on system:* (superadmin)`);
+  }
+  if (key.startsWith(NO_OWNER_SETTINGS_PREFIX) && !callerIsInstallationOwner()) {
+    fail(
+      `Permission denied: ${key} changes when an installation with no owner closes its DM, so only the installation owner may change it: the operator at the host terminal, or the owner in their own direct message.`,
+    );
+  }
+}
+
+/**
+ * `connectors.mode.*` decide whose account an agent uses. Only the operator
+ * changes them, through `ravi connectors mode`, which checks who is asking
+ * and brakes an expansion; `settings set` and `settings delete` would skip
+ * both. Reading them (`settings get`/`list`) stays open to whoever may run
+ * settings commands: the value only names a mode.
+ */
+function assertNotConnectorModeSetting(key: string, command: "set" | "delete"): void {
+  if (!isConnectorModeSettingKey(key)) return;
+  fail(
+    command === "set"
+      ? `${key} is set with \`ravi connectors mode <agent> <provider> <owner|person-asking|shared>\`, not settings set.`
+      : `${key} is changed with \`ravi connectors mode <agent> <provider> owner\`, not settings delete.`,
+  );
+}
 
 /** Notify gateway that config changed */
 function emitConfigChanged() {
@@ -87,6 +165,16 @@ function isValidTimezone(tz: string): boolean {
 }
 
 const KNOWN_SETTINGS: Record<string, { description: string; validate?: (value: string) => void }> = {
+  [DISK_WARN_FREE_GIB_SETTING]: {
+    description:
+      "Free space (GiB) on the state disk below which the owner is warned and doctor warns. Default 15; must stay above the critical band",
+    validate: validateFreeGibSetting,
+  },
+  [DISK_CRITICAL_FREE_GIB_SETTING]: {
+    description:
+      "Free space (GiB) on the state disk below which heavy commands are refused and the owner gets a critical notice. Default 5",
+    validate: validateFreeGibSetting,
+  },
   [RUNTIME_DEFAULT_PROVIDER_SETTING]: {
     description: "Stored global runtime provider default for the next unshadowed turn",
     validate: (value: string) => {
@@ -128,6 +216,30 @@ const KNOWN_SETTINGS: Record<string, { description: string; validate?: (value: s
       }
     },
   },
+  [PERMISSION_PROVIDER_IDS_SETTING]: {
+    description:
+      "Authorization provider chain, comma-separated (default: operator-control,context-capabilities). operator-control is always kept for the local operator. Superadmin only",
+    validate: (value: string) => {
+      const ids = parsePermissionProviderIds(value);
+      const registered = listRegisteredPermissionProviderIds();
+      const unknown = ids.filter((id) => !registered.includes(id));
+      if (ids.length === 0 || unknown.length > 0) {
+        throw new Error(
+          `Invalid provider ids${unknown.length ? `: ${unknown.join(", ")}` : ""}. Available: ${registered.join(", ")}`,
+        );
+      }
+    },
+  },
+  [EXTERNAL_AUTHORITY_ASSERTION_SETTING]: {
+    description: "Path to the signed external authority assertion JSON. Superadmin only",
+  },
+  [EXTERNAL_AUTHORITY_PUBKEY_SETTING]: {
+    description:
+      "External authority public key: inline PEM or path to a PEM file (must not be group/world-writable). Superadmin only",
+  },
+  [EXTERNAL_AUTHORITY_AUDIENCE_SETTING]: {
+    description: "Expected audience (aud) of external authority assertions. Superadmin only",
+  },
   defaultAgent: {
     description: "Default agent when no route matches",
     validate: (value: string) => {
@@ -162,7 +274,8 @@ const KNOWN_SETTINGS: Record<string, { description: string; validate?: (value: s
     },
   },
   "image.model": {
-    description: "Global default image model override",
+    description:
+      "Global default image model. Used only for the provider it belongs to (gpt-image-*/chatgpt-image-*/dall-e-* for openai, gemini-*/imagen-* for gemini); a model of the other provider is skipped with a warning",
   },
   "image.mode": {
     description: "Global default image mode (fast or quality)",
@@ -219,6 +332,38 @@ const KNOWN_SETTINGS: Record<string, { description: string; validate?: (value: s
         throw new Error(`Invalid value. Must be one of: ${DM_POLICIES.join(", ")}`);
       }
     },
+  },
+  [KNOWLEDGE_CONTACT_MEMORY_AGENTS_SETTING]: {
+    description:
+      "Knowledge: comma-separated agent ids opted in to contact memory and the contact packet (default: none)",
+    validate: (value: string) => validateContactMemoryAgents(value),
+  },
+  [KNOWLEDGE_PROJECT_SETTING]: {
+    description:
+      "Knowledge: Console project ref for gaps, notes and transcripts (default: none; propose needs --project)",
+    validate: validateKnowledgeProject,
+  },
+  [KNOWLEDGE_CURATOR_AGENT_SETTING]: {
+    description: "Knowledge: agent id that runs the nightly curator; it must be chat-only or no-exec (default: off)",
+    validate: (value: string) => validateCuratorAgent(value),
+  },
+  [KNOWLEDGE_DIGEST_TIME_SETTING]: {
+    description: `Knowledge: local HH:MM of the morning DM (default: ${DEFAULT_KNOWLEDGE_DIGEST_TIME})`,
+    validate: validateDigestTime,
+  },
+  [KNOWLEDGE_DIGEST_TIMEZONE_SETTING]: {
+    description: "Knowledge: IANA timezone of the morning DM (default: system timezone)",
+    validate: validateDigestTimezone,
+  },
+  [KNOWLEDGE_OWNER_TARGET_SETTING]: {
+    description:
+      "Knowledge: <channel>:<instance>:<to> picking among the owner contact's own identities (default: resolved from the owner contact)",
+    validate: (value: string) => validateOwnerTarget(value),
+  },
+  [KNOWLEDGE_EGRESS_ALLOW_SETTING]: {
+    description:
+      'Knowledge: JSON map of hostnames allowed in contact-packet replies per instance, e.g. {"main":["example.com"]} (default: unrestricted)',
+    validate: (value: string) => validateEgressAllow(value),
   },
 };
 
@@ -286,11 +431,14 @@ function settingKeyCandidates(): string[] {
 
 function failSettingNotFound(op: string, key: string, asJson?: boolean): never {
   contractFail(op, "SETTING_NOT_FOUND", `Setting not found: ${key}`, {
-    asJson,
-    details: {
-      suggestedAction: "Check the setting key (see suggestions) or run `ravi settings list`",
-      suggestions: suggestSimilar(key, settingKeyCandidates()),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: "Check the setting key (see suggestions) or run `ravi settings list`",
+        suggestions: suggestSimilar(key, settingKeyCandidates()),
+      },
     },
+    diagnostic: errorDiagnostic(`Setting not found: ${key}`, { operation: op }),
   });
 }
 
@@ -441,6 +589,8 @@ export class SettingsCommands {
     if (isLegacyAccountSetting(key)) {
       fail(`Legacy setting shadowed by instances: ${key}. ${legacyAccountSettingHint(key)}`);
     }
+    assertCanMutatePermissionSetting(key);
+    assertNotConnectorModeSetting(key, "set");
 
     // Validate known settings (exact match first, then pattern-based)
     const meta = KNOWN_SETTINGS[key];
@@ -499,6 +649,8 @@ export class SettingsCommands {
     })
     execute?: boolean,
   ) {
+    assertCanMutatePermissionSetting(key);
+    assertNotConnectorModeSetting(key, "delete");
     const legacy = isLegacyAccountSetting(key);
     const currentValue = dbGetSetting(key);
     // Not-found fires BEFORE the brake (exit 1, never 3).

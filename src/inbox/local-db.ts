@@ -121,6 +121,17 @@ export function ensureLocalInboxSchema(): void {
     CREATE INDEX IF NOT EXISTS idx_inbox_items_snoozed
       ON inbox_items(snoozed_until);
 
+    CREATE INDEX IF NOT EXISTS idx_inbox_runtime_bootstrap
+      ON inbox_items(json_extract(metadata_json, '$.sessionKey'))
+      WHERE source_domain = 'system' AND source_type = 'runtime_start_rejected'
+        AND json_extract(metadata_json, '$.prompt._turnOrigin.action') = 'session.bootstrap';
+
+    CREATE INDEX IF NOT EXISTS idx_inbox_bootstrap_dependents
+      ON inbox_items(json_extract(metadata_json, '$.waitingForBootstrap'), COALESCE(occurred_at,created_at))
+      WHERE source_domain = 'system' AND source_type = 'runtime_start_rejected'
+        AND json_extract(metadata_json, '$.waitingForBootstrap') IS NOT NULL
+        AND status IN ('open','seen','assigned','snoozed');
+
     CREATE TABLE IF NOT EXISTS inbox_item_events (
       id TEXT PRIMARY KEY,
       item_id TEXT NOT NULL REFERENCES inbox_items(id) ON DELETE CASCADE,
@@ -137,15 +148,18 @@ export function ensureLocalInboxSchema(): void {
 
 export function upsertLocalInboxItem(input: UpsertLocalInboxItemInput): { item: LocalInboxItem; created: boolean } {
   ensureLocalInboxSchema();
+  return executeWrite(getDb(), () => upsertLocalInboxItemInTransaction(input), { label: "local_inbox_upsert" });
+}
+
+/** For ownership transfers that must commit the source receipt and inbox event together. */
+export function upsertLocalInboxItemInTransaction(input: UpsertLocalInboxItemInput) {
+  const db = getDb();
+  if (!db.inTransaction) throw new Error("Inbox transfer requires a write transaction");
   const now = input.now ?? Date.now();
   const id = input.id?.trim() || uniqueId("inbox_item");
-
-  return executeWrite(
-    getDb(),
-    (db) => {
-      const existing = getItemRowByDedupe(input.dedupeKey);
-      db.prepare(
-        `
+  const existing = getItemRowByDedupe(input.dedupeKey);
+  db.prepare(
+    `
         INSERT INTO inbox_items (
           id, source_domain, source_type, source_id, dedupe_key, title, summary,
           status, priority, assigned_to_agent_id, assigned_to_contact_id,
@@ -162,38 +176,35 @@ export function upsertLocalInboxItem(input: UpsertLocalInboxItemInput): { item: 
           metadata_json = excluded.metadata_json,
           updated_at = excluded.updated_at
       `,
-      ).run(
-        id,
-        requireText(input.sourceDomain, "sourceDomain"),
-        requireText(input.sourceType, "sourceType"),
-        requireText(input.sourceId, "sourceId"),
-        requireText(input.dedupeKey, "dedupeKey"),
-        nullableText(input.title),
-        nullableText(input.summary),
-        input.status ?? "open",
-        input.priority ?? "normal",
-        nullableText(input.assignedToAgentId),
-        nullableText(input.assignedToContactId),
-        input.snoozedUntil ?? null,
-        input.occurredAt ?? null,
-        stableJson(input.metadata ?? {}),
-        now,
-        now,
-      );
-
-      const row = getItemRowByDedupe(input.dedupeKey);
-      if (!row) throw new Error("Failed to upsert inbox item.");
-      const created = !existing;
-      appendInboxEvent(row.id, created ? "created" : "updated", {
-        actorType: input.actorType ?? "system",
-        actorId: input.actorId ?? null,
-        payload: { sourceDomain: input.sourceDomain, sourceType: input.sourceType, sourceId: input.sourceId },
-        now,
-      });
-      return { item: rowToItem(row), created };
-    },
-    { label: "local_inbox_upsert" },
+  ).run(
+    id,
+    requireText(input.sourceDomain, "sourceDomain"),
+    requireText(input.sourceType, "sourceType"),
+    requireText(input.sourceId, "sourceId"),
+    requireText(input.dedupeKey, "dedupeKey"),
+    nullableText(input.title),
+    nullableText(input.summary),
+    input.status ?? "open",
+    input.priority ?? "normal",
+    nullableText(input.assignedToAgentId),
+    nullableText(input.assignedToContactId),
+    input.snoozedUntil ?? null,
+    input.occurredAt ?? null,
+    stableJson(input.metadata ?? {}),
+    now,
+    now,
   );
+
+  const row = getItemRowByDedupe(input.dedupeKey);
+  if (!row) throw new Error("Failed to upsert inbox item.");
+  const created = !existing;
+  appendInboxEvent(row.id, created ? "created" : "updated", {
+    actorType: input.actorType ?? "system",
+    actorId: input.actorId ?? null,
+    payload: { sourceDomain: input.sourceDomain, sourceType: input.sourceType, sourceId: input.sourceId },
+    now,
+  });
+  return { item: rowToItem(row), created };
 }
 
 export function projectMailMessageToInbox(
@@ -257,11 +268,52 @@ export function listLocalInboxItems(input: ListLocalInboxItemsInput = {}): Local
   return rows.map(rowToItem);
 }
 
+/**
+ * Open items (not done/archived/dismissed) of one exact source that happened strictly before `occurredBefore`.
+ * Unpaged on purpose: a caller resolving a source's alerts must see all of them, not the first page.
+ */
+export function listOpenLocalInboxItemsForSource(input: {
+  sourceDomain: string;
+  sourceType: string;
+  sourceId: string;
+  occurredBefore: number;
+}): LocalInboxItem[] {
+  ensureLocalInboxSchema();
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM inbox_items
+        WHERE source_domain = ? AND source_type = ? AND source_id = ?
+          AND status NOT IN ('done','archived','dismissed')
+          AND COALESCE(occurred_at, created_at) < ?
+        ORDER BY COALESCE(occurred_at, created_at) ASC`,
+    )
+    .all(input.sourceDomain, input.sourceType, input.sourceId, input.occurredBefore) as LocalInboxItemRow[];
+  return rows.map(rowToItem);
+}
+
+/** Lookup without marking an item seen or appending an inbox event. */
+export function findLocalInboxItemByDedupeKey(dedupeKey: string): LocalInboxItem | null {
+  ensureLocalInboxSchema();
+  const row = getItemRowByDedupe(dedupeKey);
+  return row ? rowToItem(row) : null;
+}
+
+const TERMINAL_INBOX_STATUSES: ReadonlySet<LocalInboxStatus> = new Set(["done", "archived", "dismissed"]);
+
+/** Current status of an item without marking it seen or appending an event; null when it does not exist. */
+export function peekLocalInboxItemStatus(id: string): LocalInboxStatus | null {
+  ensureLocalInboxSchema();
+  const row = getDb().prepare(`SELECT status FROM inbox_items WHERE id = ?`).get(id) as { status: string } | undefined;
+  return row ? (row.status as LocalInboxStatus) : null;
+}
+
 export function readLocalInboxItem(id: string): { item: LocalInboxItem; events: LocalInboxEvent[] } {
   ensureLocalInboxSchema();
   const row = getDb().prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow | undefined;
   if (!row) throw new Error(`Inbox item not found: ${id}`);
-  markLocalInboxItem(id, "seen", { eventType: "seen" });
+  // Reading history must not reopen it: a closed item stays closed, its events are still returned.
+  if (!TERMINAL_INBOX_STATUSES.has(row.status as LocalInboxStatus) && row.status !== "snoozed")
+    markLocalInboxItem(id, "seen", { eventType: "seen", inspection: true });
   return {
     item: rowToItem((getDb().prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow) ?? row),
     events: listLocalInboxEvents(id),
@@ -274,6 +326,9 @@ export function markLocalInboxItem(
   options: {
     eventType?: string;
     snoozedUntil?: number | null;
+    /** Record the asynchronous outcome even if an operator abandoned the item meanwhile. */
+    preserveAbandonment?: boolean;
+    inspection?: boolean;
     actorType?: LocalInboxActorType;
     actorId?: string | null;
     payload?: Record<string, unknown>;
@@ -284,13 +339,24 @@ export function markLocalInboxItem(
   return executeWrite(
     getDb(),
     (db) => {
-      db.prepare(
-        `UPDATE inbox_items
+      const change = db
+        .prepare(
+          `UPDATE inbox_items
          SET status = ?, snoozed_until = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(status, options.snoozedUntil ?? null, now, id);
+         WHERE id = ? AND (? = 0 OR status NOT IN ('archived','dismissed'))
+           AND (? = 0 OR status IN ('open','seen','assigned'))`,
+        )
+        .run(
+          status,
+          options.snoozedUntil ?? null,
+          now,
+          id,
+          options.preserveAbandonment ? 1 : 0,
+          options.inspection ? 1 : 0,
+        );
       const row = db.prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow | undefined;
       if (!row) throw new Error(`Inbox item not found: ${id}`);
+      if (options.inspection && !change.changes) return rowToItem(row);
       appendInboxEvent(id, options.eventType ?? status, {
         actorType: options.actorType ?? "unknown",
         actorId: options.actorId ?? null,
@@ -301,6 +367,172 @@ export function markLocalInboxItem(
     },
     { label: "local_inbox_mark" },
   );
+}
+
+/**
+ * Compare-and-set on status: moves the item to `to` only while it is still in one of `from`.
+ * Returns false when another owner already moved it, so two runners never act on the same item.
+ */
+export function claimLocalInboxItem(
+  id: string,
+  from: readonly LocalInboxStatus[],
+  to: LocalInboxStatus,
+  options: {
+    eventType?: string;
+    payload?: Record<string, unknown>;
+    /**
+     * Ownership kept in the append-only event log, not in the mutable status: the claim is refused while the
+     * latest of `claimEvents` + `releaseEvents` is a claim, even if someone reset the status (inbox read, mark).
+     */
+    fence?: { claimEvents: readonly string[]; releaseEvents: readonly string[] };
+    canClaim?: () => boolean;
+    onClaim?: () => void;
+  } = {},
+): boolean {
+  ensureLocalInboxSchema();
+  if (from.length === 0) return false;
+  const now = Date.now();
+  return executeWrite(
+    getDb(),
+    (db) => {
+      if (options.canClaim && !options.canClaim()) return false;
+      if (options.fence && latestLocalInboxEventIsClaim(id, options.fence)) return false;
+      const result = db
+        .prepare(
+          `UPDATE inbox_items SET status = ?, updated_at = ?
+           WHERE id = ? AND status IN (${from.map(() => "?").join(",")})`,
+        )
+        .run(to, now, id, ...from);
+      if (Number(result.changes ?? 0) !== 1) return false;
+      options.onClaim?.();
+      appendInboxEvent(id, options.eventType ?? to, {
+        actorType: "system",
+        actorId: null,
+        payload: options.payload ?? { status: to },
+        now,
+      });
+      return true;
+    },
+    { label: "local_inbox_claim" },
+  );
+}
+
+/**
+ * True when the latest event of `claimEvents` + `releaseEvents` on this item is a claim. Ties on the
+ * millisecond are broken by insertion order, so a release written right after a claim wins.
+ */
+export function latestLocalInboxEventIsClaim(
+  itemId: string,
+  fence: { claimEvents: readonly string[]; releaseEvents: readonly string[] },
+): boolean {
+  ensureLocalInboxSchema();
+  const types = [...fence.claimEvents, ...fence.releaseEvents];
+  if (types.length === 0) return false;
+  const row = getDb()
+    .prepare(
+      `SELECT event_type FROM inbox_item_events
+        WHERE item_id = ? AND event_type IN (${types.map(() => "?").join(",")})
+        ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    )
+    .get(itemId, ...types) as { event_type: string } | undefined;
+  return row ? fence.claimEvents.includes(row.event_type) : false;
+}
+
+/** Latest event of one of `types` on this item, or null. Read-only: does not mark the item seen. */
+export function latestLocalInboxEventOf(itemId: string, types: readonly string[]): string | null {
+  ensureLocalInboxSchema();
+  if (types.length === 0) return null;
+  const row = getDb()
+    .prepare(
+      `SELECT event_type FROM inbox_item_events
+        WHERE item_id = ? AND event_type IN (${types.map(() => "?").join(",")})
+        ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    )
+    .get(itemId, ...types) as { event_type: string } | undefined;
+  return row?.event_type ?? null;
+}
+
+/**
+ * Items of one exact source in the given statuses, oldest first. Filters in SQL so unrelated items of the same
+ * domain never consume the limit.
+ */
+export function listLocalInboxItemsBySourceType(input: {
+  sourceDomain: string;
+  sourceType: string;
+  statuses: readonly LocalInboxStatus[];
+  limit?: number;
+  afterId?: string;
+}): LocalInboxItem[] {
+  ensureLocalInboxSchema();
+  if (input.statuses.length === 0) return [];
+  const limit = clampInt(input.limit, 500, 1, 5000);
+  const rows = getDb()
+    .prepare(
+      `SELECT * FROM inbox_items
+        WHERE source_domain = ? AND source_type = ? AND status IN (${input.statuses.map(() => "?").join(",")})
+        AND (? IS NULL OR (COALESCE(occurred_at, created_at),rowid) >
+           (SELECT COALESCE(occurred_at,created_at),rowid FROM inbox_items WHERE id=?))
+        ORDER BY COALESCE(occurred_at, created_at) ASC, rowid ASC
+        LIMIT ?`,
+    )
+    .all(
+      input.sourceDomain,
+      input.sourceType,
+      ...input.statuses,
+      input.afterId ?? null,
+      input.afterId ?? null,
+      limit,
+    ) as LocalInboxItemRow[];
+  return rows.map(rowToItem);
+}
+
+/** One item by id without marking it seen or appending an event; null when it does not exist. */
+export function peekLocalInboxItem(id: string): LocalInboxItem | null {
+  ensureLocalInboxSchema();
+  const row = getDb().prepare(`SELECT * FROM inbox_items WHERE id = ?`).get(id) as LocalInboxItemRow | undefined;
+  return row ? rowToItem(row) : null;
+}
+
+/**
+ * When an event of this type last happened on any item of one source, whatever the item's status
+ * (open, done, archived) and however many other items exist. Null if never.
+ */
+export function latestLocalInboxEventAt(input: {
+  sourceDomain: string;
+  sourceType: string;
+  sourceId: string;
+  eventType: string;
+}): number | null {
+  ensureLocalInboxSchema();
+  const row = getDb()
+    .prepare(
+      `SELECT MAX(e.created_at) AS at FROM inbox_item_events e
+       JOIN inbox_items i ON i.id = e.item_id
+       WHERE i.source_domain = ? AND i.source_type = ? AND i.source_id = ? AND e.event_type = ?`,
+    )
+    .get(input.sourceDomain, input.sourceType, input.sourceId, input.eventType) as { at: number | null } | undefined;
+  return row?.at ?? null;
+}
+
+/** How many events of this kind the items of one source got at or after `since`. */
+export function countLocalInboxEventsSince(input: {
+  sourceDomain: string;
+  sourceType: string;
+  sourceId: string;
+  eventType: string;
+  since: number;
+}): number {
+  ensureLocalInboxSchema();
+  const row = getDb()
+    .prepare(
+      `SELECT COUNT(*) AS n FROM inbox_item_events e
+       JOIN inbox_items i ON i.id = e.item_id
+       WHERE i.source_domain = ? AND i.source_type = ? AND i.source_id = ? AND e.event_type = ? AND e.created_at >= ?`,
+    )
+    .get(input.sourceDomain, input.sourceType, input.sourceId, input.eventType, input.since) as
+    | { n: number }
+    | undefined;
+  return row?.n ?? 0;
 }
 
 export function listLocalInboxEvents(itemId: string): LocalInboxEvent[] {
@@ -328,11 +560,43 @@ export function listLocalInboxSources(): Array<{ sourceDomain: string; count: nu
   return rows.map((row) => ({ sourceDomain: row.sourceDomain, count: row.count, open: row.open ?? 0 }));
 }
 
+export function recordLocalInboxSystemEvent(itemId: string, eventType: string, payload: Record<string, unknown>): void {
+  ensureLocalInboxSchema();
+  executeWrite(getDb(), () =>
+    appendInboxEvent(itemId, eventType, {
+      actorType: "system",
+      actorId: null,
+      payload,
+      now: Date.now(),
+    }),
+  );
+}
+
+/** Appends several system events in one transaction: all of them are recorded or none is. Returns their ids. */
+export function recordLocalInboxSystemEvents(
+  events: ReadonlyArray<{ itemId: string; eventType: string; payload: Record<string, unknown> }>,
+): string[] {
+  if (!events.length) return [];
+  ensureLocalInboxSchema();
+  return executeWrite(getDb(), () => {
+    const now = Date.now();
+    return events.map((event) =>
+      appendInboxEvent(event.itemId, event.eventType, {
+        actorType: "system",
+        actorId: null,
+        payload: event.payload,
+        now,
+      }),
+    );
+  });
+}
+
 function appendInboxEvent(
   itemId: string,
   eventType: string,
   input: { actorType: LocalInboxActorType; actorId: string | null; payload: Record<string, unknown>; now: number },
-): void {
+): string {
+  const id = uniqueId("inbox_evt");
   getDb()
     .prepare(
       `
@@ -341,15 +605,8 @@ function appendInboxEvent(
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
     `,
     )
-    .run(
-      uniqueId("inbox_evt"),
-      itemId,
-      eventType,
-      input.actorType,
-      input.actorId,
-      stableJson(input.payload),
-      input.now,
-    );
+    .run(id, itemId, eventType, input.actorType, input.actorId, stableJson(input.payload), input.now);
+  return id;
 }
 
 function getItemRowByDedupe(dedupeKey: string): LocalInboxItemRow | null {

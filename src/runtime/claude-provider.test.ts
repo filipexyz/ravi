@@ -1,8 +1,13 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
-import type { RuntimeEvent, RuntimeStartRequest } from "./types.js";
+import { homedir, tmpdir } from "node:os";
+import type {
+  RuntimeEvent,
+  RuntimeGatewayMcpServers,
+  RuntimeReportedMcpServers,
+  RuntimeStartRequest,
+} from "./types.js";
 
 let nextMessages: any[] = [];
 let queryCalls: Array<{ prompt: unknown; options: Record<string, unknown> }> = [];
@@ -51,9 +56,15 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
   }),
 }));
 
-const { buildClaudeCodeEnvironment, buildClaudeQueryOptions, createClaudeRuntimeProvider } = await import(
-  "./claude-provider.js"
-);
+const {
+  buildClaudeCodeEnvironment,
+  buildClaudeQueryOptions,
+  checkClaudeInitMcpServers,
+  claudeCodeReadsProjectInstructionsHere,
+  CLAUDE_STREAM_ACTIVITY_INTERVAL_MS,
+  createClaudeRuntimeProvider,
+  normalizeClaudeEvents,
+} = await import("./claude-provider.js");
 
 function makeStartRequest(
   messages: RuntimeStartRequest["prompt"],
@@ -309,6 +320,289 @@ describe("createClaudeRuntimeProvider", () => {
     expect(findEventsByType(events, "turn.complete")).toHaveLength(0);
   });
 
+  const runSingleTurn = async () => {
+    const provider = createClaudeRuntimeProvider();
+    const session = provider.startSession(
+      makeStartRequest(
+        (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "hello" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+      ),
+    );
+    return collectEvents(session.events);
+  };
+
+  const zeroUsage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 0,
+  };
+
+  it("keeps measured usage on failed results and leaves unmeasured usage absent", async () => {
+    nextMessages = [
+      {
+        type: "result",
+        subtype: "error_during_execution",
+        errors: ["interrupted"],
+        usage: { input_tokens: 23, output_tokens: 9, cache_read_input_tokens: 4 },
+      },
+    ];
+    const measured = await runSingleTurn();
+    expect(findEventsByType(measured, "turn.failed")[0]?.usage).toMatchObject({
+      inputTokens: 23,
+      outputTokens: 9,
+      cacheReadTokens: 4,
+    });
+    nextMessages = [{ type: "result", subtype: "error_during_execution", errors: ["interrupted"] }];
+    expect(findEventsByType(await runSingleTurn(), "turn.failed")[0]?.usage).toBeUndefined();
+  });
+
+  it("fails the turn on Claude assistant error frames instead of delivering them as replies", async () => {
+    nextMessages = [
+      {
+        type: "assistant",
+        error: "rate_limit",
+        session_id: "claude-session-rate-limit",
+        message: {
+          content: [{ type: "text", text: "You're out of extra usage · resets Aug 24 at 6am (America/Sao_Paulo)" }],
+        },
+      },
+      {
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        session_id: "claude-session-rate-limit",
+        usage: zeroUsage,
+      },
+    ];
+
+    const events = await runSingleTurn();
+    const failures = findEventsByType(events, "turn.failed");
+
+    expect(findEventsByType(events, "assistant.message")).toHaveLength(0);
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(0);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({
+      error: "Claude provider error (rate_limit): You're out of extra usage · resets Aug 24 at 6am (America/Sao_Paulo)",
+      recoverable: true,
+      rawEvent: { type: "assistant", error: "rate_limit" },
+    });
+  });
+
+  it.each([
+    ["authentication_failed", "Invalid API key · Fix external API key"],
+    ["oauth_org_not_allowed", "Your organization does not allow this OAuth client"],
+    ["billing_error", "Credit balance is too low"],
+  ])("marks Claude %s assistant errors as non-recoverable failures", async (code, text) => {
+    nextMessages = [
+      { type: "assistant", error: code, message: { content: [{ type: "text", text }] } },
+      { type: "result", subtype: "success", is_error: false, usage: zeroUsage },
+    ];
+
+    const events = await runSingleTurn();
+
+    expect(findEventsByType(events, "assistant.message")).toHaveLength(0);
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(0);
+    expect(findEventsByType(events, "turn.failed")).toEqual([
+      expect.objectContaining({ error: `Claude provider error (${code}): ${text}`, recoverable: false }),
+    ]);
+  });
+
+  it("keeps Claude login stubs verbatim so the host login-stub path owns them", async () => {
+    nextMessages = [
+      {
+        type: "assistant",
+        error: "authentication_failed",
+        message: { content: [{ type: "text", text: "Not logged in · Please run /login" }] },
+      },
+      { type: "result", subtype: "success", is_error: false, usage: zeroUsage },
+    ];
+
+    const events = await runSingleTurn();
+
+    expect(findEventsByType(events, "turn.failed")).toEqual([
+      expect.objectContaining({ error: "Not logged in · Please run /login", recoverable: false }),
+    ]);
+  });
+
+  it("does not fail the turn on max_output_tokens assistant frames", async () => {
+    nextMessages = [
+      {
+        type: "assistant",
+        error: "max_output_tokens",
+        message: { content: [{ type: "text", text: "partial answer" }] },
+      },
+      { type: "result", subtype: "success", is_error: false, session_id: "claude-session-max", usage: zeroUsage },
+    ];
+
+    const events = await runSingleTurn();
+
+    expect(findEventsByType(events, "assistant.message")).toEqual([
+      expect.objectContaining({ text: "partial answer" }),
+    ]);
+    expect(findEventsByType(events, "turn.failed")).toHaveLength(0);
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(1);
+  });
+
+  it.each([
+    [429, true],
+    [529, true],
+    [401, false],
+  ])("treats a success result with is_error and api_error_status %d as a failed turn", async (status, recoverable) => {
+    nextMessages = [
+      {
+        type: "result",
+        subtype: "success",
+        is_error: true,
+        api_error_status: status,
+        result: "You're out of extra usage",
+        session_id: "claude-session-error-success",
+        usage: zeroUsage,
+      },
+    ];
+
+    const events = await runSingleTurn();
+
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(0);
+    expect(findEventsByType(events, "turn.failed")).toEqual([
+      expect.objectContaining({
+        error: `Claude provider error (http_${status}): You're out of extra usage`,
+        recoverable,
+        rawEvent: expect.objectContaining({ api_error_status: status }),
+      }),
+    ]);
+  });
+
+  it("treats an is_error success result without a status as a failed turn", async () => {
+    nextMessages = [
+      { type: "result", subtype: "success", is_error: true, result: "API Error: Connection error.", usage: zeroUsage },
+    ];
+
+    const events = await runSingleTurn();
+
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(0);
+    expect(findEventsByType(events, "turn.failed")).toEqual([
+      expect.objectContaining({ error: "Claude turn failed: API Error: Connection error.", recoverable: true }),
+    ]);
+  });
+
+  it("completes a recovered success result that still carries a stale api_error_status", async () => {
+    // The SDK retried a 429 and recovered: the turn succeeded, so `is_error` is
+    // false even though the last API error status is still reported.
+    nextMessages = [
+      {
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        api_error_status: 429,
+        result: "final answer",
+        session_id: "claude-session-recovered",
+        usage: zeroUsage,
+      },
+    ];
+
+    const events = await runSingleTurn();
+
+    expect(findEventsByType(events, "turn.failed")).toHaveLength(0);
+    expect(findEventsByType(events, "turn.complete")).toEqual([
+      expect.objectContaining({ providerSessionId: "claude-session-recovered" }),
+    ]);
+  });
+
+  it("drops the turn Claude Code starts by itself after the prompt's result and runs the next prompt", async () => {
+    nextMessages = [
+      { type: "assistant", message: { content: [{ type: "text", text: "BG-INICIADO" }] } },
+      { type: "result", subtype: "success", is_error: false, session_id: "claude-session-bg", usage: zeroUsage },
+      // A background task finished: Claude Code opens a turn on its own.
+      { type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "O sleep" } } },
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "text", text: "O sleep terminou." },
+            { type: "tool_use", id: "toolu_self", name: "Bash", input: { command: "ls" } },
+          ],
+        },
+      },
+      { type: "result", subtype: "success", is_error: false, session_id: "claude-session-bg", usage: zeroUsage },
+    ];
+
+    const provider = createClaudeRuntimeProvider();
+    const session = provider.startSession(
+      makeStartRequest(
+        (async function* () {
+          for (const content of ["primeiro", "segundo"]) {
+            yield {
+              type: "user" as const,
+              message: { role: "user" as const, content },
+              session_id: "",
+              parent_tool_use_id: null,
+            };
+          }
+        })(),
+      ),
+    );
+
+    const events = await collectEvents(session.events);
+
+    expect(queryCalls.map((call) => call.prompt)).toEqual(["primeiro", "segundo"]);
+    expect(findEventsByType(events, "assistant.message").map((event) => event.text)).toEqual([
+      "BG-INICIADO",
+      "BG-INICIADO",
+    ]);
+    expect(findEventsByType(events, "text.delta")).toHaveLength(0);
+    expect(findEventsByType(events, "tool.started")).toHaveLength(0);
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(2);
+    expect(findEventsByType(events, "turn.failed")).toHaveLength(0);
+  });
+
+  it("does not complete the prompt on the result of a notification turn Claude Code drains first on resume", async () => {
+    // Incident 25/11 (cassia-omie): an interrupt stopped a background subagent.
+    // On resume Claude Code first drained the queued task notification as a
+    // turn of its own (no model call, zero usage), then answered the prompt.
+    nextMessages = [
+      { type: "system", subtype: "task_notification", task_id: "a1ef4daa6088ccece", status: "stopped" },
+      { type: "result", subtype: "success", is_error: false, session_id: "claude-session-resume", usage: zeroUsage },
+      { type: "assistant", message: { content: [{ type: "text", text: "Aqui, respondendo a mensagem." }] } },
+      {
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        session_id: "claude-session-resume",
+        usage: { input_tokens: 120, output_tokens: 30, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      },
+    ];
+
+    const events = await runSingleTurn();
+
+    expect(findEventsByType(events, "assistant.message").map((event) => event.text)).toEqual([
+      "Aqui, respondendo a mensagem.",
+    ]);
+    const completes = findEventsByType(events, "turn.complete");
+    expect(completes).toHaveLength(1);
+    expect(completes[0]?.usage?.outputTokens).toBe(30);
+    expect(findEventsByType(events, "turn.failed")).toHaveLength(0);
+  });
+
+  it("keeps a zero-usage result after prompt content as the prompt's own result even after a notification", async () => {
+    nextMessages = [
+      { type: "assistant", message: { content: [{ type: "text", text: "resposta" }] } },
+      { type: "system", subtype: "task_notification", task_id: "t1", status: "completed" },
+      { type: "result", subtype: "success", is_error: false, session_id: "claude-session-x", usage: zeroUsage },
+    ];
+
+    const events = await runSingleTurn();
+
+    expect(findEventsByType(events, "assistant.message").map((event) => event.text)).toEqual(["resposta"]);
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(1);
+  });
+
   it("synthesizes a failed turn when the provider stream ends without a terminal result", async () => {
     nextMessages = [
       {
@@ -442,54 +736,63 @@ describe("createClaudeRuntimeProvider", () => {
     expect(queryCalls[0]?.options.effort).toBe("max");
   });
 
-  it("omits disabled thinking for Claude Fable 5", async () => {
-    nextMessages = [{ type: "result", subtype: "success", session_id: "claude-session-fable-thinking" }];
+  for (const model of [
+    "claude-fable-5",
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-fable-5-3",
+    "claude-fable-6",
+    "fable",
+    "fable-5-2",
+    " FABLE ",
+    "CLAUDE-FABLE-6",
+    "claude-mythos-5",
+  ]) {
+    it.each(["off", "normal", "verbose"] as const)(
+      `preserves adaptive thinking for ${model} (%s)`,
+      async (thinking) => {
+        nextMessages = [{ type: "result", subtype: "success", session_id: "claude-session-fable-thinking" }];
 
-    const provider = createClaudeRuntimeProvider();
-    const session = provider.startSession(
-      makeStartRequest(
-        (async function* () {
-          yield {
-            type: "user" as const,
-            message: { role: "user" as const, content: "hello" },
-            session_id: "",
-            parent_tool_use_id: null,
-          };
-        })(),
-        { model: "claude-fable-5", thinking: "off" },
-      ),
+        const provider = createClaudeRuntimeProvider();
+        const session = provider.startSession(
+          makeStartRequest(
+            (async function* () {
+              yield {
+                type: "user" as const,
+                message: { role: "user" as const, content: "hello" },
+                session_id: "",
+                parent_tool_use_id: null,
+              };
+            })(),
+            { model, thinking },
+          ),
+        );
+
+        await collectEvents(session.events);
+
+        expect(queryCalls).toHaveLength(1);
+        expect(queryCalls[0]?.options.model).toBe(model);
+        expect(queryCalls[0]?.options.thinking).toEqual(
+          thinking === "off"
+            ? undefined
+            : { type: "adaptive", display: thinking === "normal" ? "omitted" : "summarized" },
+        );
+      },
     );
+  }
 
-    await collectEvents(session.events);
+  it.each(["sonnet", "claude-fableish-5", "my-fable-model", "future-model"])(
+    "still disables thinking for %s",
+    (model) => {
+      const options = buildClaudeQueryOptions(
+        makeStartRequest((async function* () {})(), { model, thinking: "off" }),
+        {},
+        {},
+      );
 
-    expect(queryCalls).toHaveLength(1);
-    expect(queryCalls[0]?.options.model).toBe("claude-fable-5");
-    expect(queryCalls[0]?.options.thinking).toBeUndefined();
-  });
-
-  it("keeps summarized adaptive thinking for Claude Fable 5 verbose mode", async () => {
-    nextMessages = [{ type: "result", subtype: "success", session_id: "claude-session-fable-verbose" }];
-
-    const provider = createClaudeRuntimeProvider();
-    const session = provider.startSession(
-      makeStartRequest(
-        (async function* () {
-          yield {
-            type: "user" as const,
-            message: { role: "user" as const, content: "hello" },
-            session_id: "",
-            parent_tool_use_id: null,
-          };
-        })(),
-        { model: "claude-fable-5", thinking: "verbose" },
-      ),
-    );
-
-    await collectEvents(session.events);
-
-    expect(queryCalls).toHaveLength(1);
-    expect(queryCalls[0]?.options.thinking).toEqual({ type: "adaptive", display: "summarized" });
-  });
+      expect(options.thinking).toEqual({ type: "disabled" });
+    },
+  );
 
   it("updates active and subsequent query models without recreating the provider session", async () => {
     nextMessages = [{ type: "result", subtype: "success", session_id: "claude-session-model" }];
@@ -585,6 +888,90 @@ describe("createClaudeRuntimeProvider", () => {
     expect(secondEnv).not.toBe(firstEnv);
   });
 
+  it("applies each turn's model, effort and thinking to its own query", async () => {
+    nextMessages = [{ type: "result", subtype: "success", session_id: "claude-session-turn-options" }];
+    const provider = createClaudeRuntimeProvider();
+    const session = provider.startSession(
+      makeStartRequest(
+        (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "task turn" },
+            session_id: "",
+            parent_tool_use_id: null,
+            runtimeOptions: { model: "opus", effort: "low" as const, thinking: "verbose" as const },
+          };
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "normal turn" },
+            session_id: "",
+            parent_tool_use_id: null,
+            runtimeOptions: { model: "sonnet", effort: "xhigh" as const },
+          };
+        })(),
+        { effort: "medium" },
+      ),
+    );
+
+    await collectEvents(session.events);
+    expect(queryCalls).toHaveLength(2);
+    expect(queryCalls[0]?.options.model).toBe("opus");
+    expect(queryCalls[1]?.options.model).toBe("sonnet");
+    expect(queryCalls[0]?.options.effort).toBe("low");
+    expect(queryCalls[0]?.options.thinking).toBeDefined();
+    expect(queryCalls[1]?.options.effort).not.toBe(queryCalls[0]?.options.effort);
+    expect(queryCalls[1]?.options.thinking).toBeUndefined();
+    expect(queryCalls[1]?.options.resume).toBe("claude-session-turn-options");
+  });
+
+  it("does not let inherited process auth shadow a selected auth profile", async () => {
+    const originalToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    const originalApiKey = process.env.ANTHROPIC_API_KEY;
+    const inherited = "sk-ant-api03-fake-not-a-real-key";
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = inherited;
+    process.env.ANTHROPIC_API_KEY = "sk-ant-api03-other-fake-key";
+    try {
+      const { isolateSelectedClaudeAuthEnv, RAVI_CLAUDE_MANAGED_AUTH_ENV } = await import(
+        "./credential-secret-shape.js"
+      );
+      const runtimeEnv: Record<string, string> = {
+        CLAUDE_CONFIG_DIR: "/tmp/claude-profile",
+        PATH: "",
+        CLAUDE_CODE_OAUTH_TOKEN: inherited,
+      };
+      isolateSelectedClaudeAuthEnv({
+        runtimeProviderId: "claude",
+        binding: { authMethod: "claude-oauth", resolvedEnv: {} },
+        runtimeEnv,
+      });
+      const env = buildClaudeCodeEnvironment(runtimeEnv);
+      expect(env.CLAUDE_CONFIG_DIR).toBe("/tmp/claude-profile");
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+      expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(env[RAVI_CLAUDE_MANAGED_AUTH_ENV]).toBeUndefined();
+      expect(JSON.stringify(env)).not.toContain(inherited);
+    } finally {
+      if (originalToken === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+      else process.env.CLAUDE_CODE_OAUTH_TOKEN = originalToken;
+      if (originalApiKey === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = originalApiKey;
+    }
+  });
+
+  it("refuses to backfill an API key into the OAuth env var", async () => {
+    const originalToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    const inherited = "sk-ant-api03-fake-not-a-real-key";
+    process.env.CLAUDE_CODE_OAUTH_TOKEN = inherited;
+    try {
+      const env = buildClaudeCodeEnvironment({ PATH: "" });
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+      expect(JSON.stringify(env)).not.toContain(inherited);
+    } finally {
+      if (originalToken === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+      else process.env.CLAUDE_CODE_OAUTH_TOKEN = originalToken;
+    }
+  });
+
   it("backfills daemon auth env when the runtime env is partial", async () => {
     const originalToken = process.env.CLAUDE_CODE_OAUTH_TOKEN;
     process.env.CLAUDE_CODE_OAUTH_TOKEN = "test-daemon-token";
@@ -604,6 +991,21 @@ describe("createClaudeRuntimeProvider", () => {
         process.env.CLAUDE_CODE_OAUTH_TOKEN = originalToken;
       }
     }
+  });
+
+  it("keeps @path mentions in a prompt as text on every path that builds the environment", async () => {
+    const { RAVI_CLAUDE_MANAGED_AUTH_ENV } = await import("./credential-secret-shape.js");
+    const inputs: Record<string, string>[] = [
+      { PATH: "" },
+      { PATH: "", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "0" },
+      { PATH: "", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "" },
+      { PATH: "", [RAVI_CLAUDE_MANAGED_AUTH_ENV]: "1" },
+      { RAVI_MODEL_BROKER_ACTIVE: "1", ANTHROPIC_BASE_URL: "http://127.0.0.1:43123" },
+    ];
+    for (const input of inputs) {
+      expect(buildClaudeCodeEnvironment(input).CLAUDE_CODE_DISABLE_FILE_MENTIONS).toBe("1");
+    }
+    expect(buildClaudeCodeEnvironment().CLAUDE_CODE_DISABLE_FILE_MENTIONS).toBe("1");
   });
 
   it("never backfills upstream auth into a model-broker runtime", () => {
@@ -677,6 +1079,68 @@ describe("createClaudeRuntimeProvider", () => {
   });
 });
 
+describe("normalizeClaudeEvents stream activity", () => {
+  const streamEvent = (event: Record<string, unknown>) => ({ type: "stream_event", event });
+  const thinking = streamEvent({
+    type: "content_block_delta",
+    index: 0,
+    delta: { type: "thinking_delta", thinking: "secret reasoning" },
+  });
+  const toolInput = streamEvent({
+    type: "content_block_delta",
+    index: 1,
+    delta: { type: "input_json_delta", partial_json: '{"content":"<html>' },
+  });
+
+  async function normalize(messages: Array<{ at: number; message: unknown }>): Promise<RuntimeEvent[]> {
+    let clock = 0;
+    const query = {
+      async *[Symbol.asyncIterator]() {
+        for (const entry of messages) {
+          clock = entry.at;
+          yield entry.message;
+        }
+      },
+    };
+    const output: RuntimeEvent[] = [];
+    for await (const event of normalizeClaudeEvents(query as any, () => clock)) {
+      output.push(event);
+    }
+    return output;
+  }
+
+  it("signals activity for thinking and streamed tool input without exposing content", async () => {
+    const events = await normalize([
+      { at: 0, message: thinking },
+      { at: 1_000, message: thinking },
+      { at: CLAUDE_STREAM_ACTIVITY_INTERVAL_MS, message: toolInput },
+      { at: CLAUDE_STREAM_ACTIVITY_INTERVAL_MS + 1_000, message: toolInput },
+      { at: 2 * CLAUDE_STREAM_ACTIVITY_INTERVAL_MS + 1, message: toolInput },
+    ]);
+
+    expect(events).toEqual([
+      { type: "provider.activity" },
+      { type: "provider.activity" },
+      { type: "provider.activity" },
+    ]);
+    expect(JSON.stringify(events)).not.toContain("secret reasoning");
+    expect(JSON.stringify(events)).not.toContain("<html>");
+  });
+
+  it("does not add activity signals right after other provider events", async () => {
+    const events = await normalize([
+      {
+        at: 0,
+        message: streamEvent({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Oi" } }),
+      },
+      { at: 1_000, message: thinking },
+      { at: CLAUDE_STREAM_ACTIVITY_INTERVAL_MS + 1, message: thinking },
+    ]);
+
+    expect(events).toEqual([{ type: "text.delta", text: "Oi" }, { type: "provider.activity" }]);
+  });
+});
+
 describe("buildClaudeQueryOptions chat-only host deny", () => {
   let stateDir: string | null = null;
 
@@ -732,4 +1196,352 @@ describe("buildClaudeQueryOptions chat-only host deny", () => {
     expect(String((denied as { message?: string })?.message ?? "")).toMatch(/chat-only|denied|permission/i);
   });
 });
+describe("claude profile credential env", () => {
+  const defaultProfile = join(homedir(), ".claude");
+  const loadBuilder = async () => (await import("./runtime-request-builder.js")).buildRuntimeCredentialProfileEnv;
+
+  it("leaves the default Claude profile implicit so the normal login is found", async () => {
+    const build = await loadBuilder();
+    expect(build("claude", { authProfileRef: "~/.claude" }, {})).toBeUndefined();
+    expect(build("claude", { authProfileRef: defaultProfile }, {})).toBeUndefined();
+    expect(build("claude", { authProfileRef: `${defaultProfile}/` }, {})).toBeUndefined();
+  });
+
+  it("names a non-default Claude profile explicitly", async () => {
+    const build = await loadBuilder();
+    expect(build("claude", { authProfileRef: "/tmp/claude-profile" }, {})).toEqual({
+      CLAUDE_CONFIG_DIR: "/tmp/claude-profile",
+    });
+  });
+
+  it("names the default profile when the daemon itself runs under another config dir", async () => {
+    const build = await loadBuilder();
+    expect(build("claude", { authProfileRef: "~/.claude" }, { CLAUDE_CONFIG_DIR: "/tmp/other-claude" })).toEqual({
+      CLAUDE_CONFIG_DIR: defaultProfile,
+    });
+  });
+
+  it("keeps naming the Codex home and ignores a blank profile reference", async () => {
+    const build = await loadBuilder();
+    expect(build("codex", { authProfileRef: "~/.codex" }, {})).toEqual({ CODEX_HOME: join(homedir(), ".codex") });
+    expect(build("claude", undefined, {})).toBeUndefined();
+    expect(build("claude", { authProfileRef: "  " }, {})).toBeUndefined();
+  });
+});
 afterAll(() => mock.restore());
+
+describe("registered-only MCP loading", () => {
+  afterEach(() => {
+    nextMessages = [];
+    queryCalls = [];
+    queryCloseCalls = 0;
+    queryGate = null;
+    releaseQueryGate = null;
+  });
+
+  const oneTurn = () =>
+    (async function* () {
+      yield {
+        type: "user" as const,
+        message: { role: "user" as const, content: "hello" },
+        session_id: "",
+        parent_tool_use_id: null,
+      };
+    })();
+  const hostSpec = { spec: { type: "sdk", name: "spec", instance: {} } };
+  const init = (servers: unknown) => ({ type: "system", subtype: "init", session_id: "s-init", mcp_servers: servers });
+  const result = { type: "result", subtype: "success", session_id: "s-init", result: "done" };
+
+  async function runTurn(messages: unknown[], overrides: Partial<RuntimeStartRequest> = {}) {
+    nextMessages = messages;
+    const session = createClaudeRuntimeProvider().startSession(makeStartRequest(oneTurn(), overrides));
+    return collectEvents(session.events);
+  }
+
+  it("sets the strict MCP config, plugin MCP discovery off and claude.ai connectors off", () => {
+    const options = buildClaudeQueryOptions(
+      makeStartRequest(oneTurn(), {
+        plugins: [
+          { type: "local", path: "/plugins/one" },
+          { type: "local", path: "/plugins/two" },
+        ],
+      }),
+      {},
+      {},
+    );
+    expect(options.strictMcpConfig).toBe(true);
+    expect(options.plugins).toEqual([
+      { type: "local", path: "/plugins/one", skipMcpDiscovery: true },
+      { type: "local", path: "/plugins/two", skipMcpDiscovery: true },
+    ]);
+    expect(options.settings).toEqual({ disableClaudeAiConnectors: true });
+  });
+
+  it("keeps the three settings when the caller's options try to turn them off", () => {
+    const options = buildClaudeQueryOptions(
+      makeStartRequest(oneTurn(), {
+        permissionOptions: {
+          permissionMode: "bypassPermissions",
+          strictMcpConfig: false,
+          settings: { disableClaudeAiConnectors: false, model: "keep-me" },
+        },
+      }),
+      {},
+      {},
+    );
+    expect(options.permissionMode).toBe("bypassPermissions");
+    expect(options.strictMcpConfig).toBe(true);
+    expect(options.settings).toEqual({ disableClaudeAiConnectors: true, model: "keep-me" });
+  });
+
+  it("keeps the setting sources and excludes only the memory files for a session whose instructions Ravi chose", () => {
+    const chosen = buildClaudeQueryOptions(
+      makeStartRequest(oneTurn(), { workspaceInstructions: "skip", settingSources: ["project"] }),
+      {},
+      {},
+    );
+    // Project settings (permission denies, hooks) still load; CLAUDE.md and the other instruction files do not.
+    expect(chosen.settingSources).toEqual(["project"]);
+    expect((chosen.settings as Record<string, unknown>).claudeMdExcludes).toEqual(
+      expect.arrayContaining(["**/CLAUDE.md", "**/AGENTS.md", "**/MEMORY.md", "**/.claude/rules/**"]),
+    );
+    // The project's auto-memory (~/.claude/projects/<cwd>/memory) is off too.
+    expect((chosen.settings as Record<string, unknown>).autoMemoryEnabled).toBe(false);
+    const normal = buildClaudeQueryOptions(makeStartRequest(oneTurn(), { settingSources: ["project"] }), {}, {});
+    expect(normal.settings).toEqual({ disableClaudeAiConnectors: true });
+  });
+
+  it("claims Claude Code reads the project's instruction file only for a proved native package and no override", () => {
+    expect(claudeCodeReadsProjectInstructionsHere({}, "0.3.323")).toBe(true);
+    // Another version, no native package, or an executable chosen by env: no proof, Ravi keeps its copy.
+    expect(claudeCodeReadsProjectInstructionsHere({}, "0.3.999")).toBe(false);
+    expect(claudeCodeReadsProjectInstructionsHere({}, null)).toBe(false);
+    expect(claudeCodeReadsProjectInstructionsHere({ CLAUDE_CODE_EXECUTABLE: "/opt/claude" }, "0.3.323")).toBe(false);
+    expect(claudeCodeReadsProjectInstructionsHere({ RAVI_CLAUDE_CODE_EXECUTABLE: "/opt/claude" }, "0.3.323")).toBe(
+      false,
+    );
+    expect(typeof createClaudeRuntimeProvider().getCapabilities().systemPrompt.readsProjectInstructions).toBe(
+      "function",
+    );
+  });
+
+  it("claims it for the environment a real request gets: prepareSession's env through buildRuntimeRequestEnv", async () => {
+    const { buildRuntimeRequestEnv } = await import("./runtime-request-context.js");
+    // A daemon started from a Claude Code session inherits CLAUDE* names; the production daemon carries none of those.
+    const inherited = Object.keys(process.env).filter((key) => key.startsWith("CLAUDE"));
+    const saved = Object.fromEntries(inherited.map((key) => [key, process.env[key]]));
+    for (const key of inherited) delete process.env[key];
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-claude-prepare-"));
+    try {
+      const provider = createClaudeRuntimeProvider();
+      const prepared = await provider.prepareSession?.({ agentId: "main", cwd });
+      // Ravi clears CLAUDECODE on every request: proved only with that empty value.
+      expect(prepared?.env).toMatchObject({ CLAUDECODE: "" });
+      const requestEnv = (providerEnv: Record<string, string>) =>
+        buildRuntimeRequestEnv({
+          raviEnv: {},
+          providerEnv,
+          runtimeCapabilities: provider.getCapabilities(),
+          runtimeProviderId: "claude",
+        });
+      const env = requestEnv({ ...prepared?.env, CLAUDE_CODE_OAUTH_TOKEN: "fixture" });
+      expect(claudeCodeReadsProjectInstructionsHere(env, "0.3.323")).toBe(true);
+      expect(claudeCodeReadsProjectInstructionsHere(requestEnv({ ...prepared?.env, CLAUDECODE: "1" }), "0.3.323")).toBe(
+        false,
+      );
+      expect(
+        claudeCodeReadsProjectInstructionsHere(requestEnv({ ...prepared?.env, CLAUDE_CODE_SIMPLE: "1" }), "0.3.323"),
+      ).toBe(false);
+      // The capability is that same function with the bundled package's version.
+      expect(provider.getCapabilities().systemPrompt.readsProjectInstructions?.(env)).toBe(
+        claudeCodeReadsProjectInstructionsHere(env),
+      );
+    } finally {
+      Object.assign(process.env, saved);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("claims it only for an environment whose every CLAUDE* variable was proved to keep the reading", () => {
+    // What the daemon carries, what Ravi sets and what a credential brings: proved on the effective prompt.
+    const proved = {
+      CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS: "1",
+      CLAUDE_CODE_OAUTH_TOKEN: "fixture",
+      CLAUDE_AGENT_SDK_VERSION: "0.3.323",
+      CLAUDE_CONFIG_DIR: "/tmp/profile",
+      ANTHROPIC_BASE_URL: "http://127.0.0.1:1",
+      PATH: "/usr/bin",
+    };
+    expect(claudeCodeReadsProjectInstructionsHere(proved, "0.3.323")).toBe(true);
+    // Simple and safe modes load no CLAUDE.md (zero copies on the effective prompt); any other switch is no proof.
+    for (const key of ["CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE", "CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_X"]) {
+      expect(claudeCodeReadsProjectInstructionsHere({ ...proved, [key]: "1" }, "0.3.323")).toBe(false);
+    }
+    // The capability answers for the environment it is given, not for the daemon's.
+    const reads = createClaudeRuntimeProvider().getCapabilities().systemPrompt.readsProjectInstructions;
+    expect(reads?.({ CLAUDE_CODE_SIMPLE: "1" })).toBe(false);
+    expect(reads?.({ CLAUDE_CODE_EXECUTABLE: "/opt/claude" })).toBe(false);
+  });
+
+  it("passes the three settings on every query of a session", async () => {
+    await runTurn([result]);
+    const options = queryCalls[0]?.options as Record<string, any>;
+    expect(options.strictMcpConfig).toBe(true);
+    expect(options.settings).toEqual({ disableClaudeAiConnectors: true });
+  });
+
+  it("completes a turn whose init lists exactly the declared in-process servers", async () => {
+    const events = await runTurn([init([{ name: "spec", status: "connected", source: "sdk" }]), result], {
+      mcpServers: hostSpec,
+    });
+    expect(findEventsByType(events, "turn.failed")).toEqual([]);
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(1);
+    expect(queryCloseCalls).toBe(0);
+  });
+
+  it("fails the turn and closes the query when init lists a server Ravi did not declare", async () => {
+    const events = await runTurn(
+      [
+        init([
+          { name: "spec", status: "connected", source: "sdk" },
+          { name: "projfoo", status: "pending", source: "project" },
+        ]),
+        result,
+      ],
+      { mcpServers: hostSpec },
+    );
+    const failed = findEventsByType(events, "turn.failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]?.recoverable).toBe(false);
+    expect(failed[0]?.error).toContain('"projfoo" (source "project")');
+    expect(failed[0]?.error).toContain("did not declare");
+    expect(failed[0]?.rawEvent).toMatchObject({
+      mcpInitCheck: { outcome: "undeclared_server", servers: [{ name: "projfoo", source: "project" }] },
+    });
+    // The result that followed never completes the turn.
+    expect(findEventsByType(events, "turn.complete")).toEqual([]);
+    expect(queryCloseCalls).toBe(1);
+  });
+
+  it("fails the turn for a declared name reported from a configured source", async () => {
+    const events = await runTurn(
+      [
+        init([
+          { name: "spec", status: "connected", source: "sdk" },
+          { name: "spec", status: "pending", source: "user" },
+        ]),
+        result,
+      ],
+      { mcpServers: hostSpec },
+    );
+    expect(findEventsByType(events, "turn.failed")[0]?.error).toContain('"spec" (source "user")');
+  });
+
+  it("fails the turn for an in-process server when the session declared none", async () => {
+    const events = await runTurn([init([{ name: "spec", status: "connected", source: "sdk" }]), result]);
+    expect(findEventsByType(events, "turn.failed")[0]?.error).toContain('"spec" (source "sdk")');
+  });
+
+  it("registers the turn's gateway facades beside the host servers and reports what init listed", async () => {
+    const reports: RuntimeReportedMcpServers[] = [];
+    let prepared = 0;
+    const gatewayMcpServers: RuntimeGatewayMcpServers = {
+      prepareTurn: () => {
+        prepared++;
+        return [];
+      },
+      current: () => ({ open: { type: "sdk", name: "open", instance: {} } }),
+      names: () => ["open"],
+      reportRuntimeServers: (report) => reports.push(report),
+    };
+    const events = await runTurn(
+      [
+        init([
+          { name: "spec", status: "connected", source: "sdk" },
+          { name: "open", status: "connected", source: "sdk" },
+        ]),
+        result,
+      ],
+      { mcpServers: hostSpec, gatewayMcpServers },
+    );
+    expect(findEventsByType(events, "turn.failed")).toEqual([]);
+    expect(Object.keys((queryCalls[0]!.options as Record<string, any>).mcpServers)).toEqual(["spec", "open"]);
+    // The host prepares the facades; the provider only reads them.
+    expect(prepared).toBe(0);
+    expect(reports).toEqual([
+      {
+        declared: ["spec", "open"],
+        reported: true,
+        servers: [
+          { name: "spec", status: "connected", source: "sdk" },
+          { name: "open", status: "connected", source: "sdk" },
+        ],
+        extra: [],
+        missing: [],
+      },
+    ]);
+  });
+
+  it("drops a gateway server whose name a host server holds, reports it and runs the turn", async () => {
+    const overlaps: string[][] = [];
+    const hostFacade = hostSpec.spec;
+    const events = await runTurn([init([{ name: "spec", status: "connected", source: "sdk" }]), result], {
+      mcpServers: hostSpec,
+      gatewayMcpServers: {
+        prepareTurn: () => [],
+        current: () => ({ spec: { type: "sdk", name: "spec", instance: { gateway: true } } }),
+        names: () => ["spec"],
+        reportNameOverlap: (names) => overlaps.push(names),
+      },
+    });
+    expect(findEventsByType(events, "turn.failed")).toEqual([]);
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(1);
+    expect((queryCalls[0]!.options as Record<string, any>).mcpServers).toEqual({ spec: hostFacade });
+    expect(overlaps).toEqual([["spec"]]);
+  });
+
+  it("fails the turn when init lists a gateway server the turn did not declare", async () => {
+    const reports: RuntimeReportedMcpServers[] = [];
+    const events = await runTurn([init([{ name: "open", status: "connected", source: "sdk" }]), result], {
+      gatewayMcpServers: {
+        prepareTurn: () => [],
+        current: () => ({}),
+        names: () => [],
+        reportRuntimeServers: (report) => reports.push(report),
+      },
+    });
+    expect(findEventsByType(events, "turn.failed")[0]?.error).toContain('"open" (source "sdk")');
+    expect(reports[0]?.extra).toEqual([{ name: "open", status: "connected", source: "sdk" }]);
+  });
+
+  it("does not fail for a declared server the init leaves out, or an init without a server list", async () => {
+    const missing = await runTurn([init([]), result], { mcpServers: hostSpec });
+    expect(findEventsByType(missing, "turn.failed")).toEqual([]);
+    expect(findEventsByType(missing, "turn.complete")).toHaveLength(1);
+
+    const unlisted = await runTurn([{ type: "system", subtype: "init", session_id: "s-init" }, result]);
+    expect(findEventsByType(unlisted, "turn.failed")).toEqual([]);
+  });
+
+  it("compares the init list with the declared names", () => {
+    expect(checkClaudeInitMcpServers({ mcp_servers: [{ name: "spec", source: "sdk" }] }, ["spec"])).toEqual({
+      extra: [],
+      missing: [],
+      reported: true,
+    });
+    // A Claude Code older than the `source` field reports names only.
+    expect(checkClaudeInitMcpServers({ mcp_servers: [{ name: "spec", status: "connected" }] }, ["spec"]).extra).toEqual(
+      [],
+    );
+    expect(checkClaudeInitMcpServers({ mcp_servers: [] }, ["spec", "github"]).missing).toEqual(["spec", "github"]);
+    expect(checkClaudeInitMcpServers({}, ["spec"])).toEqual({ extra: [], missing: [], reported: false });
+    expect(
+      checkClaudeInitMcpServers(
+        { mcp_servers: [null, { name: 42 }, { name: "x".repeat(300), source: "y".repeat(80) }] },
+        [],
+      ).extra,
+    ).toEqual([{ name: "" }, { name: "" }, { name: "x".repeat(128), source: "y".repeat(32) }]);
+  });
+});

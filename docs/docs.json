@@ -1,7 +1,7 @@
 {
   "$schema": "https://mintlify.com/docs.json",
   "name": "Ravi",
-  "description": "The daemon that gives Claude a life",
+  "description": "Run AI agents on your own machine and reach them from Slack, WhatsApp and the web.",
   "theme": "mint",
   "colors": {
     "primary": "#06B6D4",
@@ -12,11 +12,11 @@
     "body": "Fragment Mono",
     "heading": "DM Sans"
   },
-    "logo": {
+  "logo": {
     "light": "/logo-light.svg",
     "dark": "/logo-dark.svg"
   },
-  "favicon": "/favicon.png",
+  "favicon": "/favicon.svg",
   "cname": "docs.ravi.bot",
   "navbar": {
     "links": [
@@ -36,22 +36,48 @@
         "tab": "Get Started",
         "groups": [
           {
-            "group": "Getting Started",
+            "group": "Start here",
             "pages": [
               "index",
-              "start/quickstart",
-              "start/configuration",
-              "start/first-time-runbook"
+              "start/install",
+              "start/owner"
             ]
-          }
-        ]
-      },
-      {
-        "tab": "CLI",
-        "groups": [
+          },
           {
-            "group": "CLI Reference",
-            "pages": ["cli/overview"]
+            "group": "Connect a channel",
+            "pages": [
+              "channels/slack",
+              "channels/whatsapp"
+            ]
+          },
+          {
+            "group": "Console and Pages",
+            "pages": [
+              "console/login",
+              "console/pages",
+              "console/bases",
+              "console/cloud-agents",
+              "console/widgets",
+              "console/connectors",
+              "console/meetings",
+              "console/calendar",
+              "console/mcp"
+            ]
+          },
+          {
+            "group": "For organizations",
+            "pages": [
+              "organizations/overview",
+              "organizations/machines",
+              "organizations/data-flow",
+              "organizations/security"
+            ]
+          },
+          {
+            "group": "Build on Ravi",
+            "pages": [
+              "guides/sdk"
+            ]
           }
         ]
       },
@@ -59,39 +85,35 @@
         "tab": "Guides",
         "groups": [
           {
-            "group": "Messaging",
+            "group": "Conversations",
             "pages": [
-              "guides/contacts",
               "guides/sessions",
-              "guides/instances",
-              "guides/whatsapp-groups"
+              "guides/voice",
+              "guides/contacts",
+              "guides/routing",
+              "guides/knowledge"
             ]
           },
           {
             "group": "Automation",
             "pages": [
               "guides/cron-jobs",
-              "guides/triggers"
+              "guides/triggers",
+              "guides/heartbeat",
+              "guides/apps"
             ]
           },
           {
             "group": "Security",
             "pages": [
-              "guides/permissions"
-            ]
-          },
-          {
-            "group": "Integrations",
-            "pages": [
-              "guides/sdk",
-              "guides/copilot"
+              "guides/permissions",
+              "guides/mcp"
             ]
           },
           {
             "group": "Operations",
             "pages": [
-              "guides/nats-debugging",
-              "guides/development"
+              "guides/troubleshooting"
             ]
           }
         ]
@@ -100,20 +122,26 @@
         "tab": "Reference",
         "groups": [
           {
-            "group": "Features",
-            "pages": ["features/overview"]
+            "group": "CLI",
+            "pages": [
+              "cli/overview"
+            ]
           },
           {
-            "group": "Architecture",
-            "pages": ["architecture"]
-          },
-          {
-            "group": "NATS",
-            "pages": ["reference/nats-events"]
+            "group": "System",
+            "pages": [
+              "architecture",
+              "reference/configuration",
+              "reference/nats-events"
+            ]
           },
           {
             "group": "Tools",
-            "pages": ["reference/media", "reference/artifacts", "reference/skills"]
+            "pages": [
+              "reference/media",
+              "reference/artifacts",
+              "reference/skills"
+            ]
           }
         ]
       },
@@ -127,5 +155,135 @@
         ]
       }
     ]
-  }
+  },
+  "redirects": [
+    {
+      "source": "/start/quickstart",
+      "destination": "/start/install"
+    },
+    {
+      "source": "/start/first-time-runbook",
+      "destination": "/start/install"
+    },
+    {
+      "source": "/start/configuration",
+      "destination": "/reference/configuration"
+    },
+    {
+      "source": "/features/overview",
+      "destination": "/"
+    },
+    {
+      "source": "/guides/instances",
+      "destination": "/guides/routing"
+    },
+    {
+      "source": "/guides/whatsapp-groups",
+      "destination": "/guides/routing"
+    },
+    {
+      "source": "/guides/nats-debugging",
+      "destination": "/guides/troubleshooting"
+    },
+    {
+      "source": "/guides/copilot",
+      "destination": "/"
+    },
+    {
+      "source": "/guides/development",
+      "destination": "/architecture"
+    },
+    {
+      "source": "/session-trace-v1",
+      "destination": "/guides/troubleshooting"
+    },
+    {
+      "source": "/context-generator-contract",
+      "destination": "/architecture"
+    },
+    {
+      "source": "/context-guardian-contract-v0",
+      "destination": "/architecture"
+    },
+    {
+      "source": "/cross-send-acl",
+      "destination": "/guides/permissions"
+    },
+    {
+      "source": "/model-broker-runtime",
+      "destination": "/architecture"
+    },
+    {
+      "source": "/physical-orchestrator-group3",
+      "destination": "/architecture"
+    },
+    {
+      "source": "/physical-orchestrator-group4",
+      "destination": "/architecture"
+    },
+    {
+      "source": "/plan-instances",
+      "destination": "/guides/routing"
+    },
+    {
+      "source": "/ravi-delivery-barriers-v0",
+      "destination": "/guides/sessions"
+    },
+    {
+      "source": "/ravi-eval-harness-v0",
+      "destination": "/"
+    },
+    {
+      "source": "/ravi-specs-memory-prd",
+      "destination": "/"
+    },
+    {
+      "source": "/ravi-tag-system-v0",
+      "destination": "/cli/overview"
+    },
+    {
+      "source": "/ravi-task-runtime-v0",
+      "destination": "/cli/overview"
+    },
+    {
+      "source": "/ravi-v3-cli-stream-core",
+      "destination": "/architecture"
+    },
+    {
+      "source": "/runtime-provider-contract",
+      "destination": "/architecture"
+    },
+    {
+      "source": "/task-profiles-catalog-v1",
+      "destination": "/cli/overview"
+    },
+    {
+      "source": "/whatsapp-overlay-cockpit-v1-browser-validation-2026-03-28",
+      "destination": "/channels/whatsapp"
+    },
+    {
+      "source": "/whatsapp-overlay-cockpit-v1",
+      "destination": "/channels/whatsapp"
+    },
+    {
+      "source": "/whatsapp-overlay-manual-checklist",
+      "destination": "/channels/whatsapp"
+    },
+    {
+      "source": "/whatsapp-overlay-rbac",
+      "destination": "/channels/whatsapp"
+    },
+    {
+      "source": "/whatsapp-overlay-status",
+      "destination": "/channels/whatsapp"
+    },
+    {
+      "source": "/workflow-substrate-v0",
+      "destination": "/cli/overview"
+    },
+    {
+      "source": "/workflows-canonical",
+      "destination": "/cli/overview"
+    }
+  ]
 }

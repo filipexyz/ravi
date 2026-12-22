@@ -1,3 +1,4 @@
+import { appToolBeforeHookWants } from "../apps/hooks/tool-before.js";
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -137,7 +138,13 @@ export function loadRtkRewriteConfig(): RtkRewriteConfig {
   return { rules, rtkBinaryPath };
 }
 
-export function createRtkRewriteHook(): HookCallbackMatcher {
+export function createRtkRewriteHook(
+  options: {
+    getAgentId?: () => string | undefined;
+    /** Run inside the app tool-before hook (runtime/app-tool-before-hook.ts): never stands down. */
+    composedByAppHook?: boolean;
+  } = {},
+): HookCallbackMatcher {
   const config = loadRtkRewriteConfig();
 
   return {
@@ -150,6 +157,10 @@ export function createRtkRewriteHook(): HookCallbackMatcher {
         if (!command) return {};
 
         if (command.startsWith("rtk ") || command.startsWith("rtk:")) return {};
+        // While an app's tool-before hook wants Bash for this agent, this rewrite runs inside that hook instead, before
+        // the app (two hooks' rewrites of one call do not compose; spec apps/hooks). It never goes off.
+        const agentId = options.getAgentId?.();
+        if (!options.composedByAppHook && agentId && appToolBeforeHookWants(agentId, "Bash")) return {};
 
         for (const rule of config.rules) {
           if (rule.match.test(command)) {

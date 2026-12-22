@@ -1,5 +1,6 @@
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import "reflect-metadata";
-import { execSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
@@ -7,27 +8,28 @@ import { Command, CommandAccess, Group, Option, Returns } from "../decorators.js
 import { fail } from "../context.js";
 import { getRegistry } from "../registry-snapshot.js";
 import { ContractError, contractFail } from "../agent-contract.js";
-import { emitJson } from "../../sdk/openapi/index.js";
-import { emitAll, computeRegistryHash, compareSdkSource, type EmittedSdk } from "../../sdk/client-codegen/index.js";
 import {
-  emitAllSwift,
+  dartSdkSources,
+  snapshotSpecJson,
+  swiftSdkSources,
+  typeScriptSdkSources,
+} from "../../sdk/committed-artifacts.js";
+import { compareSdkSource, type EmittedSdk } from "../../sdk/client-codegen/index.js";
+import {
   compareSwiftSdkSource,
   type EmittedSwiftSdk,
   type GeneratedSwiftSdkFile,
 } from "../../sdk/swift-codegen/index.js";
-import {
-  emitAllDart,
-  compareDartSdkSource,
-  type EmittedDartSdk,
-  type GeneratedDartSdkFile,
-} from "../../sdk/dart-codegen/index.js";
+import { compareDartSdkSource, type EmittedDartSdk, type GeneratedDartSdkFile } from "../../sdk/dart-codegen/index.js";
 
+/** OpenAPI JSON as committed (fixed `info.version`; see `src/sdk/committed-artifacts.ts`). */
 function buildSpecJson(): string {
-  return emitJson(getRegistry());
+  return snapshotSpecJson(getRegistry());
 }
 
 function writeFileSafe(target: string, body: string): string {
-  const absolute = resolve(target);
+  // The caller's turn must be allowed to write there (a limited person only in its workspace).
+  const absolute = resolve(resolveCallerPath(target, "write"));
   mkdirSync(dirname(absolute), { recursive: true });
   writeFileSync(absolute, body, "utf8");
   return absolute;
@@ -108,16 +110,8 @@ const sdkCheckReturnSchema = z.object({
   files: z.array(z.string()),
 });
 
-function generatedSources(version: string): EmittedSdk {
-  const registry = getRegistry();
-  const hash = computeRegistryHash(registry);
-  return emitAll(registry, {
-    version: {
-      sdkVersion: version,
-      registryHash: hash,
-      gitSha: detectGitSha(),
-    },
-  });
+function generatedSources(version: string, stamp = false): EmittedSdk {
+  return typeScriptSdkSources(getRegistry(), version, stamp);
 }
 
 function generatedSourceMap(emitted: EmittedSdk): Record<GeneratedFileName, string> {
@@ -130,16 +124,8 @@ function generatedSourceMap(emitted: EmittedSdk): Record<GeneratedFileName, stri
   };
 }
 
-function generatedSwiftSources(version: string): EmittedSwiftSdk {
-  const registry = getRegistry();
-  const hash = computeRegistryHash(registry);
-  return emitAllSwift(registry, {
-    version: {
-      sdkVersion: version,
-      registryHash: hash,
-      gitSha: detectGitSha(),
-    },
-  });
+function generatedSwiftSources(version: string, stamp = false): EmittedSwiftSdk {
+  return swiftSdkSources(getRegistry(), version, stamp);
 }
 
 function generatedSwiftSourceMap(emitted: EmittedSwiftSdk): Record<GeneratedSwiftFileName, string> {
@@ -152,16 +138,8 @@ function generatedSwiftSourceMap(emitted: EmittedSwiftSdk): Record<GeneratedSwif
   };
 }
 
-function generatedDartSources(version: string): EmittedDartSdk {
-  const registry = getRegistry();
-  const hash = computeRegistryHash(registry);
-  return emitAllDart(registry, {
-    version: {
-      sdkVersion: version,
-      registryHash: hash,
-      gitSha: detectGitSha(),
-    },
-  });
+function generatedDartSources(version: string, stamp = false): EmittedDartSdk {
+  return dartSdkSources(getRegistry(), version, stamp);
 }
 
 function generatedDartSourceMap(emitted: EmittedDartSdk): Record<GeneratedDartFileName, string> {
@@ -172,18 +150,6 @@ function generatedDartSourceMap(emitted: EmittedDartSdk): Record<GeneratedDartFi
     "ravi_version.generated.dart": emitted.version,
     "ravi_streaming.generated.dart": emitted.streaming,
   };
-}
-
-function detectGitSha(): string {
-  try {
-    return execSync("git rev-parse --short=12 HEAD", {
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-      .toString()
-      .trim();
-  } catch {
-    return "unknown";
-  }
 }
 
 @Group({
@@ -239,7 +205,7 @@ export class SdkOpenApiCommands {
     try {
       const target = against?.trim();
       if (!target) fail("--against <path> is required.");
-      const absolute = resolve(target);
+      const absolute = resolve(resolveCallerPath(target, "read"));
       let stored: string;
       try {
         stored = readFileSync(absolute, "utf8");
@@ -260,11 +226,16 @@ export class SdkOpenApiCommands {
           "OPENAPI_DRIFT",
           `OpenAPI drift detected: ${absolute} differs from the live registry.`,
           {
-            asJson,
-            details: {
-              ...payload,
-              suggestedAction: "Re-run 'ravi sdk openapi emit --out <path>' to refresh the snapshot",
+            ...{
+              asJson,
+              details: {
+                ...payload,
+                suggestedAction: "Re-run 'ravi sdk openapi emit --out <path>' to refresh the snapshot",
+              },
             },
+            diagnostic: errorDiagnostic(`OpenAPI drift detected: ${absolute} differs from the live registry.`, {
+              operation: "sdk openapi check",
+            }),
           },
         );
       }
@@ -303,9 +274,15 @@ export class SdkClientCommands {
     version?: string,
     @Option({ flags: "--json", description: "Print the result payload as JSON" })
     asJson?: boolean,
+    @Option({
+      flags: "--stamp",
+      description:
+        "Write the real registry hash and git SHA into version.ts (npm release build only; never commit a stamped file)",
+    })
+    stamp?: boolean,
   ) {
     try {
-      const sources = generatedSources(version?.trim() || DEFAULT_TYPESCRIPT_SDK_VERSION);
+      const sources = generatedSources(version?.trim() || DEFAULT_TYPESCRIPT_SDK_VERSION, stamp === true);
       const sourceMap = generatedSourceMap(sources);
       const written: { file: GeneratedFileName; path: string; bytes: number }[] = [];
       for (const file of GENERATED_FILES) {
@@ -349,9 +326,9 @@ export class SdkClientCommands {
       const sources = generatedSources(version?.trim() || DEFAULT_TYPESCRIPT_SDK_VERSION);
       const sourceMap = generatedSourceMap(sources);
       const drift: { file: GeneratedFileName; reason: string; path: string }[] = [];
-      const dir = resolve(out);
+      const dir = resolve(resolveCallerPath(out, "read"));
       for (const file of GENERATED_FILES) {
-        const target = resolve(out, file);
+        const target = resolve(dir, file);
         let stored: string;
         try {
           stored = readFileSync(target, "utf8");
@@ -379,11 +356,16 @@ export class SdkClientCommands {
           "SDK_CLIENT_DRIFT",
           `${drift.length} TypeScript SDK artifact(s) differ from the live registry.`,
           {
-            asJson,
-            details: {
-              ...payload,
-              suggestedAction: "Re-run 'ravi sdk client generate' to refresh the generated client",
+            ...{
+              asJson,
+              details: {
+                ...payload,
+                suggestedAction: "Re-run 'ravi sdk client generate' to refresh the generated client",
+              },
             },
+            diagnostic: errorDiagnostic(`${drift.length} TypeScript SDK artifact(s) differ from the live registry.`, {
+              operation: "sdk client check",
+            }),
           },
         );
       }
@@ -422,9 +404,15 @@ export class SdkSwiftCommands {
     version?: string,
     @Option({ flags: "--json", description: "Print the result payload as JSON" })
     asJson?: boolean,
+    @Option({
+      flags: "--stamp",
+      description:
+        "Write the real registry hash and git SHA into RaviVersion.generated.swift (package builds only; never commit a stamped file)",
+    })
+    stamp?: boolean,
   ) {
     try {
-      const sources = generatedSwiftSources(version?.trim() || DEFAULT_SWIFT_SDK_VERSION);
+      const sources = generatedSwiftSources(version?.trim() || DEFAULT_SWIFT_SDK_VERSION, stamp === true);
       const sourceMap = generatedSwiftSourceMap(sources);
       const written: { file: GeneratedSwiftFileName; path: string; bytes: number }[] = [];
       for (const file of GENERATED_SWIFT_FILES) {
@@ -468,9 +456,9 @@ export class SdkSwiftCommands {
       const sources = generatedSwiftSources(version?.trim() || DEFAULT_SWIFT_SDK_VERSION);
       const sourceMap = generatedSwiftSourceMap(sources);
       const drift: { file: GeneratedSwiftFileName; reason: string; path: string }[] = [];
-      const dir = resolve(out);
+      const dir = resolve(resolveCallerPath(out, "read"));
       for (const file of GENERATED_SWIFT_FILES) {
-        const target = resolve(out, file);
+        const target = resolve(dir, file);
         let stored: string;
         try {
           stored = readFileSync(target, "utf8");
@@ -498,11 +486,16 @@ export class SdkSwiftCommands {
           "SDK_SWIFT_DRIFT",
           `${drift.length} Swift SDK artifact(s) differ from the live registry.`,
           {
-            asJson,
-            details: {
-              ...payload,
-              suggestedAction: "Re-run 'ravi sdk swift generate' to refresh the generated client",
+            ...{
+              asJson,
+              details: {
+                ...payload,
+                suggestedAction: "Re-run 'ravi sdk swift generate' to refresh the generated client",
+              },
             },
+            diagnostic: errorDiagnostic(`${drift.length} Swift SDK artifact(s) differ from the live registry.`, {
+              operation: "sdk swift check",
+            }),
           },
         );
       }
@@ -541,9 +534,15 @@ export class SdkDartCommands {
     version?: string,
     @Option({ flags: "--json", description: "Print the result payload as JSON" })
     asJson?: boolean,
+    @Option({
+      flags: "--stamp",
+      description:
+        "Write the real registry hash and git SHA into ravi_version.generated.dart (package builds only; never commit a stamped file)",
+    })
+    stamp?: boolean,
   ) {
     try {
-      const sources = generatedDartSources(version?.trim() || DEFAULT_DART_SDK_VERSION);
+      const sources = generatedDartSources(version?.trim() || DEFAULT_DART_SDK_VERSION, stamp === true);
       const sourceMap = generatedDartSourceMap(sources);
       const written: { file: GeneratedDartFileName; path: string; bytes: number }[] = [];
       for (const file of GENERATED_DART_FILES) {
@@ -587,9 +586,9 @@ export class SdkDartCommands {
       const sources = generatedDartSources(version?.trim() || DEFAULT_DART_SDK_VERSION);
       const sourceMap = generatedDartSourceMap(sources);
       const drift: { file: GeneratedDartFileName; reason: string; path: string }[] = [];
-      const dir = resolve(out);
+      const dir = resolve(resolveCallerPath(out, "read"));
       for (const file of GENERATED_DART_FILES) {
-        const target = resolve(out, file);
+        const target = resolve(dir, file);
         let stored: string;
         try {
           stored = readFileSync(target, "utf8");
@@ -617,11 +616,16 @@ export class SdkDartCommands {
           "SDK_DART_DRIFT",
           `${drift.length} Dart SDK artifact(s) differ from the live registry.`,
           {
-            asJson,
-            details: {
-              ...payload,
-              suggestedAction: "Re-run 'ravi sdk dart generate' to refresh the generated client",
+            ...{
+              asJson,
+              details: {
+                ...payload,
+                suggestedAction: "Re-run 'ravi sdk dart generate' to refresh the generated client",
+              },
             },
+            diagnostic: errorDiagnostic(`${drift.length} Dart SDK artifact(s) differ from the live registry.`, {
+              operation: "sdk dart check",
+            }),
           },
         );
       }

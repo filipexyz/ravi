@@ -139,10 +139,17 @@ function firstNonEmpty(...values: Array<string | undefined>): string | undefined
   return undefined;
 }
 
+/** Drop trailing slashes in one pass (a `/\/+$/` replace is quadratic on long runs of `/`). */
+function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end--;
+  return value.slice(0, end);
+}
+
 function normalizeBaseUrl(value: string): string {
-  const trimmed = value.trim().replace(/\/+$/, "");
+  const trimmed = stripTrailingSlashes(value.trim());
   try {
-    return new URL(trimmed).toString().replace(/\/+$/, "");
+    return stripTrailingSlashes(new URL(trimmed).toString());
   } catch {
     throw new Error(`createInheritedClient: invalid Ravi gateway URL: ${value}`);
   }

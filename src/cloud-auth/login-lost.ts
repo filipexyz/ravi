@@ -1,0 +1,87 @@
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { getRaviStateDir } from "../utils/paths.js";
+import { writeUserOnlyFile } from "./secret-backends.js";
+
+/**
+ * A record that the Console login of this machine was lost: a refresh was
+ * refused for good (the session was revoked or expired), so every Console
+ * command fails until the operator logs in again. The daemon reads it to warn
+ * the owner once; a new login (any successful write of credentials) removes it.
+ * No token is ever written here.
+ */
+export interface CloudLoginLost {
+  version: 1;
+  /** Stable id of this loss; the owner is warned once per id. */
+  id: string;
+  /** When the refusal happened (ISO). */
+  at: string;
+  /** The Console code of the refusal (AUTH_EXPIRED, INSTALLATION_REVOKED, ...). */
+  code: string;
+  /** Why it happened, in a sentence, with no secret. */
+  reason: string;
+  consoleUrl: string | null;
+  /** The Console user whose login was lost; a re-login is accepted only for this user. */
+  userId: string | null;
+  userEmail: string | null;
+  organizationName: string | null;
+}
+
+export function cloudLoginLostPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(getRaviStateDir(env), "cloud-auth", "login-lost.json");
+}
+
+/**
+ * Record the loss once. While a loss is recorded (until a new login removes
+ * it), later refusals are the same loss: several processes that still held
+ * the login in memory each get refused in turn, and each one must not become
+ * a new notice to the owner.
+ */
+export function recordCloudLoginLost(
+  input: Omit<CloudLoginLost, "version" | "id" | "at" | "userId"> & { at?: string; userId?: string | null },
+  env: NodeJS.ProcessEnv = process.env,
+): CloudLoginLost {
+  const existing = readCloudLoginLost(env);
+  if (existing) return existing;
+  const at = input.at ?? new Date().toISOString();
+  const record: CloudLoginLost = {
+    version: 1,
+    id: `${at}:${input.code}`,
+    at,
+    code: input.code,
+    reason: input.reason,
+    consoleUrl: input.consoleUrl,
+    userId: input.userId ?? null,
+    userEmail: input.userEmail,
+    organizationName: input.organizationName,
+  };
+  writeUserOnlyFile(cloudLoginLostPath(env), `${JSON.stringify(record, null, 2)}\n`);
+  return record;
+}
+
+export function readCloudLoginLost(env: NodeJS.ProcessEnv = process.env): CloudLoginLost | null {
+  const path = cloudLoginLostPath(env);
+  if (!existsSync(path)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<CloudLoginLost> | null;
+    if (!parsed || typeof parsed.id !== "string" || typeof parsed.code !== "string") return null;
+    return {
+      version: 1,
+      id: parsed.id,
+      at: typeof parsed.at === "string" ? parsed.at : "",
+      code: parsed.code,
+      reason: typeof parsed.reason === "string" ? parsed.reason : "",
+      consoleUrl: typeof parsed.consoleUrl === "string" ? parsed.consoleUrl : null,
+      userId: typeof parsed.userId === "string" ? parsed.userId : null,
+      userEmail: typeof parsed.userEmail === "string" ? parsed.userEmail : null,
+      organizationName: typeof parsed.organizationName === "string" ? parsed.organizationName : null,
+    };
+  } catch {
+    // no-cause: an unreadable record is treated as no record; the next refusal writes a fresh one.
+    return null;
+  }
+}
+
+export function clearCloudLoginLost(env: NodeJS.ProcessEnv = process.env): void {
+  rmSync(cloudLoginLostPath(env), { force: true });
+}

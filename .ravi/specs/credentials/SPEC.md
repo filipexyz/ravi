@@ -6,6 +6,7 @@ domain: credentials
 capabilities:
   - broker
   - controls
+  - slack-intake
 tags:
   - secrets
   - security
@@ -61,19 +62,27 @@ and runtime/model provider credential pools.
   credential selection and health.
 - `ravi credentials` MUST own provider/action connections and secret refs.
 - Provider secrets MUST NOT appear in chat, prompts, stdout, JSON output, logs,
-  traces, errors, audit rows, markdown, SQLite, or unencrypted local files.
+  traces, errors, audit rows, markdown or SQLite. The explicit local file backend
+  is permitted: broker-owned references, mode-0700 directory, mode-0600 secret
+  files, atomic writes. These files are plaintext protected by the host account;
+  ordinary working files, attachments and artifacts remain prohibited sinks.
 - Persistent metadata MUST store secret refs only, never secret values.
 - Persistent metadata MUST include lifecycle fields needed for safe operation:
   owner, purpose, scopes, status, created/updated timestamps, last used time,
   rotation time, expiration time and disabled time when available.
 - Public CLI/SDK output SHOULD prefer stable connection ids and redacted backend
   aliases over raw backend coordinates.
-- Local development SHOULD use macOS Keychain when available.
-- Production SHOULD use Vault/KMS or an equivalent secret manager.
+- Local storage SHOULD default to private files on Linux and macOS, without a
+  desktop or external service dependency. Keychain and Vault are optional.
+- Deployments requiring managed encryption or central key control SHOULD choose
+  Vault/KMS or an equivalent secret manager explicitly.
 - The broker MUST validate both caller identity and capabilities before
   resolving a provider secret.
-- Sensitive provider actions MUST request approval before resolving a provider
-  secret.
+- Sensitive provider actions MUST NOT ask for approval in a chat. From an
+  agent turn they fail as `approval_required` before the provider secret is
+  read; from the operator's terminal (no runtime context) they run. Providers in
+  `PROVIDERS_WITHOUT_APPROVAL` (`src/credentials/broker.ts`) have no
+  sensitive actions.
 - A provider action MUST require both:
   - `use:credential:<provider>:<connection>`
   - `execute:<provider>:<action>`
@@ -91,7 +100,8 @@ The credentials domain MAY depend on:
 
 - Ravi runtime context resolution.
 - Permission provider runtime.
-- Approval service.
+- The approval domain's grantor check (`actorCanGrantRequestedPermission`,
+  used by remote intake).
 - Ravi SQLite DB for metadata and audit.
 - Backend adapters for Keychain, Vault, KMS or equivalent stores.
 
@@ -120,6 +130,24 @@ The credentials domain MUST NOT depend on:
 - `runtime.credentials` grows Slack/Gmail semantics and becomes ambiguous.
 - Vault write overwrites sibling keys stored at the same KV v2 path.
 - Keychain write leaks secret through process args in production.
+- Keychain read returns a different string than was written: `security
+  find-generic-password -w` prints a value with a line break or another
+  non-printable byte as bare hex, indistinguishable from a secret made of hex
+  digits (a two-line Slack secret read back as hex and the adapter failed to
+  start, 05/12/2026). The backend MUST read with `-g` and parse the single
+  `password:` line in Apple's exact shape: empty, `"<printable text without a
+  backslash>"`, or `0x<UPPER HEX>` followed by ` ` and, when a byte is
+  printable, ` "<render>"` matching the bytes (`\ooo` for each non-printable
+  byte or backslash). The value is returned byte for byte: no trim, no
+  line-ending change. No line, more than one line, an unknown suffix, an empty
+  or odd hex marker, an annotation that does not match, or non-UTF-8 bytes fail
+  closed with `secret_unavailable`, never as other text. A missing item is exit
+  status 44, never matched by message text. Items written before this rule read
+  back correctly: only the read changed.
+- A provider secret that does not parse fails the adapter with a stable,
+  non-secret code (for Slack `slack_secret_empty`, `slack_secret_json_invalid`,
+  `slack_secret_tokens_missing`) that `ravi channels status` shows next to
+  `startup_failed`; the message never quotes the secret.
 - Audit/log rows include authorization headers, provider tokens or raw backend
   response bodies.
 - Implementation satisfies broker behavior but lacks lifecycle/evidence fields,

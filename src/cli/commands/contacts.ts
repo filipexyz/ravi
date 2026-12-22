@@ -1,3 +1,4 @@
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 /**
  * Contacts Commands - Contact management CLI (v2 with identities)
  */
@@ -5,10 +6,22 @@
 import "reflect-metadata";
 import { Group, Command, CommandAccess, Scope, Arg, Option } from "../decorators.js";
 import { fail } from "../context.js";
+import { resolveContactPolicyActor } from "../contact-policy-actor.js";
+import {
+  breakGlassPreviewPlanFields,
+  callerIsAgentOrRemote,
+  previewBreakGlassRefusal,
+} from "../../permissions/break-glass.js";
 import { ContractError, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { buildCliOffsetPagination, paginateCliItems, parseCliListLimit, parseCliListOffset } from "../pagination.js";
-import { commandEnvelopeReturnSchema, declareCommandReturns } from "./operational-return-schemas.js";
+import {
+  commandEnvelopeReturnSchema,
+  declareCommandReturns,
+  platformIdentityLinkReturnSchema,
+  platformIdentityUnlinkAgentReturnSchema,
+} from "./operational-return-schemas.js";
 import { nats } from "../../nats.js";
+import { resolvePendingContact } from "../pending-contact.js";
 
 /** Notify gateway that config changed */
 function emitConfigChanged() {
@@ -35,7 +48,11 @@ import {
   removeContactTag,
   setOptOut,
   linkContactIdentity,
+  unlinkAgentPlatformIdentity,
   unlinkContactIdentity,
+  getPlatformIdentityById,
+  type PlatformIdentity,
+  upsertAgentPlatformIdentity,
   mergeContacts,
   getContactDetails,
   listContactEvents,
@@ -60,8 +77,10 @@ import {
   listAccountPendingChats,
 } from "../../contacts.js";
 import {
+  dbGetAgent,
   dbGetInstance,
   dbGetInstanceByInstanceId,
+  dbListAgents,
   dbListMessageMetaByContactId,
   dbListRoutes,
   type MessageMetadata,
@@ -73,7 +92,28 @@ import {
   type ContactSessionSummary,
 } from "../../session-trace/session-trace-db.js";
 import type { SessionEventRecord } from "../../session-trace/types.js";
-import { getScopeContext, isScopeEnforced, canAccessContact, canWriteContacts } from "../../permissions/scope.js";
+import {
+  getScopeContext,
+  isScopeEnforced,
+  canAccessContact,
+  canViewAgent,
+  canWriteContacts,
+  filterVisibleAgents,
+} from "../../permissions/scope.js";
+import {
+  assertIdentityNotOfBlockedContact,
+  assertMayBlock,
+  assertOwnerMayMergeBlocked,
+  planBlockedMerge,
+} from "../../permissions/source/block-policy.js";
+import { applyBlockRevocation, planBlockRevocation } from "../../permissions/source/block-revocation.js";
+import {
+  assertBreakGlassTagWriteAllowed,
+  assertNoBreakGlassContactChange,
+  assertPermissionTagWriteAuthority,
+  assertPrivilegedContactWriteAuthority,
+  isPermissionPolicyTag,
+} from "../../permissions/privileged-contact-writes.js";
 import { printInspectionBlock, printInspectionField } from "../inspection-output.js";
 
 const CONTACT_DB_META = { source: "contact-db", freshness: "persisted" } as const;
@@ -383,11 +423,11 @@ function assertCanReadContactTimeline(op: string, contactRef: string, asJson?: b
   assertCanReadContact(op, contactRef, asJson);
 }
 
-function canViewPendingAccountEntry(entry: { phone: string; pendingKind?: string }): boolean {
+function canViewPendingAccountEntry(entry: { accountId: string; phone: string; pendingKind?: string }): boolean {
   const scopeCtx = getScopeContext();
   if (!isScopeEnforced(scopeCtx)) return true;
   if (entry.pendingKind === "chat") return canWriteContacts(scopeCtx);
-  const contact = getContact(entry.phone);
+  const { contact } = resolvePendingContact(entry);
   return contact ? canReadContactRecord(scopeCtx, contact) : canWriteContacts(scopeCtx);
 }
 
@@ -406,11 +446,14 @@ function canViewPendingAccountEntry(entry: { phone: string; pendingKind?: string
 function failContactNotFound(op: string, contactRef: string, asJson?: boolean): never {
   const candidates = filterVisibleContacts(getAllContacts()).flatMap((contact) => [contact.id, contact.name ?? ""]);
   contractFail(op, "CONTACT_NOT_FOUND", `Contact not found: ${contactRef}`, {
-    asJson,
-    details: {
-      suggestedAction: "Check the contact id/identity (see suggestions for similar visible contacts)",
-      suggestions: suggestSimilar(contactRef, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: "Check the contact id/identity (see suggestions for similar visible contacts)",
+        suggestions: suggestSimilar(contactRef, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`Contact not found: ${contactRef}`, { operation: op }),
   });
 }
 
@@ -420,6 +463,13 @@ function failContactNotFound(op: string, contactRef: string, asJson?: boolean): 
  * envelope, let ContractError pass through untouched, and keep every other
  * error on the legacy fail() path.
  */
+/** Permission tags added or removed when a contact's tag list is replaced. */
+function changedPermissionTags(current: readonly string[], next: readonly string[]): string[] {
+  const before = new Set(current.filter(isPermissionPolicyTag));
+  const after = new Set(next.filter(isPermissionPolicyTag));
+  return [...[...after].filter((tag) => !before.has(tag)), ...[...before].filter((tag) => !after.has(tag))];
+}
+
 function rethrowContactCommandError(op: string, contactRef: string, err: unknown, asJson?: boolean): never {
   if (err instanceof ContractError) throw err;
   const message = err instanceof Error ? err.message : String(err);
@@ -531,7 +581,7 @@ export class ContactsCommands {
       accountPendingContacts: accountPendingContacts.map((entry) => ({
         ...entry,
         type: entry.chatType,
-        contact: serializeContactMaybe(getContact(entry.phone)),
+        contact: serializeContactMaybe(resolvePendingContact(entry).contact),
       })),
       pendingChats: pendingChats.map((entry) => ({
         ...entry,
@@ -541,7 +591,7 @@ export class ContactsCommands {
       accountPending: accountPending.map((entry) => ({
         ...entry,
         type: entry.chatType,
-        contact: entry.pendingKind === "contact" ? serializeContactMaybe(getContact(entry.phone)) : null,
+        contact: entry.pendingKind === "contact" ? serializeContactMaybe(resolvePendingContact(entry).contact) : null,
       })),
     };
     if (asJson) {
@@ -571,15 +621,15 @@ export class ContactsCommands {
       console.log("  ------------  --------------------  ---------------------------------   ----------");
       for (const entry of accountPendingContacts) {
         const acct = entry.accountId.padEnd(12);
-        const contact = getContact(entry.phone);
+        const { contact, channel } = resolvePendingContact(entry);
         const name = (contact?.name || entry.name || "-").slice(0, 20).padEnd(20);
         const identities = contact
           ? formatIdentitiesShort(contact, 35).padEnd(35)
-          : `phone ${entry.phone}`.slice(0, 35).padEnd(35);
+          : `${channel} ${entry.phone}`.slice(0, 35).padEnd(35);
         const since = new Date(entry.updatedAt).toISOString().split("T")[0];
         console.log(`  ${acct}  ${name}  ${identities}   ${since}`);
       }
-      console.log("\nApprove: ravi instances pending approve <instance> <phone>");
+      console.log("\nApprove: ravi instances pending approve <instance> <identity>");
       console.log("Add route: ravi instances routes add <instance> <pattern> <agent>");
     }
 
@@ -742,6 +792,9 @@ export class ContactsCommands {
 
     let contact = null as ReturnType<typeof getContact>;
     let normalized = identity.trim();
+    // add allows an existing contact too: never activate a dormant break-glass one.
+    const existingForAdd = getContact(identity.trim());
+    if (existingForAdd) assertNoBreakGlassContactChange("contacts add", [existingForAdd.id]);
     if (requestedChannel) {
       const resolvedInstanceId = resolveContactInstanceRef(instanceId);
       if (["slack", "telegram", "discord"].includes(requestedChannel) && !resolvedInstanceId) {
@@ -755,6 +808,7 @@ export class ContactsCommands {
           ...(name ? { name } : {}),
           status: "allowed",
           source: "manual",
+          actor: resolveContactPolicyActor(),
         });
         normalized =
           contact.identities.find((entry) => entry.platform === requestedChannel)?.value ??
@@ -773,12 +827,12 @@ export class ContactsCommands {
       if (normalized.startsWith("group:")) {
         fail("Groups/chats are not contacts. Use chat or route review surfaces for group identities.");
       }
-      upsertContact(normalized, name ?? null, "allowed", "manual");
+      upsertContact(normalized, name ?? null, "allowed", "manual", resolveContactPolicyActor());
       contact = getContact(normalized);
     }
     if (contact && agentIds) {
       const agents = parseAgentIds(agentIds) ?? [];
-      updateContact(contact.id, { allowedAgents: agents });
+      updateContact(contact.id, { allowedAgents: agents }, resolveContactPolicyActor());
     }
     if (contact && kind) {
       setContactKind(contact.id, kind as "person" | "org");
@@ -827,14 +881,16 @@ export class ContactsCommands {
       failContactNotFound("contacts approve", contactRef, asJson);
     }
     failIfChatContact(contactRef, contact);
+    assertNoBreakGlassContactChange("contacts approve", [contact.id]);
 
-    allowContact(contact.phone);
+    // Write to the contact that was checked, not whatever the phone resolves to.
+    allowContact(contact.id, resolveContactPolicyActor());
     if (replyMode) {
-      setContactReplyMode(contact.phone, replyMode as ReplyMode);
+      setContactReplyMode(contact.id, replyMode as ReplyMode, resolveContactPolicyActor());
     }
     if (agentIds) {
       const agents = parseAgentIds(agentIds) ?? [];
-      updateContact(contact.id, { allowedAgents: agents });
+      updateContact(contact.id, { allowedAgents: agents }, resolveContactPolicyActor());
     }
     emitConfigChanged();
 
@@ -924,7 +980,8 @@ export class ContactsCommands {
       failContactNotFound("contacts allow", contactRef, asJson);
     }
     failIfChatContact(contactRef, contact);
-    allowContact(contact.phone);
+    assertNoBreakGlassContactChange("contacts allow", [contact.id]);
+    allowContact(contact.id, resolveContactPolicyActor());
     const updated = getUpdatedContact(contact);
     const payload = {
       status: "allowed" as const,
@@ -947,6 +1004,11 @@ export class ContactsCommands {
   block(
     @Arg("contact", { description: "Contact ID or identity" }) contactRef: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+    @Option({
+      flags: "--dry-run",
+      description: "Show the access the block takes away and write nothing (exit 3)",
+    })
+    dryRun?: boolean,
   ) {
     failIfChatContact(contactRef);
     const contact = getContact(contactRef);
@@ -954,18 +1016,44 @@ export class ContactsCommands {
       failContactNotFound("contacts block", contactRef, asJson);
     }
     failIfChatContact(contactRef, contact);
-    blockContact(contact.phone);
+    assertMayBlock(contact);
+    const plan = planBlockRevocation(contact.id);
+    if (dryRun === true) {
+      contractDryRun(
+        "contacts block",
+        {
+          contact: contact.id,
+          chatGrantsToRevoke: plan.grants.length,
+          permissionTagsToRemove: plan.tags,
+          revokesAccess: true,
+        },
+        {
+          asJson,
+          rerun: {
+            message: "Re-run without --dry-run to block.",
+            suggestedAction: "Re-run 'contacts block' without --dry-run",
+          },
+        },
+      );
+    }
+    // The access goes first: if this stops half way the contact is still allowed and running the command again finishes it.
+    const revoked = applyBlockRevocation(plan, contact.phone, resolveContactPolicyActor());
+    blockContact(contact.phone, resolveContactPolicyActor());
     const updated = getUpdatedContact(contact);
     const payload = {
       status: "blocked" as const,
       target: contactRef,
       contact: serializeContact(updated),
       changedCount: 1,
+      revoked,
     };
     if (asJson) {
       printJson(payload);
     } else {
       console.log(`✗ Contact blocked: ${contact.id} (${contact.name || formatPhone(contact.phone)})`);
+      console.log(
+        `  Access revoked: ${revoked.grantsRevoked} chat grant(s), ${revoked.tagsRemoved} permission tag(s), ${revoked.liveContextsRevoked} live turn(s).`,
+      );
     }
     emitConfigChanged();
     return payload;
@@ -993,40 +1081,53 @@ export class ContactsCommands {
       if (value !== "auto" && value !== "mention") {
         fail("Mode must be 'auto' or 'mention'");
       }
-      setContactReplyMode(contact.phone, value as ReplyMode);
+      setContactReplyMode(contact.phone, value as ReplyMode, resolveContactPolicyActor());
       if (!asJson) console.log(`✓ Mode set: ${contact.id} → ${value}`);
     } else if (key === "email") {
       jsonValue = value === "-" ? null : value;
-      updateContact(contact.id, { email: jsonValue as string | null });
+      // primary_email resolves inbound senders, so it is an identity key.
+      if (jsonValue !== null && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(jsonValue))) {
+        fail(`Invalid email: ${value}`);
+      }
+      assertPrivilegedContactWriteAuthority("contacts set email", [contact.id]);
+      updateContact(contact.id, { email: jsonValue as string | null }, resolveContactPolicyActor());
       if (!asJson) console.log(`✓ Email set: ${contact.id} → ${value}`);
     } else if (key === "name") {
       jsonValue = value === "-" ? null : value;
-      updateContact(contact.id, { name: jsonValue as string | null });
+      updateContact(contact.id, { name: jsonValue as string | null }, resolveContactPolicyActor());
       if (!asJson) console.log(`✓ Name set: ${contact.id} → ${value}`);
     } else if (key === "tags") {
+      let tags: unknown;
       try {
-        const tags = JSON.parse(value);
-        if (!Array.isArray(tags)) fail("Tags must be a JSON array");
-        jsonValue = tags;
-        updateContact(contact.id, { tags });
-        if (!asJson) console.log(`✓ Tags set: ${contact.id} → ${value}`);
+        tags = JSON.parse(value);
       } catch {
         fail('Tags must be a valid JSON array, e.g. \'["lead","vip"]\'');
       }
+      if (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string")) fail("Tags must be a JSON array");
+      assertPermissionTagWriteAuthority("contacts set tags", changedPermissionTags(contact.tags, tags));
+      assertBreakGlassTagWriteAllowed(
+        "contacts set tags",
+        tags.filter((tag) => !contact.tags.includes(tag)),
+      );
+      jsonValue = tags;
+      updateContact(contact.id, { tags }, resolveContactPolicyActor());
+      if (!asJson) console.log(`✓ Tags set: ${contact.id} → ${value}`);
     } else if (key === "notes") {
       try {
         const notes = JSON.parse(value);
         if (typeof notes !== "object" || Array.isArray(notes)) fail("Notes must be a JSON object");
         jsonValue = notes;
-        updateContact(contact.id, { notes });
+        updateContact(contact.id, { notes }, resolveContactPolicyActor());
         if (!asJson) console.log(`✓ Notes set: ${contact.id}`);
       } catch {
         fail('Notes must be a valid JSON object, e.g. \'{"empresa":"Acme"}\'');
       }
     } else if (key === "opt-out" || key === "optout") {
       const boolValue = value === "true" || value === "yes" || value === "1";
+      // Clearing opt-out reactivates a dormant admin: same rule as allowing it.
+      if (!boolValue) assertNoBreakGlassContactChange("contacts set opt-out", [contact.id]);
       jsonValue = boolValue;
-      setOptOut(contact.phone, boolValue);
+      setOptOut(contact.phone, boolValue, resolveContactPolicyActor());
       if (!asJson) console.log(`✓ Opt-out set: ${contact.id} → ${boolValue ? "yes" : "no"}`);
     } else if (key === "source") {
       const validSources = ["inbound", "outbound", "manual", "discovered"];
@@ -1034,12 +1135,12 @@ export class ContactsCommands {
         fail(`Source must be one of: ${validSources.join(", ")} (or '-' to clear)`);
       }
       jsonValue = value === "-" ? null : (value as ContactSource);
-      updateContact(contact.id, { source: jsonValue as ContactSource | null });
+      updateContact(contact.id, { source: jsonValue as ContactSource | null }, resolveContactPolicyActor());
       if (!asJson) console.log(`✓ Source set: ${contact.id} → ${value}`);
     } else if (key === "allowed-agents") {
       if (value === "-" || value === "null") {
         jsonValue = null;
-        updateContact(contact.id, { allowedAgents: null });
+        updateContact(contact.id, { allowedAgents: null }, resolveContactPolicyActor());
         if (!asJson) console.log(`✓ Allowed agents cleared: ${contact.id} → (all)`);
       } else {
         try {
@@ -1048,7 +1149,7 @@ export class ContactsCommands {
             fail("allowed-agents must be a JSON array of strings");
           }
           jsonValue = agents;
-          updateContact(contact.id, { allowedAgents: agents });
+          updateContact(contact.id, { allowedAgents: agents }, resolveContactPolicyActor());
           if (!asJson) console.log(`✓ Allowed agents set: ${contact.id} → ${agents.join(", ")}`);
         } catch {
           fail("allowed-agents must be a valid JSON array, e.g. '[\"main\",\"sentinel\"]' (or '-' to clear)");
@@ -1650,7 +1751,9 @@ export class ContactsCommands {
       failContactNotFound("contacts tag", contactRef, asJson);
     }
 
-    addContactTag(contact.phone, tag);
+    assertPermissionTagWriteAuthority("contacts tag", [tag]);
+    assertBreakGlassTagWriteAllowed("contacts tag", [tag]);
+    addContactTag(contact.phone, tag, resolveContactPolicyActor());
     const payload = {
       status: "tag_added" as const,
       target: contactRef,
@@ -1679,7 +1782,8 @@ export class ContactsCommands {
       failContactNotFound("contacts untag", contactRef, asJson);
     }
 
-    removeContactTag(contact.phone, tag);
+    assertPermissionTagWriteAuthority("contacts untag", [tag]);
+    removeContactTag(contact.phone, tag, resolveContactPolicyActor());
     const payload = {
       status: "tag_removed" as const,
       target: contactRef,
@@ -1709,6 +1813,11 @@ export class ContactsCommands {
   ) {
     if (!channel) fail("--channel is required");
     if (!platformUserId) fail("--id is required");
+    const linkTarget = getContact(contactRef);
+    if (linkTarget) {
+      assertPrivilegedContactWriteAuthority("contacts link", [linkTarget.id]);
+      assertIdentityNotOfBlockedContact("contacts link", linkTarget.id, linkTarget.status);
+    }
 
     try {
       const details = linkContactIdentity(contactRef, {
@@ -1739,6 +1848,86 @@ export class ContactsCommands {
   }
 
   @Scope("writeContacts")
+  @Command({
+    name: "link-agent",
+    description: "Link a platform identity to an agent (bot senders resolve to an agent actor)",
+  })
+  @CommandAccess({ kind: "mutate", resource: "contacts", action: "link-agent", risk: "medium" })
+  linkAgent(
+    @Arg("agent", { description: "Agent ID that owns the platform identity" }) agentId: string,
+    @Option({ flags: "--channel <channel>", description: "Channel, e.g. slack, telegram, discord" })
+    channel?: string,
+    @Option({ flags: "--id <platformUserId>", description: "Platform user ID" })
+    platformUserId?: string,
+    @Option({ flags: "--instance <id>", description: "Channel instance ID" }) instanceId?: string,
+    @Option({ flags: "--name <text>", description: "Platform display name" }) platformDisplayName?: string,
+    @Option({ flags: "--reason <text>", description: "Reason for the link audit event" }) reason?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    if (!channel) {
+      contractFail("contacts link-agent", "USAGE_ERROR", "--channel is required", {
+        ...{ asJson, exitCode: 2 },
+        diagnostic: errorDiagnostic(reason, { operation: "contacts link-agent" }),
+      });
+    }
+    if (!platformUserId) {
+      contractFail("contacts link-agent", "USAGE_ERROR", "--id is required", {
+        ...{ asJson, exitCode: 2 },
+        diagnostic: errorDiagnostic(reason, { operation: "contacts link-agent" }),
+      });
+    }
+    const scopeCtx = getScopeContext();
+    const targetAgent = dbGetAgent(agentId);
+    // A caller scoped to one agent must not link an identity to an agent it
+    // cannot see, nor learn about agents outside its scope through suggestions.
+    const targetVisible = Boolean(targetAgent) && (!isScopeEnforced(scopeCtx) || canViewAgent(scopeCtx, agentId));
+    if (!targetVisible) {
+      const candidates = filterVisibleAgents(scopeCtx, dbListAgents()).flatMap((agent) => [agent.id, agent.name]);
+      contractFail("contacts link-agent", "AGENT_NOT_FOUND", `Agent not found: ${agentId}`, {
+        ...{
+          asJson,
+          details: { suggestions: suggestSimilar(agentId, candidates, 3) },
+        },
+        diagnostic: errorDiagnostic(reason, { operation: "contacts link-agent" }),
+      });
+    }
+
+    try {
+      const identity = upsertAgentPlatformIdentity({
+        agentId,
+        channel,
+        instanceId: instanceId ?? null,
+        platformUserId,
+        platformDisplayName: platformDisplayName ?? null,
+        linkedBy: "cli",
+        linkReason: reason ?? "cli_link_agent",
+      });
+      const payload = {
+        status: "linked" as const,
+        agent: agentId,
+        identity: {
+          id: identity.id,
+          channel: identity.channel,
+          instanceId: identity.instanceId,
+          platformUserId: identity.platformUserId,
+          ownerType: identity.ownerType,
+          ownerId: identity.ownerId,
+        },
+      };
+      if (asJson) {
+        printJson(payload);
+      } else {
+        console.log(
+          `✓ Identity linked to agent ${agentId}: ${platformIcon(channel)} ${platformUserId} (${identity.id})`,
+        );
+      }
+      return payload;
+    } catch (err: any) {
+      fail(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  @Scope("writeContacts")
   @Command({ name: "unlink", description: "Unlink a platform identity from its contact" })
   @CommandAccess({ kind: "mutate", resource: "contacts", action: "unlink", risk: "medium" })
   unlink(
@@ -1749,7 +1938,33 @@ export class ContactsCommands {
     instanceId?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
-    const details = unlinkContactIdentity(platformIdentityRef, reason ?? null, { channel, instanceId });
+    let details: ReturnType<typeof unlinkContactIdentity>;
+    try {
+      details = unlinkContactIdentity(platformIdentityRef, reason ?? null, { channel, instanceId });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const ownedBy = /^Platform identity (\S+) is owned by (\S+), not a contact$/.exec(message);
+      if (ownedBy) {
+        const [, identityId, ownerType] = ownedBy;
+        contractFail("contacts unlink", "IDENTITY_NOT_CONTACT_OWNED", message, {
+          asJson,
+          exitCode: 1,
+          details:
+            ownerType === "agent"
+              ? { suggestedAction: `Remove an agent-owned identity with: ravi contacts unlink-agent ${identityId}` }
+              : {},
+          diagnostic: errorDiagnostic(err, { operation: "contacts unlink" }),
+        });
+      }
+      if (/is ambiguous \(\d+ matches\)/.test(message)) {
+        contractFail("contacts unlink", "IDENTITY_AMBIGUOUS", message, {
+          asJson,
+          exitCode: 1,
+          diagnostic: errorDiagnostic(err, { operation: "contacts unlink" }),
+        });
+      }
+      throw err;
+    }
     const payload = {
       status: details ? ("unlinked" as const) : ("not_found" as const),
       platformIdentity: platformIdentityRef,
@@ -1766,6 +1981,102 @@ export class ContactsCommands {
       console.log(`Platform identity not found: ${platformIdentityRef}`);
     } else {
       console.log(`✓ Identity unlinked: ${platformIdentityRef}`);
+    }
+    return payload;
+  }
+
+  @Scope("writeContacts")
+  @Command({
+    name: "unlink-agent",
+    description:
+      "Remove an agent-owned platform identity (operator terminal only; the number stops resolving as that agent)",
+  })
+  @CommandAccess({ kind: "mutate", resource: "contacts", action: "unlink-agent", risk: "medium" })
+  unlinkAgent(
+    @Arg("platformIdentity", { description: "Agent-owned platform identity ID (pi_...)" }) platformIdentityId: string,
+    @Option({ flags: "--reason <text>", description: "Reason for the unlink audit event" }) reason?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    const op = "contacts unlink-agent";
+    const diagnostic = errorDiagnostic(reason, { operation: op });
+    if (!platformIdentityId.trim().startsWith("pi_")) {
+      contractFail(op, "USAGE_ERROR", "Pass the platform identity id (pi_...); values are ambiguous across instances", {
+        asJson,
+        exitCode: 2,
+        details: { suggestedAction: "Find the pi_ id with: ravi contacts info <contact> --json" },
+        diagnostic,
+      });
+    }
+    // Removing an agent identity turns that agent's loop and echo suppression
+    // off for the number: it is the operator's call, from a terminal. No agent
+    // turn (its own identity or another agent's) and no Console invocation.
+    if (callerIsAgentOrRemote()) {
+      contractFail(
+        op,
+        "OPERATOR_TERMINAL_REQUIRED",
+        "Removing an agent identity turns off that agent's loop and echo suppression for the number; only the operator terminal does it.",
+        {
+          asJson,
+          exitCode: 3,
+          details: {
+            suggestedAction: `Ask the operator to run, from a terminal: ravi contacts unlink-agent ${platformIdentityId.trim()}`,
+          },
+          diagnostic,
+        },
+      );
+    }
+    const notFound = (): never =>
+      contractFail(op, "IDENTITY_NOT_FOUND", `Agent platform identity not found: ${platformIdentityId}`, {
+        asJson,
+        exitCode: 1,
+        diagnostic,
+      });
+    // A caller scoped to some agents must not unlink, nor learn about, an
+    // identity of an agent it cannot see: it gets the same not-found answer.
+    const scopeCtx = getScopeContext();
+    const canSeeOwner = (ownerId: string | null) =>
+      !isScopeEnforced(scopeCtx) || (ownerId !== null && canViewAgent(scopeCtx, ownerId));
+    const existing = getPlatformIdentityById(platformIdentityId.trim()) ?? notFound();
+    if (existing.ownerType !== "agent") {
+      contractFail(
+        op,
+        "IDENTITY_NOT_AGENT_OWNED",
+        `Platform identity ${existing.id} is owned by ${existing.ownerType ?? "nobody"}, not an agent`,
+        {
+          asJson,
+          exitCode: 1,
+          details:
+            existing.ownerType === "contact"
+              ? { suggestedAction: `A contact-owned identity is removed with: ravi contacts unlink ${existing.id}` }
+              : {},
+          diagnostic,
+        },
+      );
+    }
+    if (!canSeeOwner(existing.ownerId)) notFound();
+
+    const unlinkReason = reason?.trim() || "cli_unlink_agent";
+    const result = unlinkAgentPlatformIdentity(existing.id, unlinkReason, resolveContactPolicyActor());
+    const identity: PlatformIdentity = result.status === "unlinked" ? result.identity : notFound();
+    const payload = {
+      status: "unlinked" as const,
+      agent: identity.ownerId ?? "",
+      reason: unlinkReason,
+      identity: {
+        id: identity.id,
+        channel: identity.channel,
+        instanceId: identity.instanceId,
+        platformUserId: identity.platformUserId,
+        ownerType: identity.ownerType,
+        ownerId: identity.ownerId,
+        linkReason: identity.linkReason,
+      },
+      changedCount: 1,
+    };
+    if (asJson) {
+      printJson(payload);
+    } else {
+      console.log(`✓ Agent identity unlinked: ${identity.id} (agent ${identity.ownerId ?? "-"}, ${identity.channel})`);
     }
     return payload;
   }
@@ -1827,6 +2138,17 @@ export class ContactsCommands {
     const source = getContact(sourceRef);
     if (!target) failContactNotFound("contacts merge", targetRef, asJson);
     if (!source) failContactNotFound("contacts merge", sourceRef, asJson);
+    // The write path throws; a preview shows the plan even when break-glass would refuse the merge
+    // (a dry-run writes nothing). The admin-authority refusal still blocks the preview.
+    const mergeCheck = () => {
+      assertPrivilegedContactWriteAuthority("contacts merge", [source.id, target.id]);
+      // A block is the owner's: merging into or out of a blocked contact would move its identities past the block.
+      assertOwnerMayMergeBlocked("contacts merge", source.id, source.status);
+      assertOwnerMayMergeBlocked("contacts merge", target.id, target.status);
+      planBlockedMerge(source, target);
+    };
+    if (execute === true) mergeCheck();
+    const breakGlassRefusal = execute === true ? null : previewBreakGlassRefusal(mergeCheck);
 
     if (execute !== true) {
       // Write brake (Manual v2 7.8): the merge deletes the source contact and
@@ -1839,13 +2161,36 @@ export class ContactsCommands {
           target: target.id,
           targetNamePresent: Boolean(target.name?.trim()),
           identitiesToMove: source.identities.length,
+          ...(breakGlassRefusal ? breakGlassPreviewPlanFields() : {}),
         },
-        { asJson },
+        {
+          asJson,
+          ...(breakGlassRefusal
+            ? {
+                rerun: {
+                  message: `Applying it needs the operator: ${breakGlassRefusal.message}`,
+                  suggestedAction:
+                    breakGlassRefusal.suggestedAction ?? "Ask the operator to run this command from a terminal",
+                },
+              }
+            : {}),
+        },
       );
     }
 
     try {
+      const mergePlan = planBlockedMerge(source, target);
+      if (mergePlan === "block-survivor" && target.status !== "blocked") {
+        // Block the survivor BEFORE the merge: if the process stops in between, nothing was merged and the survivor is
+        // blocked, the safe side. The access it carries goes first, so a half-done run leaves it allowed, not half-blocked.
+        applyBlockRevocation(planBlockRevocation(target.id), target.phone, resolveContactPolicyActor());
+        blockContact(target.phone, resolveContactPolicyActor());
+      }
       const result = mergeContacts(target.id, source.id);
+      if (mergePlan === "block-survivor") {
+        // Anything the merge moved onto the survivor goes too.
+        applyBlockRevocation(planBlockRevocation(target.id), target.phone, resolveContactPolicyActor());
+      }
       const payload = {
         status: "merged" as const,
         target: targetRef,
@@ -2018,6 +2363,7 @@ declareCommandReturns(ContactsCommands, {
   get: commandEnvelopeReturnSchema,
   info: commandEnvelopeReturnSchema,
   link: commandEnvelopeReturnSchema,
+  linkAgent: platformIdentityLinkReturnSchema,
   list: commandEnvelopeReturnSchema,
   merge: commandEnvelopeReturnSchema,
   messages: commandEnvelopeReturnSchema,
@@ -2030,6 +2376,7 @@ declareCommandReturns(ContactsCommands, {
   tag: commandEnvelopeReturnSchema,
   timeline: commandEnvelopeReturnSchema,
   unlink: commandEnvelopeReturnSchema,
+  unlinkAgent: platformIdentityUnlinkAgentReturnSchema,
   untag: commandEnvelopeReturnSchema,
 });
 

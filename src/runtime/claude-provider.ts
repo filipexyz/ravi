@@ -4,8 +4,20 @@ import {
   type Options,
   type PermissionResult,
   type Query,
+  type SDKAssistantMessageError,
+  type Settings,
 } from "@anthropic-ai/claude-agent-sdk";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -14,6 +26,8 @@ import type {
   RuntimeExecutionMetadata,
   RuntimePrepareSessionRequest,
   RuntimePrepareSessionResult,
+  RuntimeProviderLimitRejection,
+  RuntimeReportedMcpServers,
   RuntimeSessionState,
   RuntimeSessionHandle,
   RuntimeSkillVisibilitySnapshot,
@@ -27,11 +41,21 @@ import { buildPluginSkillVisibilitySnapshot, emptySkillVisibilitySnapshot } from
 import { createRuntimeTerminalEventTracker } from "./terminality.js";
 import { materializeRuntimeModelBroker } from "./model-broker-materializer.js";
 import { SANITIZED_ENV_VARS } from "../hooks/sanitize-bash.js";
+import { logger } from "../utils/logger.js";
 import { coalesceAssistantTextBlocks } from "./assistant-transcript.js";
+import { applyClaudeRequiredPromptEnv } from "./claude-prompt-env.js";
+import { isRuntimeProviderLoginStub } from "./provider-login-stub.js";
+import { normalizeProviderResetEpochMs } from "./credential-reset-time.js";
+import {
+  CLAUDE_INHERITED_AUTH_ENV_KEYS,
+  RAVI_CLAUDE_MANAGED_AUTH_ENV,
+  describeResolvedSecretShapeMismatch,
+} from "./credential-secret-shape.js";
 
 const nodeRequire = createRequire(import.meta.url);
+const claudeLog = logger.child("claude-provider");
 const CLAUDE_CODE_EXECUTABLE_ENV_KEYS = ["RAVI_CLAUDE_CODE_EXECUTABLE", "CLAUDE_CODE_EXECUTABLE"] as const;
-const CLAUDE_CODE_AUTH_ENV_KEYS = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] as const;
+const CLAUDE_CODE_AUTH_ENV_KEYS = CLAUDE_INHERITED_AUTH_ENV_KEYS;
 
 /**
  * Discover the agent's own local skills (its curated arsenal) from the setting
@@ -121,6 +145,7 @@ export function createClaudeRuntimeProvider(): ClaudeRuntimeProvider {
         },
         systemPrompt: {
           mode: "append",
+          readsProjectInstructions: (env) => claudeCodeReadsProjectInstructionsHere(env),
         },
         terminalEvents: {
           guarantee: "adapter",
@@ -236,19 +261,70 @@ async function* runClaudeTurns(
     // The host rotates `input.env` before yielding each turn. Snapshot it here
     // so authority changes apply between queries, never during an active one.
     const env = buildClaudeCodeEnvironment(input.env);
-    const queryResult = query({
-      prompt,
-      options: buildClaudeQueryOptions({ ...input, model: runtime.getModel() }, env, {
+    const queryOptions = buildClaudeQueryOptions(
+      {
+        ...input,
+        // The facades the host built for this turn, beside the host servers.
+        mcpServers: mergeClaudeMcpServers(input.mcpServers, input.gatewayMcpServers?.current(), (names) => {
+          claudeLog.warn("MCP gateway servers left out of this turn: a host server holds their names", { names });
+          input.gatewayMcpServers?.reportNameOverlap?.(names);
+        }),
+        model: runtime.getModel(),
+        // Model, effort and thinking are per turn; a new query applies them without a relaunch.
+        ...(message.runtimeOptions
+          ? {
+              ...(message.runtimeOptions.model && !input.modelBroker ? { model: message.runtimeOptions.model } : {}),
+              effort: message.runtimeOptions.effort,
+              thinking: message.runtimeOptions.thinking,
+            }
+          : {}),
+      },
+      env,
+      {
         resumeSessionId,
         forkSession: useForkSession,
         pathToClaudeCodeExecutable: resolveClaudeCodeExecutable(env),
-      }),
-    });
+      },
+    );
+    const queryResult = query({ prompt, options: queryOptions });
     runtime.setActiveQuery(queryResult);
 
     const terminalTracker = createRuntimeTerminalEventTracker();
+    let droppedSelfStartedTurn = false;
+    const leadingNotificationTurn = createLeadingNotificationTurnGuard();
     try {
-      for await (const event of normalizeClaudeEvents(queryResult)) {
+      for await (const event of normalizeClaudeEvents(queryResult, Date.now, {
+        declaredMcpServers: Object.keys(queryOptions.mcpServers ?? {}),
+        onMcpServersReported: (report) => {
+          try {
+            input.gatewayMcpServers?.reportRuntimeServers?.(report);
+          } catch (error) {
+            claudeLog.warn("Recording the MCP servers Claude Code reported failed", { error });
+          }
+        },
+      })) {
+        if (!terminalTracker.terminalEmitted && leadingNotificationTurn.shouldSkip(event)) {
+          // Claude Code drained a task notification it had queued (a subagent
+          // stopped by the interrupt that preceded this resume) as a turn of
+          // its own before the prompt. That turn's result is not this
+          // prompt's: completing on it would drop the real reply as a
+          // self-started turn and leave the person without an answer.
+          claudeLog.warn("Skipping the result of a turn Claude Code opened for a task notification before the prompt");
+          continue;
+        }
+        if (terminalTracker.terminalEmitted) {
+          // Claude Code keeps the query open while its own background tasks run
+          // and starts a turn by itself when one finishes. Ravi handed that turn
+          // no prompt, so it has no reply target or waiter; drop it. The next
+          // Ravi prompt starts once this query ends.
+          if (!droppedSelfStartedTurn) {
+            droppedSelfStartedTurn = true;
+            claudeLog.warn("Dropping a turn Claude Code started without a Ravi prompt", {
+              firstEvent: event.type,
+            });
+          }
+          continue;
+        }
         if (!terminalTracker.accept(event)) {
           continue;
         }
@@ -322,6 +398,12 @@ export function buildClaudeQueryOptions(
     ...(runtime.forkSession ? { forkSession: true } : {}),
     abortController: input.abortController,
     ...(input.permissionOptions as Partial<Options> | undefined),
+    // Registered-only loading (spec mcp): Claude Code starts only the servers in
+    // `mcpServers`, never those of `.mcp.json`, user or local configuration,
+    // plugins or claude.ai connectors. Set after the caller's options so
+    // nothing above can turn it off.
+    strictMcpConfig: true,
+    settings: buildClaudeFlagSettings(input.permissionOptions?.settings, input.workspaceInstructions),
     ...(input.canUseTool
       ? {
           canUseTool: async (toolName: string, toolInput: Record<string, unknown>): Promise<PermissionResult> => {
@@ -353,10 +435,150 @@ export function buildClaudeQueryOptions(
     // repository cannot override the forwarder, auth helper, or sandbox.
     settingSources: input.modelBroker ? ["user"] : (input.settingSources ?? ["project"]),
     ...(input.hooks ? { hooks: input.hooks } : {}),
-    ...(input.plugins && input.plugins.length > 0 ? { plugins: input.plugins } : {}),
+    ...(input.plugins && input.plugins.length > 0
+      ? { plugins: input.plugins.map((plugin) => ({ ...plugin, skipMcpDiscovery: true })) }
+      : {}),
     ...(input.allowedSkills && input.allowedSkills.length > 0 ? { skills: input.allowedSkills } : {}),
     ...(input.remoteSpawn ? { spawnClaudeCodeProcess: input.remoteSpawn as Options["spawnClaudeCodeProcess"] } : {}),
   };
+}
+
+/**
+ * The servers of one query: the host servers plus the gateway facades of the
+ * turn (spec mcp, Claude Facade). The names must be disjoint: a facade under
+ * a host name would make a forwarding server's tools exempt from the name
+ * check. Host names are authoritative, so a facade whose name a host server
+ * holds is left out of this query (`onOverlap` hears which, for a warning and
+ * a trace event) and the turn goes on with the host server alone.
+ */
+export function mergeClaudeMcpServers(
+  hostMcpServers: Record<string, unknown> | undefined,
+  gatewayMcpServers: Record<string, unknown> | undefined,
+  onOverlap?: (names: string[]) => void,
+): Record<string, unknown> | undefined {
+  const gateway: Record<string, unknown> = { ...(gatewayMcpServers ?? {}) };
+  const shared = Object.keys(gateway)
+    .filter((name) => hostMcpServers && Object.hasOwn(hostMcpServers, name))
+    .sort();
+  for (const name of shared) delete gateway[name];
+  if (shared.length > 0) {
+    try {
+      onOverlap?.(shared);
+    } catch {
+      // no-cause: the report is best effort; the facades are already left out either way.
+    }
+  }
+  if (!hostMcpServers && Object.keys(gateway).length === 0) return undefined;
+  return { ...(hostMcpServers ?? {}), ...gateway };
+}
+
+/**
+ * Flag-layer settings for every query. `disableClaudeAiConnectors` keeps
+ * claude.ai cloud connectors out of the session; a caller's inline settings
+ * object is kept, but cannot turn it back on.
+ */
+/**
+ * Instruction files Claude Code must not load for a session whose workspace instructions Ravi chose
+ * (`--clean-context`): the workspace's and the user's (`~/.claude/CLAUDE.md`,
+ * `~/.claude/rules`). The setting sources stay as they are, so project settings (permission denies, hooks)
+ * still apply; only the memory files are excluded, and the project's auto-memory is turned off.
+ */
+export const CLAUDE_WORKSPACE_INSTRUCTION_EXCLUDES = [
+  "**/CLAUDE.md",
+  "**/CLAUDE.local.md",
+  "**/AGENTS.md",
+  "**/MEMORY.md",
+  "**/.claude/rules/**",
+];
+
+export function buildClaudeFlagSettings(callerSettings: unknown, workspaceInstructions?: "load" | "skip"): Settings {
+  const base =
+    callerSettings && typeof callerSettings === "object" && !Array.isArray(callerSettings)
+      ? (callerSettings as Settings)
+      : {};
+  return {
+    ...base,
+    disableClaudeAiConnectors: true,
+    ...(workspaceInstructions === "skip"
+      ? { claudeMdExcludes: [...CLAUDE_WORKSPACE_INSTRUCTION_EXCLUDES], autoMemoryEnabled: false }
+      : {}),
+  };
+}
+
+/** An MCP server Claude Code reported in `system/init`. Name and source are untrusted text. */
+export interface ClaudeReportedMcpServer {
+  name: string;
+  source?: string;
+  status?: string;
+}
+
+export interface ClaudeInitMcpCheck {
+  /** Reported servers Ravi did not declare, or declared names reported from a source other than `sdk`. */
+  extra: ClaudeReportedMcpServer[];
+  /** Declared names Claude Code did not report. */
+  missing: string[];
+  /** False when the init message carried no server list (an older Claude Code). */
+  reported: boolean;
+}
+
+/**
+ * Compares the `mcp_servers` list of a `system/init` message with the servers
+ * Ravi declared for the query (host servers plus gateway facades, all
+ * in-process). Every declared server is an `sdk` server, so a declared name
+ * reported from another source is extra too: a configured server reusing the
+ * name.
+ */
+export function checkClaudeInitMcpServers(message: unknown, declared: readonly string[]): ClaudeInitMcpCheck {
+  const list = (message as { mcp_servers?: unknown } | null | undefined)?.mcp_servers;
+  if (!Array.isArray(list)) return { extra: [], missing: [], reported: false };
+  const extra: ClaudeReportedMcpServer[] = [];
+  const seen = new Set<string>();
+  for (const entry of list) {
+    const record = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+    const name = typeof record.name === "string" ? record.name : "";
+    const source = typeof record.source === "string" ? record.source : undefined;
+    const status = typeof record.status === "string" ? record.status : undefined;
+    // A missing source comes from a Claude Code older than the field; the name
+    // is then all there is to compare.
+    if (name && declared.includes(name) && (source === undefined || source === "sdk")) {
+      seen.add(name);
+      continue;
+    }
+    extra.push({
+      name: name.slice(0, 128),
+      ...(source !== undefined ? { source: source.slice(0, 32) } : {}),
+      ...(status !== undefined ? { status: status.slice(0, 32) } : {}),
+    });
+  }
+  return { extra, missing: declared.filter((name) => !seen.has(name)), reported: true };
+}
+
+/** The `mcp_servers` list of a `system/init` message: names, sources and statuses, bounded. */
+function readClaudeReportedMcpServers(message: unknown): ClaudeReportedMcpServer[] {
+  const list = (message as { mcp_servers?: unknown } | null | undefined)?.mcp_servers;
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 64).map((entry) => {
+    const record = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+    return {
+      name: typeof record.name === "string" ? record.name.slice(0, 128) : "",
+      ...(typeof record.source === "string" ? { source: record.source.slice(0, 32) } : {}),
+      ...(typeof record.status === "string" ? { status: record.status.slice(0, 32) } : {}),
+    };
+  });
+}
+
+function formatUndeclaredClaudeMcpServers(extra: readonly ClaudeReportedMcpServer[]): string {
+  const quote = (value: string) => JSON.stringify(value.replace(/[\u0000-\u001f\u007f]/g, " "));
+  const listed = extra
+    .slice(0, 5)
+    .map((server) => `${quote(server.name || "(no name)")} (source ${quote(server.source ?? "unknown")})`)
+    .join(", ");
+  const more = extra.length > 5 ? ` and ${extra.length - 5} more` : "";
+  return (
+    `Claude Code loaded MCP server ${listed}${more}, which Ravi did not declare for this session, so the turn was stopped. ` +
+    "Remove it from Claude Code's configuration (managed settings, user or project configuration, plugins), " +
+    "or register it with ravi mcp add or ravi mcp import."
+  );
 }
 
 function resolveClaudeThinkingConfig(thinking?: RuntimeThinking, model?: string): Options["thinking"] | undefined {
@@ -380,7 +602,7 @@ function isAdaptiveThinkingOnlyClaudeModel(model?: string): boolean {
   if (!normalized) {
     return false;
   }
-  return normalized === "claude-fable-5" || normalized === "fable" || normalized === "claude-mythos-5";
+  return /^(?:claude-)?fable(?:-|$)/.test(normalized) || normalized === "claude-mythos-5";
 }
 
 function stringifyUserPrompt(content: unknown): string {
@@ -409,19 +631,68 @@ export function buildClaudeCodeEnvironment(inputEnv?: Record<string, string>): R
         Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
       );
 
+  // Set before every return: no path below may start Claude Code without it.
+  applyClaudeRequiredPromptEnv(env);
+
   if (env.RAVI_MODEL_BROKER_ACTIVE === "1") {
     for (const key of SANITIZED_ENV_VARS) delete env[key];
     return env;
   }
 
+  const managedAuth = env[RAVI_CLAUDE_MANAGED_AUTH_ENV] === "1";
+  delete env[RAVI_CLAUDE_MANAGED_AUTH_ENV];
+
+  for (const key of CLAUDE_CODE_AUTH_ENV_KEYS) {
+    const current = env[key]?.trim();
+    if (!current) continue;
+    const mismatch = describeResolvedSecretShapeMismatch({
+      label: "Claude runtime env",
+      authMethod: authMethodForClaudeEnvKey(key),
+      targetName: key,
+      value: current,
+    });
+    if (!mismatch) continue;
+    delete env[key];
+    claudeLog.warn("Dropped Claude auth env whose secret shape does not match the variable", {
+      envKey: key,
+      authMethod: authMethodForClaudeEnvKey(key) ?? null,
+      expected: mismatch.expected,
+      detected: mismatch.detected,
+    });
+  }
+
+  // A selected credential already decided which auth keys exist. Do not copy
+  // process/pm2 values back in over an auth profile or a different secret.
+  if (managedAuth) return env;
+
   for (const key of CLAUDE_CODE_AUTH_ENV_KEYS) {
     const processValue = process.env[key]?.trim();
-    if (processValue && !env[key]?.trim()) {
-      env[key] = processValue;
+    if (!processValue || env[key]?.trim()) continue;
+    const mismatch = describeResolvedSecretShapeMismatch({
+      label: "process environment",
+      authMethod: authMethodForClaudeEnvKey(key),
+      targetName: key,
+      value: processValue,
+    });
+    if (mismatch) {
+      claudeLog.warn("Refusing to backfill Claude auth env from the process environment", {
+        envKey: key,
+        authMethod: authMethodForClaudeEnvKey(key) ?? null,
+        expected: mismatch.expected,
+        detected: mismatch.detected,
+      });
+      continue;
     }
+    env[key] = processValue;
   }
 
   return env;
+}
+
+function authMethodForClaudeEnvKey(key: string): string | undefined {
+  if (key === "CLAUDE_CODE_OAUTH_TOKEN") return "claude-oauth";
+  if (key === "ANTHROPIC_API_KEY") return "api-key";
+  return undefined;
 }
 
 export function resolveClaudeCodeExecutable(env: Record<string, string | undefined> = process.env): string | undefined {
@@ -438,6 +709,82 @@ export function resolveClaudeCodeExecutable(env: Record<string, string | undefin
   }
 
   return resolveExecutableFromPath("claude", env);
+}
+
+/**
+ * Native Claude Code package versions whose loading of `CLAUDE.md` (the Ravi bridge importing AGENTS.md) was proved on
+ * the effective prompt: main call and subagents got the file once (05/12, research/2026-12-05-c1-prova-prompt-efetivo.md
+ * in the main workspace). Another version, or an executable chosen by env or found on PATH, is not proof: Ravi keeps
+ * its own copy. Add a version here only after repeating that capture on it.
+ */
+export const CLAUDE_CODE_PACKAGES_PROVED_TO_READ_PROJECT_INSTRUCTIONS: ReadonlySet<string> = new Set(["0.3.323"]);
+
+/**
+ * The `CLAUDE*` variables proved, on the package versions above, to leave the loading of the project's instruction
+ * file as it is (07/12: effective prompt captured with each one set, CLAUDE_CONFIG_DIR naming a settings file that
+ * excludes AGENTS.md). Claude Code reads hundreds of `CLAUDE_CODE_*` switches and some turn that loading off
+ * (`CLAUDE_CODE_SIMPLE` and `CLAUDE_CODE_SAFE_MODE` did: zero copies), so any other one is no proof and Ravi keeps
+ * its copy. These are the ones Ravi itself sets (file mentions off, agent teams, `CLAUDECODE` cleared by
+ * `prepareSession`), the daemon carries, or a credential brings (OAuth token, profile directory), so a credential
+ * rotated between turns cannot switch the reading off either. A name maps to the values proved, or `"any"` when the
+ * capture varied it; `CLAUDECODE` was proved only empty, as `prepareSession` sends it.
+ */
+export const CLAUDE_ENV_PROVED_TO_KEEP_PROJECT_INSTRUCTIONS: ReadonlyMap<string, "any" | readonly string[]> = new Map<
+  string,
+  "any" | readonly string[]
+>([
+  ["CLAUDE_CODE_DISABLE_FILE_MENTIONS", "any"],
+  ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "any"],
+  ["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "any"],
+  ["CLAUDE_CODE_OAUTH_TOKEN", "any"],
+  ["CLAUDE_AGENT_SDK_VERSION", "any"],
+  ["CLAUDE_CONFIG_DIR", "any"],
+  ["CLAUDECODE", [""]],
+]);
+
+/**
+ * Whether a query started with this environment runs a Claude Code proved to load the project's instruction file
+ * (see above): the proved native package, no executable chosen by env, and no `CLAUDE*` variable outside the proved
+ * set. `env` is the request's environment, the one Claude Code gets, not the daemon's.
+ */
+export function claudeCodeReadsProjectInstructionsHere(
+  env: Readonly<Record<string, string | undefined>>,
+  nativePackageVersion: string | null = resolveNativeClaudeCodePackageVersion() ?? null,
+): boolean {
+  if (CLAUDE_CODE_EXECUTABLE_ENV_KEYS.some((key) => env[key]?.trim())) return false;
+  const queryEnv = applyClaudeRequiredPromptEnv({ ...env });
+  for (const [key, value] of Object.entries(queryEnv)) {
+    if (value === undefined || !key.startsWith("CLAUDE")) continue;
+    const proved = CLAUDE_ENV_PROVED_TO_KEEP_PROJECT_INSTRUCTIONS.get(key);
+    if (proved === undefined || (proved !== "any" && !proved.includes(value))) return false;
+  }
+  return (
+    nativePackageVersion !== null && CLAUDE_CODE_PACKAGES_PROVED_TO_READ_PROJECT_INSTRUCTIONS.has(nativePackageVersion)
+  );
+}
+
+let nativePackageVersionMemo: { version: string | undefined } | undefined;
+
+/** The version of the native package whose executable {@link resolveNativeClaudeCodeExecutable} picks. */
+function resolveNativeClaudeCodePackageVersion(): string | undefined {
+  if (nativePackageVersionMemo) return nativePackageVersionMemo.version;
+  const executableName = process.platform === "win32" ? "claude.exe" : "claude";
+  let version: string | undefined;
+  for (const packageName of getNativePackagePreference()) {
+    try {
+      const candidate = nodeRequire.resolve(`${packageName}/${executableName}`);
+      if (!ensureExecutable(candidate)) continue;
+      const manifest = JSON.parse(readFileSync(nodeRequire.resolve(`${packageName}/package.json`), "utf8")) as {
+        version?: unknown;
+      };
+      version = typeof manifest.version === "string" ? manifest.version : undefined;
+      break;
+    } catch {
+      // no-cause: optional native packages are platform dependent; no version means no proof.
+    }
+  }
+  nativePackageVersionMemo = { version };
+  return version;
 }
 
 function resolveNativeClaudeCodeExecutable(): string | undefined {
@@ -578,18 +925,197 @@ function resolveExecutableFromPath(command: string, env: Record<string, string |
   return undefined;
 }
 
-async function* normalizeClaudeEvents(queryResult: Query): AsyncGenerator<RuntimeEvent> {
+// Transient Claude SDK failures. Account, auth and request failures are not
+// recoverable by retrying the same credential; credential failover is decided
+// separately by the host's credential classifier.
+const RECOVERABLE_CLAUDE_ASSISTANT_ERRORS = new Set<SDKAssistantMessageError>([
+  "rate_limit",
+  "overloaded",
+  "server_error",
+  "unknown",
+]);
+
+// `max_output_tokens` is handled by Claude Code's own continuation recovery and
+// is not a provider failure of the turn.
+const NON_TERMINAL_CLAUDE_ASSISTANT_ERRORS = new Set<string>(["max_output_tokens"]);
+
+function readClaudeAssistantError(message: any): string | undefined {
+  const code = typeof message.error === "string" ? message.error.trim() : "";
+  return code && !NON_TERMINAL_CLAUDE_ASSISTANT_ERRORS.has(code) ? code : undefined;
+}
+
+function extractClaudeAssistantText(message: any): string {
+  const blocks = Array.isArray(message.message?.content) ? message.message.content : [];
+  return blocks
+    .filter((block: any) => block?.type === "text" && typeof block.text === "string")
+    .map((block: any) => block.text.trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+function formatClaudeProviderFailure(input: { code?: unknown; details?: unknown; errors?: unknown }): string {
+  const code = typeof input.code === "string" && input.code.trim() ? input.code.trim() : undefined;
+  const errors = Array.isArray(input.errors)
+    ? input.errors.filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    : [];
+  const details =
+    errors.length > 0
+      ? errors.join("; ")
+      : typeof input.details === "string" && input.details.trim()
+        ? input.details.trim()
+        : undefined;
+  // Keep login stubs verbatim so the host's strict login-stub path still owns them.
+  if (details && isRuntimeProviderLoginStub(details, { provider: "claude" })) {
+    return details;
+  }
+  const prefix = code ? `Claude provider error (${code})` : "Claude turn failed";
+  return details ? `${prefix}: ${details}` : prefix;
+}
+
+function isRecoverableClaudeAssistantError(code: string): boolean {
+  return RECOVERABLE_CLAUDE_ASSISTANT_ERRORS.has(code as SDKAssistantMessageError);
+}
+
+function isRecoverableClaudeApiStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+/**
+ * Minimum gap between `provider.activity` signals. The host inactivity
+ * watchdogs work in minutes, so one signal every few seconds is enough to keep
+ * them fed without flooding the event loop with per-token events.
+ */
+export const CLAUDE_STREAM_ACTIVITY_INTERVAL_MS = 5_000;
+
+/**
+ * Recognizes the result of a turn Claude Code opened by itself for a queued
+ * task notification before the prompt of the current query. Only a result
+ * that arrives after a task notification and before any content of the
+ * prompt, with no model usage, qualifies: that is a notification turn the
+ * model never ran. Anything else is the prompt's own result.
+ */
+export function createLeadingNotificationTurnGuard(): { shouldSkip(event: RuntimeEvent): boolean } {
+  let promptContentSeen = false;
+  let notificationPending = false;
+  return {
+    shouldSkip(event: RuntimeEvent): boolean {
+      if (event.type === "provider.raw") {
+        const raw = event.rawEvent as { type?: unknown; subtype?: unknown } | undefined;
+        if (!promptContentSeen && raw?.type === "system" && raw.subtype === "task_notification") {
+          notificationPending = true;
+        }
+        return false;
+      }
+      if (event.type === "provider.activity" || event.type === "status") return false;
+      if (event.type === "turn.complete" && notificationPending && !promptContentSeen && isZeroUsage(event.usage)) {
+        notificationPending = false;
+        return true;
+      }
+      promptContentSeen = true;
+      return false;
+    },
+  };
+}
+
+function isZeroUsage(
+  usage:
+    | { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number }
+    | undefined,
+): boolean {
+  return (
+    !usage ||
+    ((usage.inputTokens ?? 0) === 0 &&
+      (usage.outputTokens ?? 0) === 0 &&
+      (usage.cacheReadTokens ?? 0) === 0 &&
+      (usage.cacheCreationTokens ?? 0) === 0)
+  );
+}
+
+export interface ClaudeEventNormalizationOptions {
+  /**
+   * Names of the MCP servers Ravi declared for this query (host servers plus
+   * gateway facades). When set, a `system/init` message that lists any other
+   * server fails the turn and closes the query (spec mcp, fail closed).
+   */
+  declaredMcpServers?: readonly string[];
+  /** Called once per `system/init` with what Claude Code reported, compared with the declared names. */
+  onMcpServersReported?: (report: RuntimeReportedMcpServers) => void;
+}
+
+export async function* normalizeClaudeEvents(
+  queryResult: Query,
+  now: () => number = Date.now,
+  options: ClaudeEventNormalizationOptions = {},
+): AsyncGenerator<RuntimeEvent> {
+  let lastYieldAt = Number.NEGATIVE_INFINITY;
+  // The SDK reports subscription limits as `rate_limit_event` before the
+  // failing frame. Keep the latest rejection so the failure carries the real
+  // reset instead of a guessed cooldown.
+  let providerLimit: RuntimeProviderLimitRejection | undefined;
   for await (const message of queryResult as AsyncIterable<any>) {
     if (message.type === "stream_event") {
       const evt = message.event;
       if (evt?.type === "content_block_delta" && evt.delta?.type === "text_delta" && evt.delta.text) {
+        lastYieldAt = now();
         yield { type: "text.delta", text: evt.delta.text };
+      } else if (now() - lastYieldAt >= CLAUDE_STREAM_ACTIVITY_INTERVAL_MS) {
+        // Thinking and streamed tool input (a long Write, for example) have no
+        // runtime event of their own. Without a signal the host sees minutes of
+        // silence while the model is still generating and its inactivity
+        // watchdog interrupts a live turn. Signal liveness only, never content.
+        lastYieldAt = now();
+        yield { type: "provider.activity" };
       }
       continue;
     }
 
+    lastYieldAt = now();
+
     const rawEvent = message as Record<string, unknown>;
     yield { type: "provider.raw", rawEvent };
+
+    if (message.type === "rate_limit_event") {
+      providerLimit = readClaudeRateLimitRejection(message.rate_limit_info) ?? undefined;
+      continue;
+    }
+
+    if (message.type === "system" && message.subtype === "init" && options.declaredMcpServers) {
+      const check = checkClaudeInitMcpServers(message, options.declaredMcpServers);
+      options.onMcpServersReported?.({
+        declared: [...options.declaredMcpServers],
+        reported: check.reported,
+        servers: check.reported ? readClaudeReportedMcpServers(message) : [],
+        extra: check.extra,
+        missing: check.missing,
+      });
+      if (check.extra.length > 0) {
+        claudeLog.error("Claude Code loaded an MCP server Ravi did not declare; failing the turn", {
+          servers: check.extra,
+          declared: options.declaredMcpServers,
+        });
+        yield {
+          type: "turn.failed",
+          error: formatUndeclaredClaudeMcpServers(check.extra),
+          // Retrying starts the same configuration again.
+          recoverable: false,
+          rawEvent: {
+            type: "system",
+            subtype: "init",
+            mcpInitCheck: { outcome: "undeclared_server", servers: check.extra },
+          },
+        };
+        // The query would go on to run the turn with that server attached.
+        try {
+          (queryResult as { close?: () => void }).close?.();
+        } catch (error) {
+          claudeLog.warn("Closing the query after the MCP init check failed", { error });
+        }
+        return;
+      }
+      if (check.missing.length > 0) {
+        claudeLog.warn("Claude Code did not report a declared MCP server", { missing: check.missing });
+      }
+    }
 
     if (message.type === "system" && message.subtype === "status") {
       yield {
@@ -601,6 +1127,25 @@ async function* normalizeClaudeEvents(queryResult: Query): AsyncGenerator<Runtim
     }
 
     if (message.type === "assistant") {
+      const assistantError = readClaudeAssistantError(message);
+      if (assistantError) {
+        // The SDK reports provider failures (rate limit, usage/billing, auth,
+        // org policy, overload) as an assistant frame whose text is the
+        // provider notice, usually followed by a zero-usage `result/success`.
+        // Fail the turn instead of delivering that notice as the agent's reply,
+        // and stop normalizing so the trailing result cannot complete the turn.
+        yield {
+          type: "turn.failed",
+          error: formatClaudeProviderFailure({
+            code: assistantError,
+            details: extractClaudeAssistantText(message),
+          }),
+          recoverable: isRecoverableClaudeAssistantError(assistantError),
+          ...(providerLimit ? { providerLimit } : {}),
+          rawEvent,
+        };
+        return;
+      }
       const blocks = Array.isArray(message.message?.content) ? message.message.content : [];
       const textBlocks: string[] = [];
 
@@ -645,14 +1190,49 @@ async function* normalizeClaudeEvents(queryResult: Query): AsyncGenerator<Runtim
     }
 
     if (message.type === "result") {
+      const usage = message.usage
+        ? {
+            inputTokens: message.usage.input_tokens ?? 0,
+            outputTokens: message.usage.output_tokens ?? 0,
+            cacheReadTokens: message.usage.cache_read_input_tokens ?? 0,
+            cacheCreationTokens: message.usage.cache_creation_input_tokens ?? 0,
+          }
+        : undefined;
       if (message.subtype && message.subtype !== "success") {
         yield {
           type: "turn.failed",
+          usage,
           error:
             Array.isArray(message.errors) && message.errors.length > 0
               ? message.errors.join("; ")
               : "Claude turn failed",
           recoverable: true,
+          ...(providerLimit ? { providerLimit } : {}),
+          rawEvent,
+        };
+        continue;
+      }
+
+      // `subtype: "success"` with `is_error` means the turn ended on an API error
+      // and `result` carries the error text. `is_error` is the only terminal
+      // signal: a successful result can still carry the `api_error_status` of a
+      // request the SDK retried and recovered from, so the status only labels
+      // and classifies a failure that `is_error` already reported.
+      if (message.is_error === true) {
+        const apiErrorStatus =
+          typeof message.api_error_status === "number" && Number.isFinite(message.api_error_status)
+            ? message.api_error_status
+            : undefined;
+        yield {
+          type: "turn.failed",
+          error: formatClaudeProviderFailure({
+            code: apiErrorStatus !== undefined ? `http_${apiErrorStatus}` : undefined,
+            details: message.result,
+            errors: message.errors,
+          }),
+          recoverable: apiErrorStatus !== undefined ? isRecoverableClaudeApiStatus(apiErrorStatus) : true,
+          usage,
+          ...(providerLimit ? { providerLimit } : {}),
           rawEvent,
         };
         continue;
@@ -673,6 +1253,24 @@ async function* normalizeClaudeEvents(queryResult: Query): AsyncGenerator<Runtim
       };
     }
   }
+}
+
+/**
+ * Reads a Claude `rate_limit_info`. Only `status: "rejected"` is a limit that
+ * failed the request; `allowed` and `allowed_warning` clear the previous
+ * rejection (returns `null`). `resetsAt` is epoch seconds in the Claude CLI
+ * (it renders the reset with `resetsAt * 1000`); it is normalized to ms.
+ */
+export function readClaudeRateLimitRejection(info: unknown): RuntimeProviderLimitRejection | null {
+  if (!info || typeof info !== "object") return null;
+  const record = info as Record<string, unknown>;
+  if (record.status !== "rejected") return null;
+  const resetAt = normalizeProviderResetEpochMs(record.resetsAt);
+  const limitType = typeof record.rateLimitType === "string" ? record.rateLimitType : undefined;
+  return {
+    ...(resetAt !== undefined ? { resetAt } : {}),
+    ...(limitType ? { limitType } : {}),
+  };
 }
 
 function buildClaudeSessionState(sessionId: string | undefined): RuntimeSessionState | undefined {

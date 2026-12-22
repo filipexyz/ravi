@@ -11,8 +11,16 @@ public final class RaviClient {
     self.transport = transport
   }
 
+  public var access: AccessNamespace {
+    AccessNamespace(transport: transport)
+  }
+
   public var adapters: AdaptersNamespace {
     AdaptersNamespace(transport: transport)
+  }
+
+  public var agenda: AgendaNamespace {
+    AgendaNamespace(transport: transport)
   }
 
   public var agents: AgentsNamespace {
@@ -29,6 +37,18 @@ public final class RaviClient {
 
   public var audio: AudioNamespace {
     AudioNamespace(transport: transport)
+  }
+
+  public var authority: AuthorityNamespace {
+    AuthorityNamespace(transport: transport)
+  }
+
+  public var bases: BasesNamespace {
+    BasesNamespace(transport: transport)
+  }
+
+  public var bridge: BridgeNamespace {
+    BridgeNamespace(transport: transport)
   }
 
   public var bridges: BridgesNamespace {
@@ -91,6 +111,14 @@ public final class RaviClient {
     DaemonNamespace(transport: transport)
   }
 
+  public var db: DbNamespace {
+    DbNamespace(transport: transport)
+  }
+
+  public var decisions: DecisionsNamespace {
+    DecisionsNamespace(transport: transport)
+  }
+
   public var devin: DevinNamespace {
     DevinNamespace(transport: transport)
   }
@@ -115,6 +143,10 @@ public final class RaviClient {
     HooksNamespace(transport: transport)
   }
 
+  public var identity: IdentityNamespace {
+    IdentityNamespace(transport: transport)
+  }
+
   public var image: ImageNamespace {
     ImageNamespace(transport: transport)
   }
@@ -131,12 +163,24 @@ public final class RaviClient {
     InstancesNamespace(transport: transport)
   }
 
+  public var invites: InvitesNamespace {
+    InvitesNamespace(transport: transport)
+  }
+
   public var jobs: JobsNamespace {
     JobsNamespace(transport: transport)
   }
 
+  public var knowledge: KnowledgeNamespace {
+    KnowledgeNamespace(transport: transport)
+  }
+
   public var mail: MailNamespace {
     MailNamespace(transport: transport)
+  }
+
+  public var mcp: McpNamespace {
+    McpNamespace(transport: transport)
   }
 
   public var media: MediaNamespace {
@@ -155,12 +199,20 @@ public final class RaviClient {
     ObserversNamespace(transport: transport)
   }
 
+  public var owner: OwnerNamespace {
+    OwnerNamespace(transport: transport)
+  }
+
   public var pages: PagesNamespace {
     PagesNamespace(transport: transport)
   }
 
   public var permissions: PermissionsNamespace {
     PermissionsNamespace(transport: transport)
+  }
+
+  public var pr: PrNamespace {
+    PrNamespace(transport: transport)
   }
 
   public var projects: ProjectsNamespace {
@@ -191,6 +243,10 @@ public final class RaviClient {
     SdkNamespace(transport: transport)
   }
 
+  public var security: SecurityNamespace {
+    SecurityNamespace(transport: transport)
+  }
+
   public var self_: SelfNamespace {
     SelfNamespace(transport: transport)
   }
@@ -201,6 +257,10 @@ public final class RaviClient {
 
   public var settings: SettingsNamespace {
     SettingsNamespace(transport: transport)
+  }
+
+  public var signals: SignalsNamespace {
+    SignalsNamespace(transport: transport)
   }
 
   public var skillGates: SkillGatesNamespace {
@@ -239,6 +299,10 @@ public final class RaviClient {
     TasksNamespace(transport: transport)
   }
 
+  public var themes: ThemesNamespace {
+    ThemesNamespace(transport: transport)
+  }
+
   public var threads: ThreadsNamespace {
     ThreadsNamespace(transport: transport)
   }
@@ -259,12 +323,20 @@ public final class RaviClient {
     VideoNamespace(transport: transport)
   }
 
+  public var voice: VoiceNamespace {
+    VoiceNamespace(transport: transport)
+  }
+
   public var watch: WatchNamespace {
     WatchNamespace(transport: transport)
   }
 
   public var whatsapp: WhatsappNamespace {
     WhatsappNamespace(transport: transport)
+  }
+
+  public var widgets: WidgetsNamespace {
+    WidgetsNamespace(transport: transport)
   }
 
   public var workObjects: WorkObjectsNamespace {
@@ -279,6 +351,28 @@ public final class RaviClient {
     YtNamespace(transport: transport)
   }
 
+}
+
+public struct AccessNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func request(_ url: String, _ options: AccessRequestOptions = .init()) async throws -> AccessRequestReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["url"] = try RaviJSON.fromEncodable(url)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["access"], command: "request", body: requestBody, as: AccessRequestReturn.self)
+  }
+
+  public func status(_ requestId: String, _ options: AccessStatusOptions = .init()) async throws -> AccessStatusReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["access"], command: "status", body: requestBody, as: AccessStatusReturn.self)
+  }
 }
 
 public struct AdaptersNamespace: Sendable {
@@ -301,11 +395,81 @@ public struct AdaptersNamespace: Sendable {
   }
 }
 
+public struct AgendaNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func briefing(_ eventId: String, _ options: AgendaBriefingOptions = .init()) async throws -> AgendaBriefingReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["eventId"] = try RaviJSON.fromEncodable(eventId)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agenda"], command: "briefing", body: requestBody, as: AgendaBriefingReturn.self)
+  }
+
+  public func list(_ options: AgendaListOptions = .init()) async throws -> AgendaListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agenda"], command: "list", body: requestBody, as: AgendaListReturn.self)
+  }
+
+  public func record(_ eventId: String, _ options: AgendaRecordOptions = .init()) async throws -> AgendaRecordReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["eventId"] = try RaviJSON.fromEncodable(eventId)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agenda"], command: "record", body: requestBody, as: AgendaRecordReturn.self)
+  }
+
+  public func settings(_ options: AgendaSettingsOptions = .init()) async throws -> AgendaSettingsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agenda"], command: "settings", body: requestBody, as: AgendaSettingsReturn.self)
+  }
+
+  public func show(_ eventId: String) async throws -> AgendaShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["eventId"] = try RaviJSON.fromEncodable(eventId)
+    return try await transport.call(groupSegments: ["agenda"], command: "show", body: requestBody, as: AgendaShowReturn.self)
+  }
+
+  public func skip(_ eventId: String) async throws -> AgendaSkipReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["eventId"] = try RaviJSON.fromEncodable(eventId)
+    return try await transport.call(groupSegments: ["agenda"], command: "skip", body: requestBody, as: AgendaSkipReturn.self)
+  }
+
+  public func status() async throws -> AgendaStatusReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["agenda"], command: "status", body: requestBody, as: AgendaStatusReturn.self)
+  }
+
+  public func undo(_ eventId: String, _ options: AgendaUndoOptions = .init()) async throws -> AgendaUndoReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["eventId"] = try RaviJSON.fromEncodable(eventId)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agenda"], command: "undo", body: requestBody, as: AgendaUndoReturn.self)
+  }
+}
+
 public struct AgentsNamespace: Sendable {
   private let transport: any RaviTransport
 
   init(transport: any RaviTransport) {
     self.transport = transport
+  }
+
+  public var requests: AgentsRequestsNamespace {
+    AgentsRequestsNamespace(transport: transport)
+  }
+
+  public func ask(_ target: String, _ message: String, _ options: AgentsAskOptions = .init()) async throws -> AgentsAskReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["target"] = try RaviJSON.fromEncodable(target)
+    requestBody["message"] = try RaviJSON.fromEncodable(message)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agents"], command: "ask", body: requestBody, as: AgentsAskReturn.self)
   }
 
   public func create(_ id: String, _ cwd: String, _ options: AgentsCreateOptions = .init()) async throws -> AgentsCreateReturn {
@@ -342,10 +506,36 @@ public struct AgentsNamespace: Sendable {
     return try await transport.call(groupSegments: ["agents"], command: "delete", body: requestBody, as: AgentsDeleteReturn.self)
   }
 
+  public func directory(_ query: String? = nil, _ options: AgentsDirectoryOptions = .init()) async throws -> AgentsDirectoryReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let query {
+      requestBody["query"] = try RaviJSON.fromEncodable(query)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agents"], command: "directory", body: requestBody, as: AgentsDirectoryReturn.self)
+  }
+
+  public func install(_ ref: String, _ options: AgentsInstallOptions = .init()) async throws -> AgentsInstallReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agents"], command: "install", body: requestBody, as: AgentsInstallReturn.self)
+  }
+
   public func list(_ options: AgentsListOptions = .init()) async throws -> AgentsListReturn {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["agents"], command: "list", body: requestBody, as: AgentsListReturn.self)
+  }
+
+  public func listing(_ id: String, _ state: String? = nil, _ options: AgentsListingOptions = .init()) async throws -> AgentsListingReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    if let state {
+      requestBody["state"] = try RaviJSON.fromEncodable(state)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agents"], command: "listing", body: requestBody, as: AgentsListingReturn.self)
   }
 
   public func modelBroker(_ id: String, _ options: AgentsModelBrokerOptions = .init()) async throws -> AgentsModelBrokerReturn {
@@ -365,6 +555,23 @@ public struct AgentsNamespace: Sendable {
     return try await transport.call(groupSegments: ["agents"], command: "permissions", body: requestBody, as: AgentsPermissionsReturn.self)
   }
 
+  public func publish(_ id: String, _ options: AgentsPublishOptions = .init()) async throws -> AgentsPublishReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agents"], command: "publish", body: requestBody, as: AgentsPublishReturn.self)
+  }
+
+  public func requestsCommand(_ id: String, _ state: String? = nil, _ options: AgentsRequestsOptions = .init()) async throws -> AgentsRequestsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    if let state {
+      requestBody["state"] = try RaviJSON.fromEncodable(state)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agents"], command: "requests", body: requestBody, as: AgentsRequestsReturn.self)
+  }
+
   public func reset(_ id: String, _ nameOrKey: String? = nil, _ options: AgentsResetOptions = .init()) async throws -> AgentsResetReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
@@ -373,6 +580,15 @@ public struct AgentsNamespace: Sendable {
     }
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["agents"], command: "reset", body: requestBody, as: AgentsResetReturn.self)
+  }
+
+  public func search(_ query: String? = nil, _ options: AgentsSearchOptions = .init()) async throws -> AgentsSearchReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let query {
+      requestBody["query"] = try RaviJSON.fromEncodable(query)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agents"], command: "search", body: requestBody, as: AgentsSearchReturn.self)
   }
 
   public func session(_ id: String) async throws -> AgentsSessionReturn {
@@ -410,6 +626,33 @@ public struct AgentsNamespace: Sendable {
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["agents"], command: "sync-instructions", body: requestBody, as: AgentsSyncInstructionsReturn.self)
   }
+
+  public func update(_ id: String, _ options: AgentsUpdateOptions = .init()) async throws -> AgentsUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agents"], command: "update", body: requestBody, as: AgentsUpdateReturn.self)
+  }
+}
+
+public struct AgentsRequestsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func cancel(_ id: String) async throws -> AgentsRequestsCancelReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["agents","requests"], command: "cancel", body: requestBody, as: AgentsRequestsCancelReturn.self)
+  }
+
+  public func list(_ options: AgentsRequestsListOptions = .init()) async throws -> AgentsRequestsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["agents","requests"], command: "list", body: requestBody, as: AgentsRequestsListReturn.self)
+  }
 }
 
 public struct AppsNamespace: Sendable {
@@ -417,6 +660,21 @@ public struct AppsNamespace: Sendable {
 
   init(transport: any RaviTransport) {
     self.transport = transport
+  }
+
+  public var hooks: AppsHooksNamespace {
+    AppsHooksNamespace(transport: transport)
+  }
+
+  public var index: AppsIndexNamespace {
+    AppsIndexNamespace(transport: transport)
+  }
+
+  public func allow(_ id: String, _ options: AppsAllowOptions) async throws -> AppsAllowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps"], command: "allow", body: requestBody, as: AppsAllowReturn.self)
   }
 
   public func check(_ id: String? = nil) async throws -> AppsCheckReturn {
@@ -449,6 +707,15 @@ public struct AppsNamespace: Sendable {
     return try await transport.call(groupSegments: ["apps"], command: "import-cli", body: requestBody, as: AppsImportCliReturn.self)
   }
 
+  public func install(_ id: String? = nil, _ options: AppsInstallOptions = .init()) async throws -> AppsInstallReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let id {
+      requestBody["id"] = try RaviJSON.fromEncodable(id)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps"], command: "install", body: requestBody, as: AppsInstallReturn.self)
+  }
+
   public func list(_ options: AppsListOptions = .init()) async throws -> AppsListReturn {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
@@ -461,6 +728,25 @@ public struct AppsNamespace: Sendable {
       requestBody["id"] = try RaviJSON.fromEncodable(id)
     }
     return try await transport.call(groupSegments: ["apps"], command: "prompts", body: requestBody, as: AppsPromptsReturn.self)
+  }
+
+  public func refresh() async throws -> AppsRefreshReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["apps"], command: "refresh", body: requestBody, as: AppsRefreshReturn.self)
+  }
+
+  public func revoke(_ id: String, _ options: AppsRevokeOptions) async throws -> AppsRevokeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps"], command: "revoke", body: requestBody, as: AppsRevokeReturn.self)
+  }
+
+  public func rollback(_ id: String, _ options: AppsRollbackOptions = .init()) async throws -> AppsRollbackReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps"], command: "rollback", body: requestBody, as: AppsRollbackReturn.self)
   }
 
   public func run(_ id: String, _ operation: String? = nil, _ args: [String]? = nil, _ options: AppsRunOptions = .init()) async throws -> AppsRunReturn {
@@ -483,10 +769,96 @@ public struct AppsNamespace: Sendable {
     return try await transport.call(groupSegments: ["apps"], command: "scaffold", body: requestBody, as: AppsScaffoldReturn.self)
   }
 
+  public func search(_ query: String? = nil, _ options: AppsSearchOptions = .init()) async throws -> AppsSearchReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let query {
+      requestBody["query"] = try RaviJSON.fromEncodable(query)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps"], command: "search", body: requestBody, as: AppsSearchReturn.self)
+  }
+
   public func show(_ id: String) async throws -> AppsShowReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
     return try await transport.call(groupSegments: ["apps"], command: "show", body: requestBody, as: AppsShowReturn.self)
+  }
+
+  public func trust(_ id: String, _ options: AppsTrustOptions = .init()) async throws -> AppsTrustReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps"], command: "trust", body: requestBody, as: AppsTrustReturn.self)
+  }
+
+  public func uninstall(_ id: String) async throws -> AppsUninstallReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["apps"], command: "uninstall", body: requestBody, as: AppsUninstallReturn.self)
+  }
+
+  public func untrust(_ id: String) async throws -> AppsUntrustReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["apps"], command: "untrust", body: requestBody, as: AppsUntrustReturn.self)
+  }
+
+  public func update(_ id: String, _ options: AppsUpdateOptions = .init()) async throws -> AppsUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps"], command: "update", body: requestBody, as: AppsUpdateReturn.self)
+  }
+
+  public func verify(_ id: String? = nil) async throws -> AppsVerifyReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let id {
+      requestBody["id"] = try RaviJSON.fromEncodable(id)
+    }
+    return try await transport.call(groupSegments: ["apps"], command: "verify", body: requestBody, as: AppsVerifyReturn.self)
+  }
+}
+
+public struct AppsHooksNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func list(_ options: AppsHooksListOptions = .init()) async throws -> AppsHooksListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps","hooks"], command: "list", body: requestBody, as: AppsHooksListReturn.self)
+  }
+
+  public func off(_ app: String, _ options: AppsHooksOffOptions = .init()) async throws -> AppsHooksOffReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["app"] = try RaviJSON.fromEncodable(app)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps","hooks"], command: "off", body: requestBody, as: AppsHooksOffReturn.self)
+  }
+
+  public func on(_ app: String, _ options: AppsHooksOnOptions = .init()) async throws -> AppsHooksOnReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["app"] = try RaviJSON.fromEncodable(app)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps","hooks"], command: "on", body: requestBody, as: AppsHooksOnReturn.self)
+  }
+}
+
+public struct AppsIndexNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func sign(_ file: String, _ options: AppsIndexSignOptions = .init()) async throws -> AppsIndexSignReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["file"] = try RaviJSON.fromEncodable(file)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["apps","index"], command: "sign", body: requestBody, as: AppsIndexSignReturn.self)
   }
 }
 
@@ -650,6 +1022,449 @@ public struct AudioNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["audio"], command: "voices", body: requestBody, as: AudioVoicesReturn.self)
+  }
+}
+
+public struct AuthorityNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func parity(_ options: AuthorityParityOptions = .init()) async throws -> AuthorityParityReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["authority"], command: "parity", body: requestBody, as: AuthorityParityReturn.self)
+  }
+
+  public func status() async throws -> AuthorityStatusReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["authority"], command: "status", body: requestBody, as: AuthorityStatusReturn.self)
+  }
+}
+
+public struct BasesNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public var charts: BasesChartsNamespace {
+    BasesChartsNamespace(transport: transport)
+  }
+
+  public var props: BasesPropsNamespace {
+    BasesPropsNamespace(transport: transport)
+  }
+
+  public var rows: BasesRowsNamespace {
+    BasesRowsNamespace(transport: transport)
+  }
+
+  public var views: BasesViewsNamespace {
+    BasesViewsNamespace(transport: transport)
+  }
+
+  public func aggregate(_ base: String, _ options: BasesAggregateOptions = .init()) async throws -> BasesAggregateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases"], command: "aggregate", body: requestBody, as: BasesAggregateReturn.self)
+  }
+
+  public func archive(_ base: String, _ options: BasesArchiveOptions = .init()) async throws -> BasesArchiveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases"], command: "archive", body: requestBody, as: BasesArchiveReturn.self)
+  }
+
+  public func create(_ name: String, _ options: BasesCreateOptions = .init()) async throws -> BasesCreateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases"], command: "create", body: requestBody, as: BasesCreateReturn.self)
+  }
+
+  public func list(_ options: BasesListOptions = .init()) async throws -> BasesListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases"], command: "list", body: requestBody, as: BasesListReturn.self)
+  }
+
+  public func restore(_ base: String, _ options: BasesRestoreOptions = .init()) async throws -> BasesRestoreReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases"], command: "restore", body: requestBody, as: BasesRestoreReturn.self)
+  }
+
+  public func show(_ base: String, _ options: BasesShowOptions = .init()) async throws -> BasesShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases"], command: "show", body: requestBody, as: BasesShowReturn.self)
+  }
+
+  public func subscribe(_ base: String, _ options: BasesSubscribeOptions = .init()) async throws -> BasesSubscribeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases"], command: "subscribe", body: requestBody, as: BasesSubscribeReturn.self)
+  }
+
+  public func subscriptions(_ base: String, _ options: BasesSubscriptionsOptions = .init()) async throws -> BasesSubscriptionsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases"], command: "subscriptions", body: requestBody, as: BasesSubscriptionsReturn.self)
+  }
+
+  public func unsubscribe(_ base: String, _ subscription: String, _ options: BasesUnsubscribeOptions = .init()) async throws -> BasesUnsubscribeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["subscription"] = try RaviJSON.fromEncodable(subscription)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases"], command: "unsubscribe", body: requestBody, as: BasesUnsubscribeReturn.self)
+  }
+
+  public func update(_ base: String, _ options: BasesUpdateOptions = .init()) async throws -> BasesUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases"], command: "update", body: requestBody, as: BasesUpdateReturn.self)
+  }
+}
+
+public struct BasesChartsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func archive(_ base: String, _ chart: String, _ options: BasesChartsArchiveOptions = .init()) async throws -> BasesChartsArchiveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["chart"] = try RaviJSON.fromEncodable(chart)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","charts"], command: "archive", body: requestBody, as: BasesChartsArchiveReturn.self)
+  }
+
+  public func create(_ base: String, _ options: BasesChartsCreateOptions = .init()) async throws -> BasesChartsCreateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","charts"], command: "create", body: requestBody, as: BasesChartsCreateReturn.self)
+  }
+
+  public func data(_ base: String, _ chart: String, _ options: BasesChartsDataOptions = .init()) async throws -> BasesChartsDataReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["chart"] = try RaviJSON.fromEncodable(chart)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","charts"], command: "data", body: requestBody, as: BasesChartsDataReturn.self)
+  }
+
+  public func list(_ base: String, _ options: BasesChartsListOptions = .init()) async throws -> BasesChartsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","charts"], command: "list", body: requestBody, as: BasesChartsListReturn.self)
+  }
+
+  public func show(_ base: String, _ chart: String, _ options: BasesChartsShowOptions = .init()) async throws -> BasesChartsShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["chart"] = try RaviJSON.fromEncodable(chart)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","charts"], command: "show", body: requestBody, as: BasesChartsShowReturn.self)
+  }
+
+  public func update(_ base: String, _ chart: String, _ options: BasesChartsUpdateOptions = .init()) async throws -> BasesChartsUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["chart"] = try RaviJSON.fromEncodable(chart)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","charts"], command: "update", body: requestBody, as: BasesChartsUpdateReturn.self)
+  }
+}
+
+public struct BasesPropsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func add(_ base: String, _ name: String, _ options: BasesPropsAddOptions = .init()) async throws -> BasesPropsAddReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","props"], command: "add", body: requestBody, as: BasesPropsAddReturn.self)
+  }
+
+  public func delete(_ base: String, _ prop: String, _ options: BasesPropsDeleteOptions = .init()) async throws -> BasesPropsDeleteReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["prop"] = try RaviJSON.fromEncodable(prop)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","props"], command: "delete", body: requestBody, as: BasesPropsDeleteReturn.self)
+  }
+
+  public func list(_ base: String, _ options: BasesPropsListOptions = .init()) async throws -> BasesPropsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","props"], command: "list", body: requestBody, as: BasesPropsListReturn.self)
+  }
+
+  public func restore(_ base: String, _ prop: String, _ options: BasesPropsRestoreOptions = .init()) async throws -> BasesPropsRestoreReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["prop"] = try RaviJSON.fromEncodable(prop)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","props"], command: "restore", body: requestBody, as: BasesPropsRestoreReturn.self)
+  }
+
+  public func update(_ base: String, _ prop: String, _ options: BasesPropsUpdateOptions = .init()) async throws -> BasesPropsUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["prop"] = try RaviJSON.fromEncodable(prop)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","props"], command: "update", body: requestBody, as: BasesPropsUpdateReturn.self)
+  }
+}
+
+public struct BasesRowsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func add(_ base: String, _ options: BasesRowsAddOptions = .init()) async throws -> BasesRowsAddReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "add", body: requestBody, as: BasesRowsAddReturn.self)
+  }
+
+  public func approve(_ base: String, _ row: String, _ prop: String, _ options: BasesRowsApproveOptions = .init()) async throws -> BasesRowsApproveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["row"] = try RaviJSON.fromEncodable(row)
+    requestBody["prop"] = try RaviJSON.fromEncodable(prop)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "approve", body: requestBody, as: BasesRowsApproveReturn.self)
+  }
+
+  public func archive(_ base: String, _ row: String, _ options: BasesRowsArchiveOptions = .init()) async throws -> BasesRowsArchiveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["row"] = try RaviJSON.fromEncodable(row)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "archive", body: requestBody, as: BasesRowsArchiveReturn.self)
+  }
+
+  public func export(_ base: String, _ options: BasesRowsExportOptions = .init()) async throws -> BasesRowsExportReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "export", body: requestBody, as: BasesRowsExportReturn.self)
+  }
+
+  public func fill(_ base: String, _ row: String, _ prop: String, _ options: BasesRowsFillOptions = .init()) async throws -> BasesRowsFillReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["row"] = try RaviJSON.fromEncodable(row)
+    requestBody["prop"] = try RaviJSON.fromEncodable(prop)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "fill", body: requestBody, as: BasesRowsFillReturn.self)
+  }
+
+  public func get(_ base: String, _ row: String, _ options: BasesRowsGetOptions = .init()) async throws -> BasesRowsGetReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["row"] = try RaviJSON.fromEncodable(row)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "get", body: requestBody, as: BasesRowsGetReturn.self)
+  }
+
+  public func history(_ base: String, _ row: String, _ options: BasesRowsHistoryOptions = .init()) async throws -> BasesRowsHistoryReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["row"] = try RaviJSON.fromEncodable(row)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "history", body: requestBody, as: BasesRowsHistoryReturn.self)
+  }
+
+  public func import_(_ base: String, _ file: String, _ options: BasesRowsImportOptions = .init()) async throws -> BasesRowsImportReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["file"] = try RaviJSON.fromEncodable(file)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "import", body: requestBody, as: BasesRowsImportReturn.self)
+  }
+
+  public func purge(_ base: String, _ row: String, _ options: BasesRowsPurgeOptions = .init()) async throws -> BasesRowsPurgeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["row"] = try RaviJSON.fromEncodable(row)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "purge", body: requestBody, as: BasesRowsPurgeReturn.self)
+  }
+
+  public func query(_ base: String, _ options: BasesRowsQueryOptions = .init()) async throws -> BasesRowsQueryReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "query", body: requestBody, as: BasesRowsQueryReturn.self)
+  }
+
+  public func reject(_ base: String, _ row: String, _ prop: String, _ options: BasesRowsRejectOptions = .init()) async throws -> BasesRowsRejectReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["row"] = try RaviJSON.fromEncodable(row)
+    requestBody["prop"] = try RaviJSON.fromEncodable(prop)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "reject", body: requestBody, as: BasesRowsRejectReturn.self)
+  }
+
+  public func requestApproval(_ base: String, _ row: String, _ prop: String, _ options: BasesRowsRequestApprovalOptions = .init()) async throws -> BasesRowsRequestApprovalReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["row"] = try RaviJSON.fromEncodable(row)
+    requestBody["prop"] = try RaviJSON.fromEncodable(prop)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "request-approval", body: requestBody, as: BasesRowsRequestApprovalReturn.self)
+  }
+
+  public func rerun(_ base: String, _ row: String, _ prop: String, _ options: BasesRowsRerunOptions = .init()) async throws -> BasesRowsRerunReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["row"] = try RaviJSON.fromEncodable(row)
+    requestBody["prop"] = try RaviJSON.fromEncodable(prop)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "rerun", body: requestBody, as: BasesRowsRerunReturn.self)
+  }
+
+  public func restore(_ base: String, _ row: String, _ options: BasesRowsRestoreOptions = .init()) async throws -> BasesRowsRestoreReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["row"] = try RaviJSON.fromEncodable(row)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "restore", body: requestBody, as: BasesRowsRestoreReturn.self)
+  }
+
+  public func update(_ base: String, _ row: String, _ options: BasesRowsUpdateOptions = .init()) async throws -> BasesRowsUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["row"] = try RaviJSON.fromEncodable(row)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","rows"], command: "update", body: requestBody, as: BasesRowsUpdateReturn.self)
+  }
+}
+
+public struct BasesViewsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func archive(_ base: String, _ view: String, _ options: BasesViewsArchiveOptions = .init()) async throws -> BasesViewsArchiveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["view"] = try RaviJSON.fromEncodable(view)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","views"], command: "archive", body: requestBody, as: BasesViewsArchiveReturn.self)
+  }
+
+  public func bind(_ base: String, _ view: String, _ widget: String, _ options: BasesViewsBindOptions = .init()) async throws -> BasesViewsBindReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["view"] = try RaviJSON.fromEncodable(view)
+    requestBody["widget"] = try RaviJSON.fromEncodable(widget)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","views"], command: "bind", body: requestBody, as: BasesViewsBindReturn.self)
+  }
+
+  public func create(_ base: String, _ options: BasesViewsCreateOptions = .init()) async throws -> BasesViewsCreateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","views"], command: "create", body: requestBody, as: BasesViewsCreateReturn.self)
+  }
+
+  public func list(_ base: String, _ options: BasesViewsListOptions = .init()) async throws -> BasesViewsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","views"], command: "list", body: requestBody, as: BasesViewsListReturn.self)
+  }
+
+  public func query(_ base: String, _ view: String, _ options: BasesViewsQueryOptions = .init()) async throws -> BasesViewsQueryReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["view"] = try RaviJSON.fromEncodable(view)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","views"], command: "query", body: requestBody, as: BasesViewsQueryReturn.self)
+  }
+
+  public func share(_ base: String, _ view: String, _ options: BasesViewsShareOptions = .init()) async throws -> BasesViewsShareReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["view"] = try RaviJSON.fromEncodable(view)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","views"], command: "share", body: requestBody, as: BasesViewsShareReturn.self)
+  }
+
+  public func show(_ base: String, _ view: String, _ options: BasesViewsShowOptions = .init()) async throws -> BasesViewsShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["view"] = try RaviJSON.fromEncodable(view)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","views"], command: "show", body: requestBody, as: BasesViewsShowReturn.self)
+  }
+
+  public func update(_ base: String, _ view: String, _ options: BasesViewsUpdateOptions = .init()) async throws -> BasesViewsUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["base"] = try RaviJSON.fromEncodable(base)
+    requestBody["view"] = try RaviJSON.fromEncodable(view)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bases","views"], command: "update", body: requestBody, as: BasesViewsUpdateReturn.self)
+  }
+}
+
+public struct BridgeNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func enroll(_ file: String, _ options: BridgeEnrollOptions = .init()) async throws -> BridgeEnrollReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["file"] = try RaviJSON.fromEncodable(file)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bridge"], command: "enroll", body: requestBody, as: BridgeEnrollReturn.self)
+  }
+
+  public func init_(_ options: BridgeInitOptions = .init()) async throws -> BridgeInitReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bridge"], command: "init", body: requestBody, as: BridgeInitReturn.self)
+  }
+
+  public func revoke(_ id: String, _ options: BridgeRevokeOptions = .init()) async throws -> BridgeRevokeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["bridge"], command: "revoke", body: requestBody, as: BridgeRevokeReturn.self)
   }
 }
 
@@ -846,12 +1661,20 @@ public struct ChannelsNamespace: Sendable {
     return try await transport.call(groupSegments: ["channels"], command: "restart", body: requestBody, as: ChannelsRestartReturn.self)
   }
 
-  public func set(_ name: String, _ key: String, _ value: String) async throws -> ChannelsSetReturn {
+  public func set(_ name: String, _ key: String, _ value: String, _ options: ChannelsSetOptions = .init()) async throws -> ChannelsSetReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["name"] = try RaviJSON.fromEncodable(name)
     requestBody["key"] = try RaviJSON.fromEncodable(key)
     requestBody["value"] = try RaviJSON.fromEncodable(value)
+    try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["channels"], command: "set", body: requestBody, as: ChannelsSetReturn.self)
+  }
+
+  public func shadowReport(_ name: String, _ options: ChannelsShadowReportOptions = .init()) async throws -> ChannelsShadowReportReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["channels"], command: "shadow-report", body: requestBody, as: ChannelsShadowReportReturn.self)
   }
 
   public func show(_ name: String) async throws -> ChannelsShowReturn {
@@ -1066,12 +1889,191 @@ public struct CloudNamespace: Sendable {
     self.transport = transport
   }
 
+  public var agents: CloudAgentsNamespace {
+    CloudAgentsNamespace(transport: transport)
+  }
+
+  public var catalog: CloudCatalogNamespace {
+    CloudCatalogNamespace(transport: transport)
+  }
+
+  public var credits: CloudCreditsNamespace {
+    CloudCreditsNamespace(transport: transport)
+  }
+
+  public var key: CloudKeyNamespace {
+    CloudKeyNamespace(transport: transport)
+  }
+
   public var projects: CloudProjectsNamespace {
     CloudProjectsNamespace(transport: transport)
   }
 
+  public var runs: CloudRunsNamespace {
+    CloudRunsNamespace(transport: transport)
+  }
+
+  public var schedules: CloudSchedulesNamespace {
+    CloudSchedulesNamespace(transport: transport)
+  }
+
   public var scope: CloudScopeNamespace {
     CloudScopeNamespace(transport: transport)
+  }
+
+  public var secrets: CloudSecretsNamespace {
+    CloudSecretsNamespace(transport: transport)
+  }
+
+  public var settings: CloudSettingsNamespace {
+    CloudSettingsNamespace(transport: transport)
+  }
+
+  public var triggers: CloudTriggersNamespace {
+    CloudTriggersNamespace(transport: transport)
+  }
+
+  public var webhook: CloudWebhookNamespace {
+    CloudWebhookNamespace(transport: transport)
+  }
+
+  public var worker: CloudWorkerNamespace {
+    CloudWorkerNamespace(transport: transport)
+  }
+}
+
+public struct CloudAgentsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func approve(_ agent: String, _ options: CloudAgentsApproveOptions = .init()) async throws -> CloudAgentsApproveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","agents"], command: "approve", body: requestBody, as: CloudAgentsApproveReturn.self)
+  }
+
+  public func archive(_ agent: String, _ options: CloudAgentsArchiveOptions = .init()) async throws -> CloudAgentsArchiveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","agents"], command: "archive", body: requestBody, as: CloudAgentsArchiveReturn.self)
+  }
+
+  public func cap(_ agent: String, _ usd: String, _ options: CloudAgentsCapOptions = .init()) async throws -> CloudAgentsCapReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    requestBody["usd"] = try RaviJSON.fromEncodable(usd)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","agents"], command: "cap", body: requestBody, as: CloudAgentsCapReturn.self)
+  }
+
+  public func deploy(_ agent: String, _ options: CloudAgentsDeployOptions = .init()) async throws -> CloudAgentsDeployReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","agents"], command: "deploy", body: requestBody, as: CloudAgentsDeployReturn.self)
+  }
+
+  public func list(_ options: CloudAgentsListOptions = .init()) async throws -> CloudAgentsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","agents"], command: "list", body: requestBody, as: CloudAgentsListReturn.self)
+  }
+
+  public func memoryReset(_ agent: String, _ options: CloudAgentsMemoryResetOptions = .init()) async throws -> CloudAgentsMemoryResetReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","agents"], command: "memory-reset", body: requestBody, as: CloudAgentsMemoryResetReturn.self)
+  }
+
+  public func show(_ agent: String, _ options: CloudAgentsShowOptions = .init()) async throws -> CloudAgentsShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","agents"], command: "show", body: requestBody, as: CloudAgentsShowReturn.self)
+  }
+}
+
+public struct CloudCatalogNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public var packs: CloudCatalogPacksNamespace {
+    CloudCatalogPacksNamespace(transport: transport)
+  }
+
+  public func install(_ entry: String, _ options: CloudCatalogInstallOptions = .init()) async throws -> CloudCatalogInstallReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["entry"] = try RaviJSON.fromEncodable(entry)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","catalog"], command: "install", body: requestBody, as: CloudCatalogInstallReturn.self)
+  }
+
+  public func list(_ options: CloudCatalogListOptions = .init()) async throws -> CloudCatalogListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","catalog"], command: "list", body: requestBody, as: CloudCatalogListReturn.self)
+  }
+}
+
+public struct CloudCatalogPacksNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func install(_ pack: String, _ options: CloudCatalogPacksInstallOptions = .init()) async throws -> CloudCatalogPacksInstallReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["pack"] = try RaviJSON.fromEncodable(pack)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","catalog","packs"], command: "install", body: requestBody, as: CloudCatalogPacksInstallReturn.self)
+  }
+}
+
+public struct CloudCreditsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func show() async throws -> CloudCreditsShowReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["cloud","credits"], command: "show", body: requestBody, as: CloudCreditsShowReturn.self)
+  }
+
+  public func topup(_ amount: String, _ options: CloudCreditsTopupOptions = .init()) async throws -> CloudCreditsTopupReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["amount"] = try RaviJSON.fromEncodable(amount)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","credits"], command: "topup", body: requestBody, as: CloudCreditsTopupReturn.self)
+  }
+}
+
+public struct CloudKeyNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func remove() async throws -> CloudKeyRemoveReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["cloud","key"], command: "remove", body: requestBody, as: CloudKeyRemoveReturn.self)
+  }
+
+  public func status() async throws -> CloudKeyStatusReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["cloud","key"], command: "status", body: requestBody, as: CloudKeyStatusReturn.self)
   }
 }
 
@@ -1093,6 +2095,114 @@ public struct CloudProjectsNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["cloud","projects"], command: "list", body: requestBody, as: CloudProjectsListReturn.self)
+  }
+}
+
+public struct CloudRunsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func answer(_ run: String, _ question: String, _ text: String, _ options: CloudRunsAnswerOptions = .init()) async throws -> CloudRunsAnswerReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["run"] = try RaviJSON.fromEncodable(run)
+    requestBody["question"] = try RaviJSON.fromEncodable(question)
+    requestBody["text"] = try RaviJSON.fromEncodable(text)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","runs"], command: "answer", body: requestBody, as: CloudRunsAnswerReturn.self)
+  }
+
+  public func approve(_ run: String, _ approval: String, _ options: CloudRunsApproveOptions = .init()) async throws -> CloudRunsApproveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["run"] = try RaviJSON.fromEncodable(run)
+    requestBody["approval"] = try RaviJSON.fromEncodable(approval)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","runs"], command: "approve", body: requestBody, as: CloudRunsApproveReturn.self)
+  }
+
+  public func deny(_ run: String, _ approval: String, _ options: CloudRunsDenyOptions = .init()) async throws -> CloudRunsDenyReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["run"] = try RaviJSON.fromEncodable(run)
+    requestBody["approval"] = try RaviJSON.fromEncodable(approval)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","runs"], command: "deny", body: requestBody, as: CloudRunsDenyReturn.self)
+  }
+
+  public func list(_ options: CloudRunsListOptions = .init()) async throws -> CloudRunsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","runs"], command: "list", body: requestBody, as: CloudRunsListReturn.self)
+  }
+
+  public func outputs(_ run: String, _ options: CloudRunsOutputsOptions = .init()) async throws -> CloudRunsOutputsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["run"] = try RaviJSON.fromEncodable(run)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","runs"], command: "outputs", body: requestBody, as: CloudRunsOutputsReturn.self)
+  }
+
+  public func reply(_ run: String, _ text: String, _ options: CloudRunsReplyOptions = .init()) async throws -> CloudRunsReplyReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["run"] = try RaviJSON.fromEncodable(run)
+    requestBody["text"] = try RaviJSON.fromEncodable(text)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","runs"], command: "reply", body: requestBody, as: CloudRunsReplyReturn.self)
+  }
+
+  public func show(_ run: String) async throws -> CloudRunsShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["run"] = try RaviJSON.fromEncodable(run)
+    return try await transport.call(groupSegments: ["cloud","runs"], command: "show", body: requestBody, as: CloudRunsShowReturn.self)
+  }
+
+  public func start(_ agent: String, _ prompt: String, _ options: CloudRunsStartOptions = .init()) async throws -> CloudRunsStartReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    requestBody["prompt"] = try RaviJSON.fromEncodable(prompt)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","runs"], command: "start", body: requestBody, as: CloudRunsStartReturn.self)
+  }
+
+  public func stop(_ run: String) async throws -> CloudRunsStopReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["run"] = try RaviJSON.fromEncodable(run)
+    return try await transport.call(groupSegments: ["cloud","runs"], command: "stop", body: requestBody, as: CloudRunsStopReturn.self)
+  }
+}
+
+public struct CloudSchedulesNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func add(_ agent: String, _ options: CloudSchedulesAddOptions = .init()) async throws -> CloudSchedulesAddReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","schedules"], command: "add", body: requestBody, as: CloudSchedulesAddReturn.self)
+  }
+
+  public func list(_ options: CloudSchedulesListOptions = .init()) async throws -> CloudSchedulesListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","schedules"], command: "list", body: requestBody, as: CloudSchedulesListReturn.self)
+  }
+
+  public func remove(_ id: String) async throws -> CloudSchedulesRemoveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["cloud","schedules"], command: "remove", body: requestBody, as: CloudSchedulesRemoveReturn.self)
+  }
+
+  public func update(_ id: String, _ options: CloudSchedulesUpdateOptions = .init()) async throws -> CloudSchedulesUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","schedules"], command: "update", body: requestBody, as: CloudSchedulesUpdateReturn.self)
   }
 }
 
@@ -1125,6 +2235,141 @@ public struct CloudScopeNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["cloud","scope"], command: "show", body: requestBody, as: CloudScopeShowReturn.self)
+  }
+}
+
+public struct CloudSecretsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func list(_ options: CloudSecretsListOptions = .init()) async throws -> CloudSecretsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","secrets"], command: "list", body: requestBody, as: CloudSecretsListReturn.self)
+  }
+
+  public func remove(_ secret: String, _ options: CloudSecretsRemoveOptions = .init()) async throws -> CloudSecretsRemoveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["secret"] = try RaviJSON.fromEncodable(secret)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","secrets"], command: "remove", body: requestBody, as: CloudSecretsRemoveReturn.self)
+  }
+}
+
+public struct CloudSettingsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func set(_ options: CloudSettingsSetOptions = .init()) async throws -> CloudSettingsSetReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","settings"], command: "set", body: requestBody, as: CloudSettingsSetReturn.self)
+  }
+
+  public func show() async throws -> CloudSettingsShowReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["cloud","settings"], command: "show", body: requestBody, as: CloudSettingsShowReturn.self)
+  }
+}
+
+public struct CloudTriggersNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func create(_ agent: String, _ options: CloudTriggersCreateOptions = .init()) async throws -> CloudTriggersCreateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","triggers"], command: "create", body: requestBody, as: CloudTriggersCreateReturn.self)
+  }
+
+  public func list(_ options: CloudTriggersListOptions = .init()) async throws -> CloudTriggersListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","triggers"], command: "list", body: requestBody, as: CloudTriggersListReturn.self)
+  }
+
+  public func remove(_ id: String) async throws -> CloudTriggersRemoveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["cloud","triggers"], command: "remove", body: requestBody, as: CloudTriggersRemoveReturn.self)
+  }
+
+  public func test(_ id: String) async throws -> CloudTriggersTestReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["cloud","triggers"], command: "test", body: requestBody, as: CloudTriggersTestReturn.self)
+  }
+
+  public func update(_ id: String, _ options: CloudTriggersUpdateOptions = .init()) async throws -> CloudTriggersUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","triggers"], command: "update", body: requestBody, as: CloudTriggersUpdateReturn.self)
+  }
+}
+
+public struct CloudWebhookNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func remove() async throws -> CloudWebhookRemoveReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["cloud","webhook"], command: "remove", body: requestBody, as: CloudWebhookRemoveReturn.self)
+  }
+
+  public func show() async throws -> CloudWebhookShowReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["cloud","webhook"], command: "show", body: requestBody, as: CloudWebhookShowReturn.self)
+  }
+}
+
+public struct CloudWorkerNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public var key: CloudWorkerKeyNamespace {
+    CloudWorkerKeyNamespace(transport: transport)
+  }
+
+  public func disable() async throws -> CloudWorkerDisableReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["cloud","worker"], command: "disable", body: requestBody, as: CloudWorkerDisableReturn.self)
+  }
+
+  public func list(_ options: CloudWorkerListOptions = .init()) async throws -> CloudWorkerListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cloud","worker"], command: "list", body: requestBody, as: CloudWorkerListReturn.self)
+  }
+}
+
+public struct CloudWorkerKeyNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func remove(_ workerId: String) async throws -> CloudWorkerKeyRemoveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["workerId"] = try RaviJSON.fromEncodable(workerId)
+    return try await transport.call(groupSegments: ["cloud","worker","key"], command: "remove", body: requestBody, as: CloudWorkerKeyRemoveReturn.self)
   }
 }
 
@@ -1176,6 +2421,17 @@ public struct ConnectorsNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["connectors"], command: "list", body: requestBody, as: ConnectorsListReturn.self)
+  }
+
+  public func mode(_ agent: String, _ provider: String, _ mode: String? = nil, _ options: ConnectorsModeOptions = .init()) async throws -> ConnectorsModeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    requestBody["provider"] = try RaviJSON.fromEncodable(provider)
+    if let mode {
+      requestBody["mode"] = try RaviJSON.fromEncodable(mode)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["connectors"], command: "mode", body: requestBody, as: ConnectorsModeReturn.self)
   }
 
   public func revoke(_ id: String, _ options: ConnectorsRevokeOptions = .init()) async throws -> ConnectorsRevokeReturn {
@@ -1242,9 +2498,10 @@ public struct ContactsNamespace: Sendable {
     return try await transport.call(groupSegments: ["contacts"], command: "backfill", body: requestBody, as: ContactsBackfillReturn.self)
   }
 
-  public func block(_ contact: String) async throws -> ContactsBlockReturn {
+  public func block(_ contact: String, _ options: ContactsBlockOptions = .init()) async throws -> ContactsBlockReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["contact"] = try RaviJSON.fromEncodable(contact)
+    try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["contacts"], command: "block", body: requestBody, as: ContactsBlockReturn.self)
   }
 
@@ -1283,6 +2540,13 @@ public struct ContactsNamespace: Sendable {
     requestBody["contact"] = try RaviJSON.fromEncodable(contact)
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["contacts"], command: "link", body: requestBody, as: ContactsLinkReturn.self)
+  }
+
+  public func linkAgent(_ agent: String, _ options: ContactsLinkAgentOptions = .init()) async throws -> ContactsLinkAgentReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["contacts"], command: "link-agent", body: requestBody, as: ContactsLinkAgentReturn.self)
   }
 
   public func list(_ options: ContactsListOptions = .init()) async throws -> ContactsListReturn {
@@ -1370,6 +2634,13 @@ public struct ContactsNamespace: Sendable {
     return try await transport.call(groupSegments: ["contacts"], command: "unlink", body: requestBody, as: ContactsUnlinkReturn.self)
   }
 
+  public func unlinkAgent(_ platformIdentity: String, _ options: ContactsUnlinkAgentOptions = .init()) async throws -> ContactsUnlinkAgentReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["platformIdentity"] = try RaviJSON.fromEncodable(platformIdentity)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["contacts"], command: "unlink-agent", body: requestBody, as: ContactsUnlinkAgentReturn.self)
+  }
+
   public func untag(_ contact: String, _ tag: String) async throws -> ContactsUntagReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["contact"] = try RaviJSON.fromEncodable(contact)
@@ -1427,6 +2698,12 @@ public struct ContextNamespace: Sendable {
     requestBody["objectType"] = try RaviJSON.fromEncodable(objectType)
     requestBody["objectId"] = try RaviJSON.fromEncodable(objectId)
     return try await transport.call(groupSegments: ["context"], command: "authorize", body: requestBody, as: ContextAuthorizeReturn.self)
+  }
+
+  public func bridgeToolHook(_ options: ContextBridgeToolHookOptions = .init()) async throws -> ContextBridgeToolHookReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["context"], command: "bridge-tool-hook", body: requestBody, as: ContextBridgeToolHookReturn.self)
   }
 
   public func capabilities() async throws -> ContextCapabilitiesReturn {
@@ -1596,6 +2873,20 @@ public struct CredentialsNamespace: Sendable {
   public var policies: CredentialsPoliciesNamespace {
     CredentialsPoliciesNamespace(transport: transport)
   }
+
+  public func request(_ target: String, _ options: CredentialsRequestOptions = .init()) async throws -> CredentialsRequestReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["target"] = try RaviJSON.fromEncodable(target)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["credentials"], command: "request", body: requestBody, as: CredentialsRequestReturn.self)
+  }
+
+  public func requestStatus(_ target: String, _ requestId: String) async throws -> CredentialsRequestStatusReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["target"] = try RaviJSON.fromEncodable(target)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    return try await transport.call(groupSegments: ["credentials"], command: "request-status", body: requestBody, as: CredentialsRequestStatusReturn.self)
+  }
 }
 
 public struct CredentialsConnectionsNamespace: Sendable {
@@ -1615,6 +2906,12 @@ public struct CredentialsConnectionsNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["credentials","connections"], command: "enable", body: requestBody, as: CredentialsConnectionsEnableReturn.self)
+  }
+
+  public func inventory(_ options: CredentialsConnectionsInventoryOptions = .init()) async throws -> CredentialsConnectionsInventoryReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["credentials","connections"], command: "inventory", body: requestBody, as: CredentialsConnectionsInventoryReturn.self)
   }
 
   public func list(_ options: CredentialsConnectionsListOptions = .init()) async throws -> CredentialsConnectionsListReturn {
@@ -2072,6 +3369,12 @@ public struct CronNamespace: Sendable {
     self.transport = transport
   }
 
+  public func ackFailures(_ options: CronAckFailuresOptions = .init()) async throws -> CronAckFailuresReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["cron"], command: "ack-failures", body: requestBody, as: CronAckFailuresReturn.self)
+  }
+
   public func add(_ name: String, _ options: CronAddOptions = .init()) async throws -> CronAddReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["name"] = try RaviJSON.fromEncodable(name)
@@ -2155,6 +3458,12 @@ public struct DaemonNamespace: Sendable {
     return try await transport.call(groupSegments: ["daemon"], command: "logs", body: requestBody, as: DaemonLogsReturn.self)
   }
 
+  public func profile(_ options: DaemonProfileOptions = .init()) async throws -> DaemonProfileReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["daemon"], command: "profile", body: requestBody, as: DaemonProfileReturn.self)
+  }
+
   public func restart(_ options: DaemonRestartOptions = .init()) async throws -> DaemonRestartReturn {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
@@ -2179,6 +3488,80 @@ public struct DaemonNamespace: Sendable {
   public func uninstall() async throws -> DaemonUninstallReturn {
     let requestBody: [String: RaviJSON] = [:]
     return try await transport.call(groupSegments: ["daemon"], command: "uninstall", body: requestBody, as: DaemonUninstallReturn.self)
+  }
+
+  public func update(_ options: DaemonUpdateOptions = .init()) async throws -> DaemonUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["daemon"], command: "update", body: requestBody, as: DaemonUpdateReturn.self)
+  }
+}
+
+public struct DbNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func prune(_ options: DbPruneOptions = .init()) async throws -> DbPruneReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["db"], command: "prune", body: requestBody, as: DbPruneReturn.self)
+  }
+}
+
+public struct DecisionsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func answer(_ id: String, _ options: DecisionsAnswerOptions = .init()) async throws -> DecisionsAnswerReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["decisions"], command: "answer", body: requestBody, as: DecisionsAnswerReturn.self)
+  }
+
+  public func ask(_ options: DecisionsAskOptions = .init()) async throws -> DecisionsAskReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["decisions"], command: "ask", body: requestBody, as: DecisionsAskReturn.self)
+  }
+
+  public func list(_ options: DecisionsListOptions = .init()) async throws -> DecisionsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["decisions"], command: "list", body: requestBody, as: DecisionsListReturn.self)
+  }
+
+  public func resolveDelivery(_ id: String, _ options: DecisionsResolveDeliveryOptions = .init()) async throws -> DecisionsResolveDeliveryReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["decisions"], command: "resolve-delivery", body: requestBody, as: DecisionsResolveDeliveryReturn.self)
+  }
+
+  public func retry(_ id: String, _ options: DecisionsRetryOptions = .init()) async throws -> DecisionsRetryReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["decisions"], command: "retry", body: requestBody, as: DecisionsRetryReturn.self)
+  }
+
+  public func show(_ id: String) async throws -> DecisionsShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["decisions"], command: "show", body: requestBody, as: DecisionsShowReturn.self)
+  }
+
+  public func supersede(_ id: String, _ options: DecisionsSupersedeOptions = .init()) async throws -> DecisionsSupersedeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["decisions"], command: "supersede", body: requestBody, as: DecisionsSupersedeReturn.self)
   }
 }
 
@@ -2337,6 +3720,12 @@ public struct GmailNamespace: Sendable {
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["gmail"], command: "read", body: requestBody, as: GmailReadReturn.self)
   }
+
+  public func send(_ options: GmailSendOptions = .init()) async throws -> GmailSendReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["gmail"], command: "send", body: requestBody, as: GmailSendReturn.self)
+  }
 }
 
 public struct HeartbeatNamespace: Sendable {
@@ -2439,6 +3828,24 @@ public struct HooksNamespace: Sendable {
     requestBody["id"] = try RaviJSON.fromEncodable(id)
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["hooks"], command: "test", body: requestBody, as: HooksTestReturn.self)
+  }
+}
+
+public struct IdentityNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func link() async throws -> IdentityLinkReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["identity"], command: "link", body: requestBody, as: IdentityLinkReturn.self)
+  }
+
+  public func unlink() async throws -> IdentityUnlinkReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["identity"], command: "unlink", body: requestBody, as: IdentityUnlinkReturn.self)
   }
 }
 
@@ -2782,11 +4189,44 @@ public struct InstancesRoutesNamespace: Sendable {
   }
 }
 
+public struct InvitesNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func create(_ options: InvitesCreateOptions = .init()) async throws -> InvitesCreateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["invites"], command: "create", body: requestBody, as: InvitesCreateReturn.self)
+  }
+
+  public func list(_ options: InvitesListOptions = .init()) async throws -> InvitesListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["invites"], command: "list", body: requestBody, as: InvitesListReturn.self)
+  }
+
+  public func revoke(_ inviteId: String, _ options: InvitesRevokeOptions = .init()) async throws -> InvitesRevokeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["inviteId"] = try RaviJSON.fromEncodable(inviteId)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["invites"], command: "revoke", body: requestBody, as: InvitesRevokeReturn.self)
+  }
+}
+
 public struct JobsNamespace: Sendable {
   private let transport: any RaviTransport
 
   init(transport: any RaviTransport) {
     self.transport = transport
+  }
+
+  public func finish(_ options: JobsFinishOptions = .init()) async throws -> JobsFinishReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["jobs"], command: "finish", body: requestBody, as: JobsFinishReturn.self)
   }
 
   public func kill(_ id: String) async throws -> JobsKillReturn {
@@ -2799,6 +4239,12 @@ public struct JobsNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["jobs"], command: "list", body: requestBody, as: JobsListReturn.self)
+  }
+
+  public func register(_ options: JobsRegisterOptions = .init()) async throws -> JobsRegisterReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["jobs"], command: "register", body: requestBody, as: JobsRegisterReturn.self)
   }
 
   public func run(_ command: [String], _ options: JobsRunOptions = .init()) async throws -> JobsRunReturn {
@@ -2826,6 +4272,70 @@ public struct JobsNamespace: Sendable {
     requestBody["id"] = try RaviJSON.fromEncodable(id)
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["jobs"], command: "wait", body: requestBody, as: JobsWaitReturn.self)
+  }
+}
+
+public struct KnowledgeNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func forget(_ id: String? = nil, _ options: KnowledgeForgetOptions = .init()) async throws -> KnowledgeForgetReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let id {
+      requestBody["id"] = try RaviJSON.fromEncodable(id)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["knowledge"], command: "forget", body: requestBody, as: KnowledgeForgetReturn.self)
+  }
+
+  public func marks(_ options: KnowledgeMarksOptions = .init()) async throws -> KnowledgeMarksReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["knowledge"], command: "marks", body: requestBody, as: KnowledgeMarksReturn.self)
+  }
+
+  public func propose(_ options: KnowledgeProposeOptions = .init()) async throws -> KnowledgeProposeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["knowledge"], command: "propose", body: requestBody, as: KnowledgeProposeReturn.self)
+  }
+
+  public func read(_ ref: String, _ options: KnowledgeReadOptions = .init()) async throws -> KnowledgeReadReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["knowledge"], command: "read", body: requestBody, as: KnowledgeReadReturn.self)
+  }
+
+  public func remember(_ text: String? = nil, _ options: KnowledgeRememberOptions = .init()) async throws -> KnowledgeRememberReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let text {
+      requestBody["text"] = try RaviJSON.fromEncodable(text)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["knowledge"], command: "remember", body: requestBody, as: KnowledgeRememberReturn.self)
+  }
+
+  public func search(_ query: String, _ options: KnowledgeSearchOptions = .init()) async throws -> KnowledgeSearchReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["query"] = try RaviJSON.fromEncodable(query)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["knowledge"], command: "search", body: requestBody, as: KnowledgeSearchReturn.self)
+  }
+
+  public func sources(_ options: KnowledgeSourcesOptions = .init()) async throws -> KnowledgeSourcesReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["knowledge"], command: "sources", body: requestBody, as: KnowledgeSourcesReturn.self)
+  }
+
+  public func why(_ options: KnowledgeWhyOptions = .init()) async throws -> KnowledgeWhyReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["knowledge"], command: "why", body: requestBody, as: KnowledgeWhyReturn.self)
   }
 }
 
@@ -3142,6 +4652,162 @@ public struct MailThreadsNamespace: Sendable {
   }
 }
 
+public struct McpNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public var calls: McpCallsNamespace {
+    McpCallsNamespace(transport: transport)
+  }
+
+  public var skills: McpSkillsNamespace {
+    McpSkillsNamespace(transport: transport)
+  }
+
+  public func add(_ name: String, _ options: McpAddOptions = .init()) async throws -> McpAddReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "add", body: requestBody, as: McpAddReturn.self)
+  }
+
+  public func attach(_ name: String, _ agent: String, _ options: McpAttachOptions = .init()) async throws -> McpAttachReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "attach", body: requestBody, as: McpAttachReturn.self)
+  }
+
+  public func call(_ server: String, _ tool: String, _ options: McpCallOptions = .init()) async throws -> McpCallReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["server"] = try RaviJSON.fromEncodable(server)
+    requestBody["tool"] = try RaviJSON.fromEncodable(tool)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "call", body: requestBody, as: McpCallReturn.self)
+  }
+
+  public func detach(_ name: String, _ agent: String) async throws -> McpDetachReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    requestBody["agent"] = try RaviJSON.fromEncodable(agent)
+    return try await transport.call(groupSegments: ["mcp"], command: "detach", body: requestBody, as: McpDetachReturn.self)
+  }
+
+  public func disable(_ name: String) async throws -> McpDisableReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    return try await transport.call(groupSegments: ["mcp"], command: "disable", body: requestBody, as: McpDisableReturn.self)
+  }
+
+  public func enable(_ name: String, _ options: McpEnableOptions = .init()) async throws -> McpEnableReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "enable", body: requestBody, as: McpEnableReturn.self)
+  }
+
+  public func list(_ options: McpListOptions = .init()) async throws -> McpListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "list", body: requestBody, as: McpListReturn.self)
+  }
+
+  public func logout(_ name: String) async throws -> McpLogoutReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    return try await transport.call(groupSegments: ["mcp"], command: "logout", body: requestBody, as: McpLogoutReturn.self)
+  }
+
+  public func remove(_ name: String) async throws -> McpRemoveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    return try await transport.call(groupSegments: ["mcp"], command: "remove", body: requestBody, as: McpRemoveReturn.self)
+  }
+
+  public func set(_ name: String, _ options: McpSetOptions = .init()) async throws -> McpSetReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "set", body: requestBody, as: McpSetReturn.self)
+  }
+
+  public func show(_ name: String) async throws -> McpShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    return try await transport.call(groupSegments: ["mcp"], command: "show", body: requestBody, as: McpShowReturn.self)
+  }
+
+  public func tools(_ server: String? = nil, _ options: McpToolsOptions = .init()) async throws -> McpToolsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let server {
+      requestBody["server"] = try RaviJSON.fromEncodable(server)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp"], command: "tools", body: requestBody, as: McpToolsReturn.self)
+  }
+}
+
+public struct McpCallsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func cancel(_ id: String) async throws -> McpCallsCancelReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["mcp","calls"], command: "cancel", body: requestBody, as: McpCallsCancelReturn.self)
+  }
+
+  public func list(_ options: McpCallsListOptions = .init()) async throws -> McpCallsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp","calls"], command: "list", body: requestBody, as: McpCallsListReturn.self)
+  }
+}
+
+public struct McpSkillsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func list(_ server: String, _ options: McpSkillsListOptions = .init()) async throws -> McpSkillsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["server"] = try RaviJSON.fromEncodable(server)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp","skills"], command: "list", body: requestBody, as: McpSkillsListReturn.self)
+  }
+
+  public func pin(_ server: String, _ skill: String, _ options: McpSkillsPinOptions = .init()) async throws -> McpSkillsPinReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["server"] = try RaviJSON.fromEncodable(server)
+    requestBody["skill"] = try RaviJSON.fromEncodable(skill)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp","skills"], command: "pin", body: requestBody, as: McpSkillsPinReturn.self)
+  }
+
+  public func read(_ id: String, _ options: McpSkillsReadOptions = .init()) async throws -> McpSkillsReadReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp","skills"], command: "read", body: requestBody, as: McpSkillsReadReturn.self)
+  }
+
+  public func unpin(_ id: String, _ options: McpSkillsUnpinOptions = .init()) async throws -> McpSkillsUnpinReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["mcp","skills"], command: "unpin", body: requestBody, as: McpSkillsUnpinReturn.self)
+  }
+}
+
 public struct MediaNamespace: Sendable {
   private let transport: any RaviTransport
 
@@ -3168,10 +4834,50 @@ public struct MeetingsNamespace: Sendable {
     MeetingsProfilesNamespace(transport: transport)
   }
 
+  public func fetch(_ meetingId: String, _ options: MeetingsFetchOptions = .init()) async throws -> MeetingsFetchReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["meetingId"] = try RaviJSON.fromEncodable(meetingId)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["meetings"], command: "fetch", body: requestBody, as: MeetingsFetchReturn.self)
+  }
+
   public func finalize(_ options: MeetingsFinalizeOptions = .init()) async throws -> MeetingsFinalizeReturn {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["meetings"], command: "finalize", body: requestBody, as: MeetingsFinalizeReturn.self)
+  }
+
+  public func join(_ options: MeetingsJoinOptions = .init()) async throws -> MeetingsJoinReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["meetings"], command: "join", body: requestBody, as: MeetingsJoinReturn.self)
+  }
+
+  public func leave(_ meetingId: String, _ options: MeetingsLeaveOptions = .init()) async throws -> MeetingsLeaveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["meetingId"] = try RaviJSON.fromEncodable(meetingId)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["meetings"], command: "leave", body: requestBody, as: MeetingsLeaveReturn.self)
+  }
+
+  public func list(_ options: MeetingsListOptions = .init()) async throws -> MeetingsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["meetings"], command: "list", body: requestBody, as: MeetingsListReturn.self)
+  }
+
+  public func read(_ meeting: String, _ options: MeetingsReadOptions = .init()) async throws -> MeetingsReadReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["meeting"] = try RaviJSON.fromEncodable(meeting)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["meetings"], command: "read", body: requestBody, as: MeetingsReadReturn.self)
+  }
+
+  public func show(_ meetingId: String, _ options: MeetingsShowOptions = .init()) async throws -> MeetingsShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["meetingId"] = try RaviJSON.fromEncodable(meetingId)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["meetings"], command: "show", body: requestBody, as: MeetingsShowReturn.self)
   }
 
   public func voiceRuntimes() async throws -> MeetingsVoiceRuntimesReturn {
@@ -3375,6 +5081,20 @@ public struct ObserversRulesNamespace: Sendable {
   }
 }
 
+public struct OwnerNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func claim(_ options: OwnerClaimOptions = .init()) async throws -> OwnerClaimReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["owner"], command: "claim", body: requestBody, as: OwnerClaimReturn.self)
+  }
+}
+
 public struct PagesNamespace: Sendable {
   private let transport: any RaviTransport
 
@@ -3382,8 +5102,23 @@ public struct PagesNamespace: Sendable {
     self.transport = transport
   }
 
+  public var assertion: PagesAssertionNamespace {
+    PagesAssertionNamespace(transport: transport)
+  }
+
+  public var chat: PagesChatNamespace {
+    PagesChatNamespace(transport: transport)
+  }
+
   public var password: PagesPasswordNamespace {
     PagesPasswordNamespace(transport: transport)
+  }
+
+  public func access(_ url: String, _ options: PagesAccessOptions = .init()) async throws -> PagesAccessReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["url"] = try RaviJSON.fromEncodable(url)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["pages"], command: "access", body: requestBody, as: PagesAccessReturn.self)
   }
 
   public func create(_ args: [String], _ options: PagesCreateOptions = .init()) async throws -> PagesCreateReturn {
@@ -3409,6 +5144,12 @@ public struct PagesNamespace: Sendable {
     return try await transport.call(groupSegments: ["pages"], command: "list", body: requestBody, as: PagesListReturn.self)
   }
 
+  public func outdated(_ options: PagesOutdatedOptions = .init()) async throws -> PagesOutdatedReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["pages"], command: "outdated", body: requestBody, as: PagesOutdatedReturn.self)
+  }
+
   public func publish(_ args: [String], _ options: PagesPublishOptions = .init()) async throws -> PagesPublishReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["args"] = try RaviJSON.fromEncodable(args)
@@ -3425,6 +5166,20 @@ public struct PagesNamespace: Sendable {
     return try await transport.call(groupSegments: ["pages"], command: "published", body: requestBody, as: PagesPublishedReturn.self)
   }
 
+  public func read(_ url: String, _ options: PagesReadOptions = .init()) async throws -> PagesReadReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["url"] = try RaviJSON.fromEncodable(url)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["pages"], command: "read", body: requestBody, as: PagesReadReturn.self)
+  }
+
+  public func share(_ url: String, _ options: PagesShareOptions = .init()) async throws -> PagesShareReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["url"] = try RaviJSON.fromEncodable(url)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["pages"], command: "share", body: requestBody, as: PagesShareReturn.self)
+  }
+
   public func ship(_ args: [String]? = nil, _ options: PagesShipOptions = .init()) async throws -> PagesShipReturn {
     var requestBody: [String: RaviJSON] = [:]
     if let args {
@@ -3432,6 +5187,15 @@ public struct PagesNamespace: Sendable {
     }
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["pages"], command: "ship", body: requestBody, as: PagesShipReturn.self)
+  }
+
+  public func unshare(_ url: String? = nil, _ options: PagesUnshareOptions = .init()) async throws -> PagesUnshareReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let url {
+      requestBody["url"] = try RaviJSON.fromEncodable(url)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["pages"], command: "unshare", body: requestBody, as: PagesUnshareReturn.self)
   }
 
   public func update(_ args: [String], _ options: PagesUpdateOptions = .init()) async throws -> PagesUpdateReturn {
@@ -3446,6 +5210,66 @@ public struct PagesNamespace: Sendable {
     requestBody["args"] = try RaviJSON.fromEncodable(args)
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["pages"], command: "visibility", body: requestBody, as: PagesVisibilityReturn.self)
+  }
+}
+
+public struct PagesAssertionNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public var audiences: PagesAssertionAudiencesNamespace {
+    PagesAssertionAudiencesNamespace(transport: transport)
+  }
+}
+
+public struct PagesAssertionAudiencesNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func list(_ options: PagesAssertionAudiencesListOptions = .init()) async throws -> PagesAssertionAudiencesListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["pages","assertion","audiences"], command: "list", body: requestBody, as: PagesAssertionAudiencesListReturn.self)
+  }
+
+  public func remove(_ options: PagesAssertionAudiencesRemoveOptions = .init()) async throws -> PagesAssertionAudiencesRemoveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["pages","assertion","audiences"], command: "remove", body: requestBody, as: PagesAssertionAudiencesRemoveReturn.self)
+  }
+
+  public func set(_ options: PagesAssertionAudiencesSetOptions = .init()) async throws -> PagesAssertionAudiencesSetReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["pages","assertion","audiences"], command: "set", body: requestBody, as: PagesAssertionAudiencesSetReturn.self)
+  }
+}
+
+public struct PagesChatNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func set(_ site: String, _ options: PagesChatSetOptions = .init()) async throws -> PagesChatSetReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["site"] = try RaviJSON.fromEncodable(site)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["pages","chat"], command: "set", body: requestBody, as: PagesChatSetReturn.self)
+  }
+
+  public func show(_ site: String, _ options: PagesChatShowOptions = .init()) async throws -> PagesChatShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["site"] = try RaviJSON.fromEncodable(site)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["pages","chat"], command: "show", body: requestBody, as: PagesChatShowReturn.self)
   }
 }
 
@@ -3491,10 +5315,48 @@ public struct PermissionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["permissions"], command: "check", body: requestBody, as: PermissionsCheckReturn.self)
   }
 
+  public func deny(_ profile: String, _ options: PermissionsDenyOptions = .init()) async throws -> PermissionsDenyReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["profile"] = try RaviJSON.fromEncodable(profile)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["permissions"], command: "deny", body: requestBody, as: PermissionsDenyReturn.self)
+  }
+
+  public func diff(_ options: PermissionsDiffOptions = .init()) async throws -> PermissionsDiffReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["permissions"], command: "diff", body: requestBody, as: PermissionsDiffReturn.self)
+  }
+
+  public func inventory(_ options: PermissionsInventoryOptions = .init()) async throws -> PermissionsInventoryReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["permissions"], command: "inventory", body: requestBody, as: PermissionsInventoryReturn.self)
+  }
+
+  public func list(_ options: PermissionsListOptions = .init()) async throws -> PermissionsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["permissions"], command: "list", body: requestBody, as: PermissionsListReturn.self)
+  }
+
   public func materialize(_ options: PermissionsMaterializeOptions = .init()) async throws -> PermissionsMaterializeReturn {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["permissions"], command: "materialize", body: requestBody, as: PermissionsMaterializeReturn.self)
+  }
+
+  public func request(_ profile: String, _ options: PermissionsRequestOptions) async throws -> PermissionsRequestReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["profile"] = try RaviJSON.fromEncodable(profile)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["permissions"], command: "request", body: requestBody, as: PermissionsRequestReturn.self)
+  }
+
+  public func requestStatus(_ requestId: String) async throws -> PermissionsRequestStatusReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    return try await transport.call(groupSegments: ["permissions"], command: "request-status", body: requestBody, as: PermissionsRequestStatusReturn.self)
   }
 
   public func resolve(_ denialId: String, _ options: PermissionsResolveOptions = .init()) async throws -> PermissionsResolveReturn {
@@ -3504,9 +5366,30 @@ public struct PermissionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["permissions"], command: "resolve", body: requestBody, as: PermissionsResolveReturn.self)
   }
 
+  public func show(_ contact: String, _ options: PermissionsShowOptions = .init()) async throws -> PermissionsShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["contact"] = try RaviJSON.fromEncodable(contact)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["permissions"], command: "show", body: requestBody, as: PermissionsShowReturn.self)
+  }
+
   public func status() async throws -> PermissionsStatusReturn {
     let requestBody: [String: RaviJSON] = [:]
     return try await transport.call(groupSegments: ["permissions"], command: "status", body: requestBody, as: PermissionsStatusReturn.self)
+  }
+}
+
+public struct PrNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func publish(_ options: PrPublishOptions = .init()) async throws -> PrPublishReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["pr"], command: "publish", body: requestBody, as: PrPublishReturn.self)
   }
 }
 
@@ -3517,183 +5400,17 @@ public struct ProjectsNamespace: Sendable {
     self.transport = transport
   }
 
-  public var fixtures: ProjectsFixturesNamespace {
-    ProjectsFixturesNamespace(transport: transport)
-  }
-
-  public var resources: ProjectsResourcesNamespace {
-    ProjectsResourcesNamespace(transport: transport)
-  }
-
-  public var tasks: ProjectsTasksNamespace {
-    ProjectsTasksNamespace(transport: transport)
-  }
-
-  public var workflows: ProjectsWorkflowsNamespace {
-    ProjectsWorkflowsNamespace(transport: transport)
-  }
-
-  public func create(_ title: String, _ options: ProjectsCreateOptions = .init()) async throws -> ProjectsCreateReturn {
+  public func create(_ slug: String, _ options: ProjectsCreateOptions = .init()) async throws -> ProjectsCreateReturn {
     var requestBody: [String: RaviJSON] = [:]
-    requestBody["title"] = try RaviJSON.fromEncodable(title)
+    requestBody["slug"] = try RaviJSON.fromEncodable(slug)
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["projects"], command: "create", body: requestBody, as: ProjectsCreateReturn.self)
-  }
-
-  public func init_(_ title: String, _ options: ProjectsInitOptions = .init()) async throws -> ProjectsInitReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["title"] = try RaviJSON.fromEncodable(title)
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects"], command: "init", body: requestBody, as: ProjectsInitReturn.self)
-  }
-
-  public func link(_ assetType: String, _ project: String, _ target: String, _ options: ProjectsLinkOptions = .init()) async throws -> ProjectsLinkReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["assetType"] = try RaviJSON.fromEncodable(assetType)
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    requestBody["target"] = try RaviJSON.fromEncodable(target)
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects"], command: "link", body: requestBody, as: ProjectsLinkReturn.self)
   }
 
   public func list(_ options: ProjectsListOptions = .init()) async throws -> ProjectsListReturn {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["projects"], command: "list", body: requestBody, as: ProjectsListReturn.self)
-  }
-
-  public func next(_ options: ProjectsNextOptions = .init()) async throws -> ProjectsNextReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects"], command: "next", body: requestBody, as: ProjectsNextReturn.self)
-  }
-
-  public func show(_ project: String) async throws -> ProjectsShowReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    return try await transport.call(groupSegments: ["projects"], command: "show", body: requestBody, as: ProjectsShowReturn.self)
-  }
-
-  public func status(_ project: String) async throws -> ProjectsStatusReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    return try await transport.call(groupSegments: ["projects"], command: "status", body: requestBody, as: ProjectsStatusReturn.self)
-  }
-
-  public func update(_ project: String, _ options: ProjectsUpdateOptions = .init()) async throws -> ProjectsUpdateReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects"], command: "update", body: requestBody, as: ProjectsUpdateReturn.self)
-  }
-}
-
-public struct ProjectsFixturesNamespace: Sendable {
-  private let transport: any RaviTransport
-
-  init(transport: any RaviTransport) {
-    self.transport = transport
-  }
-
-  public func seed(_ options: ProjectsFixturesSeedOptions = .init()) async throws -> ProjectsFixturesSeedReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects","fixtures"], command: "seed", body: requestBody, as: ProjectsFixturesSeedReturn.self)
-  }
-}
-
-public struct ProjectsResourcesNamespace: Sendable {
-  private let transport: any RaviTransport
-
-  init(transport: any RaviTransport) {
-    self.transport = transport
-  }
-
-  public func add(_ project: String, _ target: String, _ options: ProjectsResourcesAddOptions = .init()) async throws -> ProjectsResourcesAddReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    requestBody["target"] = try RaviJSON.fromEncodable(target)
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects","resources"], command: "add", body: requestBody, as: ProjectsResourcesAddReturn.self)
-  }
-
-  public func import_(_ project: String, _ options: ProjectsResourcesImportOptions = .init()) async throws -> ProjectsResourcesImportReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects","resources"], command: "import", body: requestBody, as: ProjectsResourcesImportReturn.self)
-  }
-
-  public func list(_ project: String, _ options: ProjectsResourcesListOptions = .init()) async throws -> ProjectsResourcesListReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects","resources"], command: "list", body: requestBody, as: ProjectsResourcesListReturn.self)
-  }
-
-  public func show(_ project: String, _ resource: String) async throws -> ProjectsResourcesShowReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    requestBody["resource"] = try RaviJSON.fromEncodable(resource)
-    return try await transport.call(groupSegments: ["projects","resources"], command: "show", body: requestBody, as: ProjectsResourcesShowReturn.self)
-  }
-}
-
-public struct ProjectsTasksNamespace: Sendable {
-  private let transport: any RaviTransport
-
-  init(transport: any RaviTransport) {
-    self.transport = transport
-  }
-
-  public func attach(_ project: String, _ nodeKey: String, _ taskId: String, _ options: ProjectsTasksAttachOptions = .init()) async throws -> ProjectsTasksAttachReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    requestBody["nodeKey"] = try RaviJSON.fromEncodable(nodeKey)
-    requestBody["taskId"] = try RaviJSON.fromEncodable(taskId)
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects","tasks"], command: "attach", body: requestBody, as: ProjectsTasksAttachReturn.self)
-  }
-
-  public func create(_ project: String, _ nodeKey: String, _ title: String, _ options: ProjectsTasksCreateOptions = .init()) async throws -> ProjectsTasksCreateReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    requestBody["nodeKey"] = try RaviJSON.fromEncodable(nodeKey)
-    requestBody["title"] = try RaviJSON.fromEncodable(title)
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects","tasks"], command: "create", body: requestBody, as: ProjectsTasksCreateReturn.self)
-  }
-
-  public func dispatch(_ project: String, _ taskId: String, _ options: ProjectsTasksDispatchOptions = .init()) async throws -> ProjectsTasksDispatchReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    requestBody["taskId"] = try RaviJSON.fromEncodable(taskId)
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects","tasks"], command: "dispatch", body: requestBody, as: ProjectsTasksDispatchReturn.self)
-  }
-}
-
-public struct ProjectsWorkflowsNamespace: Sendable {
-  private let transport: any RaviTransport
-
-  init(transport: any RaviTransport) {
-    self.transport = transport
-  }
-
-  public func attach(_ project: String, _ runId: String, _ options: ProjectsWorkflowsAttachOptions = .init()) async throws -> ProjectsWorkflowsAttachReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    requestBody["runId"] = try RaviJSON.fromEncodable(runId)
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects","workflows"], command: "attach", body: requestBody, as: ProjectsWorkflowsAttachReturn.self)
-  }
-
-  public func start(_ project: String, _ specId: String, _ options: ProjectsWorkflowsStartOptions = .init()) async throws -> ProjectsWorkflowsStartReturn {
-    var requestBody: [String: RaviJSON] = [:]
-    requestBody["project"] = try RaviJSON.fromEncodable(project)
-    requestBody["specId"] = try RaviJSON.fromEncodable(specId)
-    try options.encodeBody(into: &requestBody)
-    return try await transport.call(groupSegments: ["projects","workflows"], command: "start", body: requestBody, as: ProjectsWorkflowsStartReturn.self)
   }
 }
 
@@ -4061,6 +5778,14 @@ public struct RuntimeCredentialsNamespace: Sendable {
     return try await transport.call(groupSegments: ["runtime","credentials"], command: "refresh", body: requestBody, as: RuntimeCredentialsRefreshReturn.self)
   }
 
+  public func rename(_ id: String, _ label: String, _ options: RuntimeCredentialsRenameOptions = .init()) async throws -> RuntimeCredentialsRenameReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    requestBody["label"] = try RaviJSON.fromEncodable(label)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["runtime","credentials"], command: "rename", body: requestBody, as: RuntimeCredentialsRenameReturn.self)
+  }
+
   public func resetHealth(_ id: String) async throws -> RuntimeCredentialsResetHealthReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["id"] = try RaviJSON.fromEncodable(id)
@@ -4079,6 +5804,14 @@ public struct RuntimeCredentialsNamespace: Sendable {
       requestBody["id"] = try RaviJSON.fromEncodable(id)
     }
     return try await transport.call(groupSegments: ["runtime","credentials"], command: "status", body: requestBody, as: RuntimeCredentialsStatusReturn.self)
+  }
+
+  public func usage(_ id: String? = nil) async throws -> RuntimeCredentialsUsageReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let id {
+      requestBody["id"] = try RaviJSON.fromEncodable(id)
+    }
+    return try await transport.call(groupSegments: ["runtime","credentials"], command: "usage", body: requestBody, as: RuntimeCredentialsUsageReturn.self)
   }
 }
 
@@ -4411,6 +6144,19 @@ public struct SdkSwiftNamespace: Sendable {
   }
 }
 
+public struct SecurityNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func audit() async throws -> SecurityAuditReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["security"], command: "audit", body: requestBody, as: SecurityAuditReturn.self)
+  }
+}
+
 public struct SelfNamespace: Sendable {
   private let transport: any RaviTransport
 
@@ -4469,8 +6215,16 @@ public struct SessionsNamespace: Sendable {
     self.transport = transport
   }
 
+  public var conversations: SessionsConversationsNamespace {
+    SessionsConversationsNamespace(transport: transport)
+  }
+
   public var followups: SessionsFollowupsNamespace {
     SessionsFollowupsNamespace(transport: transport)
+  }
+
+  public var retained: SessionsRetainedNamespace {
+    SessionsRetainedNamespace(transport: transport)
   }
 
   public var runtime: SessionsRuntimeNamespace {
@@ -4515,8 +6269,18 @@ public struct SessionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["sessions"], command: "attach", body: requestBody, as: SessionsAttachReturn.self)
   }
 
-  public func closeThread(_ options: SessionsCloseThreadOptions = .init()) async throws -> SessionsCloseThreadReturn {
+  public func clone(_ name: String, _ options: SessionsCloneOptions = .init()) async throws -> SessionsCloneReturn {
     var requestBody: [String: RaviJSON] = [:]
+    requestBody["name"] = try RaviJSON.fromEncodable(name)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions"], command: "clone", body: requestBody, as: SessionsCloneReturn.self)
+  }
+
+  public func closeThread(_ thread: String? = nil, _ options: SessionsCloseThreadOptions = .init()) async throws -> SessionsCloseThreadReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let thread {
+      requestBody["thread"] = try RaviJSON.fromEncodable(thread)
+    }
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["sessions"], command: "close-thread", body: requestBody, as: SessionsCloseThreadReturn.self)
   }
@@ -4593,6 +6357,19 @@ public struct SessionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["sessions"], command: "goal", body: requestBody, as: SessionsGoalReturn.self)
   }
 
+  public func handoffAck(_ handoff: String, _ options: SessionsHandoffAckOptions = .init()) async throws -> SessionsHandoffAckReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["handoff"] = try RaviJSON.fromEncodable(handoff)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions"], command: "handoff-ack", body: requestBody, as: SessionsHandoffAckReturn.self)
+  }
+
+  public func handoffs(_ options: SessionsHandoffsOptions = .init()) async throws -> SessionsHandoffsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions"], command: "handoffs", body: requestBody, as: SessionsHandoffsReturn.self)
+  }
+
   public func info(_ nameOrKey: String) async throws -> SessionsInfoReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["nameOrKey"] = try RaviJSON.fromEncodable(nameOrKey)
@@ -4619,10 +6396,30 @@ public struct SessionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["sessions"], command: "list", body: requestBody, as: SessionsListReturn.self)
   }
 
+  public func observe(_ source: String, _ options: SessionsObserveOptions = .init()) async throws -> SessionsObserveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["source"] = try RaviJSON.fromEncodable(source)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions"], command: "observe", body: requestBody, as: SessionsObserveReturn.self)
+  }
+
+  public func observing() async throws -> SessionsObservingReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["sessions"], command: "observing", body: requestBody, as: SessionsObservingReturn.self)
+  }
+
   public func prune(_ options: SessionsPruneOptions = .init()) async throws -> SessionsPruneReturn {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["sessions"], command: "prune", body: requestBody, as: SessionsPruneReturn.self)
+  }
+
+  public func queue(_ session: String? = nil) async throws -> SessionsQueueReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let session {
+      requestBody["session"] = try RaviJSON.fromEncodable(session)
+    }
+    return try await transport.call(groupSegments: ["sessions"], command: "queue", body: requestBody, as: SessionsQueueReturn.self)
   }
 
   public func read(_ nameOrKey: String? = nil, _ options: SessionsReadOptions = .init()) async throws -> SessionsReadReturn {
@@ -4648,6 +6445,13 @@ public struct SessionsNamespace: Sendable {
     requestBody["nameOrKey"] = try RaviJSON.fromEncodable(nameOrKey)
     requestBody["newName"] = try RaviJSON.fromEncodable(newName)
     return try await transport.call(groupSegments: ["sessions"], command: "rename", body: requestBody, as: SessionsRenameReturn.self)
+  }
+
+  public func report(_ message: String, _ options: SessionsReportOptions = .init()) async throws -> SessionsReportReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["message"] = try RaviJSON.fromEncodable(message)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions"], command: "report", body: requestBody, as: SessionsReportReturn.self)
   }
 
   public func reset(_ nameOrKey: String, _ options: SessionsResetOptions = .init()) async throws -> SessionsResetReturn {
@@ -4717,6 +6521,27 @@ public struct SessionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["sessions"], command: "subscriptions", body: requestBody, as: SessionsSubscriptionsReturn.self)
   }
 
+  public func threadConfigure(_ thread: String, _ options: SessionsThreadConfigureOptions) async throws -> SessionsThreadConfigureReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["thread"] = try RaviJSON.fromEncodable(thread)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions"], command: "thread-configure", body: requestBody, as: SessionsThreadConfigureReturn.self)
+  }
+
+  public func threadSend(_ thread: String, _ message: String, _ options: SessionsThreadSendOptions = .init()) async throws -> SessionsThreadSendReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["thread"] = try RaviJSON.fromEncodable(thread)
+    requestBody["message"] = try RaviJSON.fromEncodable(message)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions"], command: "thread-send", body: requestBody, as: SessionsThreadSendReturn.self)
+  }
+
+  public func threads(_ options: SessionsThreadsOptions = .init()) async throws -> SessionsThreadsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions"], command: "threads", body: requestBody, as: SessionsThreadsReturn.self)
+  }
+
   public func trace(_ nameOrKey: String, _ options: SessionsTraceOptions = .init()) async throws -> SessionsTraceReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["nameOrKey"] = try RaviJSON.fromEncodable(nameOrKey)
@@ -4724,10 +6549,139 @@ public struct SessionsNamespace: Sendable {
     return try await transport.call(groupSegments: ["sessions"], command: "trace", body: requestBody, as: SessionsTraceReturn.self)
   }
 
+  public func unobserve(_ source: String, _ options: SessionsUnobserveOptions = .init()) async throws -> SessionsUnobserveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["source"] = try RaviJSON.fromEncodable(source)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions"], command: "unobserve", body: requestBody, as: SessionsUnobserveReturn.self)
+  }
+
+  public func update(_ nameOrKey: String, _ options: SessionsUpdateOptions = .init()) async throws -> SessionsUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["nameOrKey"] = try RaviJSON.fromEncodable(nameOrKey)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions"], command: "update", body: requestBody, as: SessionsUpdateReturn.self)
+  }
+
   public func visibility(_ nameOrKey: String) async throws -> SessionsVisibilityReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["nameOrKey"] = try RaviJSON.fromEncodable(nameOrKey)
     return try await transport.call(groupSegments: ["sessions"], command: "visibility", body: requestBody, as: SessionsVisibilityReturn.self)
+  }
+}
+
+public struct SessionsConversationsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func agents(_ projectId: String, _ requestId: String, _ createdAt: Int) async throws -> SessionsConversationsAgentsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["projectId"] = try RaviJSON.fromEncodable(projectId)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    requestBody["createdAt"] = try RaviJSON.fromEncodable(createdAt)
+    return try await transport.call(groupSegments: ["sessions","conversations"], command: "agents", body: requestBody, as: SessionsConversationsAgentsReturn.self)
+  }
+
+  public func cancel(_ projectId: String, _ requestId: String, _ createdAt: Int, _ conversationId: String, _ turnId: String) async throws -> SessionsConversationsCancelReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["projectId"] = try RaviJSON.fromEncodable(projectId)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    requestBody["createdAt"] = try RaviJSON.fromEncodable(createdAt)
+    requestBody["conversationId"] = try RaviJSON.fromEncodable(conversationId)
+    requestBody["turnId"] = try RaviJSON.fromEncodable(turnId)
+    return try await transport.call(groupSegments: ["sessions","conversations"], command: "cancel", body: requestBody, as: SessionsConversationsCancelReturn.self)
+  }
+
+  public func create(_ projectId: String, _ requestId: String, _ createdAt: Int, _ agentId: String) async throws -> SessionsConversationsCreateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["projectId"] = try RaviJSON.fromEncodable(projectId)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    requestBody["createdAt"] = try RaviJSON.fromEncodable(createdAt)
+    requestBody["agentId"] = try RaviJSON.fromEncodable(agentId)
+    return try await transport.call(groupSegments: ["sessions","conversations"], command: "create", body: requestBody, as: SessionsConversationsCreateReturn.self)
+  }
+
+  public func decide(_ projectId: String, _ requestId: String, _ createdAt: Int, _ conversationId: String, _ approvalId: String, _ decision: String, _ expectedVersion: Int, _ actionDigest: String) async throws -> SessionsConversationsDecideReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["projectId"] = try RaviJSON.fromEncodable(projectId)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    requestBody["createdAt"] = try RaviJSON.fromEncodable(createdAt)
+    requestBody["conversationId"] = try RaviJSON.fromEncodable(conversationId)
+    requestBody["approvalId"] = try RaviJSON.fromEncodable(approvalId)
+    requestBody["decision"] = try RaviJSON.fromEncodable(decision)
+    requestBody["expectedVersion"] = try RaviJSON.fromEncodable(expectedVersion)
+    requestBody["actionDigest"] = try RaviJSON.fromEncodable(actionDigest)
+    return try await transport.call(groupSegments: ["sessions","conversations"], command: "decide", body: requestBody, as: SessionsConversationsDecideReturn.self)
+  }
+
+  public func events(_ projectId: String, _ requestId: String, _ createdAt: Int, _ conversationId: String, _ cursor: RaviJSON) async throws -> SessionsConversationsEventsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["projectId"] = try RaviJSON.fromEncodable(projectId)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    requestBody["createdAt"] = try RaviJSON.fromEncodable(createdAt)
+    requestBody["conversationId"] = try RaviJSON.fromEncodable(conversationId)
+    requestBody["cursor"] = try RaviJSON.fromEncodable(cursor)
+    return try await transport.call(groupSegments: ["sessions","conversations"], command: "events", body: requestBody, as: SessionsConversationsEventsReturn.self)
+  }
+
+  public func history(_ projectId: String, _ requestId: String, _ createdAt: Int, _ conversationId: String, _ before: RaviJSON) async throws -> SessionsConversationsHistoryReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["projectId"] = try RaviJSON.fromEncodable(projectId)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    requestBody["createdAt"] = try RaviJSON.fromEncodable(createdAt)
+    requestBody["conversationId"] = try RaviJSON.fromEncodable(conversationId)
+    requestBody["before"] = try RaviJSON.fromEncodable(before)
+    return try await transport.call(groupSegments: ["sessions","conversations"], command: "history", body: requestBody, as: SessionsConversationsHistoryReturn.self)
+  }
+
+  public func list(_ projectId: String, _ requestId: String, _ createdAt: Int, _ options: SessionsConversationsListOptions = .init()) async throws -> SessionsConversationsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["projectId"] = try RaviJSON.fromEncodable(projectId)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    requestBody["createdAt"] = try RaviJSON.fromEncodable(createdAt)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions","conversations"], command: "list", body: requestBody, as: SessionsConversationsListReturn.self)
+  }
+
+  public func open_(_ projectId: String, _ requestId: String, _ createdAt: Int, _ conversationId: String) async throws -> SessionsConversationsOpenReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["projectId"] = try RaviJSON.fromEncodable(projectId)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    requestBody["createdAt"] = try RaviJSON.fromEncodable(createdAt)
+    requestBody["conversationId"] = try RaviJSON.fromEncodable(conversationId)
+    return try await transport.call(groupSegments: ["sessions","conversations"], command: "open", body: requestBody, as: SessionsConversationsOpenReturn.self)
+  }
+
+  public func receipt(_ projectId: String, _ requestId: String, _ createdAt: Int, _ targetRequestId: String) async throws -> SessionsConversationsReceiptReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["projectId"] = try RaviJSON.fromEncodable(projectId)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    requestBody["createdAt"] = try RaviJSON.fromEncodable(createdAt)
+    requestBody["targetRequestId"] = try RaviJSON.fromEncodable(targetRequestId)
+    return try await transport.call(groupSegments: ["sessions","conversations"], command: "receipt", body: requestBody, as: SessionsConversationsReceiptReturn.self)
+  }
+
+  public func renew(_ projectId: String, _ requestId: String, _ createdAt: Int, _ conversationId: String) async throws -> SessionsConversationsRenewReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["projectId"] = try RaviJSON.fromEncodable(projectId)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    requestBody["createdAt"] = try RaviJSON.fromEncodable(createdAt)
+    requestBody["conversationId"] = try RaviJSON.fromEncodable(conversationId)
+    return try await transport.call(groupSegments: ["sessions","conversations"], command: "renew", body: requestBody, as: SessionsConversationsRenewReturn.self)
+  }
+
+  public func send(_ projectId: String, _ requestId: String, _ createdAt: Int, _ conversationId: String, _ text: String, _ expectedVersion: Int) async throws -> SessionsConversationsSendReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["projectId"] = try RaviJSON.fromEncodable(projectId)
+    requestBody["requestId"] = try RaviJSON.fromEncodable(requestId)
+    requestBody["createdAt"] = try RaviJSON.fromEncodable(createdAt)
+    requestBody["conversationId"] = try RaviJSON.fromEncodable(conversationId)
+    requestBody["text"] = try RaviJSON.fromEncodable(text)
+    requestBody["expectedVersion"] = try RaviJSON.fromEncodable(expectedVersion)
+    return try await transport.call(groupSegments: ["sessions","conversations"], command: "send", body: requestBody, as: SessionsConversationsSendReturn.self)
   }
 }
 
@@ -4803,6 +6757,27 @@ public struct SessionsFollowupsNamespace: Sendable {
     requestBody["id"] = try RaviJSON.fromEncodable(id)
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["sessions","followups"], command: "update", body: requestBody, as: SessionsFollowupsUpdateReturn.self)
+  }
+}
+
+public struct SessionsRetainedNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func list(_ options: SessionsRetainedListOptions = .init()) async throws -> SessionsRetainedListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions","retained"], command: "list", body: requestBody, as: SessionsRetainedListReturn.self)
+  }
+
+  public func resume(_ item: String, _ options: SessionsRetainedResumeOptions = .init()) async throws -> SessionsRetainedResumeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["item"] = try RaviJSON.fromEncodable(item)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["sessions","retained"], command: "resume", body: requestBody, as: SessionsRetainedResumeReturn.self)
   }
 }
 
@@ -4908,6 +6883,97 @@ public struct SettingsNamespace: Sendable {
   }
 }
 
+public struct SignalsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func ack(_ idOrKey: String, _ options: SignalsAckOptions = .init()) async throws -> SignalsAckReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["idOrKey"] = try RaviJSON.fromEncodable(idOrKey)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["signals"], command: "ack", body: requestBody, as: SignalsAckReturn.self)
+  }
+
+  public func budget() async throws -> SignalsBudgetReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["signals"], command: "budget", body: requestBody, as: SignalsBudgetReturn.self)
+  }
+
+  public func explain(_ idOrKey: String) async throws -> SignalsExplainReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["idOrKey"] = try RaviJSON.fromEncodable(idOrKey)
+    return try await transport.call(groupSegments: ["signals"], command: "explain", body: requestBody, as: SignalsExplainReturn.self)
+  }
+
+  public func list(_ options: SignalsListOptions = .init()) async throws -> SignalsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["signals"], command: "list", body: requestBody, as: SignalsListReturn.self)
+  }
+
+  public func mute(_ idOrKey: String, _ options: SignalsMuteOptions = .init()) async throws -> SignalsMuteReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["idOrKey"] = try RaviJSON.fromEncodable(idOrKey)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["signals"], command: "mute", body: requestBody, as: SignalsMuteReturn.self)
+  }
+
+  public func muteKey(_ key: String, _ options: SignalsMuteKeyOptions = .init()) async throws -> SignalsMuteKeyReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["key"] = try RaviJSON.fromEncodable(key)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["signals"], command: "mute-key", body: requestBody, as: SignalsMuteKeyReturn.self)
+  }
+
+  public func raise(_ key: String, _ options: SignalsRaiseOptions = .init()) async throws -> SignalsRaiseReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["key"] = try RaviJSON.fromEncodable(key)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["signals"], command: "raise", body: requestBody, as: SignalsRaiseReturn.self)
+  }
+
+  public func resolve(_ idOrKey: String, _ options: SignalsResolveOptions = .init()) async throws -> SignalsResolveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["idOrKey"] = try RaviJSON.fromEncodable(idOrKey)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["signals"], command: "resolve", body: requestBody, as: SignalsResolveReturn.self)
+  }
+
+  public func show(_ idOrKey: String) async throws -> SignalsShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["idOrKey"] = try RaviJSON.fromEncodable(idOrKey)
+    return try await transport.call(groupSegments: ["signals"], command: "show", body: requestBody, as: SignalsShowReturn.self)
+  }
+
+  public func tick(_ options: SignalsTickOptions = .init()) async throws -> SignalsTickReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["signals"], command: "tick", body: requestBody, as: SignalsTickReturn.self)
+  }
+
+  public func unmute(_ idOrKey: String) async throws -> SignalsUnmuteReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["idOrKey"] = try RaviJSON.fromEncodable(idOrKey)
+    return try await transport.call(groupSegments: ["signals"], command: "unmute", body: requestBody, as: SignalsUnmuteReturn.self)
+  }
+
+  public func unmuteKey(_ key: String) async throws -> SignalsUnmuteKeyReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["key"] = try RaviJSON.fromEncodable(key)
+    return try await transport.call(groupSegments: ["signals"], command: "unmute-key", body: requestBody, as: SignalsUnmuteKeyReturn.self)
+  }
+
+  public func update(_ idOrKey: String, _ options: SignalsUpdateOptions = .init()) async throws -> SignalsUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["idOrKey"] = try RaviJSON.fromEncodable(idOrKey)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["signals"], command: "update", body: requestBody, as: SignalsUpdateReturn.self)
+  }
+}
+
 public struct SkillGatesNamespace: Sendable {
   private let transport: any RaviTransport
 
@@ -5004,6 +7070,52 @@ public struct SkillsNamespace: Sendable {
     return try await transport.call(groupSegments: ["skills"], command: "list", body: requestBody, as: SkillsListReturn.self)
   }
 
+  public func pin(_ ref: String, _ options: SkillsPinOptions = .init()) async throws -> SkillsPinReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["skills"], command: "pin", body: requestBody, as: SkillsPinReturn.self)
+  }
+
+  public func pins(_ ref: String? = nil, _ options: SkillsPinsOptions = .init()) async throws -> SkillsPinsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let ref {
+      requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["skills"], command: "pins", body: requestBody, as: SkillsPinsReturn.self)
+  }
+
+  public func proposal(_ ref: String, _ number: String) async throws -> SkillsProposalReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    requestBody["number"] = try RaviJSON.fromEncodable(number)
+    return try await transport.call(groupSegments: ["skills"], command: "proposal", body: requestBody, as: SkillsProposalReturn.self)
+  }
+
+  public func proposals(_ ref: String? = nil, _ options: SkillsProposalsOptions = .init()) async throws -> SkillsProposalsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let ref {
+      requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["skills"], command: "proposals", body: requestBody, as: SkillsProposalsReturn.self)
+  }
+
+  public func propose(_ dir: String, _ options: SkillsProposeOptions = .init()) async throws -> SkillsProposeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["dir"] = try RaviJSON.fromEncodable(dir)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["skills"], command: "propose", body: requestBody, as: SkillsProposeReturn.self)
+  }
+
+  public func publish(_ dir: String, _ options: SkillsPublishOptions = .init()) async throws -> SkillsPublishReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["dir"] = try RaviJSON.fromEncodable(dir)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["skills"], command: "publish", body: requestBody, as: SkillsPublishReturn.self)
+  }
+
   public func revoke(_ agent: String, _ skill: String) async throws -> SkillsRevokeReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["agent"] = try RaviJSON.fromEncodable(agent)
@@ -5017,6 +7129,13 @@ public struct SkillsNamespace: Sendable {
     return try await transport.call(groupSegments: ["skills"], command: "revoke-batch", body: requestBody, as: SkillsRevokeBatchReturn.self)
   }
 
+  public func search(_ query: String, _ options: SkillsSearchOptions = .init()) async throws -> SkillsSearchReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["query"] = try RaviJSON.fromEncodable(query)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["skills"], command: "search", body: requestBody, as: SkillsSearchReturn.self)
+  }
+
   public func show(_ name: String, _ options: SkillsShowOptions = .init()) async throws -> SkillsShowReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["name"] = try RaviJSON.fromEncodable(name)
@@ -5027,6 +7146,13 @@ public struct SkillsNamespace: Sendable {
   public func sync() async throws -> SkillsSyncReturn {
     let requestBody: [String: RaviJSON] = [:]
     return try await transport.call(groupSegments: ["skills"], command: "sync", body: requestBody, as: SkillsSyncReturn.self)
+  }
+
+  public func unpin(_ ref: String, _ options: SkillsUnpinOptions = .init()) async throws -> SkillsUnpinReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["skills"], command: "unpin", body: requestBody, as: SkillsUnpinReturn.self)
   }
 
   public func who(_ skill: String? = nil, _ options: SkillsWhoOptions = .init()) async throws -> SkillsWhoReturn {
@@ -5200,6 +7326,13 @@ public struct SlackNamespace: Sendable {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["slack"], command: "files-list", body: requestBody, as: SlackFilesListReturn.self)
+  }
+
+  public func filesRead(_ ref: String, _ options: SlackFilesReadOptions = .init()) async throws -> SlackFilesReadReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["slack"], command: "files-read", body: requestBody, as: SlackFilesReadReturn.self)
   }
 
   public func interactionsRespond(_ responseUrlId: String, _ file: String, _ options: SlackInteractionsRespondOptions = .init()) async throws -> SlackInteractionsRespondReturn {
@@ -5494,6 +7627,12 @@ public struct TagsNamespace: Sendable {
     return try await transport.call(groupSegments: ["tags"], command: "detach", body: requestBody, as: TagsDetachReturn.self)
   }
 
+  public func doctor(_ options: TagsDoctorOptions = .init()) async throws -> TagsDoctorReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["tags"], command: "doctor", body: requestBody, as: TagsDoctorReturn.self)
+  }
+
   public func list(_ options: TagsListOptions = .init()) async throws -> TagsListReturn {
     var requestBody: [String: RaviJSON] = [:]
     try options.encodeBody(into: &requestBody)
@@ -5547,6 +7686,12 @@ public struct TasksNamespace: Sendable {
     return try await transport.call(groupSegments: ["tasks"], command: "archive", body: requestBody, as: TasksArchiveReturn.self)
   }
 
+  public func attention(_ options: TasksAttentionOptions = .init()) async throws -> TasksAttentionReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["tasks"], command: "attention", body: requestBody, as: TasksAttentionReturn.self)
+  }
+
   public func block(_ taskId: String, _ options: TasksBlockOptions = .init()) async throws -> TasksBlockReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["taskId"] = try RaviJSON.fromEncodable(taskId)
@@ -5554,10 +7699,11 @@ public struct TasksNamespace: Sendable {
     return try await transport.call(groupSegments: ["tasks"], command: "block", body: requestBody, as: TasksBlockReturn.self)
   }
 
-  public func comment(_ taskId: String, _ body: String) async throws -> TasksCommentReturn {
+  public func comment(_ taskId: String, _ body: String, _ options: TasksCommentOptions = .init()) async throws -> TasksCommentReturn {
     var requestBody: [String: RaviJSON] = [:]
     requestBody["taskId"] = try RaviJSON.fromEncodable(taskId)
     requestBody["body"] = try RaviJSON.fromEncodable(body)
+    try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["tasks"], command: "comment", body: requestBody, as: TasksCommentReturn.self)
   }
 
@@ -5731,6 +7877,86 @@ public struct TasksProfilesNamespace: Sendable {
       requestBody["profileId"] = try RaviJSON.fromEncodable(profileId)
     }
     return try await transport.call(groupSegments: ["tasks","profiles"], command: "validate", body: requestBody, as: TasksProfilesValidateReturn.self)
+  }
+}
+
+public struct ThemesNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func active(_ options: ThemesActiveOptions = .init()) async throws -> ThemesActiveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["themes"], command: "active", body: requestBody, as: ThemesActiveReturn.self)
+  }
+
+  public func check(_ dir: String) async throws -> ThemesCheckReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["dir"] = try RaviJSON.fromEncodable(dir)
+    return try await transport.call(groupSegments: ["themes"], command: "check", body: requestBody, as: ThemesCheckReturn.self)
+  }
+
+  public func init_(_ dir: String, _ options: ThemesInitOptions = .init()) async throws -> ThemesInitReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["dir"] = try RaviJSON.fromEncodable(dir)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["themes"], command: "init", body: requestBody, as: ThemesInitReturn.self)
+  }
+
+  public func proposal(_ ref: String, _ number: String) async throws -> ThemesProposalReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    requestBody["number"] = try RaviJSON.fromEncodable(number)
+    return try await transport.call(groupSegments: ["themes"], command: "proposal", body: requestBody, as: ThemesProposalReturn.self)
+  }
+
+  public func proposals(_ ref: String? = nil, _ options: ThemesProposalsOptions = .init()) async throws -> ThemesProposalsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let ref {
+      requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["themes"], command: "proposals", body: requestBody, as: ThemesProposalsReturn.self)
+  }
+
+  public func propose(_ dir: String, _ options: ThemesProposeOptions = .init()) async throws -> ThemesProposeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["dir"] = try RaviJSON.fromEncodable(dir)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["themes"], command: "propose", body: requestBody, as: ThemesProposeReturn.self)
+  }
+
+  public func publish(_ dir: String, _ options: ThemesPublishOptions = .init()) async throws -> ThemesPublishReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["dir"] = try RaviJSON.fromEncodable(dir)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["themes"], command: "publish", body: requestBody, as: ThemesPublishReturn.self)
+  }
+
+  public func search(_ query: String? = nil, _ options: ThemesSearchOptions = .init()) async throws -> ThemesSearchReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let query {
+      requestBody["query"] = try RaviJSON.fromEncodable(query)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["themes"], command: "search", body: requestBody, as: ThemesSearchReturn.self)
+  }
+
+  public func show(_ ref: String, _ options: ThemesShowOptions = .init()) async throws -> ThemesShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["themes"], command: "show", body: requestBody, as: ThemesShowReturn.self)
+  }
+
+  public func use(_ ref: String, _ options: ThemesUseOptions = .init()) async throws -> ThemesUseReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["themes"], command: "use", body: requestBody, as: ThemesUseReturn.self)
   }
 }
 
@@ -5958,6 +8184,275 @@ public struct VideoNamespace: Sendable {
   }
 }
 
+public struct VoiceNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public var calls: VoiceCallsNamespace {
+    VoiceCallsNamespace(transport: transport)
+  }
+
+  public var devices: VoiceDevicesNamespace {
+    VoiceDevicesNamespace(transport: transport)
+  }
+
+  public var engines: VoiceEnginesNamespace {
+    VoiceEnginesNamespace(transport: transport)
+  }
+
+  public var profiles: VoiceProfilesNamespace {
+    VoiceProfilesNamespace(transport: transport)
+  }
+
+  public var targets: VoiceTargetsNamespace {
+    VoiceTargetsNamespace(transport: transport)
+  }
+
+  public var voices: VoiceVoicesNamespace {
+    VoiceVoicesNamespace(transport: transport)
+  }
+}
+
+public struct VoiceCallsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func activity(_ call: String, _ state: String) async throws -> VoiceCallsActivityReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    requestBody["state"] = try RaviJSON.fromEncodable(state)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "activity", body: requestBody, as: VoiceCallsActivityReturn.self)
+  }
+
+  public func approve(_ call: String, _ approval: String, _ options: VoiceCallsApproveOptions = .init()) async throws -> VoiceCallsApproveReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    requestBody["approval"] = try RaviJSON.fromEncodable(approval)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "approve", body: requestBody, as: VoiceCallsApproveReturn.self)
+  }
+
+  public func audio(_ call: String, _ item: String, _ options: VoiceCallsAudioOptions = .init()) async throws -> VoiceCallsAudioReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    requestBody["item"] = try RaviJSON.fromEncodable(item)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "audio", body: requestBody, as: VoiceCallsAudioReturn.self)
+  }
+
+  public func cancelTurn(_ call: String, _ options: VoiceCallsCancelTurnOptions = .init()) async throws -> VoiceCallsCancelTurnReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "cancel-turn", body: requestBody, as: VoiceCallsCancelTurnReturn.self)
+  }
+
+  public func connect(_ call: String, _ options: VoiceCallsConnectOptions = .init()) async throws -> VoiceCallsConnectReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "connect", body: requestBody, as: VoiceCallsConnectReturn.self)
+  }
+
+  public func deny(_ call: String, _ approval: String) async throws -> VoiceCallsDenyReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    requestBody["approval"] = try RaviJSON.fromEncodable(approval)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "deny", body: requestBody, as: VoiceCallsDenyReturn.self)
+  }
+
+  public func end(_ call: String) async throws -> VoiceCallsEndReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "end", body: requestBody, as: VoiceCallsEndReturn.self)
+  }
+
+  public func events(_ call: String, _ options: VoiceCallsEventsOptions = .init()) async throws -> VoiceCallsEventsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "events", body: requestBody, as: VoiceCallsEventsReturn.self)
+  }
+
+  public func list(_ options: VoiceCallsListOptions = .init()) async throws -> VoiceCallsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "list", body: requestBody, as: VoiceCallsListReturn.self)
+  }
+
+  public func push(_ call: String, _ options: VoiceCallsPushOptions = .init()) async throws -> VoiceCallsPushReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "push", body: requestBody, as: VoiceCallsPushReturn.self)
+  }
+
+  public func send(_ call: String, _ text: [String], _ options: VoiceCallsSendOptions = .init()) async throws -> VoiceCallsSendReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    requestBody["text"] = try RaviJSON.fromEncodable(text)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "send", body: requestBody, as: VoiceCallsSendReturn.self)
+  }
+
+  public func show(_ call: String) async throws -> VoiceCallsShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "show", body: requestBody, as: VoiceCallsShowReturn.self)
+  }
+
+  public func silence(_ call: String) async throws -> VoiceCallsSilenceReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "silence", body: requestBody, as: VoiceCallsSilenceReturn.self)
+  }
+
+  public func start(_ session: String, _ options: VoiceCallsStartOptions = .init()) async throws -> VoiceCallsStartReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["session"] = try RaviJSON.fromEncodable(session)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "start", body: requestBody, as: VoiceCallsStartReturn.self)
+  }
+
+  public func transcript(_ call: String) async throws -> VoiceCallsTranscriptReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["call"] = try RaviJSON.fromEncodable(call)
+    return try await transport.call(groupSegments: ["voice","calls"], command: "transcript", body: requestBody, as: VoiceCallsTranscriptReturn.self)
+  }
+}
+
+public struct VoiceDevicesNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func list(_ options: VoiceDevicesListOptions = .init()) async throws -> VoiceDevicesListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","devices"], command: "list", body: requestBody, as: VoiceDevicesListReturn.self)
+  }
+
+  public func pair(_ options: VoiceDevicesPairOptions = .init()) async throws -> VoiceDevicesPairReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","devices"], command: "pair", body: requestBody, as: VoiceDevicesPairReturn.self)
+  }
+
+  public func revoke(_ device: String) async throws -> VoiceDevicesRevokeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["device"] = try RaviJSON.fromEncodable(device)
+    return try await transport.call(groupSegments: ["voice","devices"], command: "revoke", body: requestBody, as: VoiceDevicesRevokeReturn.self)
+  }
+}
+
+public struct VoiceEnginesNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func check() async throws -> VoiceEnginesCheckReturn {
+    let requestBody: [String: RaviJSON] = [:]
+    return try await transport.call(groupSegments: ["voice","engines"], command: "check", body: requestBody, as: VoiceEnginesCheckReturn.self)
+  }
+
+  public func list(_ options: VoiceEnginesListOptions = .init()) async throws -> VoiceEnginesListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","engines"], command: "list", body: requestBody, as: VoiceEnginesListReturn.self)
+  }
+}
+
+public struct VoiceProfilesNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func bind(_ id: String, _ session: String) async throws -> VoiceProfilesBindReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    requestBody["session"] = try RaviJSON.fromEncodable(session)
+    return try await transport.call(groupSegments: ["voice","profiles"], command: "bind", body: requestBody, as: VoiceProfilesBindReturn.self)
+  }
+
+  public func create(_ id: String, _ options: VoiceProfilesCreateOptions = .init()) async throws -> VoiceProfilesCreateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","profiles"], command: "create", body: requestBody, as: VoiceProfilesCreateReturn.self)
+  }
+
+  public func delete(_ id: String) async throws -> VoiceProfilesDeleteReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["voice","profiles"], command: "delete", body: requestBody, as: VoiceProfilesDeleteReturn.self)
+  }
+
+  public func list(_ options: VoiceProfilesListOptions = .init()) async throws -> VoiceProfilesListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","profiles"], command: "list", body: requestBody, as: VoiceProfilesListReturn.self)
+  }
+
+  public func show(_ id: String) async throws -> VoiceProfilesShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    return try await transport.call(groupSegments: ["voice","profiles"], command: "show", body: requestBody, as: VoiceProfilesShowReturn.self)
+  }
+
+  public func unbind(_ session: String) async throws -> VoiceProfilesUnbindReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["session"] = try RaviJSON.fromEncodable(session)
+    return try await transport.call(groupSegments: ["voice","profiles"], command: "unbind", body: requestBody, as: VoiceProfilesUnbindReturn.self)
+  }
+
+  public func update(_ id: String, _ options: VoiceProfilesUpdateOptions = .init()) async throws -> VoiceProfilesUpdateReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["id"] = try RaviJSON.fromEncodable(id)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","profiles"], command: "update", body: requestBody, as: VoiceProfilesUpdateReturn.self)
+  }
+}
+
+public struct VoiceTargetsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func list(_ options: VoiceTargetsListOptions = .init()) async throws -> VoiceTargetsListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","targets"], command: "list", body: requestBody, as: VoiceTargetsListReturn.self)
+  }
+}
+
+public struct VoiceVoicesNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func list(_ options: VoiceVoicesListOptions = .init()) async throws -> VoiceVoicesListReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["voice","voices"], command: "list", body: requestBody, as: VoiceVoicesListReturn.self)
+  }
+}
+
 public struct WatchNamespace: Sendable {
   private let transport: any RaviTransport
 
@@ -6037,6 +8532,13 @@ public struct WhatsappNamespace: Sendable {
 
   public var group: WhatsappGroupNamespace {
     WhatsappGroupNamespace(transport: transport)
+  }
+
+  public func link(_ account: String, _ options: WhatsappLinkOptions = .init()) async throws -> WhatsappLinkReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["account"] = try RaviJSON.fromEncodable(account)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["whatsapp"], command: "link", body: requestBody, as: WhatsappLinkReturn.self)
   }
 }
 
@@ -6191,6 +8693,86 @@ public struct WhatsappGroupNamespace: Sendable {
     requestBody["setting"] = try RaviJSON.fromEncodable(setting)
     try options.encodeBody(into: &requestBody)
     return try await transport.call(groupSegments: ["whatsapp","group"], command: "settings", body: requestBody, as: WhatsappGroupSettingsReturn.self)
+  }
+}
+
+public struct WidgetsNamespace: Sendable {
+  private let transport: any RaviTransport
+
+  init(transport: any RaviTransport) {
+    self.transport = transport
+  }
+
+  public func catalog(_ options: WidgetsCatalogOptions = .init()) async throws -> WidgetsCatalogReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["widgets"], command: "catalog", body: requestBody, as: WidgetsCatalogReturn.self)
+  }
+
+  public func check(_ dir: String) async throws -> WidgetsCheckReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["dir"] = try RaviJSON.fromEncodable(dir)
+    return try await transport.call(groupSegments: ["widgets"], command: "check", body: requestBody, as: WidgetsCheckReturn.self)
+  }
+
+  public func init_(_ dir: String, _ options: WidgetsInitOptions = .init()) async throws -> WidgetsInitReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["dir"] = try RaviJSON.fromEncodable(dir)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["widgets"], command: "init", body: requestBody, as: WidgetsInitReturn.self)
+  }
+
+  public func preview(_ dir: String, _ options: WidgetsPreviewOptions = .init()) async throws -> WidgetsPreviewReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["dir"] = try RaviJSON.fromEncodable(dir)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["widgets"], command: "preview", body: requestBody, as: WidgetsPreviewReturn.self)
+  }
+
+  public func proposal(_ ref: String, _ number: String) async throws -> WidgetsProposalReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    requestBody["number"] = try RaviJSON.fromEncodable(number)
+    return try await transport.call(groupSegments: ["widgets"], command: "proposal", body: requestBody, as: WidgetsProposalReturn.self)
+  }
+
+  public func proposals(_ ref: String? = nil, _ options: WidgetsProposalsOptions = .init()) async throws -> WidgetsProposalsReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let ref {
+      requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["widgets"], command: "proposals", body: requestBody, as: WidgetsProposalsReturn.self)
+  }
+
+  public func propose(_ dir: String, _ options: WidgetsProposeOptions = .init()) async throws -> WidgetsProposeReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["dir"] = try RaviJSON.fromEncodable(dir)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["widgets"], command: "propose", body: requestBody, as: WidgetsProposeReturn.self)
+  }
+
+  public func publish(_ dir: String, _ options: WidgetsPublishOptions = .init()) async throws -> WidgetsPublishReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["dir"] = try RaviJSON.fromEncodable(dir)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["widgets"], command: "publish", body: requestBody, as: WidgetsPublishReturn.self)
+  }
+
+  public func search(_ query: String? = nil, _ options: WidgetsSearchOptions = .init()) async throws -> WidgetsSearchReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    if let query {
+      requestBody["query"] = try RaviJSON.fromEncodable(query)
+    }
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["widgets"], command: "search", body: requestBody, as: WidgetsSearchReturn.self)
+  }
+
+  public func show(_ ref: String, _ options: WidgetsShowOptions = .init()) async throws -> WidgetsShowReturn {
+    var requestBody: [String: RaviJSON] = [:]
+    requestBody["ref"] = try RaviJSON.fromEncodable(ref)
+    try options.encodeBody(into: &requestBody)
+    return try await transport.call(groupSegments: ["widgets"], command: "show", body: requestBody, as: WidgetsShowReturn.self)
   }
 }
 

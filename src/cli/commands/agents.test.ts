@@ -1,8 +1,10 @@
-import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { noopDecorators } from "../../test/noop-decorators.js";
 const actualCliContextModule = await import("../context.js");
+const { mergeAgentDefaultsPatch, rebaseAgentDefaultsObject } = await import("../../router/agent-defaults-patch.js");
 const actualRouterDbModule = await import("../../router/router-db.js");
 const actualRouterSessionsModule = await import("../../router/sessions.js");
 
@@ -51,6 +53,7 @@ type SessionLike = {
 };
 
 let currentAgent: AgentLike | null = null;
+let beforeRebaseHook: (() => void) | null = null;
 let allAgents: AgentLike[] = [];
 let createAgentCalls: Array<Record<string, unknown>> = [];
 let updateAgentCalls: Array<{ id: string; partial: Record<string, unknown> }> = [];
@@ -85,16 +88,7 @@ beforeEach(() => {
   sessionTurnUsageSummaries.clear();
 });
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   ...actualCliContextModule,
@@ -151,6 +145,25 @@ mock.module("../../router/config.js", () => ({
     if (currentAgent?.id === id) {
       currentAgent = { ...currentAgent, ...partial };
     }
+  },
+  patchAgentDefaults: (id: string, patch: Record<string, unknown>) => {
+    const merged = mergeAgentDefaultsPatch(id, currentAgent?.id === id ? currentAgent.defaults : null, patch);
+    updateAgentCalls.push({ id, partial: { defaults: merged } });
+    if (currentAgent?.id === id) {
+      currentAgent = { ...currentAgent, defaults: merged };
+    }
+  },
+  rebaseAgentDefaults: (
+    id: string,
+    base: Record<string, unknown> | null | undefined,
+    next: Record<string, unknown> | null | undefined,
+  ) => {
+    // The real pure merge, not a copy (review N2 of #1057).
+    beforeRebaseHook?.();
+    const stored = currentAgent?.id === id ? (currentAgent.defaults ?? null) : null;
+    const merged = rebaseAgentDefaultsObject(stored, base, next);
+    updateAgentCalls.push({ id, partial: { defaults: merged } });
+    if (currentAgent?.id === id) currentAgent = { ...currentAgent, defaults: merged };
   },
   deleteAgent: (id: string) => {
     deleteAgentCalls.push(id);
@@ -244,6 +257,16 @@ mock.module("../../router/sessions.js", () => ({
   updateRuntimeProviderState: (sessionKey: string, runtimeProvider: string | null) => {
     patchSession(sessionKey, { runtimeProvider: runtimeProvider ?? undefined });
   },
+  rematerializeSessionRuntimeProviderQuietly: (
+    sessionKey: string,
+    runtimeProvider: string | null,
+    options: { clearStoredSession: boolean },
+  ) => {
+    patchSession(sessionKey, {
+      runtimeProvider: runtimeProvider ?? undefined,
+      ...(options.clearStoredSession ? { providerSessionId: undefined, sdkSessionId: undefined } : {}),
+    });
+  },
   updateSessionRuntimeProviderOverride: (sessionKey: string, provider: string | null) => {
     patchSession(sessionKey, { runtimeProviderOverride: provider ?? undefined });
   },
@@ -336,6 +359,200 @@ describe("AgentsCommands set model validation", () => {
     instructionStates.clear();
   });
 
+  it("rejects incompatible agent creation and mutation before writing", async () => {
+    const commands = new AgentsCommands();
+    expect(() => commands.create("invalid", "/tmp/invalid", "claude", "deepseek/deepseek-flash", true)).toThrow(
+      "does not belong",
+    );
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+    await expect(commands.set("dev", "model", "deepseek/deepseek-flash", true)).rejects.toThrow("does not belong");
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "pi", model: "deepseek/deepseek-flash" };
+    await expect(commands.set("dev", "provider", "claude", true)).rejects.toThrow("does not belong");
+    expect(updateAgentCalls).toHaveLength(0);
+  });
+
+  it("switches provider and model in one write when --model is given (no provider/model deadlock)", async () => {
+    // Reproduces the 23/11 incident: claude/sonnet -> pi/deepseek had no valid single-key path.
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+    const commands = new AgentsCommands();
+    await expect(commands.set("dev", "provider", "pi", true)).rejects.toThrow("--model");
+    await expect(commands.set("dev", "model", "deepseek/deepseek-flash", true)).rejects.toThrow(
+      "provider <provider> --model",
+    );
+    expect(updateAgentCalls).toHaveLength(0);
+
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      await commands.set("dev", "provider", "pi", true, false, "deepseek/deepseek-flash");
+    } finally {
+      console.log = originalLog;
+    }
+    expect(updateAgentCalls).toEqual([{ id: "dev", partial: { provider: "pi", model: "deepseek/deepseek-flash" } }]);
+  });
+
+  it("validates the --model pair together and rejects an incompatible pair before writing", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+    const commands = new AgentsCommands();
+    await expect(commands.set("dev", "provider", "claude", true, false, "deepseek/deepseek-flash")).rejects.toThrow(
+      "does not belong",
+    );
+    await expect(commands.set("dev", "model", "sonnet", true, false, "sonnet")).rejects.toThrow(
+      "only valid with key=provider",
+    );
+    await expect(commands.set("dev", "provider", "pi", true, false, "  ")).rejects.toThrow("cannot be empty");
+    await expect(commands.set("dev", "provider", "pi", true, false, "clear")).rejects.toThrow("cannot be 'clear'");
+    expect(updateAgentCalls).toHaveLength(0);
+  });
+
+  it("rejects --model on every key except provider before any write or early return", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+    const commands = new AgentsCommands();
+    for (const [key, value] of [
+      ["description", "A short description"],
+      ["modelPreset", "clear"],
+      ["modelPreset", "some-preset"],
+      ["groupDebounceMs", "500"],
+      ["model", "sonnet"],
+      ["effort", "high"],
+    ] as const) {
+      await expect(commands.set("dev", key, value, true, false, "sonnet")).rejects.toThrow(
+        "only valid with key=provider",
+      );
+    }
+    expect(updateAgentCalls).toHaveLength(0);
+  });
+
+  it("reports an invalid --model as a usage error with exit code 2", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+    const commands = new AgentsCommands();
+    const originalLog = console.log;
+    const originalError = console.error;
+    console.log = () => {};
+    console.error = () => {};
+    try {
+      for (const attempt of [
+        () => commands.set("dev", "provider", "pi", true, false, "  "),
+        () => commands.set("dev", "description", "x", true, false, "sonnet"),
+      ]) {
+        const error = await attempt().then(
+          () => null,
+          (caught: unknown) => caught,
+        );
+        expect(error).toBeInstanceOf(ContractError);
+        expect((error as InstanceType<typeof ContractError>).code).toBe("USAGE_ERROR");
+        expect((error as InstanceType<typeof ContractError>).exitCode).toBe(2);
+      }
+    } finally {
+      console.log = originalLog;
+      console.error = originalError;
+    }
+    expect(updateAgentCalls).toHaveLength(0);
+  });
+
+  it("trims the provider once so validation and storage agree", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+    const commands = new AgentsCommands();
+    await expect(commands.set("dev", "provider", " pi ", true, false, "kimi-coding")).rejects.toThrow(
+      "Invalid Pi model selector: 'kimi-coding' is a provider id",
+    );
+    expect(updateAgentCalls).toHaveLength(0);
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      await commands.set("dev", "provider", " pi ", true, false, "deepseek/deepseek-flash");
+    } finally {
+      console.log = originalLog;
+    }
+    expect(updateAgentCalls).toEqual([{ id: "dev", partial: { provider: "pi", model: "deepseek/deepseek-flash" } }]);
+  });
+
+  it("replaces a referenced preset when the pair is written together", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", modelPresetId: "sonnet-preset" };
+    const commands = new AgentsCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      await commands.set("dev", "provider", "pi", true, false, "deepseek/deepseek-flash");
+    } finally {
+      console.log = originalLog;
+    }
+    expect(updateAgentCalls).toEqual([
+      { id: "dev", partial: { provider: "pi", model: "deepseek/deepseek-flash", modelPresetId: null } },
+    ]);
+  });
+
+  it("--clear-session-overrides with --model clears session model overrides, which the paired write made stale", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+    sessionsByAgent = [
+      {
+        sessionKey: "agent:dev:pinned",
+        name: "pinned",
+        agentId: "dev",
+        agentCwd: "/tmp/dev",
+        runtimeProvider: "claude",
+        runtimeProviderOverride: "claude",
+        modelOverride: "opus",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    const commands = new AgentsCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      await commands.set("dev", "provider", "pi", true, false, "deepseek/deepseek-flash", true);
+    } finally {
+      console.log = originalLog;
+    }
+    expect(sessionsByAgent[0]?.runtimeProviderOverride).toBeUndefined();
+    expect(sessionsByAgent[0]?.modelOverride).toBeUndefined();
+  });
+
+  it("--force with --model keeps a session pinned to its own runnable provider/model pair", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+    sessionsByAgent = [
+      {
+        sessionKey: "agent:dev:pinned",
+        name: "pinned",
+        agentId: "dev",
+        agentCwd: "/tmp/dev",
+        runtimeProvider: "claude",
+        runtimeProviderOverride: "claude",
+        modelOverride: "opus",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    const commands = new AgentsCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      const payload = await commands.set("dev", "provider", "pi", true, true, "deepseek/deepseek-flash");
+      expect(payload.forcedClearedOverrides).toEqual([]);
+    } finally {
+      console.log = originalLog;
+    }
+    expect(sessionsByAgent[0]?.runtimeProviderOverride).toBe("claude");
+    expect(sessionsByAgent[0]?.modelOverride).toBe("opus");
+  });
+
+  it("clears the model with 'model clear' without validating it, then the provider can change alone", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+    const commands = new AgentsCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      await commands.set("dev", "model", "clear", true);
+      expect(updateAgentCalls).toEqual([{ id: "dev", partial: { model: null } }]);
+      currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude" };
+      await commands.set("dev", "provider", "pi", true);
+    } finally {
+      console.log = originalLog;
+    }
+    expect(updateAgentCalls[1]).toEqual({ id: "dev", partial: { provider: "pi" } });
+  });
+
   it("rejects Pi provider ids used as model selectors", async () => {
     const commands = new AgentsCommands();
 
@@ -417,6 +634,82 @@ describe("AgentsCommands set model validation", () => {
     const commands = new AgentsCommands();
 
     await expect(commands.set("dev", "effort", "turbo", true)).rejects.toThrow("Invalid effort: turbo");
+    expect(updateAgentCalls).toHaveLength(0);
+  });
+
+  it("agents permissions reports the stored grants, including one landed between its read and write", () => {
+    const gh = { permission: "execute", objectType: "executable", objectId: "gh" };
+    currentAgent = {
+      id: "dev",
+      cwd: "/tmp/dev",
+      provider: "pi",
+      defaults: { runtimePermissions: { profile: "explicit-only" } },
+    };
+    beforeRebaseHook = () => {
+      currentAgent = {
+        ...currentAgent!,
+        defaults: { runtimePermissions: { profile: "explicit-only", capabilities: [gh] } },
+      };
+    };
+    try {
+      const payload = new AgentsCommands().permissions(
+        "dev",
+        "explicit-only",
+        "execute:executable:jq",
+        true,
+        undefined,
+        undefined,
+        true,
+      ) as { after: { capabilities?: Array<{ objectId: string }> } | null; defaults: Record<string, unknown> | null };
+      expect(payload.after?.capabilities?.map((cap) => cap.objectId).sort()).toEqual(["gh", "jq"]);
+      expect(JSON.stringify(payload.defaults)).toContain('"gh"');
+    } finally {
+      beforeRebaseHook = null;
+    }
+  });
+
+  it("merges a defaults write per key and keeps runtimePermissions (27/11 overlay TTS save)", async () => {
+    const runtimePermissions = { profile: "full-access" };
+    currentAgent = {
+      id: "dev",
+      cwd: "/tmp/dev",
+      provider: "pi",
+      defaults: { runtimePermissions, stickers: { enabled: true }, tts_voice: "old" },
+    };
+    const commands = new AgentsCommands();
+
+    await commands.set(
+      "dev",
+      "defaults",
+      JSON.stringify({ tts_provider: "elevenlabs", tts_voice: "new", tts_lang: null }),
+      true,
+    );
+
+    expect(updateAgentCalls).toEqual([
+      {
+        id: "dev",
+        partial: {
+          defaults: { runtimePermissions, stickers: { enabled: true }, tts_voice: "new", tts_provider: "elevenlabs" },
+        },
+      },
+    ]);
+  });
+
+  it("refuses a defaults write that changes runtimePermissions and writes nothing", async () => {
+    currentAgent = {
+      id: "dev",
+      cwd: "/tmp/dev",
+      provider: "pi",
+      defaults: { runtimePermissions: { profile: "full-access" } },
+    };
+    const commands = new AgentsCommands();
+
+    await expect(
+      commands.set("dev", "defaults", JSON.stringify({ runtimePermissions: { profile: "none" } }), true),
+    ).rejects.toThrow("cannot change runtimePermissions");
+    await expect(commands.set("dev", "defaults", JSON.stringify({ runtimePermissions: null }), true)).rejects.toThrow(
+      "cannot change runtimePermissions",
+    );
     expect(updateAgentCalls).toHaveLength(0);
   });
 
@@ -593,10 +886,10 @@ describe("AgentsCommands set session override reporting", () => {
 
       expect(logCalls).toEqual([
         "\u2713 model set: dev -> gpt-5.6",
-        "Warning: 2 sessions have runtime overrides:",
+        "Kept: 2 sessions keep their own runtime overrides:",
         "  - alpha-session: effort=max",
         "  - bravo-session: model=gpt-5.5, thinking=verbose",
-        "  Re-run with --force to clear those overrides and adopt the agent config.",
+        "  To make every one of them adopt the agent config instead: re-run with --clear-session-overrides (preview with --dry-run).",
       ]);
       expect(logCalls.join("\n")).not.toContain("raw-");
     } finally {
@@ -634,7 +927,7 @@ describe("AgentsCommands set session override reporting", () => {
   });
 
   it("rematerializes no-override sessions whose last-used provider drifted", async () => {
-    currentAgent = { id: "ravi-console", cwd: "/tmp/ravi-console", provider: "codex", model: "gpt-5.5" };
+    currentAgent = { id: "ravi-console", cwd: "/tmp/ravi-console", provider: "codex" };
     sessionsByAgent = [
       {
         sessionKey: "agent:ravi-console:wa",
@@ -690,7 +983,286 @@ describe("AgentsCommands set session override reporting", () => {
     }
   });
 
+  it("refuses a provider switch that strands a session on a model the new provider cannot run", async () => {
+    if (currentAgent === null) throw new Error("Expected the agent fixture to be initialized");
+    // The session follows the agent provider (no provider override) but pins a Claude model override.
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude" };
+    sessionsByAgent = [
+      {
+        sessionKey: "agent:dev:follower",
+        name: "follower",
+        agentId: "dev",
+        agentCwd: "/tmp/dev",
+        runtimeProvider: "claude",
+        modelOverride: "sonnet",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    const commands = new AgentsCommands();
+    await expect(commands.set("dev", "provider", "pi", true)).rejects.toThrow("follower");
+    await expect(commands.set("dev", "provider", "pi", true, false, "deepseek/deepseek-flash")).rejects.toThrow(
+      "follower",
+    );
+    expect(updateAgentCalls).toHaveLength(0);
+    expect(sessionsByAgent[0]?.modelOverride).toBe("sonnet");
+  });
+
+  describe("--force on a provider switch (30/11 incident: pi -> claude cleared ~600 thread pins)", () => {
+    function incidentSessions(): typeof sessionsByAgent {
+      const base = { agentId: "main", agentCwd: "/tmp/main", createdAt: 1, updatedAt: 1 };
+      return [
+        // Pinned to pi without a model: it would inherit `sonnet`, which pi cannot run.
+        {
+          ...base,
+          sessionKey: "agent:main:old-pi",
+          name: "old-pi",
+          runtimeProvider: "pi",
+          runtimeProviderOverride: "pi",
+        },
+        // Follows the agent provider but pins a pi model: claude cannot run it.
+        {
+          ...base,
+          sessionKey: "agent:main:follower",
+          name: "follower",
+          runtimeProvider: "pi",
+          modelOverride: "deepseek/deepseek-flash",
+        },
+        // Threads pinned to their own runnable pair: never touched.
+        {
+          ...base,
+          sessionKey: "agent:main:design",
+          name: "design-thread",
+          runtimeProvider: "claude",
+          runtimeProviderOverride: "claude",
+          modelOverride: "opus",
+        },
+        {
+          ...base,
+          sessionKey: "agent:main:review",
+          name: "review-thread",
+          runtimeProvider: "codex",
+          runtimeProviderOverride: "codex",
+          modelOverride: "gpt-5.5",
+        },
+        {
+          ...base,
+          sessionKey: "agent:main:dm",
+          name: "luis-dm",
+          runtimeProvider: "claude",
+          runtimeProviderOverride: "claude",
+          modelOverride: "sonnet",
+        },
+      ];
+    }
+
+    it("clears only the overrides that would strand a session and keeps every runnable pin", async () => {
+      currentAgent = { id: "main", cwd: "/tmp/main", provider: "pi", model: "deepseek/deepseek-flash" };
+      sessionsByAgent = incidentSessions();
+      const commands = new AgentsCommands();
+      const originalLog = console.log;
+      console.log = () => {};
+      try {
+        const payload = await commands.set("main", "provider", "claude", true, true, "sonnet");
+
+        expect(payload.forcedClearedOverrides).toEqual([
+          { sessionName: "follower", reasons: ["model_override"], model: "deepseek/deepseek-flash" },
+          { sessionName: "old-pi", reasons: ["provider_override"], provider: "pi" },
+        ]);
+        expect(payload.sessionOverrides.map((session) => session.sessionName)).toEqual([
+          "design-thread",
+          "luis-dm",
+          "review-thread",
+        ]);
+      } finally {
+        console.log = originalLog;
+      }
+      const byName = (name: string) => sessionsByAgent.find((session) => session.name === name);
+      expect(byName("design-thread")).toMatchObject({ runtimeProviderOverride: "claude", modelOverride: "opus" });
+      expect(byName("review-thread")).toMatchObject({ runtimeProviderOverride: "codex", modelOverride: "gpt-5.5" });
+      expect(byName("luis-dm")).toMatchObject({ runtimeProviderOverride: "claude", modelOverride: "sonnet" });
+      expect(byName("old-pi")?.runtimeProviderOverride).toBeUndefined();
+      expect(byName("follower")?.modelOverride).toBeUndefined();
+    });
+
+    it("names the exact count in the refusal and promises the others keep their pins", async () => {
+      currentAgent = { id: "main", cwd: "/tmp/main", provider: "pi", model: "deepseek/deepseek-flash" };
+      sessionsByAgent = incidentSessions();
+      const commands = new AgentsCommands();
+      await expect(commands.set("main", "provider", "claude", true, false, "sonnet")).rejects.toThrow(
+        "Re-run with --force to clear only those 2 overrides (every other session keeps its own provider/model",
+      );
+      expect(updateAgentCalls).toHaveLength(0);
+    });
+
+    it("--dry-run previews exactly what --force would clear and keep, and writes nothing", async () => {
+      currentAgent = { id: "main", cwd: "/tmp/main", provider: "pi", model: "deepseek/deepseek-flash" };
+      sessionsByAgent = incidentSessions();
+      const before = structuredClone(sessionsByAgent);
+      const commands = new AgentsCommands();
+      const originalLog = console.log;
+      console.log = () => {};
+      let caught: unknown;
+      try {
+        await commands.set("main", "provider", "claude", true, true, "sonnet", false, true);
+      } catch (error) {
+        caught = error;
+      } finally {
+        console.log = originalLog;
+      }
+      expect(caught).toBeInstanceOf(ContractError);
+      const contract = caught as InstanceType<typeof ContractError>;
+      expect(contract.exitCode).toBe(3);
+      const plan = (contract.details as { plan: Record<string, unknown> }).plan;
+      expect(plan.counts).toEqual({ sessionsCleared: 2, sessionsKept: 3, sessionsRematerialized: 2 });
+      expect((plan.sessionsCleared as Array<{ sessionName: string }>).map((s) => s.sessionName)).toEqual([
+        "follower",
+        "old-pi",
+      ]);
+      expect(plan.after).toEqual({ provider: "claude", model: "sonnet", modelPresetId: null });
+      expect(updateAgentCalls).toHaveLength(0);
+      expect(sessionsByAgent).toEqual(before);
+    });
+
+    it("--dry-run with --clear-session-overrides lists every pin it would remove", async () => {
+      currentAgent = { id: "main", cwd: "/tmp/main", provider: "pi", model: "deepseek/deepseek-flash" };
+      sessionsByAgent = incidentSessions();
+      const commands = new AgentsCommands();
+      const originalLog = console.log;
+      console.log = () => {};
+      let caught: unknown;
+      try {
+        await commands.set("main", "provider", "claude", true, false, "sonnet", true, true);
+      } catch (error) {
+        caught = error;
+      } finally {
+        console.log = originalLog;
+      }
+      const plan = ((caught as InstanceType<typeof ContractError>).details as { plan: Record<string, unknown> }).plan;
+      expect(plan.counts).toMatchObject({ sessionsCleared: 5, sessionsKept: 0 });
+      expect(updateAgentCalls).toHaveLength(0);
+    });
+
+    it("--clear-session-overrides clears both axes even on a provider-only write", async () => {
+      currentAgent = { id: "main", cwd: "/tmp/main", provider: "claude", model: "sonnet" };
+      sessionsByAgent = incidentSessions().filter((session) => session.name === "design-thread");
+      const commands = new AgentsCommands();
+      const originalLog = console.log;
+      console.log = () => {};
+      try {
+        await commands.set("main", "provider", "claude", true, false, undefined, true);
+      } finally {
+        console.log = originalLog;
+      }
+      expect(sessionsByAgent[0]?.runtimeProviderOverride).toBeUndefined();
+      expect(sessionsByAgent[0]?.modelOverride).toBeUndefined();
+    });
+
+    it("refuses --dry-run on a key that does not move sessions", async () => {
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "name", "Dev", true, false, undefined, false, true)).rejects.toThrow(
+        "--dry-run applies to provider, model and modelPreset only",
+      );
+      expect(updateAgentCalls).toHaveLength(0);
+    });
+  });
+
+  it("refuses a switch that leaves a provider-pinned session inheriting a model its provider cannot run", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "pi", model: "deepseek/deepseek-flash" };
+    sessionsByAgent = [
+      {
+        sessionKey: "agent:dev:claude-pinned",
+        name: "claude-pinned",
+        agentId: "dev",
+        agentCwd: "/tmp/dev",
+        runtimeProvider: "claude",
+        runtimeProviderOverride: "claude",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    const commands = new AgentsCommands();
+    // The agent model becomes a pi selector the claude-pinned session would inherit.
+    await expect(commands.set("dev", "model", "kimi/other-model", true)).rejects.toThrow("claude-pinned");
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+    await expect(commands.set("dev", "provider", "pi", true, false, "deepseek/deepseek-flash")).rejects.toThrow(
+      "claude-pinned",
+    );
+    expect(updateAgentCalls).toHaveLength(0);
+  });
+
+  it("--force on a model write clears only the provider pins the new model strands", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "pi", model: "deepseek/deepseek-flash" };
+    const base = { agentId: "dev", agentCwd: "/tmp/dev", createdAt: 1, updatedAt: 1 };
+    sessionsByAgent = [
+      { ...base, sessionKey: "agent:dev:claude-pinned", name: "claude-pinned", runtimeProviderOverride: "claude" },
+      {
+        ...base,
+        sessionKey: "agent:dev:claude-thread",
+        name: "claude-thread",
+        runtimeProviderOverride: "claude",
+        modelOverride: "opus",
+      },
+    ];
+    const commands = new AgentsCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      const payload = await commands.set("dev", "model", "kimi/other-model", true, true);
+      expect(payload.forcedClearedOverrides).toEqual([
+        { sessionName: "claude-pinned", reasons: ["provider_override"], provider: "claude" },
+      ]);
+    } finally {
+      console.log = originalLog;
+    }
+    expect(sessionsByAgent.find((s) => s.name === "claude-thread")).toMatchObject({
+      runtimeProviderOverride: "claude",
+      modelOverride: "opus",
+    });
+  });
+
+  it("--force clears the model overrides the new provider cannot run, and only those", async () => {
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude" };
+    sessionsByAgent = [
+      {
+        sessionKey: "agent:dev:follower",
+        name: "follower",
+        agentId: "dev",
+        agentCwd: "/tmp/dev",
+        runtimeProvider: "claude",
+        modelOverride: "sonnet",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      {
+        sessionKey: "agent:dev:compatible",
+        name: "compatible",
+        agentId: "dev",
+        agentCwd: "/tmp/dev",
+        runtimeProvider: "claude",
+        modelOverride: "deepseek/deepseek-flash",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ];
+    const commands = new AgentsCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      await commands.set("dev", "provider", "pi", true, true);
+    } finally {
+      console.log = originalLog;
+    }
+    expect(sessionsByAgent.find((session) => session.name === "follower")?.modelOverride).toBeUndefined();
+    expect(sessionsByAgent.find((session) => session.name === "compatible")?.modelOverride).toBe(
+      "deepseek/deepseek-flash",
+    );
+  });
+
   it("lists provider overrides with reasons and leaves them in place", async () => {
+    if (currentAgent === null) throw new Error("Expected the agent fixture to be initialized");
+    // Exercise provider reconciliation without a provider-specific agent model.
+    currentAgent.model = undefined;
     sessionsByAgent = [
       {
         sessionKey: "agent:dev:pinned",
@@ -721,7 +1293,10 @@ describe("AgentsCommands set session override reporting", () => {
     }
   });
 
-  it("clears overrides with --force and rematerializes those sessions", async () => {
+  it("clears every override with --clear-session-overrides and rematerializes those sessions", async () => {
+    if (currentAgent === null) throw new Error("Expected the agent fixture to be initialized");
+    // Exercise provider reconciliation without a provider-specific agent model.
+    currentAgent.model = undefined;
     sessionsByAgent = [
       {
         sessionKey: "agent:dev:pinned",
@@ -740,14 +1315,19 @@ describe("AgentsCommands set session override reporting", () => {
     console.log = () => {};
 
     try {
-      const payload = await commands.set("dev", "provider", "pi", true, true);
+      const payload = await commands.set("dev", "provider", "pi", true, false, undefined, true);
 
+      // Once the provider pin is gone the session follows pi, which cannot run `gpt-5.6`: that model
+      // override is cleared with it instead of stranding the session on pi + gpt-5.6.
       expect(payload.forcedClearedOverrides).toEqual([
-        { sessionName: "pinned", reasons: ["provider_override"], provider: "codex" },
+        {
+          sessionName: "pinned",
+          reasons: ["provider_override", "model_override"],
+          provider: "codex",
+          model: "gpt-5.6",
+        },
       ]);
-      expect(payload.sessionOverrides).toEqual([
-        { sessionName: "pinned", reasons: ["model_override"], model: "gpt-5.6" },
-      ]);
+      expect(payload.sessionOverrides).toEqual([]);
       expect(payload.rematerializedSessions).toEqual([
         {
           sessionName: "pinned",
@@ -759,7 +1339,7 @@ describe("AgentsCommands set session override reporting", () => {
         },
       ]);
       expect(sessionsByAgent[0]?.runtimeProviderOverride).toBeUndefined();
-      expect(sessionsByAgent[0]?.modelOverride).toBe("gpt-5.6");
+      expect(sessionsByAgent[0]?.modelOverride).toBeUndefined();
       expect(sessionsByAgent[0]?.runtimeProvider).toBe("pi");
     } finally {
       console.log = originalLog;
@@ -767,6 +1347,9 @@ describe("AgentsCommands set session override reporting", () => {
   });
 
   it("prints rematerialized drift and remaining overrides on a human provider set", async () => {
+    if (currentAgent === null) throw new Error("Expected the agent fixture to be initialized");
+    // Exercise provider reconciliation without a provider-specific agent model.
+    currentAgent.model = undefined;
     sessionsByAgent = [
       {
         sessionKey: "agent:dev:wa",
@@ -800,9 +1383,9 @@ describe("AgentsCommands set session override reporting", () => {
         "\u2713 provider set: dev -> pi",
         "Rematerialized 1 session to follow the agent:",
         "  - wa-group: runtime_provider=codex → pi",
-        "Warning: 1 session has runtime overrides:",
+        "Kept: 1 session keeps its own runtime overrides:",
         "  - pinned: provider=claude",
-        "  Re-run with --force to clear those overrides and adopt the agent config.",
+        "  To make every one of them adopt the agent config instead: re-run with --clear-session-overrides (preview with --dry-run).",
       ]);
       expect(logCalls.join("\n")).not.toContain("raw-");
     } finally {
@@ -842,6 +1425,7 @@ describe("AgentsCommands model preset mutations", () => {
     currentAgent = { id: "dev", cwd: "/tmp/dev" };
     createAgentCalls = [];
     updateAgentCalls = [];
+    sessionsByAgent = [];
     presetsById = {
       "fast-sonnet": { id: "fast-sonnet", provider: "anthropic", model: "sonnet", enabled: true, version: 3 },
       "off-preset": { id: "off-preset", provider: "anthropic", model: "sonnet", enabled: false, version: 1 },
@@ -857,6 +1441,177 @@ describe("AgentsCommands model preset mutations", () => {
     expect(updateAgentCalls).toEqual([{ id: "dev", partial: { modelPresetId: "fast-sonnet", model: null } }]);
   });
 
+  describe("stranding through a preset (the preset moves provider and model together)", () => {
+    function piPreset() {
+      presetsById["pi-flash"] = {
+        id: "pi-flash",
+        provider: "pi",
+        model: "deepseek/deepseek-flash",
+        enabled: true,
+        version: 1,
+      };
+      sessionsByAgent = [
+        {
+          // Pins claude without a model: it would inherit the preset's pi model.
+          sessionKey: "agent:dev:claude-pin",
+          name: "claude-pin",
+          agentId: "dev",
+          agentCwd: "/tmp/dev",
+          runtimeProvider: "claude",
+          runtimeProviderOverride: "claude",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          sessionKey: "agent:dev:codex-thread",
+          name: "codex-thread",
+          agentId: "dev",
+          agentCwd: "/tmp/dev",
+          runtimeProvider: "codex",
+          runtimeProviderOverride: "codex",
+          modelOverride: "gpt-5.5",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ];
+    }
+
+    it("refuses a preset that strands a session, naming it", async () => {
+      piPreset();
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "modelPreset", "pi-flash", true)).rejects.toThrow("claude-pin");
+      expect(updateAgentCalls).toHaveLength(0);
+    });
+
+    it("--dry-run lists the stranded session; --force clears only its provider pin", async () => {
+      piPreset();
+      const commands = new AgentsCommands();
+      const originalLog = console.log;
+      console.log = () => {};
+      let caught: unknown;
+      try {
+        await commands.set("dev", "modelPreset", "pi-flash", true, true, undefined, false, true);
+      } catch (error) {
+        caught = error;
+      }
+      const plan = ((caught as InstanceType<typeof ContractError>).details as { plan: Record<string, unknown> }).plan;
+      expect((plan.sessionsCleared as Array<{ sessionName: string }>).map((s) => s.sessionName)).toEqual([
+        "claude-pin",
+      ]);
+      expect(updateAgentCalls).toHaveLength(0);
+
+      try {
+        const payload = await commands.set("dev", "modelPreset", "pi-flash", true, true);
+        expect(payload.forcedClearedOverrides).toEqual([
+          { sessionName: "claude-pin", reasons: ["provider_override"], provider: "claude" },
+        ]);
+      } finally {
+        console.log = originalLog;
+      }
+      expect(sessionsByAgent.find((s) => s.name === "codex-thread")).toMatchObject({
+        runtimeProviderOverride: "codex",
+        modelOverride: "gpt-5.5",
+      });
+    });
+  });
+
+  describe("clear writes that fall back to a configured global model", () => {
+    let previousModelEnv: string | undefined;
+    beforeEach(() => {
+      previousModelEnv = process.env.RAVI_MODEL;
+      process.env.RAVI_MODEL = "gpt-5.5";
+      sessionsByAgent = [
+        {
+          // Pins claude without a model: after the clear it would inherit gpt-5.5.
+          sessionKey: "agent:dev:claude-pin",
+          name: "claude-pin",
+          agentId: "dev",
+          agentCwd: "/tmp/dev",
+          runtimeProvider: "claude",
+          runtimeProviderOverride: "claude",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ];
+    });
+    afterEach(() => {
+      if (previousModelEnv === undefined) delete process.env.RAVI_MODEL;
+      else process.env.RAVI_MODEL = previousModelEnv;
+    });
+
+    it("refuses 'modelPreset clear' that strands a session; --force leaves it on a runnable pair", async () => {
+      // The agent runs codex; once the preset goes it falls back to the configured gpt-5.5.
+      currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "codex", modelPresetId: "codex-preset" };
+      presetsById["codex-preset"] = {
+        id: "codex-preset",
+        provider: "codex",
+        model: "gpt-5.6",
+        enabled: true,
+        version: 1,
+      };
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "modelPreset", "clear", true)).rejects.toThrow("claude-pin");
+      expect(updateAgentCalls).toHaveLength(0);
+
+      const originalLog = console.log;
+      console.log = () => {};
+      try {
+        await commands.set("dev", "modelPreset", "clear", true, true);
+      } finally {
+        console.log = originalLog;
+      }
+      expect(updateAgentCalls).toEqual([{ id: "dev", partial: { modelPresetId: null } }]);
+      // The claude pin is gone: the session now follows codex with gpt-5.5, a pair codex runs.
+      expect(sessionsByAgent[0]?.runtimeProviderOverride).toBeUndefined();
+      expect(sessionsByAgent[0]?.modelOverride).toBeUndefined();
+      expect(sessionsByAgent[0]?.runtimeProvider).toBe("codex");
+    });
+
+    it("refuses 'model clear' that strands a session", async () => {
+      currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "codex", model: "gpt-5.6" };
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "model", "clear", true)).rejects.toThrow("claude-pin");
+      expect(updateAgentCalls).toHaveLength(0);
+    });
+
+    it("refuses a clear that leaves the agent itself unrunnable, even with --force", async () => {
+      // claude cannot run the configured gpt-5.5: clearing session pins could not fix that.
+      currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", model: "sonnet" };
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "model", "clear", true, true)).rejects.toThrow("would leave agent dev");
+      expect(updateAgentCalls).toHaveLength(0);
+      expect(sessionsByAgent[0]?.runtimeProviderOverride).toBe("claude");
+    });
+
+    it("refuses a preset clear that moves the provider under a session's own model, even on the built-in fallback", async () => {
+      delete process.env.RAVI_MODEL;
+      currentAgent = { id: "dev", cwd: "/tmp/dev", modelPresetId: "pi-flash" };
+      presetsById["pi-flash"] = {
+        id: "pi-flash",
+        provider: "pi",
+        model: "deepseek/deepseek-flash",
+        enabled: true,
+        version: 1,
+      };
+      sessionsByAgent = [
+        {
+          // Follows the agent provider (pi through the preset) with a pi model of its own.
+          sessionKey: "agent:dev:follower",
+          name: "follower",
+          agentId: "dev",
+          agentCwd: "/tmp/dev",
+          runtimeProvider: "pi",
+          modelOverride: "deepseek/deepseek-flash",
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ];
+      const commands = new AgentsCommands();
+      await expect(commands.set("dev", "modelPreset", "clear", true)).rejects.toThrow("follower");
+      expect(updateAgentCalls).toHaveLength(0);
+    });
+  });
+
   it("clears a preset reference", async () => {
     currentAgent = { id: "dev", cwd: "/tmp/dev", modelPresetId: "fast-sonnet" };
     const commands = new AgentsCommands();
@@ -867,7 +1622,7 @@ describe("AgentsCommands model preset mutations", () => {
   });
 
   it("clears the preset when a direct model is written", async () => {
-    currentAgent = { id: "dev", cwd: "/tmp/dev", modelPresetId: "fast-sonnet" };
+    currentAgent = { id: "dev", cwd: "/tmp/dev", provider: "claude", modelPresetId: "fast-sonnet" };
     const commands = new AgentsCommands();
 
     await commands.set("dev", "model", "sonnet", true);
@@ -918,7 +1673,7 @@ describe("AgentsCommands permissions", () => {
     };
 
     try {
-      const payload = commands.permissions("dev", "full-access", undefined, true, undefined, true);
+      const payload = commands.permissions("dev", "full-access", undefined, true, undefined, undefined, true);
 
       expect(payload).toMatchObject({
         action: "permissions",
@@ -1009,7 +1764,7 @@ describe("AgentsCommands permissions", () => {
     };
 
     try {
-      const payload = commands.permissions("dev", "none", undefined, true, undefined, true);
+      const payload = commands.permissions("dev", "none", undefined, true, undefined, undefined, true);
 
       expect(payload).toMatchObject({
         action: "permissions",
@@ -1047,7 +1802,7 @@ describe("AgentsCommands permissions", () => {
     console.log = () => {};
 
     try {
-      const payload = commands.permissions("dev", undefined, undefined, true, true, true);
+      const payload = commands.permissions("dev", undefined, undefined, true, true, undefined, true);
 
       expect(payload).toMatchObject({
         action: "permissions",
@@ -1085,7 +1840,7 @@ describe("AgentsCommands permissions", () => {
     const commands = new AgentsCommands();
 
     expect(() => commands.permissions("dev", "superuser", undefined, true)).toThrow(
-      "Invalid runtime permission profile: superuser. Valid profiles: bootstrap, chat-only, full-access, none",
+      "Invalid runtime permission profile: superuser. Valid profiles: bootstrap, chat-only, explicit-only, full-access, none",
     );
     expect(updateAgentCalls).toEqual([]);
   });
@@ -1131,6 +1886,54 @@ describe("AgentsCommands permissions", () => {
     ]);
     expect(logCalls.join("\n")).toContain("conversation only");
     expect(logCalls.join("\n")).not.toContain("Clear:");
+  });
+
+  it("requires --execute to leave explicit-only because that restores bootstrap authority", () => {
+    currentAgent = {
+      id: "cofre",
+      cwd: "/tmp/cofre",
+      defaults: { runtimePermissions: { profile: "explicit-only", capabilities: ["use:tool:Bash"] } },
+    };
+    const commands = new AgentsCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    let thrown: unknown;
+    try {
+      commands.permissions("cofre", "bootstrap", undefined, true);
+    } catch (error) {
+      thrown = error;
+    } finally {
+      console.log = originalLog;
+    }
+    expect(thrown).toBeInstanceOf(ContractError);
+    expect((thrown as InstanceType<typeof ContractError>).exitCode).toBe(3);
+    expect(updateAgentCalls).toEqual([]);
+  });
+
+  it("narrows to explicit-only without --execute when no new capability is added", () => {
+    currentAgent = {
+      id: "cofre",
+      cwd: "/tmp/cofre",
+      defaults: { runtimePermissions: { capabilities: ["use:tool:Bash", "read:crypto:*"] } },
+    };
+    const commands = new AgentsCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      const payload = commands.permissions("cofre", "explicit-only", undefined, true);
+      expect(payload).toMatchObject({
+        after: {
+          profile: "explicit-only",
+          capabilities: [
+            { permission: "use", objectType: "tool", objectId: "Bash" },
+            { permission: "read", objectType: "crypto", objectId: "*" },
+          ],
+        },
+      });
+    } finally {
+      console.log = originalLog;
+    }
+    expect(updateAgentCalls).toHaveLength(1);
   });
 
   it("requires --execute to leave chat-only because that restores bootstrap authority", () => {
@@ -1198,7 +2001,7 @@ describe("AgentsCommands permissions", () => {
     };
 
     try {
-      const payload = commands.permissions("dev", undefined, "mutate:pages:ship", false, undefined, true);
+      const payload = commands.permissions("dev", undefined, "mutate:pages:ship", false, undefined, undefined, true);
       expect(payload).toMatchObject({
         action: "permissions",
         changed: true,

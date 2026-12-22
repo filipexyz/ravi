@@ -11,6 +11,18 @@
    still say `Media delivery failed.` with the local suggested action, not
    only `Remote command failed.` The public message is stable and redacted;
    inspect redacted runtime logs and target configuration before retrying.
+4a. `MEDIA_SEND_FAILED` with `omni CLI not found. Looked in: ...`: the daemon
+   could not find the binary in any place the error lists. The usual cause is a
+   daemon that PM2 started from a non-interactive shell: read its PATH with
+   `tr '\0' '\n' < /proc/$(pm2 pid ravi)/environ | grep ^PATH=` and compare with
+   `command -v omni` in a login shell. Fix it with a link that needs no restart
+   (`ln -s "$(command -v omni)" /usr/local/bin/omni`, only when `bun` is also on
+   the daemon's PATH: a link on the PATH is run with that PATH, and the
+   `#!/usr/bin/env bun` shebang of a global install needs the interpreter) or
+   with `OMNI_CLI_PATH` in `~/.ravi/.env` (read at daemon start; the binary's own
+   directory then leads the child's PATH, so a bun beside it is found). `omni CLI at <path> could not be
+   executed (ENOENT)` is different: the binary exists and its interpreter
+   (bun, by the shebang) is not on the PATH.
 4b. Exit `1` + `PERMISSION_DENIED` from the remote gateway: the current
    runtime snapshot cannot execute `media send`. Re-run `ravi sessions
    actions --json` and read `unavailableReasonCode`. Explicit `--account` /

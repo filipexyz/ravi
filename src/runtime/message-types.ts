@@ -1,4 +1,7 @@
+import type { RuntimeUserMessage } from "./host-session.js";
+import type { CronRunAuthority } from "../cron/authority.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
+import type { TriggerRunAuthority } from "../triggers/authority.js";
 import type { ThreadHandoffPromptMetadata } from "../threads/types.js";
 import type { RuntimeEventMetadata } from "./types.js";
 import type { RuntimeProviderId } from "./types.js";
@@ -94,6 +97,24 @@ export interface ObservationPromptMetadata {
   eventIds: string[];
   /** Source trace turns used to derive durable reaction idempotency. */
   sourceTurnIds?: string[];
+  /** Task bound to the source session when the delivery was composed. */
+  taskId?: string;
+  /** Stable id of this delivery (binding + event ids); verdicts apply once per delivery. */
+  deliveryId?: string;
+  /** Why the delivery was sent: a batch at turn end, or a pulse while the source turn still runs. */
+  trigger?: "end_of_turn" | "pulse" | "realtime" | "debounce";
+  /**
+   * `"none"`: this delivery starts a fresh observer conversation. The dispatcher retires a live
+   * observer runtime first (after its current turn), and a cold start recovers no history.
+   */
+  memory?: "none";
+}
+
+/** Marks a prompt the task runtime itself published, so the trace shows its origin. */
+export interface TaskRuntimePromptMetadata {
+  taskId: string;
+  kind: "report" | "stalled" | "nudge";
+  event?: string;
 }
 
 export interface DaemonRestartResumePromptMetadata {
@@ -111,6 +132,8 @@ export interface DaemonRestartResumePromptMetadata {
 }
 
 export interface ChannelBackendPromptMetadata {
+  /** Physical Ravi trace turn; distinct from the channel request's binding.turnId. */
+  traceTurnId?: string;
   protocol: "ravi.channel.backend";
   schemaVersion: 1;
   ingressRequestId: string;
@@ -130,6 +153,12 @@ export interface ChannelBackendPromptMetadata {
   };
 }
 
+/** Host-owned reference to the durable input; never inferred from the reply target or latest session sender. */
+export interface ChannelAutomaticOutputOrigin {
+  readonly kind: "channel_backend";
+  readonly binding: Readonly<ChannelBackendPromptMetadata["binding"]>;
+}
+
 export type SessionRelayAction = "send" | "ask" | "answer" | "execute" | "inform";
 
 export interface RuntimeTurnOriginPrincipal {
@@ -141,6 +170,19 @@ interface RuntimeTurnOriginEnvelope {
   protocol: "ravi.runtime.turn-origin";
   schemaVersion: 1;
   principal: RuntimeTurnOriginPrincipal;
+  /**
+   * The runtime context of the turn that produced this one. It can only narrow
+   * the new turn (to a contact overlay's capabilities), never widen it.
+   */
+  callerContextId?: string;
+  /**
+   * Whether the new turn may borrow the caller's origin for its approval cards.
+   * A relay that is not a delegation of the caller's conversation (an answer
+   * through an Ask) sets it to false: the caller context still narrows the turn,
+   * but its chat never becomes where this turn asks for approval or input.
+   * Absent means borrow.
+   */
+  borrowApprovalOrigin?: boolean;
 }
 
 export interface SessionRelayTurnOriginMetadata extends RuntimeTurnOriginEnvelope {
@@ -164,10 +206,68 @@ export interface ChannelTurnOriginMetadata extends RuntimeTurnOriginEnvelope {
  * a credential: access to the internal prompt bus is the trust boundary.
  * `source` and `context` continue to describe the reply surface.
  */
-export type RuntimeTurnOriginMetadata = SessionRelayTurnOriginMetadata | ChannelTurnOriginMetadata;
+export interface SignalTurnOriginMetadata extends RuntimeTurnOriginEnvelope {
+  producer: "signals";
+  action: "escalate";
+}
+
+export type RuntimeTurnOriginMetadata =
+  | SessionRelayTurnOriginMetadata
+  | ChannelTurnOriginMetadata
+  | SignalTurnOriginMetadata;
+
+/** Only the local resume coordinator can attach this queue constraint. Never read it from transport JSON. */
+export const retainedSupplement = Symbol("retainedSupplement");
+
+/** Host-only. A recovered input may run only in the generation recorded before buffering. */
+export const recoveryTarget = Symbol("recoveryTarget");
+/** Kept off the wire. Validate the original envelope, before host decoration. */
+export const bootstrapBinding = Symbol("bootstrapBinding");
+
+/** Notes attached by the host. Never read their provenance from a wire field. */
+export const boundNotes = Symbol("boundNotes");
+export const heldNoteId = Symbol("heldNoteId");
+
+export interface BootstrapInput {
+  original: RuntimeLaunchPrompt;
+  receipt?: string;
+  dependency?: string;
+}
+
+export class CancelledBootstrapInput extends Error {
+  constructor(
+    message: string,
+    readonly reason:
+      | "bootstrap_cancelled_before_yield"
+      | "restart_input_already_delivered" = "bootstrap_cancelled_before_yield",
+  ) {
+    super(message);
+  }
+}
 
 /** Prompt message structure */
 export interface PromptMessage {
+  [recoveryTarget]?: { sessionKey: string; createdAt: number };
+  [retainedSupplement]?: true;
+  [heldNoteId]?: string;
+  [boundNotes]?: {
+    notes: RuntimeLaunchPrompt[];
+    parts: (string | null)[];
+    refresh: (message: RuntimeUserMessage) => boolean;
+  };
+  [bootstrapBinding]?: BootstrapInput & { validate?: () => void; onRestartYield?: () => void };
+  /** Exact command from a direct, human-authored inbound. Never inferred from rendered text. */
+  _workControl?: string;
+  /** Assigned by the local consumer after admission. Never read from a transport body. */
+  _workReceipt?: string;
+  /** Only the local restart/stop ledger can restore a scheduled capacity retry. */
+  _workRetry?: {
+    pendingId: string;
+    clientMessageId?: string;
+    state: import("./provider-capacity-retry.js").ProviderCapacityRetryState;
+  };
+  /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
+  _bridgeTurnId?: string;
   prompt: string;
   /** Ravi Commands that produced this prompt, when a user invoked #command. */
   commands?: RaviCommandPromptMetadata[];
@@ -183,6 +283,17 @@ export interface PromptMessage {
   deliveryBarrierSource?: DeliveryBarrierSource;
   /** Task ID exempted from after_task blocking (used by task dispatch to avoid self-deadlock) */
   taskBarrierTaskId?: string;
+  /** A session binding inherited after intake is not the producer of this message. */
+  _inheritedTaskBarrierTaskId?: string;
+  /** The producer has no chat audience for errors. Cannot grant notice eligibility. */
+  _suppressFailureNotice?: boolean;
+  /**
+   * Set only by the cloud delivery runner on a result it informs a session about. The source stays
+   * `actorType: "system"` (no notice audience, a person's pending input goes first), but start admission
+   * and the Slack thread rules keep treating the result as they did before: interactive, and not work
+   * the parent ordered.
+   */
+  _cloudDeliveryItemId?: string;
   source?: MessageTarget;
   context?: MessageContext;
   /** Approval routing: channel to send approval requests when agent has no direct channel */
@@ -197,24 +308,69 @@ export interface PromptMessage {
   _modelBrokerTurnId?: string;
   /** Observation Plane metadata for observer-session prompts. */
   _observation?: ObservationPromptMetadata;
+  /**
+   * Marks an observation notice delivered to a live session (`ravi sessions observe`). It reuses the
+   * receiving runtime like any prompt, but its turn is observer-originated, so it never produces
+   * observation events of its own (two sessions watching each other cannot loop).
+   */
+  _observationNotice?: { bindingId: string; sourceSessionKey: string };
+  /** Task runtime metadata for reports, stall notices and observer nudges. */
+  _taskRuntime?: TaskRuntimePromptMetadata;
+  /** Assignment session resolved by the task publisher, independent of the report destination. */
+  _taskReportSourceSessionKey?: string;
+  _taskReportAssignmentId?: string;
+  /**
+   * A wake the runtime itself sends when a native background task of the session finished or was lost
+   * (`publishBackgroundWake`). No person wrote it: its turn is `background`, never `unknown`.
+   */
+  _backgroundTask?: { kind: "native_task_finished" | "native_task_lost"; taskIds: string[] };
+  /**
+   * The wake the jobs runner sends when a detached job of the session ended (`defaultNotifySession`). No person
+   * wrote it: its turn is `background`, never `unknown`.
+   */
+  _jobOutcome?: { jobId: string; status: string };
   /** Heartbeat runner prompt marker. */
   _heartbeat?: boolean;
   /** Cron runner prompt marker. */
   _cron?: boolean;
   /** Cron job id when `_cron` is true. */
   _jobId?: string;
+  /** Durable identity of this admitted cron execution, distinct from its job. */
+  _cronRunId?: string;
+  /** Ownership fixed by the runner before dispatch, never rebuilt from a live job. */
+  _cronAuthority?: CronRunAuthority;
   /** Trigger runner prompt marker. */
   _trigger?: boolean;
   /** Trigger id when `_trigger` is true. */
   _triggerId?: string;
+  /** Topic of the event that fired the trigger, kept in the turn's provenance (never read as authority). */
+  _triggerTopic?: string;
+  /** Ownership fixed by the runner when the trigger fired, never rebuilt from the live trigger. */
+  _triggerAuthority?: TriggerRunAuthority;
   /** Session followup runner prompt marker. */
   _sessionFollowup?: boolean;
   /** Session followup cadence id when `_sessionFollowup` is true. */
   _sessionFollowupCadenceId?: string;
   /** Session followup run id when `_sessionFollowup` is true. */
   _sessionFollowupRunId?: string;
+  /**
+   * Delivery of a background MCP call's outcome (spec mcp, Background Calls
+   * And Tasks). The turn runs as the automation principal
+   * `automation:mcp-call:<id>`, never as the person who started the call.
+   */
+  _mcpCall?: { id: string; server: string; tool: string; status: string };
   /** Ravi thread metadata. Distinct from provider-native thread/topic IDs. */
   _thread?: ThreadHandoffPromptMetadata;
+  /** Durable decision-answer admission; validated against the stored envelope. */
+  _decisionDeliveryId?: string;
+  /** Durable task dispatch admission, keyed by the execution assignment. */
+  _taskAssignmentId?: string;
+  /** A follow-up for an existing assignment. Never an execution claim. */
+  _taskAssigneeInput?: { assignmentId: string; kind: "checkpoint" | "comment" };
+  /** Frozen assignment session identity, rechecked at runtime launch. */
+  _taskSessionKey?: string;
+  /** Canonical waiting session, rechecked after asynchronous dispatch preflight. */
+  _decisionSessionKey?: string;
   /**
    * Internal restart envelope: start a fresh runtime only to drain messages that
    * were already persisted and stashed by the previous runtime session.
@@ -232,22 +388,102 @@ export interface PromptMessage {
    */
   _runtimePrompt?: string;
   /**
+   * Internal marker: the per-turn Knowledge audience line (and contact packet)
+   * was already prepended to `_runtimePrompt`, so durable replay adds it once.
+   */
+  _knowledgePreamble?: boolean;
+  /**
+   * Internal marker: the prompt hooks of the apps on for this agent already ran and their blocks were put in
+   * `_runtimePrompt` (spec apps/hooks), so durable replay does not ask the apps again.
+   */
+  _appHookPreamble?: boolean;
+  /**
+   * The turn's answer is read by the operator alone: their own direct chat or the terminal, never a
+   * group. Set by the session dispatcher (`isOperatorPrivateReader`), which drops any value a
+   * producer sent. A failed turn then shows the operator the cause under the person sentence.
+   */
+  _operatorPrivateReader?: boolean;
+  /**
    * Operator CLI-only turn. Chat attach stays fail-closed; the waiting CLI is
    * the reply destination via this turn's assistant transcript.
    */
   _cliDestination?: boolean;
+  /**
+   * Opaque id of the producer waiting on this prompt. The host stamps every
+   * runtime event of the physical turn that consumed it with `_correlationIds`,
+   * so a waiter knows which turn is its own.
+   */
+  _correlationId?: string;
   /** Provider-neutral identity for prompts accepted through a channel backend. */
   _channelBackend?: ChannelBackendPromptMetadata;
   /** Validated provenance asserted by a trusted internal producer; not a credential. */
   _turnOrigin?: RuntimeTurnOriginMetadata;
+  /** Trusted Slack lifecycle provenance, used to batch lossless progress reports. */
+  _slackThreadLifecycle?: {
+    eventId?: string;
+    eventType: string;
+    requestId: string;
+    parentSessionKey: string;
+    childSessionKey: string;
+    childSessionName?: string;
+    providerThreadId?: string;
+    [key: string]: unknown;
+  };
   /**
    * Channel bootstrap that must not occupy a runtime pool slot until a later
    * interactive turn. The dispatcher stashes the inform and prepends it.
+   * Group-create introductions MUST NOT set this: the operator asked the
+   * agent to speak, so the greeting has to start a turn on its own.
    */
   _deferRuntimeStart?: boolean;
+  /**
+   * Channel `!!` message, or a quote-reply that answers a question Ravi asked
+   * that person and still waits on (an MCP server's question): persisted as a
+   * normal user row but never starts, wakes, or interrupts a turn. The
+   * dispatcher holds it in memory and feeds it to the model ahead of the
+   * session's next real turn.
+   */
+  _skipTurn?: boolean;
+  /**
+   * Operator-requested channel introduction. When the turn origin is
+   * `session.bootstrap`, pool admission uses the interactive lane so the
+   * greeting cold-starts (or queues as a real pending start) instead of
+   * waiting for a later human message. Turn provenance stays the channel
+   * bootstrap cause. Observers, task sessions, and any prompt that is not
+   * a channel `session.bootstrap` ignore this flag.
+   */
+  _interactiveStart?: boolean;
+  /**
+   * A person waits for this turn's answer as it happens, on a surface with no chat to wait in (a live voice call
+   * is the first). The adapter that owns the surface sets it and keeps its own call, thread or device data to
+   * itself: the core only reads this flag. Pool admission puts the turn on the interactive lane like a person's chat
+   * message, and the start is not left to the background limit. Turn provenance stays the session relay that
+   * carries it: presence, thread and approval rules are unchanged. Only a session-relay `send` origin is honoured;
+   * any other prompt ignores this field.
+   */
+  _interactiveWait?: true;
 }
 
 export type RuntimeLaunchPrompt = PromptMessage;
+
+/** Trusted internal occurrence metadata; the consumer still validates its durable receipt. */
+export function isThreadAttentionPrompt(prompt: RuntimeLaunchPrompt): boolean {
+  const meta = prompt._slackThreadLifecycle;
+  return meta?.eventType === "thread.attention" || meta?.eventId?.startsWith("slack-thread-attention:") === true;
+}
+
+export function assertThreadAttentionSession(
+  prompt: RuntimeLaunchPrompt,
+  session: { sessionKey: string; agentId: string } | null | undefined,
+): void {
+  if (
+    isThreadAttentionPrompt(prompt) &&
+    (!session ||
+      session.sessionKey !== prompt._slackThreadLifecycle?.parentSessionKey ||
+      session.agentId !== prompt._agentId)
+  )
+    throw new Error("Thread attention session changed before runtime admission");
+}
 
 export type ResponseMediaType = "image" | "video" | "audio" | "document";
 
@@ -275,6 +511,8 @@ export type ResponseContentPart =
 
 /** Response message structure */
 export interface ResponseMessage {
+  /** Canonical session_turns.turn_id, never a provider-native turn id. */
+  traceTurnId?: string;
   response?: string;
   error?: string;
   content?: ResponseContentPart[];
@@ -282,8 +520,24 @@ export interface ResponseMessage {
   metadata?: RuntimeEventMetadata | null;
   /** Unique emit ID to detect ghost/duplicate responses */
   _emitId?: string;
+  /** Immutable native-turn provenance, independently carried when the output target is reconstructed. */
+  _automaticOutputOrigin?: ChannelAutomaticOutputOrigin;
+  /** Frozen complete native bot reply, shared by its terminal text and generated attachments. */
+  _automaticTerminalResponseId?: string;
   usage?: {
     input_tokens: number;
     output_tokens: number;
   };
+}
+
+/** Prompts whose admission owner checks the frozen target name: they are never moved to another name. */
+export function isBoundToSessionName(prompt: RuntimeLaunchPrompt): boolean {
+  const bound = prompt as RuntimeLaunchPrompt & {
+    _taskAssignmentId?: unknown;
+    _decisionDeliveryId?: unknown;
+    _slackThreadLifecycle?: unknown;
+  };
+  return Boolean(
+    bound._taskAssignmentId || bound._taskAssigneeInput || bound._decisionDeliveryId || bound._slackThreadLifecycle,
+  );
 }

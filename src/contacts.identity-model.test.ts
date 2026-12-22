@@ -1,3 +1,4 @@
+import "./permissions/source/owner-check.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
@@ -53,7 +54,12 @@ import {
   projectContactEventToCrmActivity,
   proposeCrmFact,
   removeContactMetadata,
+  getPlatformIdentityById,
+  listAgentContactIdentityConflicts,
+  listRetiredAgentPlatformIdentities,
+  resolveAgentPlatformIdentity,
   resolvePlatformIdentity,
+  unlinkAgentPlatformIdentity,
   setContactMetadata,
   snoozeCrmTask,
   unlinkContactIdentity,
@@ -70,11 +76,15 @@ import {
   dbListChatMessages,
   dbListChatParticipants,
   dbListChatReadingListMembers,
+  dbDeleteInstance,
+  dbIsRetiredInstanceId,
+  dbRestoreInstance,
   dbUpsertInstance,
   dbUpsertChat,
   dbUpsertChatMessage,
   dbUpsertChatParticipant,
 } from "./router/router-db.js";
+import { resolveSenderPlatformIdentity } from "./channels/whatsapp/semantics/identity.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "./test/ravi-state.js";
 
 let stateDir: string | null = null;
@@ -112,6 +122,25 @@ describe("contacts identity graph schema", () => {
     expect(getContact("U0BAA2B1LTS")?.status).toBe("allowed");
     expect(getContact("021")?.status).toBe("blocked");
     expect(getAllContacts()).toHaveLength(2);
+  });
+
+  it("does not phone-normalize a nonexistent free-form ref into an unrelated contact", () => {
+    upsertContact("1", "Legacy short id", "allowed", "manual");
+    upsertContact("5511999990001", "Phone contact", "allowed", "manual");
+
+    expect(getContact("missing-ref-1")).toBeNull();
+    expect(getContactDetails("missing-ref-1")).toBeNull();
+    expect(getCrmContactProfile("missing-ref-1")).toBeNull();
+    expect(getContact("no-such-contact-5511999990001")).toBeNull();
+    expect(getContactDetails("no-such-contact-5511999990001")).toBeNull();
+
+    // Phone-shaped refs still resolve through normalization.
+    expect(getContact("+55 (11) 99999-0001")?.name).toBe("Phone contact");
+    expect(getContactDetails("+55 11 99999-0001")?.contact.displayName).toBe("Phone contact");
+    expect(getContact("5511999990001@s.whatsapp.net")?.name).toBe("Phone contact");
+    expect(getContact("1")?.name).toBe("Legacy short id");
+    upsertContact("4930123456", "Slash formatted", "allowed", "manual");
+    expect(getContactDetails("+49 30/123456")?.contact.displayName).toBe("Slash formatted");
   });
 
   it("writes canonical contacts, policies, and platform identities directly", () => {
@@ -1816,6 +1845,359 @@ describe("contacts identity graph schema", () => {
       ownerType: "contact",
       ownerId: existing!.id,
     });
+  });
+
+  it("auto-links a group WhatsApp LID to an existing phone contact when intake is off", () => {
+    upsertContact("551148637337", "Tars", "allowed", "manual");
+    const existing = getContact("551148637337");
+    expect(existing).not.toBeNull();
+    addContactTag(existing!.phone, "vip");
+
+    const result = ensureContactFromInbound({
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformSenderId: "35082198892544@lid",
+      contactIdentity: "551148637337",
+      displayName: "WhatsApp Push Name",
+      chatType: "group",
+      intakeMode: "off",
+      defaultTags: ["new-contact"],
+      source: "test",
+    });
+
+    expect(result.createdContact).toBe(false);
+    expect(result.createdPlatformIdentity).toBe(true);
+    expect(result.contact).toMatchObject({
+      id: existing!.id,
+      name: "Tars",
+      status: "allowed",
+    });
+    expect(result.contact?.tags).toContain("vip");
+    expect(result.contact?.tags).not.toContain("new-contact");
+    expect(result.policy?.status).toBe("allowed");
+
+    const identity = resolvePlatformIdentity({
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformUserId: "35082198892544@lid",
+    });
+    expect(identity).toMatchObject({
+      ownerType: "contact",
+      ownerId: existing!.id,
+      instanceId: "instance-1",
+      normalizedPlatformUserId: "lid:35082198892544",
+    });
+    expect(
+      resolvePlatformIdentity({
+        channel: "whatsapp",
+        instanceId: "instance-2",
+        platformUserId: "35082198892544@lid",
+      }),
+    ).toBeNull();
+    expect(getContact("35082198892544@lid")?.id).toBe(existing!.id);
+    expect(getContact("lid:35082198892544")?.id).toBe(existing!.id);
+
+    const repeat = ensureContactFromInbound({
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformSenderId: "35082198892544@lid",
+      contactIdentity: "551148637337",
+      chatType: "group",
+      intakeMode: "off",
+    });
+    expect(repeat.createdContact).toBe(false);
+    expect(repeat.createdPlatformIdentity).toBe(false);
+    expect(repeat.contact?.id).toBe(existing!.id);
+    expect(repeat.platformIdentity?.id).toBe(identity!.id);
+
+    const db = new Database(join(stateDir!, "chat.db"));
+    const linkEvents = db
+      .prepare("SELECT event_type, target_owner_id FROM identity_link_events WHERE platform_identity_id = ?")
+      .all(identity!.id) as Array<{ event_type: string; target_owner_id: string }>;
+    db.close();
+    expect(linkEvents).toEqual([{ event_type: "auto_link", target_owner_id: existing!.id }]);
+    expect(listContactEvents(existing!.id, { eventType: "identity.linked", limit: 10 }).items).toHaveLength(1);
+    expect(listContactEvents(existing!.id, { eventType: "profile.tag_added", limit: 10 }).items).toHaveLength(1);
+  });
+
+  it("does not invent a contact for a WhatsApp LID when intake is off and the phone is unresolved", () => {
+    const lidOnly = ensureContactFromInbound({
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformSenderId: "35082198892544@lid",
+      contactIdentity: "lid:35082198892544",
+      chatType: "group",
+      intakeMode: "off",
+    });
+    expect(lidOnly.contact).toBeNull();
+    expect(lidOnly.platformIdentity).toBeNull();
+    expect(lidOnly.createdContact).toBe(false);
+    expect(lidOnly.createdPlatformIdentity).toBe(false);
+
+    const unknownPhone = ensureContactFromInbound({
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformSenderId: "35082198892544@lid",
+      contactIdentity: "551148637337",
+      chatType: "group",
+      intakeMode: "off",
+    });
+    expect(unknownPhone.contact).toBeNull();
+    expect(unknownPhone.platformIdentity).toBeNull();
+    expect(unknownPhone.createdContact).toBe(false);
+    expect(getAllContacts()).toHaveLength(0);
+    expect(
+      resolvePlatformIdentity({
+        channel: "whatsapp",
+        instanceId: "instance-1",
+        platformUserId: "35082198892544@lid",
+      }),
+    ).toBeNull();
+  });
+
+  describe("agent identity of a deleted instance", () => {
+    // A number that was once connected as an agent's Omni instance keeps an
+    // `omni_instance_connected` agent row after the instance is deleted. From
+    // then on the number is a person again: a message from it on another
+    // account must not be treated as agent-origin and silently dropped.
+    const PHONE = "5511900000001";
+    const OLD_INSTANCE = "omni-retired-uuid";
+
+    function registerOldAgentNumber(): void {
+      dbUpsertInstance({ name: "old-account", instanceId: OLD_INSTANCE, channel: "whatsapp" });
+      upsertAgentPlatformIdentity({
+        agentId: "generic",
+        channel: "whatsapp",
+        instanceId: OLD_INSTANCE,
+        platformUserId: PHONE,
+        linkedBy: "auto",
+        linkReason: "omni_instance_connected",
+      });
+    }
+
+    function senderIdentityOnNativeLine() {
+      return resolveSenderPlatformIdentity({
+        channel: "whatsapp",
+        instanceId: "native-line",
+        normalizedSenderId: PHONE,
+        rawSenderId: PHONE,
+        rawProviderSenderId: `${PHONE}@s.whatsapp.net`,
+      });
+    }
+
+    it("still resolves the agent while its instance is live", () => {
+      registerOldAgentNumber();
+      expect(dbIsRetiredInstanceId(OLD_INSTANCE)).toBe(false);
+      expect(resolveAgentPlatformIdentity({ channel: "whatsapp", platformUserId: PHONE })).toMatchObject({
+        ownerType: "agent",
+        ownerId: "generic",
+      });
+      expect(senderIdentityOnNativeLine()).toMatchObject({ ownerType: "agent", ownerId: "generic" });
+    });
+
+    it("stops resolving the agent once the instance is deleted, and again after a restore", () => {
+      registerOldAgentNumber();
+      expect(dbDeleteInstance("old-account")).toBe(true);
+      expect(dbIsRetiredInstanceId(OLD_INSTANCE)).toBe(true);
+      expect(resolveAgentPlatformIdentity({ channel: "whatsapp", platformUserId: PHONE })).toBeNull();
+      expect(senderIdentityOnNativeLine()?.ownerType ?? null).not.toBe("agent");
+
+      expect(dbRestoreInstance("old-account")).toBe(true);
+      expect(senderIdentityOnNativeLine()).toMatchObject({ ownerType: "agent", ownerId: "generic" });
+    });
+
+    it("keeps an agent identity whose instance no instance row knows", () => {
+      upsertAgentPlatformIdentity({
+        agentId: "generic",
+        channel: "whatsapp",
+        instanceId: "unknown-provider-id",
+        platformUserId: PHONE,
+        linkedBy: "auto",
+      });
+      expect(dbIsRetiredInstanceId("unknown-provider-id")).toBe(false);
+      expect(senderIdentityOnNativeLine()).toMatchObject({ ownerType: "agent", ownerId: "generic" });
+    });
+
+    it("does not make the inbound intake hand a LID to the agent of a deleted instance", () => {
+      const LID = "35082100000001@lid";
+      dbUpsertInstance({ name: "old-account", instanceId: OLD_INSTANCE, channel: "whatsapp" });
+      upsertAgentPlatformIdentity({
+        agentId: "generic",
+        channel: "whatsapp",
+        instanceId: OLD_INSTANCE,
+        platformUserId: LID,
+        linkedBy: "auto",
+        linkReason: "omni_instance_connected",
+      });
+      upsertContact(PHONE, "Person", "allowed", "manual");
+      const intake = () =>
+        ensureContactFromInbound({
+          channel: "whatsapp",
+          instanceId: "native-line",
+          platformSenderId: LID,
+          contactIdentity: PHONE,
+          chatType: "group",
+          intakeMode: "off",
+        });
+
+      // Live instance: the LID is the agent's, the person is left alone.
+      expect(intake().platformIdentity).toMatchObject({ ownerType: "agent", ownerId: "generic" });
+
+      dbDeleteInstance("old-account");
+      const after = intake();
+      expect(after.platformIdentity?.ownerType ?? null).not.toBe("agent");
+      expect(after.contact?.name).toBe("Person");
+    });
+
+    it("lists the agent identities of deleted instances and unlinks one by id", () => {
+      registerOldAgentNumber();
+      upsertAgentPlatformIdentity({
+        agentId: "generic",
+        channel: "whatsapp",
+        instanceId: "live-uuid",
+        platformUserId: "5511900000002",
+        linkedBy: "auto",
+      });
+      dbUpsertInstance({ name: "live-account", instanceId: "live-uuid", channel: "whatsapp" });
+      expect(listRetiredAgentPlatformIdentities()).toHaveLength(0);
+
+      dbDeleteInstance("old-account");
+      const retired = listRetiredAgentPlatformIdentities();
+      expect(retired.map((identity) => identity.instanceId)).toEqual([OLD_INSTANCE]);
+
+      const removed = unlinkAgentPlatformIdentity(retired[0]!.id, "stale omni instance", {
+        actorType: "user",
+        actorId: null,
+        evidence: { via: "terminal" },
+      });
+      expect(removed.status).toBe("unlinked");
+      const event = new Database(join(stateDir!, "chat.db"), { readonly: true })
+        .prepare(
+          "SELECT actor_type, actor_id, metadata_json FROM identity_link_events WHERE event_type = 'unlink' AND platform_identity_id = ?",
+        )
+        .get(retired[0]!.id) as { actor_type: string; actor_id: string | null; metadata_json: string };
+      expect(event.actor_type).toBe("user");
+      expect(JSON.parse(event.metadata_json)).toMatchObject({ actorEvidence: { via: "terminal" } });
+      expect(getPlatformIdentityById(retired[0]!.id)).toBeNull();
+      expect(listRetiredAgentPlatformIdentities()).toHaveLength(0);
+      expect(unlinkAgentPlatformIdentity(retired[0]!.id).status).toBe("not_found");
+      // The other agent identity is untouched.
+      expect(resolveAgentPlatformIdentity({ channel: "whatsapp", platformUserId: "5511900000002" })).toMatchObject({
+        ownerId: "generic",
+      });
+    });
+
+    it("reports an id owned by a live agent and by a contact, not one of a deleted instance", () => {
+      const LID = "35082100000009@lid";
+      dbUpsertInstance({ name: "old-account", instanceId: OLD_INSTANCE, channel: "whatsapp" });
+      upsertAgentPlatformIdentity({
+        agentId: "generic",
+        channel: "whatsapp",
+        instanceId: OLD_INSTANCE,
+        platformUserId: LID,
+        linkedBy: "auto",
+      });
+      upsertContact(PHONE, "Person", "allowed", "manual");
+      dbDeleteInstance("old-account");
+      // During the deletion window the LID speaks as the person on another line.
+      ensureContactFromInbound({
+        channel: "whatsapp",
+        instanceId: "native-line",
+        platformSenderId: LID,
+        contactIdentity: PHONE,
+        chatType: "group",
+        intakeMode: "off",
+      });
+      expect(listAgentContactIdentityConflicts()).toHaveLength(0);
+
+      dbRestoreInstance("old-account");
+      const conflicts = listAgentContactIdentityConflicts();
+      expect(conflicts).toHaveLength(1);
+      expect(conflicts[0]!.agentIdentity).toMatchObject({ ownerType: "agent", ownerId: "generic" });
+      expect(conflicts[0]!.contactIdentity).toMatchObject({ ownerType: "contact", instanceId: "native-line" });
+    });
+
+    it("refuses to unlink a contact-owned identity as an agent one", () => {
+      upsertContact(PHONE, "Person", "allowed", "manual");
+      const person = getContactDetails(PHONE)!;
+      const identity = person.platformIdentities[0]!;
+      expect(unlinkAgentPlatformIdentity(identity.id).status).toBe("not_agent");
+      expect(getPlatformIdentityById(identity.id)).not.toBeNull();
+    });
+
+    it("lets the caller decide which instances count as retired", () => {
+      registerOldAgentNumber();
+      expect(
+        resolveAgentPlatformIdentity({
+          channel: "whatsapp",
+          platformUserId: PHONE,
+          isRetiredInstanceId: (id) => id === OLD_INSTANCE,
+        }),
+      ).toBeNull();
+    });
+  });
+
+  it("does not attach an agent-owned WhatsApp LID to an existing phone contact", () => {
+    upsertAgentPlatformIdentity({
+      agentId: "dev",
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformUserId: "35082198892544@lid",
+      linkedBy: "auto",
+    });
+    upsertContact("551148637337", "Tars", "allowed", "manual");
+    const human = getContact("551148637337");
+    expect(human).not.toBeNull();
+
+    const sameInstance = ensureContactFromInbound({
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformSenderId: "35082198892544@lid",
+      contactIdentity: "551148637337",
+      chatType: "group",
+      intakeMode: "off",
+    });
+    expect(sameInstance.contact).toBeNull();
+    expect(sameInstance.createdPlatformIdentity).toBe(false);
+    expect(sameInstance.platformIdentity).toMatchObject({ ownerType: "agent", ownerId: "dev" });
+    expect(
+      getContactDetails(human!.id)?.platformIdentities.some(
+        (identity) => identity.normalizedPlatformUserId === "lid:35082198892544",
+      ),
+    ).toBe(false);
+
+    upsertAgentPlatformIdentity({
+      agentId: "dev",
+      channel: "whatsapp",
+      instanceId: "agent-instance",
+      platformUserId: "99887766554433@lid",
+      linkedBy: "auto",
+    });
+    const otherInstance = ensureContactFromInbound({
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformSenderId: "99887766554433@lid",
+      contactIdentity: "551148637337",
+      chatType: "group",
+      intakeMode: "off",
+    });
+    expect(otherInstance.contact).toBeNull();
+    expect(otherInstance.createdPlatformIdentity).toBe(false);
+    expect(otherInstance.platformIdentity).toMatchObject({ ownerType: "agent", ownerId: "dev" });
+    expect(
+      resolvePlatformIdentity({
+        channel: "whatsapp",
+        instanceId: "instance-1",
+        platformUserId: "99887766554433@lid",
+      }),
+    ).toBeNull();
+    expect(
+      resolvePlatformIdentity({
+        channel: "whatsapp",
+        instanceId: "agent-instance",
+        platformUserId: "99887766554433@lid",
+      }),
+    ).toMatchObject({ ownerType: "agent", ownerId: "dev" });
   });
 
   it("does not create contacts for group chat identities or agent-owned inbound identities", () => {

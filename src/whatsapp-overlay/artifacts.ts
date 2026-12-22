@@ -21,6 +21,7 @@ import {
   type OffsetPagination,
 } from "../utils/pagination.js";
 import type { OverlayActivity, OverlayLiveState } from "./model.js";
+import { safeRealpath } from "../fs/safe-realpath.js";
 
 const DEFAULT_ARTIFACTS_LIMIT = 80;
 const MAX_ARTIFACTS_LIMIT = 200;
@@ -171,6 +172,8 @@ export interface BuildOverlayArtifactsPayloadArgs {
   tag?: string | null;
   taskId?: string | null;
   sessionId?: string | null;
+  /** Exact session key the listing is limited to (a held turn: its own session); `null` lists nothing. */
+  sessionKey?: string | null;
   agentId?: string | null;
   liveBySessionName?: Map<string, OverlayLiveState>;
   sessions?: SessionEntry[];
@@ -205,6 +208,7 @@ export function buildOverlayArtifactsPayload(args: BuildOverlayArtifactsPayloadA
     ...(kind ? { kind } : {}),
     ...(tag ? { tag } : {}),
     ...(sessionId ? { session: sessionId } : {}),
+    ...(args.sessionKey !== undefined ? { sessionKey: args.sessionKey } : {}),
     ...(taskId ? { taskId } : {}),
     ...(agentId ? { agentId } : {}),
     ...(lifecycle ? { lifecycle } : {}),
@@ -984,7 +988,7 @@ export async function resolveArtifactBlob(options: ResolveArtifactBlobOptions): 
   }
 
   const getArtifactImpl = options.getArtifact ?? defaultGetArtifact;
-  const realpathImpl = options.realpath ?? ((p: string) => fsPromises.realpath(p));
+  const realpathImpl = options.realpath ?? ((p: string) => safeRealpath(p));
   const statImpl =
     options.stat ??
     (async (p: string) => {

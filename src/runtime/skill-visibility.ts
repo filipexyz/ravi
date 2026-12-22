@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
+import { isInsideLibraryPluginsRoot, LIBRARY_PLUGIN_NAME } from "../library/plugin.js";
 import {
   codexSkillsDir,
   findInstalledSkill,
@@ -181,7 +182,13 @@ export function skillIdentifiersMatch(left: string, right: string): boolean {
 }
 
 /** Match provider-native aliases such as `ravi-system-sessions` to the
- * canonical allowlist entry `sessions`. */
+ * canonical allowlist entry `sessions`.
+ *
+ * Managed prefixes only. Arbitrary suffixes (`unmanaged-tiny` vs `tiny`,
+ * `acme-pages` vs `pages`) stay distinct so a string check cannot widen
+ * permissions. Plugin-qualified ids outside those prefixes are resolved by
+ * {@link skillIdGrantedByAllowlist} against a known catalog identity.
+ */
 export function skillNameMatchesAllowlist(name: string, allowlist: readonly string[]): boolean {
   const nativeSlug = slugifySkillName(name);
   const allowedSlugs = new Set(allowlist.map(slugifySkillName));
@@ -193,37 +200,164 @@ export function skillNameMatchesAllowlist(name: string, allowlist: readonly stri
   return allowedSlugs.has(bareSlug);
 }
 
-export function filterSkillNamesByAllowlist(names: readonly string[], allowlist: readonly string[]): string[] {
+/**
+ * Catalog or installed skill whose plugin-qualified Codex id
+ * (`bolao-2026-frontend-design`) and bare grant (`frontend-design`) name the
+ * same skill. `path` is the skill directory when known.
+ */
+export interface SkillAliasIdentity {
+  name: string;
+  pluginName?: string;
+  path?: string;
+}
+
+/**
+ * Whether `skillId` is the same logical skill as something on `allowlist`.
+ *
+ * String equivalence covers canonical names and managed `ravi-*` aliases.
+ * Any other id matches only when a known skill's own aliases include both the
+ * id and a granted name. Unknown ids and skills the allowlist does not grant
+ * fail closed.
+ */
+export function skillIdGrantedByAllowlist(
+  skillId: string,
+  allowlist: readonly string[],
+  knownSkills: readonly SkillAliasIdentity[] = [],
+): boolean {
+  if (skillNameMatchesAllowlist(skillId, allowlist)) return true;
+  return pluginQualifiedSkillGranted(skillId, allowlist, knownSkills);
+}
+
+export function filterSkillNamesByAllowlist(
+  names: readonly string[],
+  allowlist: readonly string[],
+  knownSkills?: readonly SkillAliasIdentity[],
+): string[] {
   const allowedSlugs = new Set(allowlist.map(slugifySkillName));
   const selected = new Map<string, { name: string; priority: number; index: number }>();
+  const unresolved: Array<{ name: string; index: number }> = [];
+
+  const consider = (name: string, index: number, bareSlug: string, priority: number) => {
+    const candidate = { name, priority, index };
+    const current = selected.get(bareSlug);
+    if (!current || candidate.priority < current.priority) {
+      selected.set(bareSlug, candidate);
+    }
+  };
 
   names.forEach((name, index) => {
     const slug = slugifySkillName(name);
     const prefixIndex = MANAGED_SKILL_PREFIXES.findIndex((prefix) => slug.startsWith(prefix));
     const bareSlug = prefixIndex >= 0 ? slug.slice(MANAGED_SKILL_PREFIXES[prefixIndex]!.length) : slug;
     const exact = allowedSlugs.has(slug);
-    if (!exact && !allowedSlugs.has(bareSlug)) return;
-
-    const candidate = { name, priority: exact ? 0 : prefixIndex + 1, index };
-    const current = selected.get(bareSlug);
-    if (!current || candidate.priority < current.priority) {
-      selected.set(bareSlug, candidate);
+    if (exact || allowedSlugs.has(bareSlug)) {
+      consider(name, index, bareSlug, exact ? 0 : prefixIndex + 1);
+      return;
     }
+    unresolved.push({ name, index });
   });
+
+  if (unresolved.length > 0) {
+    const identities = knownSkills ?? loadPluginSkillIdentities();
+    for (const entry of unresolved) {
+      const bareSlug = pluginQualifiedBareSlug(entry.name, allowlist, identities);
+      if (!bareSlug) continue;
+      consider(entry.name, entry.index, bareSlug, PLUGIN_ALIAS_PRIORITY);
+    }
+  }
 
   return [...selected.values()].sort((left, right) => left.index - right.index).map((entry) => entry.name);
 }
 
+const PLUGIN_ALIAS_PRIORITY = 10;
+
+/**
+ * Whether a stored provider session may resume under the current allowlist.
+ * Every stored skill must still be on the allowlist, except skills the session
+ * loaded on demand that the gate still authorizes (`isLoadedSkillAuthorized`):
+ * the gate reads wider than the advertised catalog (implied official skills,
+ * `use:skill:*`, `admin:system:*`), and reading one must not cost the session
+ * its continuity.
+ */
 export function isStoredSkillVisibilityCompatible(
   params: Record<string, unknown> | null | undefined,
   allowedSkills: readonly string[] | undefined,
+  knownSkills?: readonly SkillAliasIdentity[],
+  isLoadedSkillAuthorized?: (skillId: string) => boolean,
 ): boolean {
   if (!allowedSkills) return true;
   if (!isRecord(params?.skillVisibility)) return false;
   const snapshot = readSkillVisibilityFromParams(params);
-  return (
-    snapshot.skills.length > 0 && snapshot.skills.every((skill) => skillNameMatchesAllowlist(skill.id, allowedSkills))
+  if (snapshot.skills.length === 0) return false;
+  const unresolved = snapshot.skills.filter((skill) => !skillNameMatchesAllowlist(skill.id, allowedSkills));
+  if (unresolved.length === 0) return true;
+  const identities = knownSkills ?? loadPluginSkillIdentities();
+  return unresolved.every(
+    (skill) =>
+      pluginQualifiedSkillGranted(skill.id, allowedSkills, identities) ||
+      (skill.state === "loaded" && isLoadedSkillAuthorized?.(skill.id) === true),
   );
+}
+
+function loadPluginSkillIdentities(): SkillAliasIdentity[] {
+  return [...listCatalogSkills(), ...listInstalledSkills({ includeCodex: false })].map((skill) => ({
+    name: skill.name,
+    pluginName: skill.pluginName,
+    path: skill.path,
+  }));
+}
+
+function pluginQualifiedBareSlug(
+  skillId: string,
+  allowlist: readonly string[],
+  knownSkills: readonly SkillAliasIdentity[],
+): string | null {
+  const granted = grantedAliasForSkillId(skillId, allowlist, knownSkills);
+  return granted ? slugifySkillName(logicalSkillKey(granted)) : null;
+}
+
+function pluginQualifiedSkillGranted(
+  skillId: string,
+  allowlist: readonly string[],
+  knownSkills: readonly SkillAliasIdentity[],
+): boolean {
+  return grantedAliasForSkillId(skillId, allowlist, knownSkills) !== null;
+}
+
+/**
+ * Allowlist entry that names the same catalog skill as `skillId`.
+ * Returns null when no known skill proves the id, so a lookalike suffix cannot
+ * inherit another skill's grant.
+ */
+function grantedAliasForSkillId(
+  skillId: string,
+  allowlist: readonly string[],
+  knownSkills: readonly SkillAliasIdentity[],
+): string | null {
+  const wanted = slugifySkillName(skillId);
+  for (const skill of knownSkills) {
+    const aliases = collectSkillAliases(skill);
+    if (!aliases.some((alias) => slugifySkillName(alias) === wanted)) continue;
+    const granted = aliases.find((alias) => skillNameMatchesAllowlist(alias, allowlist));
+    if (granted) return granted;
+  }
+  return null;
+}
+
+function collectSkillAliases(skill: SkillAliasIdentity): string[] {
+  const aliases = [skill.name];
+  const directory = skill.path ? basename(skill.path) : "";
+  if (directory) aliases.push(directory);
+  if (!skill.pluginName) return aliases;
+
+  const pluginSlug = codexManagedSlug(skill.pluginName);
+  const nameSlug = codexManagedSlug(skill.name);
+  const directorySlug = directory ? codexManagedSlug(directory) : "";
+  if (pluginSlug && nameSlug) aliases.push(`${pluginSlug}-${nameSlug}`);
+  if (pluginSlug && directorySlug && directorySlug !== nameSlug) aliases.push(`${pluginSlug}-${directorySlug}`);
+  aliases.push(`${skill.pluginName}:${skill.name}`);
+  if (directory) aliases.push(`${skill.pluginName}:${directory}`);
+  return aliases;
 }
 
 export function buildCodexSkillVisibilitySnapshot(
@@ -574,10 +708,11 @@ function detectLoadedSkillFromRaviSkillToolCall(
   snapshot: RuntimeSkillVisibilitySnapshot,
   input: RaviSkillToolCallInput,
 ): LoadedSkillDescriptor | null {
-  const outputSkill = parseSkillFromShowOutput(input.output);
   const dedicatedToolSkill = extractDedicatedSkillShowName(input.toolName, input.toolInput);
   const command = extractCommandFromToolInput(input.toolInput);
   const commandSkill = command ? extractRaviSkillShowNameFromCommand(command) : null;
+  // `--raw` prints the file's own bytes, whose first heading is not the skill.
+  const outputSkill = command && RAVI_SKILLS_SHOW_RAW.test(command) ? null : parseSkillFromShowOutput(input.output);
   if (!dedicatedToolSkill && !commandSkill) {
     return null;
   }
@@ -698,13 +833,21 @@ const SHELL_SEGMENT_SEPARATOR = /\|\||&&|[;&|\r\n]/;
 const SHELL_EXPANSION_OR_REDIRECT = /[`$<>]/;
 const RAVI_SKILLS_SOURCE_COMMAND =
   /^\s*(?:\.\/)?(?:bin\/ravi|ravi|\/[^\s"'`]+\/bin\/ravi)\s+skills\s+(?:install|list)\s[^\n]*--source\b/;
+/** `ravi skills publish|propose <dir>` sends a folder to the Library and never prints a skill body. */
+const RAVI_SKILLS_PUBLISH_COMMAND =
+  /^\s*(?:\.\/)?(?:bin\/ravi|ravi|\/[^\s"'`]+\/bin\/ravi)\s+skills\s+(?:publish|propose)\s/;
+const RAVI_SKILLS_SHOW_COMMAND = /(?:^|[\s"'`])(?:\.\/)?(?:bin\/ravi|ravi|\/[^\s"'`]+\/bin\/ravi)\s+skills\s+show\b/;
+const RAVI_SKILLS_SHOW_RAW =
+  /(?:^|[\s"'`])(?:\.\/)?(?:bin\/ravi|ravi|\/[^\s"'`]+\/bin\/ravi)\s+skills\s+show\b[^;&|\n\r]*\s--raw\b/;
+const SKILL_SHOW_FILE_OPTION = /\s--file(?:=|\s+)("[^"]*"|'[^']*'|\S+)/g;
 
 /**
  * Every skill a shell line references, scanned per `;`/`&`/`&&`/`||`/`|`/newline
  * segment and per `SKILL.md` token. A shell line cannot be partially executed,
  * so the gate stays line-scoped, but it names the exact skill it denies.
  *
- * `ravi skills install|list --source <path>` only names a source (the CLI never
+ * `ravi skills install|list --source <path>` only names a source and
+ * `ravi skills publish|propose <dir>` only sends a folder to the Library (the CLI never
  * prints a skill body), so those paths are not skill loads — unless the segment
  * also expands or redirects, which could read the file some other way.
  */
@@ -716,13 +859,43 @@ export function extractRequestedSkillsFromCommandLine(command: string): string[]
   for (const segment of command.replace(SHELL_FD_DUPLICATION, " ").split(SHELL_SEGMENT_SEPARATOR)) {
     if (!segment.trim()) continue;
     add(extractRaviSkillShowNameFromCommand(segment));
-    if (RAVI_SKILLS_SOURCE_COMMAND.test(segment) && !SHELL_EXPANSION_OR_REDIRECT.test(segment)) continue;
-    add(extractSkillNameFromFilesystemPath(segment));
-    for (const token of shellishTokens(segment)) {
+    if (
+      (RAVI_SKILLS_SOURCE_COMMAND.test(segment) || RAVI_SKILLS_PUBLISH_COMMAND.test(segment)) &&
+      !SHELL_EXPANSION_OR_REDIRECT.test(segment)
+    ) {
+      continue;
+    }
+    // `skills show <skill> --file <path>` reads a file of the skill it names;
+    // the path is relative to that skill, so it never names another one. A
+    // value that expands could read anything, so that one is still scanned.
+    const scanned = RAVI_SKILLS_SHOW_COMMAND.test(segment)
+      ? segment.replace(SKILL_SHOW_FILE_OPTION, (option, value: string) => (/[`$]/.test(value) ? option : " "))
+      : segment;
+    add(extractSkillNameFromFilesystemPath(scanned));
+    for (const token of shellishTokens(scanned)) {
       if (/SKILL\.md/i.test(token)) add(extractSkillNameFromFilesystemPath(token));
     }
   }
   return [...skills];
+}
+
+const RAVI_SKILL_REMEDIATION_COMMAND =
+  /(?:^|[\s;&|(`"'])(?:\.\/)?(?:bin\/ravi|ravi|\/[^\s"'`]+\/bin\/ravi)\s+(?:skills\s+(?:grant|grant-batch|install)|agents\s+permissions|permissions\s+allow)\b/;
+
+/**
+ * Whether a shell line also runs a skill remediation (`ravi skills grant|install`,
+ * `ravi agents permissions`, `ravi permissions allow`). The skill gate still
+ * rejects such a line as a whole when it also reads an unauthorized skill; the
+ * denial says so, because the grant on that line never ran.
+ */
+export function commandLineRunsSkillRemediation(command: string): boolean {
+  return RAVI_SKILL_REMEDIATION_COMMAND.test(command);
+}
+
+/** {@link commandLineRunsSkillRemediation} for a tool call carrying a shell command. */
+export function toolCallRunsSkillRemediation(toolInput: Record<string, unknown> | undefined): boolean {
+  const command = extractCommandFromToolInput(toolInput);
+  return command ? commandLineRunsSkillRemediation(command) : false;
 }
 
 export function extractSkillNameFromFilesystemPath(value: string): string | null {
@@ -730,6 +903,11 @@ export function extractSkillNameFromFilesystemPath(value: string): string | null
   if (!/(?:^|\/)skills\/[^/]+/i.test(normalized) && !/SKILL\.md$/i.test(normalized)) {
     return null;
   }
+  // A pinned Library skill in the generated plugin is known by its plugin
+  // name (`ravi-library-<name>`), never by the bare directory name, which a
+  // local skill could share.
+  const library = librarySkillNameFromPluginPath(value);
+  if (library) return library;
   const known = resolveSkillNameFromKnownSkillPaths(normalized);
   if (known) {
     return known;
@@ -751,7 +929,12 @@ function resolveSkillNameFromKnownSkillPaths(normalizedPath: string): string | n
     if (normalizedPath === skillFile || normalizedPath === skillDir) {
       return skill.name;
     }
-    if (skillFile && (normalizedPath.endsWith(`/${skillFile}`) || skillFile.endsWith(`/${normalizedPath}`))) {
+    // A bare relative name such as `SKILL.md` names no skill.
+    if (
+      skillFile &&
+      (normalizedPath.endsWith(`/${skillFile}`) ||
+        (normalizedPath.includes("/") && skillFile.endsWith(`/${normalizedPath}`)))
+    ) {
       return skill.name;
     }
     if (skillDir && (normalizedPath === skillDir || normalizedPath.startsWith(`${skillDir}/`))) {
@@ -804,7 +987,7 @@ export function extractRaviSkillShowNameFromCommand(command: string): string | n
   }
 
   const tokens = shellishTokens(match[1] ?? "");
-  const optionsWithValue = new Set(["--source", "-s"]);
+  const optionsWithValue = new Set(["--source", "-s", "--file"]);
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
     if (!token) continue;
@@ -812,7 +995,7 @@ export function extractRaviSkillShowNameFromCommand(command: string): string | n
       index++;
       continue;
     }
-    if (token.startsWith("--source=")) {
+    if (token.startsWith("--source=") || token.startsWith("--file=")) {
       continue;
     }
     if (token.startsWith("-")) {
@@ -853,6 +1036,10 @@ function parseSkillFromShowOutput(output: unknown): ShowSkillDescriptor | null {
     return null;
   }
   const path = /^Path:\s+(.+)$/m.exec(text)?.[1]?.trim();
+  // A piped `--json` result may contain only SKILL.md bytes. Its heading is
+  // prose (e.g. "Sessions Manager"), not CLI identity metadata. In that case
+  // use the skill named by the command, as we do for explicit --raw reads.
+  if (!path) return null;
   const resolved = resolveLocalSkill(header);
   return {
     name: resolved?.name ?? header,
@@ -1085,4 +1272,12 @@ const EVIDENCE_KINDS: readonly RuntimeSkillVisibilityEvidenceKind[] = [
 
 function isEvidenceKind(value: string): value is RuntimeSkillVisibilityEvidenceKind {
   return (EVIDENCE_KINDS as readonly string[]).includes(value);
+}
+
+/** `ravi-library-<name>` for a SKILL.md inside a generated Library plugin; null otherwise. */
+function librarySkillNameFromPluginPath(value: string): string | null {
+  const path = value.trim();
+  if (!path.startsWith("/") || !isInsideLibraryPluginsRoot(path)) return null;
+  const match = new RegExp(`/${LIBRARY_PLUGIN_NAME}/skills/([^/]+)/SKILL\\.md$`, "i").exec(normalizePathForMatch(path));
+  return match?.[1] ? `${LIBRARY_PLUGIN_NAME}-${match[1]}` : null;
 }

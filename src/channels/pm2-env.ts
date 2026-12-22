@@ -1,13 +1,9 @@
 import { spawnSync } from "node:child_process";
+import { parsePm2Jlist } from "../pm2-output.js";
+import { pm2ReadEnv, RUNNER_BEHAVIOR_ENV_KEYS } from "../pm2-env-allowlist.js";
 import { CHANNELS_PM2_PROCESS_NAME } from "../pm2.js";
 
-const RUNNER_ENV_KEYS = [
-  "RAVI_CHANNELS_CONSUME_OUTBOUND",
-  "RAVI_SLACK_SUBSCRIPTION_SCOPE",
-  "RAVI_SLACK_THREAD_REPLY_MODE",
-  "RAVI_SLACK_ROOT_REPLY_MODE",
-  "RAVI_SLACK_WORKING_REACTION",
-] as const;
+const RUNNER_ENV_KEYS = RUNNER_BEHAVIOR_ENV_KEYS;
 
 function cleanEnvValue(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -19,11 +15,11 @@ function readExistingPm2Env(processName: string): Record<string, unknown> {
   const result = spawnSync("pm2", ["jlist"], {
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf-8",
+    env: pm2ReadEnv(),
   });
   if ((result.status ?? 1) !== 0 || !result.stdout.trim()) return {};
   try {
-    const list = JSON.parse(result.stdout) as unknown;
-    if (!Array.isArray(list)) return {};
+    const list = parsePm2Jlist(result.stdout);
     const processInfo = list.find((item) => {
       return item && typeof item === "object" && (item as { name?: unknown }).name === processName;
     }) as { pm2_env?: { env?: Record<string, unknown> } } | undefined;

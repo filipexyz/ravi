@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { spawnProviderProcess } from "./provider-unavailable.js";
 import { createInterface } from "node:readline";
 import { logger } from "../utils/logger.js";
 
@@ -116,7 +117,7 @@ function attachStderrStreaming(
 }
 
 export function createStdioTransport(opts: CodexTransportSpawnOptions): CodexTransport {
-  const spawned = spawn(opts.command, [...opts.baseArgs, "app-server"], {
+  const spawned = spawnProviderProcess("codex", opts.command, [...opts.baseArgs, "app-server"], {
     cwd: opts.cwd,
     detached: true,
     env: opts.env,
@@ -180,12 +181,17 @@ export function createStdioTransport(opts: CodexTransportSpawnOptions): CodexTra
 }
 
 export function createWebsocketTransport(opts: CodexTransportSpawnOptions): CodexTransport {
-  const spawned = spawn(opts.command, [...opts.baseArgs, "app-server", "--listen", "ws://127.0.0.1:0"], {
-    cwd: opts.cwd,
-    detached: true,
-    env: opts.env,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const spawned = spawnProviderProcess(
+    "codex",
+    opts.command,
+    [...opts.baseArgs, "app-server", "--listen", "ws://127.0.0.1:0"],
+    {
+      cwd: opts.cwd,
+      detached: true,
+      env: opts.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
 
   const state = { stderr: "", stderrOffset: 0 };
   let ws: WebSocket | null = null;

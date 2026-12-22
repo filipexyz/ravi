@@ -6,6 +6,7 @@
 import OpenAI from "openai";
 import { logger } from "../utils/logger.js";
 import { getAudioDuration, splitAudioChunks } from "./chunker.js";
+import { diagnosticError, errorDiagnostic, type ErrorDiagnosticContext } from "../utils/error-diagnostic.js";
 
 const log = logger.child("transcribe");
 
@@ -55,32 +56,48 @@ interface TranscribeProvider {
   name: string;
   client: OpenAI;
   model: string;
+  credential: string;
 }
 
 /** Max duration in seconds before chunking (10 minutes) */
 const CHUNK_THRESHOLD_SEC = 600;
 
+export type TranscriptionProviderName = "groq" | "openai";
+
 export interface TranscriptionOptions {
   language?: string;
   durationHintSec?: number;
+  /** Pin the provider; default: Groq when GROQ_API_KEY is set, else OpenAI. */
+  provider?: TranscriptionProviderName;
+  /** Override the provider's default model. */
+  model?: string;
 }
 
-function getProvider(): TranscribeProvider {
+export const DEFAULT_TRANSCRIPTION_MODELS: Record<TranscriptionProviderName, string> = {
+  groq: "whisper-large-v3-turbo",
+  openai: "whisper-1",
+};
+
+function getProvider(options: TranscriptionOptions = {}): TranscribeProvider {
   const groqKey = process.env.GROQ_API_KEY;
-  if (groqKey) {
+  const openaiKey = process.env.OPENAI_API_KEY;
+  const wanted = options.provider ?? (groqKey ? "groq" : openaiKey ? "openai" : undefined);
+  if (wanted === "groq") {
+    if (!groqKey) throw new Error("Transcription provider groq needs GROQ_API_KEY");
     return {
       name: "groq",
       client: new OpenAI({ apiKey: groqKey, baseURL: "https://api.groq.com/openai/v1" }),
-      model: "whisper-large-v3-turbo",
+      model: options.model || DEFAULT_TRANSCRIPTION_MODELS.groq,
+      credential: groqKey,
     };
   }
-
-  const openaiKey = process.env.OPENAI_API_KEY;
-  if (openaiKey) {
+  if (wanted === "openai") {
+    if (!openaiKey) throw new Error("Transcription provider openai needs OPENAI_API_KEY");
     return {
       name: "openai",
       client: new OpenAI({ apiKey: openaiKey }),
-      model: "whisper-1",
+      model: options.model || DEFAULT_TRANSCRIPTION_MODELS.openai,
+      credential: openaiKey,
     };
   }
 
@@ -100,15 +117,45 @@ async function transcribeChunk(
   const filename = `audio.${ext}`;
   const file = new File([buffer], filename, { type: mimetype });
 
-  const response = await provider.client.audio.transcriptions.create({
-    file,
-    model: provider.model,
-    language: options.language ?? "pt",
-    response_format: "verbose_json",
-    timestamp_granularities: ["segment"],
-  });
+  try {
+    const response = await provider.client.audio.transcriptions.create({
+      file,
+      model: provider.model,
+      language: options.language ?? "pt",
+      ...transcriptionResponseFormat(provider.model),
+    });
 
-  return normalizeTranscriptionResponse(response);
+    return normalizeTranscriptionResponse(response);
+  } catch (error) {
+    // Preserve the provider's original exception and add the identity known at
+    // this boundary. A generic CLI headline must not erase its diagnostic.
+    throw transcriptionFailure(
+      error,
+      {
+        operation: "audio.transcriptions.create",
+        provider: provider.name,
+        model: provider.model,
+      },
+      [provider.credential],
+    );
+  }
+}
+
+/**
+ * Whisper models answer `verbose_json` with segment timestamps; the GPT transcription models only
+ * accept `json` (or `text`) and no timestamp granularities.
+ */
+export function transcriptionResponseFormat(
+  model: string,
+): { response_format: "verbose_json"; timestamp_granularities: ["segment"] } | { response_format: "json" } {
+  if (/^gpt-/i.test(model)) return { response_format: "json" };
+  return { response_format: "verbose_json", timestamp_granularities: ["segment"] };
+}
+
+function transcriptionFailure(error: unknown, context: ErrorDiagnosticContext, secrets: readonly string[] = []): Error {
+  // Preserve the throwable internally. Normalization happens at diagnostic egress,
+  // using the integration's credential to remove even an unlabeled provider echo.
+  return diagnosticError(error, context, { secrets });
 }
 
 function extensionForMimeType(mimetype: string): string {
@@ -118,7 +165,7 @@ function extensionForMimeType(mimetype: string): string {
 }
 
 function isAudioTooShortError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = errorDiagnostic(err).cause;
   return /audio file is too short|minimum audio length/i.test(message);
 }
 
@@ -202,7 +249,7 @@ export async function transcribeAudio(
   mimetype: string,
   options: TranscriptionOptions = {},
 ): Promise<TranscriptionResult> {
-  const provider = getProvider();
+  const provider = getProvider(options);
   const ext = extensionForMimeType(mimetype);
 
   log.debug("Transcribing audio", { provider: provider.name, model: provider.model, mimetype, size: buffer.length });
@@ -241,11 +288,16 @@ export async function transcribeAudio(
 
   // Long audio — split into chunks and transcribe each
   log.info("Audio exceeds threshold, chunking", { duration, threshold: CHUNK_THRESHOLD_SEC });
-  const chunks = await splitAudioChunks(buffer, ext, {
-    chunkDuration: CHUNK_THRESHOLD_SEC,
-    overlap: 15,
-    durationHintSec: duration,
-  });
+  let chunks: Awaited<ReturnType<typeof splitAudioChunks>>;
+  try {
+    chunks = await splitAudioChunks(buffer, ext, {
+      chunkDuration: CHUNK_THRESHOLD_SEC,
+      overlap: 15,
+      durationHintSec: duration,
+    });
+  } catch (error) {
+    throw transcriptionFailure(error, { operation: "audio.split", provider: "ffmpeg" });
+  }
 
   const texts: string[] = [];
   const segments: TranscriptionSegment[] = [];

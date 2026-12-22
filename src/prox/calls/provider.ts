@@ -6,7 +6,6 @@
  * - ElevenLabsTwilioCallProvider for real outbound calls via ElevenLabs + Twilio
  */
 
-import { ElevenLabsClient } from "@elevenlabs/elevenlabs-js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AgoraSipCallProvider, resolveAgoraSipConfig } from "./agora.js";
@@ -116,6 +115,8 @@ export class ElevenLabsTwilioCallProvider implements CallProviderAdapter {
       };
     }
 
+    // Loaded here, not at module scope: the SDK is thousands of small files and every CLI start paid for reading them.
+    const { ElevenLabsClient } = await import("@elevenlabs/elevenlabs-js");
     const client = new ElevenLabsClient({ apiKey: this.config.apiKey });
 
     const result = await client.conversationalAi.twilio.outboundCall({

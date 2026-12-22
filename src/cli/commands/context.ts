@@ -1,8 +1,22 @@
+import { readTurnOriginMessage } from "../turn-origin-message.js";
+import { runtimeCommandSource } from "../../runtime/context-source.js";
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
+import { pagesLinkGuardReason } from "../../hooks/pages-link-guard.js";
 import { readFileSync } from "node:fs";
 import { Arg, Group, Command, CommandAccess, Option } from "../decorators.js";
-import { CONTRACT_EXIT_USAGE, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
+import {
+  ContractError,
+  CONTRACT_EXIT_USAGE,
+  contractDryRun,
+  contractFail,
+  pickFields,
+  renderContractError,
+  suggestSimilar,
+} from "../agent-contract.js";
 import { fail, getContext } from "../context.js";
+import { isLocalCredentialOperatorContext } from "../operator-runtime.js";
+import { dispatchRemote, remoteGatewayErrorToContractError, resolveRemoteGatewayConfig } from "../remote-gateway.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import {
   contextAuthorizeReturnSchema,
@@ -40,7 +54,7 @@ import {
   dbPruneContexts,
   type ContextRecord,
 } from "../../router/router-db.js";
-import { listSessions, resolveSession } from "../../router/sessions.js";
+import { getSession, getSessionByName, listSessions, resolveSession } from "../../router/sessions.js";
 import { buildRuntimeSessionVisibilityPayload } from "../../runtime/session-visibility.js";
 import {
   CredentialsFileError,
@@ -52,7 +66,7 @@ import {
   writeCredentialsFile,
   type CredentialsFile,
 } from "../../runtime/credentials-store.js";
-import { canWithCapabilityContext } from "../../permissions/provider-runtime.js";
+import { askResourceSource } from "../../permissions/source/resource-ask.js";
 import { authorizeRuntimeContext } from "../../approval/service.js";
 import type { ContextCapability } from "../../router/router-db.js";
 import { buildPreToolUseDenyResult, emitBashDeniedAudit, evaluateBashPermission } from "../../bash/hook.js";
@@ -146,7 +160,11 @@ interface ContextIssuePayload {
   source: ContextRecord["source"] | null;
   metadata: Record<string, unknown> | null;
   env: Record<string, string>;
+  warnings?: string[];
 }
+
+const DELEGATED_SESSION_WITHOUT_ACTOR_WARNING =
+  "Delegated session context carries no human actor; apps that require a verified actor will deny it. Re-issue with --with-session-actor while the target session runs a turn from a resolved human contact.";
 
 interface AgentRuntimeCleanupCandidate {
   context: SerializedContextSummary;
@@ -172,11 +190,14 @@ function failContextNotFound(op: string, contextId: string, asJson?: boolean): n
     .slice(0, 40)
     .map((context) => context.contextId);
   contractFail(op, "CONTEXT_NOT_FOUND", `Context not found: ${contextId}`, {
-    asJson,
-    details: {
-      suggestedAction: "Check the context id (see suggestions; list with: ravi context list --all --json)",
-      suggestions: suggestSimilar(contextId, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: "Check the context id (see suggestions; list with: ravi context list --all --json)",
+        suggestions: suggestSimilar(contextId, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`Context not found: ${contextId}`, { operation: op }),
   });
 }
 
@@ -198,11 +219,14 @@ function failCredentialEntryNotFound(
   const entries = file ? serializeCredentialsFile(file) : [];
   const candidates = entries.flatMap((entry) => [entry.contextId, entry.label]);
   contractFail(op, "CREDENTIAL_NOT_FOUND", `No credential entry for ${maskContextKey(contextKey)} in ${path}`, {
-    asJson,
-    details: {
-      suggestedAction: "Inspect stored entries with: ravi context credentials list --json",
-      suggestions: suggestSimilar(contextKey, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: "Inspect stored entries with: ravi context credentials list --json",
+        suggestions: suggestSimilar(contextKey, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`No credential entry for ${maskContextKey(contextKey)} in ${path}`, { operation: op }),
   });
 }
 
@@ -261,7 +285,27 @@ export class ContextCommands {
   info(
     @Arg("contextId", { description: "Context ID to inspect" }) contextId: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson = false,
+    @Option({
+      flags: "--origin-message",
+      localOnly: true,
+      description: "Local host only. Return only the active human turn's unique journal message (requires --json)",
+    })
+    originMessage = false,
   ) {
+    if (originMessage) {
+      const message = asJson === true && originMessage === true && readTurnOriginMessage(contextId);
+      if (!message) {
+        const reason = "A unique active human origin is unavailable to this caller.";
+        contractFail("context info", "ORIGIN_UNPROVEN", reason, {
+          asJson,
+          diagnostic: errorDiagnostic(reason, { operation: "context info" }),
+          details: { suggestedAction: "Use --json on the authorized local host during the original turn." },
+        });
+      }
+      const payload = { originMessage: message };
+      this.printJson(payload);
+      return payload;
+    }
     const context = dbGetContext(contextId);
     if (!context) {
       failContextNotFound("context info", contextId, asJson);
@@ -340,7 +384,7 @@ export class ContextCommands {
       permission,
       objectType,
       objectId,
-      allowed: canWithCapabilityContext(context, permission, objectType, objectId),
+      allowed: askResourceSource({ kind: "context", context }, permission, objectType, [objectId]),
       capabilitiesCount: context.capabilities.length,
     };
 
@@ -348,8 +392,15 @@ export class ContextCommands {
     return payload;
   }
 
-  @Command({ name: "authorize", description: "Request approval and extend the current runtime context if approved" })
-  @CommandAccess({ kind: "mutate", resource: "context", action: "authorize", risk: "high" })
+  @Command({
+    name: "authorize",
+    description:
+      "Check a capability on the current runtime context: refused when missing, nobody is asked in a chat (a Console bridge turn may open a Console approval)",
+  })
+  // A mutation because a refusal writes a denial row; medium because it grants
+  // nothing: an ordinary check asks nobody, and a Console bridge turn may only
+  // open a Console approval for that one invocation (src/bridge/native.ts).
+  @CommandAccess({ kind: "mutate", resource: "context", action: "authorize", risk: "medium" })
   async authorize(
     @Arg("permission", { description: "Permission name (e.g. execute, access, use)" }) permission: string,
     @Arg("objectType", { description: "Object type (e.g. group, session, tool)" }) objectType: string,
@@ -412,9 +463,15 @@ export class ContextCommands {
       description: "Admin-only: bind the delegated identity to an explicit session name",
     })
     asSessionName?: string,
+    @Option({
+      flags: "--with-session-actor",
+      description:
+        "Admin-only: project the verified human actor of the delegated session's live turn (fails closed otherwise)",
+    })
+    withSessionActor = false,
   ) {
     const parent = this.requireResolvedContext();
-    const identity = parseDelegatedIdentity(asAgent, asSessionKey, asSessionName, asJson);
+    const identity = parseDelegatedIdentity(asAgent, asSessionKey, asSessionName, asJson, withSessionActor);
     let child: ReturnType<typeof issueRuntimeContext>;
     try {
       child = issueRuntimeContext({
@@ -448,6 +505,10 @@ export class ContextCommands {
         [RAVI_CONTEXT_KEY_ENV]: child.contextKey,
       },
     };
+    if (identity?.sessionKey && !withSessionActor) {
+      payload.warnings = [DELEGATED_SESSION_WITHOUT_ACTOR_WARNING];
+      console.error(`WARNING: ${DELEGATED_SESSION_WITHOUT_ACTOR_WARNING}`);
+    }
 
     this.printPayload(payload, asJson, () => this.printIssuedContext(payload));
     return payload;
@@ -459,7 +520,8 @@ export class ContextCommands {
     @Arg("contextId", { description: "Context ID to revoke" }) contextId: string,
     @Option({
       flags: "--no-cascade",
-      description: "Do not revoke descendant contexts (use only for narrow rotation; emits a loud warning)",
+      description:
+        "Do not cascade the revoke through this context's lineage (narrow rotation only; warns). Ordinary child keys may stay authenticated; actor projections end with their source turn, bridge keys with their authorization",
     })
     noCascade = false,
     @Option({ flags: "--reason <text>", description: "Reason recorded in metadata for audit and forensics" })
@@ -472,11 +534,16 @@ export class ContextCommands {
     }
     if (noCascade) {
       console.error(
-        "WARNING: --no-cascade leaves descendant contexts active. Workers using child rctx_* keys will keep auth.",
+        "WARNING: --no-cascade does not cascade the revoke through this context's lineage. An ordinary child rctx_* key is not revoked by it: to end one, revoke it or revoke without --no-cascade. Actor projections whose source is this context are still revoked.",
       );
     }
     const cascade = !noCascade;
-    const result = revokeRuntimeContext(contextId, { cascade, reason });
+    // Public audit text cannot select a host-only completion/rotation reason.
+    const auditNote = reason?.trim();
+    const result = revokeRuntimeContext(contextId, {
+      cascade,
+      reason: auditNote ? `context_revoked: ${auditNote}` : "context_revoked",
+    });
     const payload = this.serializeRevokeResult(result.context, result.cascaded, result.revokedAt);
     this.printPayload(payload, asJson, () =>
       this.printRevokeResult(payload.context, payload.cascaded, payload.revokedAt),
@@ -637,6 +704,51 @@ export class ContextCommands {
     console.log(JSON.stringify(output));
     return output;
   }
+  @Command({
+    name: "bridge-tool-hook",
+    description: "Authorize one Console bridge command, including an owner decision when eligible",
+    remoteTimeoutMs: 600_000,
+  })
+  @CommandAccess({
+    kind: "mutate",
+    resource: "context",
+    action: "bridge-tool-hook",
+    risk: "high",
+    redactions: ["payload"],
+    localOperator: false,
+  })
+  async bridgeToolHook(
+    @Option({ flags: "--json", description: "Machine output" }) _json = false,
+    @Option({ flags: "--payload <json>", description: "Hook input" }) payloadJson?: string,
+  ) {
+    let output: Record<string, unknown>;
+    try {
+      const context = this.requireResolvedContext({ touch: false, readOnly: true });
+      if (typeof context.metadata?.bridgeTurnId !== "string") throw new Error("A live bridge turn is required");
+      const payload = parseCodexHookPayload(payloadJson),
+        input = asRecord(payload.tool_input);
+      const command = typeof input?.command === "string" ? input.command : "";
+      if (!["Bash", "shell"].includes(String(payload.tool_name)) || !command)
+        throw new Error("Unsupported bridge tool");
+      const { createRuntimeHostServices } = await import("../../runtime/host-services.js");
+      const services = createRuntimeHostServices({
+        context,
+        agentId: context.agentId!,
+        sessionName: context.sessionName!,
+        toolContext: {},
+      });
+      const decision = await services.authorizeCommandExecution({
+        command,
+        input: input ?? {},
+        eventData: { command, toolUseId: payload.tool_use_id ?? null },
+      });
+      output = decision.approved ? {} : buildPreToolUseDenyResult(decision.reason ?? "Action denied");
+    } catch (error) {
+      output = buildPreToolUseDenyResult(`Bridge command authority is unavailable: ${errorDiagnostic(error).cause}`);
+    }
+    console.log(JSON.stringify(output));
+    return output;
+  }
   private requireResolvedContext(options: { touch?: boolean; readOnly?: boolean } = {}) {
     const inlineContext = getContext()?.context;
     if (inlineContext) {
@@ -682,6 +794,35 @@ export class ContextCommands {
       if (!command) {
         return buildPreToolUseDenyResult("Codex hook payload is missing tool_input.command");
       }
+      const pagesLinkReason = pagesLinkGuardReason("Bash", { command });
+      if (pagesLinkReason) return buildPreToolUseDenyResult(pagesLinkReason);
+
+      const toolUseId = typeof payload.tool_use_id === "string" ? payload.tool_use_id : null;
+      // App tool-before hooks on this agent (spec apps/hooks): the chain runs before Ravi's checks. This hook can only
+      // allow or deny the call Codex already holds, so an app's change is refused instead of letting the original run.
+      if (context.agentId && context.sessionName) {
+        const appHooks = await import("../../apps/hooks/tool-before.js");
+        if (appHooks.appToolBeforeHooksOn(context.agentId)) {
+          const chain = await appHooks.runAppToolBeforeChain(
+            { agentId: context.agentId, sessionName: context.sessionName },
+            {
+              name: String(payload.tool_name ?? "Bash"),
+              canonical: "Bash",
+              input: toolInput ?? { command },
+              callId: toolUseId,
+            },
+          );
+          if (chain.kind === "block")
+            return buildPreToolUseDenyResult(appHooks.appBlockedReason(chain.appId, chain.reason));
+          if (chain.kind === "respond")
+            return buildPreToolUseDenyResult(appHooks.appRespondedReason(chain.appId, chain.result));
+          if (chain.kind === "continue" && chain.modifiedBy.length > 0) {
+            return buildPreToolUseDenyResult(
+              `[app ${chain.modifiedBy.join(", ")}] mudou o comando, mas o Codex não roda comando alterado; a chamada foi recusada para não rodar o comando original. O app precisa decidir continue, block ou respond para o Codex, ou o operador desliga o gancho (ravi apps hooks off).`,
+            );
+          }
+        }
+      }
 
       const bashContext = {
         contextId: context.contextId,
@@ -690,7 +831,7 @@ export class ContextCommands {
         kind: context.kind,
         sessionKey: context.sessionKey,
         sessionName: context.sessionName,
-        source: context.source,
+        source: runtimeCommandSource(context),
         capabilities: context.capabilities,
         metadata: context.metadata,
       };
@@ -718,10 +859,11 @@ export class ContextCommands {
       if (command.includes("gh")) {
         const { observeGhBashCommand } = await import("../../hooks/gh-watch.js");
         await observeGhBashCommand(command, {
+          toolUseId: toolUseId ?? undefined,
           agentId: context.agentId,
           sessionKey: context.sessionKey,
           sessionName: context.sessionName,
-          source: context.source,
+          source: runtimeCommandSource(context),
         });
       }
 
@@ -1108,7 +1250,7 @@ export class ContextCredentialsCommands {
 
   @Command({ name: "add", description: "Add a runtime context-key to the local credentials store" })
   @CommandAccess({ kind: "mutate", resource: "context.credentials", action: "add", risk: "medium" })
-  add(
+  async add(
     @Arg("contextKey", { description: "Runtime context-key (rctx_*)" }) contextKey: string,
     @Option({ flags: "--label <label>", description: "Human label (defaults to hostname)" }) label?: string,
     @Option({ flags: "--set-default", description: "Mark this entry as the default" }) setDefault = false,
@@ -1117,7 +1259,9 @@ export class ContextCredentialsCommands {
     if (!contextKey.startsWith("rctx_")) {
       fail(`Expected an rctx_* key, got "${contextKey.slice(0, 8)}..."`);
     }
-    const record = resolveRuntimeContextOrThrow(contextKey, { touch: false, readOnly: true });
+    const record = isLocalCredentialOperatorContext()
+      ? await this.validateCredentialForOperator(contextKey, asJson)
+      : resolveRuntimeContextOrThrow(contextKey, { touch: false, readOnly: true });
     const path = getCredentialsPath();
     const file = this.loadCredentialsOrFail(path) ?? emptyCredentialsFile();
     const entry = {
@@ -1221,6 +1365,79 @@ export class ContextCredentialsCommands {
     return payload;
   }
 
+  /**
+   * The operator's terminal checks the candidate with the running daemon when
+   * its gateway is reachable, and against the state on this machine when it is
+   * not (a stopped daemon must not keep a credential from being stored).
+   */
+  private async validateCredentialForOperator(contextKey: string, asJson: boolean) {
+    const operation = "context credentials add";
+    const refuse = (cause: unknown): never => {
+      const error =
+        cause instanceof ContractError
+          ? cause
+          : new ContractError(operation, "SERVER_UNAVAILABLE", "Credential validation through the gateway failed.", 1, {
+              ...errorDiagnostic(cause, { operation }),
+              retryable: true,
+            });
+      renderContractError(error, asJson);
+      throw error;
+    };
+    let config: Awaited<ReturnType<typeof resolveRemoteGatewayConfig>>;
+    try {
+      config = await resolveRemoteGatewayConfig(process.env, operation, { installedOperator: true });
+    } catch (cause) {
+      return refuse(cause);
+    }
+    if (!config) return resolveRuntimeContextOrThrow(contextKey, { touch: false, readOnly: true });
+    try {
+      // Authenticate the candidate itself: adding the first credential must not
+      // need an existing default, and the daemon must never receive a file write.
+      const result = await dispatchRemote({
+        groupSegments: ["context"],
+        command: "whoami",
+        body: { json: true },
+        config,
+        contextKey,
+        cwd: process.cwd(),
+      });
+      const remoteError = remoteGatewayErrorToContractError(operation, result);
+      if (remoteError) throw remoteError;
+      let payload: unknown;
+      try {
+        payload = JSON.parse(result.body);
+      } catch {
+        // no-cause: JSON SyntaxError can quote credential-bearing response text; refuse validation without echoing that payload or writing the store.
+        throw new ContractError(
+          operation,
+          "GATEWAY_RESPONSE_INVALID",
+          "Credential validation returned invalid JSON.",
+          1,
+          {
+            cause: "The gateway credential-validation response was not valid JSON.",
+            context: { operation },
+          },
+        );
+      }
+      const parsed = contextWhoamiReturnSchema.safeParse(payload);
+      if (!parsed.success || parsed.data.status !== "active") {
+        throw new ContractError(
+          operation,
+          "GATEWAY_RESPONSE_INVALID",
+          "Credential validation did not return an active context.",
+          1,
+          {
+            cause: "The gateway response did not describe a schema-valid active context.",
+            context: { operation },
+          },
+        );
+      }
+      return parsed.data;
+    } catch (cause) {
+      return refuse(cause);
+    }
+  }
+
   private loadCredentialsOrFail(path: string): CredentialsFile | null {
     try {
       return readCredentialsFile(path);
@@ -1234,6 +1451,7 @@ export class ContextCredentialsCommands {
 }
 
 declareCommandReturns(ContextCommands, {
+  bridgeToolHook: contextCodexBashHookReturnSchema,
   authorize: contextAuthorizeReturnSchema,
   capabilities: contextCapabilitiesReturnSchema,
   check: contextCheckReturnSchema,
@@ -1341,12 +1559,15 @@ function parseDurationMs(input: string | undefined): number | undefined {
 function failContextIssueError(error: unknown, asJson?: boolean): never {
   if (isRuntimeContextError(error)) {
     contractFail("context issue", error.code, error.message, {
-      asJson,
-      exitCode: error.exitCode,
-      details: {
-        suggestedAction: error.suggestedAction,
-        ...error.details,
+      ...{
+        asJson,
+        exitCode: error.exitCode,
+        details: {
+          suggestedAction: error.suggestedAction,
+          ...error.details,
+        },
       },
+      diagnostic: errorDiagnostic(error, { operation: "context issue" }),
     });
   }
   throw error;
@@ -1354,9 +1575,12 @@ function failContextIssueError(error: unknown, asJson?: boolean): never {
 
 function failContextIssueUsage(message: string, suggestedAction: string, asJson?: boolean): never {
   contractFail("context issue", "USAGE_ERROR", message, {
-    asJson,
-    exitCode: CONTRACT_EXIT_USAGE,
-    details: { suggestedAction },
+    ...{
+      asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: { suggestedAction },
+    },
+    diagnostic: errorDiagnostic(message, { operation: "context issue" }),
   });
 }
 
@@ -1365,10 +1589,18 @@ function parseDelegatedIdentity(
   sessionKeyInput: string | undefined,
   sessionNameInput: string | undefined,
   asJson?: boolean,
-): { agentId: string; sessionKey?: string; sessionName?: string } | undefined {
+  withSessionActor = false,
+): { agentId: string; sessionKey?: string; sessionName?: string; projectSessionActor?: boolean } | undefined {
   const agentId = agentInput?.trim();
   const sessionKey = sessionKeyInput?.trim();
   const sessionName = sessionNameInput?.trim();
+  if (withSessionActor && !sessionKey) {
+    failContextIssueUsage(
+      "--with-session-actor requires a delegated session binding",
+      "Pass --as-agent, --as-session-key and --as-session-name together with --with-session-actor",
+      asJson,
+    );
+  }
   if (!agentId && !sessionKey && !sessionName) return undefined;
   if (!agentId) {
     failContextIssueUsage(
@@ -1387,22 +1619,39 @@ function parseDelegatedIdentity(
   if (!dbGetAgent(agentId)) {
     const candidates = dbListAgents().flatMap((agent) => [agent.id, agent.name]);
     contractFail("context issue", "AGENT_NOT_FOUND", `Agent not found: ${agentId}`, {
-      asJson,
-      details: {
-        suggestedAction: "Check the agent id (see suggestions; list with: ravi agents list --json)",
-        suggestions: suggestSimilar(agentId, candidates),
+      ...{
+        asJson,
+        details: {
+          suggestedAction: "Check the agent id (see suggestions; list with: ravi agents list --json)",
+          suggestions: suggestSimilar(agentId, candidates),
+        },
       },
+      diagnostic: errorDiagnostic(`Agent not found: ${agentId}`, { operation: "context issue" }),
     });
   }
-  if (sessionKey && !sessionKey.startsWith(`agent:${agentId}:`)) {
+  // Ownership comes from the session registry, not from the key's shape: a
+  // named session's key is its bare name (no agent:<id>: prefix). The prefix
+  // only stands in for ownership when the key is not registered yet.
+  const registeredSession = sessionKey ? getSession(sessionKey) : null;
+  if (sessionKey && !registeredSession && !sessionKey.startsWith(`agent:${agentId}:`)) {
     failContextIssueUsage(
       `Delegated session key must belong to agent ${agentId}`,
-      `Use a session key that starts with agent:${agentId}:`,
+      `Use the key of a registered session owned by ${agentId} (ravi sessions info <name> --json), or one that starts with agent:${agentId}:`,
       asJson,
     );
   }
-  const existingSession = sessionKey ? resolveSession(sessionKey) : sessionName ? resolveSession(sessionName) : null;
-  if (existingSession && existingSession.agentId !== agentId) {
+  const namedSession = sessionName ? getSessionByName(sessionName) : null;
+  const nameMismatch = registeredSession
+    ? Boolean(registeredSession.name) && registeredSession.name !== sessionName
+    : Boolean(namedSession);
+  if (nameMismatch) {
+    failContextIssueUsage(
+      `--as-session-name ${sessionName} does not name the session of --as-session-key`,
+      "Pass the key and name of the same registered session (ravi sessions info <name> --json)",
+      asJson,
+    );
+  }
+  if (registeredSession && registeredSession.agentId !== agentId) {
     failContextIssueUsage(
       `Delegated session does not belong to agent ${agentId}`,
       "Pass --as-session-key / --as-session-name for a session owned by --as-agent",
@@ -1413,6 +1662,7 @@ function parseDelegatedIdentity(
     agentId,
     ...(sessionKey ? { sessionKey } : {}),
     ...(sessionName ? { sessionName } : {}),
+    ...(withSessionActor ? { projectSessionActor: true } : {}),
   };
 }
 

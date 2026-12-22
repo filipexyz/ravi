@@ -18,7 +18,11 @@ const mediaContext: ContextRecord = {
   contextKey: "rctx_transport_media_test",
   kind: "test-runtime",
   agentId: "transport-media-test",
-  capabilities: [{ permission: "mutate", objectType: "media", objectId: "send", source: "test" }],
+  // `media send` reads the file in the daemon, so the context also needs the Read tool (caller file authority).
+  capabilities: [
+    { permission: "mutate", objectType: "media", objectId: "send", source: "test" },
+    { permission: "use", objectType: "tool", objectId: "Read", source: "test" },
+  ],
   createdAt: Date.now(),
 };
 
@@ -39,10 +43,12 @@ describe("media send audit contract", () => {
     });
     const closeSpy = spyOn(nats, "close").mockImplementation(async () => {});
     const previousContextKey = process.env.RAVI_CONTEXT_KEY;
+    // With a context key in the environment the CLI must go through the Ravi gateway and refuses to run in-process
+    // (GATEWAY_REQUIRED). This test drives the in-process path with `runWithContext`, so no ambient key may leak in.
+    delete process.env.RAVI_CONTEXT_KEY;
     const originalExit = process.exit;
     const originalLog = console.log;
     const originalError = console.error;
-    process.env.RAVI_CONTEXT_KEY = mediaContext.contextKey;
     process.exit = ((code?: number) => {
       throw new Error(`__media_audit_exit_${code}__`);
     }) as typeof process.exit;

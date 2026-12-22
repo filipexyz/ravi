@@ -5,6 +5,47 @@
 - CLI code contains no WorkOS client secret.
 - CLI code contains no Ravi Cloud server secret.
 - JSON output does not print access tokens or refresh tokens.
+- CloudAuthError projection uses normalized catalog/local reasons in both
+  message and cause, marking opaque provider text as [redacted:provider.body].
+  Run bun test src/cloud-auth/errors.test.ts for all catalog codes, local
+  validation path redaction, typed nested causes, depth/cycle bounds, and
+  gateway/SDK propagation without provider bodies or PII.
+- A Console refusal keeps its reason without lifting the redaction:
+  `bun test src/cli/console-refusal.test.ts` proves that only a reason of the
+  catalog, a listed field and a listed role cross (a key-shaped, hex, injected,
+  prototype-named or unknown reason drops the refusal; an unlisted field or role
+  is omitted; the example is Ravi's, whatever the Console sends), that the cause
+  ends with [redacted:provider.body] even when the response carried no message
+  of its own, that a message starting like a local validation is neither title,
+  issue nor cause, that structured issues still arrive, through the real client,
+  that a local error (no HTTP status) never reads as "Console refused it", that
+  a code outside the list and a nested cause keep the catalog copy, and that a
+  missing, a hidden and a forbidden project read as one sentence. Mutants that
+  die: reason catalog replaced by a shape, field list replaced by a shape, the
+  example taken from the Console, the marker lifted for a projected refusal,
+  issues inferred from the response message, the response message as the title
+  of a stamped refusal, and the project copies split again, and treating an unknown reason as a local
+  validation. A refusal is proved through the real client
+  and the gateway for the six refusal codes x 3 places x 8 reason shapes (a hyphen,
+  camelCase, 64 and 65 characters, 129 letters outside the BMP, 300 characters, a
+  catalog reason) x with/without a message x with/without a structured issue x 3
+  client methods (1,728 responses, the authority document 404 included): the title is the same before and after
+  the gateway, the structured issue sits beside it and never replaces it, the
+  marker is present and nothing of the message or the reason is echoed. A phrase
+  of the catalog quoted in a message with no stamp, a stamped envelope whose text
+  carries a key, a dump or several lines, and a local error (no status) keep their
+  own behavior. Mutants that die: stamp not set, stamp ignored by the reader,
+  reader without the text guards, sign of a named reason read in one place only,
+  a length cap on the reason, the stamp read or relayed on a code outside the six,
+  the stamp kept as a control field or on a non-`true` value, the wrappers
+  (`withTurnLinkFlow`, `withImportProgress`) dropping `consoleNamedReason` or
+  `consoleCode` (each field has its own test), the Bases adapter putting the HTTP
+  message back as the title of a stamped refusal, the Library conflict (the one case
+  where the title is the Console's words, with no copy sentence on this side) carrying
+  the stamp, and a `details` of a Console response carrying the stamp. Surviving by design: none known.
+- A real local TurnRefusalError keeps its refusal reason and job identity;
+  a remote ACTOR_UNKNOWN with forged local-looking details exposes neither
+  those controls nor its source text in cause.
 - File credential fallback is written with current-user-only permissions
   (`0600` file, `0700` directories) under
   `~/.ravi/cloud-auth/users/<consoleUserId>/`.
@@ -13,13 +54,20 @@
 - `ravi login --help` exposes `--console <url>` with
   `https://console.ravi.bot` as the default.
 - `ravi login --help` does not expose `--endpoint`.
-- Root help exposes ambient `ravi link` / `ravi unlink` (Console
-  contact↔user binding) and MUST NOT expose product-specific installation
-  enrollment or `--endpoint`.
+- Root help exposes ambient `ravi link` / `ravi unlink` (the message author
+  approves a Console link in the browser; see `cli/ravi-link`) and MUST NOT
+  expose product-specific installation enrollment or `--endpoint`.
+- Stored credentials carry the Console's `localInstallation.id` as
+  `installationId`; a stored local id is replaced after the next `/me`.
 - Default secret backend is the portable file store. Keychain is optional
   and never required.
 - No remote-login discovery, post-login provider, or remote installation
   credential module is present in the root auth implementation.
+- Login polling retries `AUTH_PENDING`, `RATE_LIMITED`, and `SERVER_UNAVAILABLE`
+  on the same device code until the timeout, and does not retry other auth
+  errors or auth misconfiguration (`invalid_client`, missing client/endpoint).
+- In provider mode, a Console exchange retry reuses the provider token and does
+  not poll the provider again with the consumed device code.
 
 ## Login Smoke
 
@@ -60,3 +108,58 @@ Expected:
 - manifest is sent with relative asset paths;
 - response includes cloud artifact id and version id;
 - safe server errors retain stable codes.
+
+- `src/runtime/runtime-request-context.test.ts` verifies human work handoffs use the original contact for Bases/access and do not become personal connector consent; notifications remain agent turns.
+
+## One Refresh Per Machine
+
+- `src/cloud-auth/refresh-race.test.ts` runs six real processes holding the same
+  login against a Console that rotates and revokes like the real one: the
+  Console sees one refresh, the session is not revoked, all six end with the
+  same login, and the lock file is gone.
+- A holder with an old token adopts the newer stored login without calling the
+  Console; a refusal never deletes a newer login stored meanwhile; a lost login
+  is deleted, recorded without token material, not retryable, and names
+  `ravi login`; a new login removes the record; the race answer is retryable.
+- `src/signals/watch/cloud-login-owner-alert.test.ts`: one notice per loss, a
+  new loss after a new login is told again, an unconfirmed delivery is retried,
+  the owner's next chat is tried, a dry run sends nothing.
+- `src/cloud-auth/refresh-race.test.ts`: two holders refused in turn keep one
+  loss record (same id), with the user id.
+- `src/cloud-auth/refresh-lock.test.ts`: a live holder refreshing longer than
+  the stale limit keeps the lock (the heartbeat touches it).
+- `src/cloud-auth/chat-relogin.test.ts`: the same account restores the login,
+  another account stores nothing, an unapproved link expires, no Console address
+  gives no link.
+- `src/signals/watch/cloud-login-owner-alert.test.ts`: the notice carries the
+  approval link and no terminal; a pending link blocks a second one; the owner
+  hears the outcome; after a wrong account a new link goes out an hour later.
+- `src/cloud-auth/chat-relogin.test.ts`: a loss record with no account gets no
+  link; a Console refusal that is not the account check is `failed`, not
+  `wrong_account`.
+- `src/signals/watch/cloud-login-owner-alert.test.ts`: with the approval still
+  pending (a restarted daemon), a new link goes out once the first link's
+  validity plus the margin has passed.
+- `src/cloud-auth/refresh-race.test.ts`: a stored login remembers its account;
+  a loss of a login stored without identity names the last known account.
+- `src/cloud-auth/chat-relogin.test.ts`: a restarted daemon resumes the pending
+  approval with the saved device login and restores the login; an expired or
+  foreign pending approval is not resumed.
+- `src/signals/watch/cloud-login-owner-alert.test.ts`: after a restart the sweep
+  waits on the sent link, sends no second link, and tells the owner the outcome.
+- `src/cloud-auth/client.test.ts`: a Console HTTP 402 is `CONSOLE_PAYMENT_REQUIRED` for six bodies (plain text, empty,
+  a message with a `requestId` and a `Retry-After`, issues and a description, `PAYLOAD_INVALID` and `RATE_LIMITED` in
+  the body); the local message is the only text, and `issues`, `requestId`, `retryAfterMs` and `consoleCode` are absent
+  and `toJSON()` holds no marker. A 402 with `cloud_credits_insufficient` (CLI envelope and operations form) keeps
+  `consoleCode` `CLOUD_CREDITS_INSUFFICIENT` and `ravi cloud` answers `CLOUD_CREDITS_INSUFFICIENT` with exit 3; any
+  other code value is ignored. A 402 whose body is cut after the headers is the same error on the JSON, byte and OAuth
+  paths. A body naming the code on 429/503/400/403 is ignored (the status decides, and the retry is unchanged). A
+  refresh that meets a 402 deletes nothing and reports no lost login. Mutants that drop the 402 check of any path, that
+  pass the token through unchecked or that drop it fail.
+- `src/cloud-auth/authority-reader.test.ts`: a 402 fails the read with the local message and no body marker in the
+  status (the same string the log line prints); a 402 whose body is cut is still `CONSOLE_PAYMENT_REQUIRED`, not
+  `UNEXPECTED`.
+- `src/cli/commands/pages.test.ts`: a 402 whose text says "site not found" stays `CONSOLE_PAYMENT_REQUIRED`, not
+  `SITE_NOT_FOUND`; a mutant that drops the guard fails.
+- `src/cloud-auth/errors.test.ts`: the public message is stable, not retryable, the suggested action points the operator
+  to the Console and never says to correct the input; a mutant that restores that action fails.

@@ -6,12 +6,14 @@ import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-
 import { attachTagSlugsToAsset, dbFindTagBindings } from "../tags/index.js";
 import { setArtifactLifecycleEventPublisherForTests } from "./events.js";
 import {
+  ArtifactChangedError,
   ArtifactInputError,
   appendArtifactEvent,
   attachArtifact,
   createArtifact,
   createArtifactPackage,
   createArtifactVersion,
+  getArtifact,
   getArtifactDetails,
   getArtifactVersion,
   inspectArtifactPublishStateReadOnly,
@@ -34,6 +36,17 @@ describe("artifact store", () => {
     setArtifactLifecycleEventPublisherForTests();
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("refuses a compare-and-set update when the artifact changed after it was read", () => {
+    const artifact = createArtifact({ kind: "image", status: "pending", title: "x" });
+    const changed = updateArtifact(artifact.id, { status: "running" });
+    expect(() =>
+      updateArtifact(artifact.id, { status: "failed" }, { expectedUpdatedAt: artifact.updatedAt - 1 }),
+    ).toThrow(ArtifactChangedError);
+    expect(getArtifact(artifact.id)?.status).toBe("running");
+    const ok = updateArtifact(artifact.id, { status: "failed" }, { expectedUpdatedAt: changed.updatedAt });
+    expect(ok.status).toBe("failed");
   });
 
   it("inspects publish state without creating the artifact schema", () => {

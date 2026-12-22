@@ -1,7 +1,12 @@
 import { describe, expect, it } from "bun:test";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   buildSkillVisibilitySnapshot,
+  commandLineRunsSkillRemediation,
   diffLoadedSkills,
+  extractRaviSkillShowNameFromCommand,
   extractRequestedSkillsFromCommandLine,
   extractRequestedSkillsFromToolCall,
   extractSkillNameFromFilesystemPath,
@@ -155,6 +160,167 @@ describe("skill visibility policy", () => {
 
     expect(isStoredSkillVisibilityCompatible(params, ["allowed"])).toBe(false);
     expect(isStoredSkillVisibilityCompatible(params, ["allowed", "revoked"])).toBe(true);
+  });
+
+  it("resumes after an on-demand read the gate still authorizes, but not after a catalog change", () => {
+    const loadedOffCatalog = {
+      skillVisibility: buildSkillVisibilitySnapshot([
+        {
+          id: "ravi-system-sessions",
+          provider: "codex",
+          state: "advertised",
+          confidence: "declared",
+          lastSeenAt: 1,
+        },
+        {
+          id: "ravi-system-crm-manager",
+          provider: "codex",
+          state: "loaded",
+          confidence: "observed",
+          loadedAt: 1,
+          lastSeenAt: 1,
+        },
+      ]),
+    };
+    const allowlist = ["ravi-system-sessions"];
+    const authorized = (skillId: string) => skillId === "ravi-system-crm-manager";
+
+    // Without the gate the read would cost the session its continuity.
+    expect(isStoredSkillVisibilityCompatible(loadedOffCatalog, allowlist, [])).toBe(false);
+    expect(isStoredSkillVisibilityCompatible(loadedOffCatalog, allowlist, [], authorized)).toBe(true);
+    expect(isStoredSkillVisibilityCompatible(loadedOffCatalog, allowlist, [], () => false)).toBe(false);
+
+    // An advertised skill that left the allowlist still forces a fresh session.
+    const advertisedOffCatalog = {
+      skillVisibility: buildSkillVisibilitySnapshot([
+        {
+          id: "ravi-system-crm-manager",
+          provider: "codex",
+          state: "advertised",
+          confidence: "declared",
+          lastSeenAt: 1,
+        },
+      ]),
+    };
+    expect(isStoredSkillVisibilityCompatible(advertisedOffCatalog, allowlist, [], authorized)).toBe(false);
+  });
+
+  it("detects skill remediation commands on a shell line", () => {
+    expect(commandLineRunsSkillRemediation("ravi skills grant main bases && ravi skills show bases")).toBe(true);
+    expect(commandLineRunsSkillRemediation("./bin/ravi skills install --source ./skills/x; cat x/SKILL.md")).toBe(true);
+    expect(commandLineRunsSkillRemediation("ravi agents permissions main --capabilities use:skill:bases")).toBe(true);
+    expect(commandLineRunsSkillRemediation("ravi permissions allow docs --to agent:main")).toBe(true);
+    expect(commandLineRunsSkillRemediation("ravi skills show bases")).toBe(false);
+    expect(commandLineRunsSkillRemediation("echo grant; cat skills/bases/SKILL.md")).toBe(false);
+  });
+
+  it("treats plugin-qualified catalog ids as the granted bare skill and fails closed otherwise", () => {
+    const known = [
+      {
+        name: "frontend-design",
+        pluginName: "bolao-2026",
+        path: "/plugins/bolao-2026/skills/frontend-design",
+      },
+      {
+        name: "secret-skill",
+        pluginName: "bolao-2026",
+        path: "/plugins/bolao-2026/skills/secret-skill",
+      },
+    ];
+    const visibility = (...ids: string[]) => ({
+      skillVisibility: buildSkillVisibilitySnapshot(
+        ids.map((id) => ({
+          id,
+          provider: "codex" as const,
+          state: "advertised" as const,
+          confidence: "declared" as const,
+          lastSeenAt: 1,
+        })),
+      ),
+    });
+
+    expect(
+      isStoredSkillVisibilityCompatible(visibility("bolao-2026-frontend-design"), ["frontend-design"], known),
+    ).toBe(true);
+    expect(
+      isStoredSkillVisibilityCompatible(visibility("frontend-design"), ["bolao-2026-frontend-design"], known),
+    ).toBe(true);
+    expect(isStoredSkillVisibilityCompatible(visibility("bolao-2026-frontend-design"), ["secret-skill"], known)).toBe(
+      false,
+    );
+    expect(isStoredSkillVisibilityCompatible(visibility("bolao-2026-secret-skill"), ["frontend-design"], known)).toBe(
+      false,
+    );
+    expect(isStoredSkillVisibilityCompatible(visibility("unrelated-frontend-design"), ["frontend-design"], known)).toBe(
+      false,
+    );
+    expect(isStoredSkillVisibilityCompatible(visibility("unmanaged-tiny"), ["tiny"], known)).toBe(false);
+    expect(
+      isStoredSkillVisibilityCompatible(
+        visibility("bolao-2026-frontend-design", "bolao-2026-secret-skill"),
+        ["frontend-design"],
+        known,
+      ),
+    ).toBe(false);
+    expect(
+      filterSkillNamesByAllowlist(
+        ["bolao-2026-frontend-design", "bolao-2026-secret-skill", "unrelated-frontend-design"],
+        ["frontend-design"],
+        known,
+      ),
+    ).toEqual(["bolao-2026-frontend-design"]);
+  });
+
+  it("resolves a non-managed plugin prefix from the installed catalog during resume", () => {
+    const pluginDir = join(homedir(), "ravi", "plugins", "cursor-resume-alias-6596");
+    const writeSkill = (name: string) => {
+      const skillDir = join(pluginDir, "skills", name);
+      mkdirSync(skillDir, { recursive: true });
+      writeFileSync(join(skillDir, "SKILL.md"), `---\nname: ${name}\n---\n\n# ${name}\n`);
+    };
+    mkdirSync(join(pluginDir, ".claude-plugin"), { recursive: true });
+    writeFileSync(
+      join(pluginDir, ".claude-plugin", "plugin.json"),
+      JSON.stringify({ name: "cursor-resume-alias-6596", version: "1.0.0" }),
+    );
+    writeSkill("frontend-design");
+    writeSkill("secret-skill");
+
+    const visibility = (id: string) => ({
+      skillVisibility: buildSkillVisibilitySnapshot([
+        {
+          id,
+          provider: "codex",
+          state: "advertised",
+          confidence: "declared",
+          lastSeenAt: 1,
+        },
+      ]),
+    });
+
+    try {
+      expect(
+        isStoredSkillVisibilityCompatible(visibility("cursor-resume-alias-6596-frontend-design"), ["frontend-design"]),
+      ).toBe(true);
+      expect(
+        isStoredSkillVisibilityCompatible(visibility("cursor-resume-alias-6596-secret-skill"), ["frontend-design"]),
+      ).toBe(false);
+      expect(isStoredSkillVisibilityCompatible(visibility("unrelated-frontend-design"), ["frontend-design"])).toBe(
+        false,
+      );
+      expect(
+        filterSkillNamesByAllowlist(
+          [
+            "cursor-resume-alias-6596-frontend-design",
+            "cursor-resume-alias-6596-secret-skill",
+            "unrelated-frontend-design",
+          ],
+          ["frontend-design"],
+        ),
+      ).toEqual(["cursor-resume-alias-6596-frontend-design"]);
+    } finally {
+      rmSync(pluginDir, { recursive: true, force: true });
+    }
   });
 
   it("drops stale catalog entries when a provider publishes its current catalog", () => {
@@ -417,6 +583,38 @@ describe("skill visibility policy", () => {
 
     expect(loaded.loadedSkills).toEqual(["ravi-user-skills-building-ravi-apps"]);
   });
+  it("records the named skill for a --raw read, whose output is the file's own bytes", () => {
+    const snapshot = buildSkillVisibilitySnapshot([
+      { id: "ravi-system-pages", provider: "codex", state: "advertised", confidence: "declared", lastSeenAt: 1 },
+    ]);
+
+    const loaded = markLoadedFromRaviSkillToolCall(snapshot, {
+      provider: "codex",
+      toolName: "exec_command",
+      toolInput: { command: "ravi skills show pages --file references/data-pages.md --raw" },
+      output: "# Páginas de dados\n\nUma página de dados lê uma view.\n",
+      now: 2,
+    });
+
+    expect(loaded.loadedSkills).toEqual(["ravi-system-pages"]);
+  });
+
+  it("does not poison resume state with the heading of a piped skill body", () => {
+    const snapshot = buildSkillVisibilitySnapshot([
+      { id: "ravi-system-sessions", provider: "codex", state: "advertised", confidence: "declared", lastSeenAt: 1 },
+    ]);
+    const loaded = markLoadedFromRaviSkillToolCall(snapshot, {
+      provider: "codex",
+      toolName: "exec_command",
+      toolInput: {
+        command: "ravi skills show sessions --json | bun -e 'console.log((await Bun.stdin.json()).skill.content)'",
+      },
+      output: "---\nname: sessions\n---\n\n# Sessions Manager\n\nConversation tools.",
+      now: 2,
+    });
+    expect(loaded.loadedSkills).toEqual(["ravi-system-sessions"]);
+    expect(isStoredSkillVisibilityCompatible({ skillVisibility: loaded }, ["ravi-system-sessions"])).toBe(true);
+  });
 });
 
 describe("skill invocation extraction", () => {
@@ -461,6 +659,48 @@ describe("skill invocation extraction", () => {
         command: "wc -l /tmp/p/skills/app-creator/SKILL.md | ravi skills show image",
       }),
     ).toEqual(["app-creator", "image"]);
+  });
+
+  it("reads skills show --file as a file of the named skill, never as another skill", () => {
+    expect(extractRaviSkillShowNameFromCommand("ravi skills show --file references/query-ast.md bases")).toBe("bases");
+    expect(extractRaviSkillShowNameFromCommand("ravi skills show --file=references/query-ast.md bases --json")).toBe(
+      "bases",
+    );
+    expect(extractRequestedSkillsFromCommandLine("ravi skills show bases --file SKILL.md")).toEqual(["bases"]);
+    expect(
+      extractRequestedSkillsFromCommandLine("ravi skills show pages --file references/esqueletos/board.html.txt 2>&1"),
+    ).toEqual(["pages"]);
+    expect(
+      extractRequestedSkillsFromCommandLine(
+        "ravi skills show bases --file SKILL.md && cat /tmp/p/skills/whatsapp-manager/SKILL.md",
+      ),
+    ).toEqual(["bases", "whatsapp-manager"]);
+    expect(extractRequestedSkillsFromCommandLine("ravi skills show bases --file SKILL.md 2>/dev/null")).toEqual([
+      "bases",
+    ]);
+    expect(
+      extractRequestedSkillsFromCommandLine(
+        "ravi skills show pages --file references/esqueletos/_client.js.txt --raw > site/client.js",
+      ),
+    ).toEqual(["pages"]);
+    expect(
+      extractRequestedSkillsFromCommandLine(
+        'ravi skills show bases --file "$(cat /tmp/p/skills/whatsapp-manager/SKILL.md)"',
+      ),
+    ).toEqual(["bases", "whatsapp-manager"]);
+  });
+
+  it("does not treat the folder of ravi skills publish|propose as a skill load unless the segment expands", () => {
+    expect(
+      extractRequestedSkillsFromCommandLine("ravi skills propose /tmp/p/skills/image --scope org --execute"),
+    ).toEqual([]);
+    expect(extractRequestedSkillsFromCommandLine("ravi skills propose ./skills/minha/SKILL.md --scope org")).toEqual(
+      [],
+    );
+    expect(extractRequestedSkillsFromCommandLine("ravi skills proposal org/agenda 3 --json")).toEqual([]);
+    expect(
+      extractRequestedSkillsFromCommandLine("ravi skills propose $(cat /tmp/p/skills/image/SKILL.md) --scope org"),
+    ).toEqual(["image"]);
   });
 
   it("does not treat a ravi skills install/list --source path as a skill load unless the segment expands", () => {

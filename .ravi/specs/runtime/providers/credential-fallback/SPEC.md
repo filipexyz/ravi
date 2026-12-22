@@ -24,6 +24,9 @@ applies_to:
   - src/runtime/runtime-provider-bootstrap.ts
   - src/runtime/credential-pool.ts
   - src/runtime/credential-refresh.ts
+  - src/runtime/codex-profile-recovery.ts
+  - src/runtime/credential-wait.ts
+  - src/runtime/retained-request-expiry.ts
   - src/runtime/credential-resolver.ts
   - src/runtime/credential-classifier.ts
   - src/runtime/credential-store.ts
@@ -208,9 +211,33 @@ Ravi MUST try recovery inside the selected runtime/upstream provider before cros
 
 Refresh hooks MUST be provider-local and explicit. Claude Code OAuth, Codex auth profiles, API-key providers, and Pi upstream providers do not share one refresh algorithm. A provider hook may read or update provider-native auth storage only when that storage is the selected credential's source of truth or the credential explicitly allows managed sync.
 
-The generic refresh layer MUST run before pool selection. It MAY recover expired `cooldown` or reset-window `exhausted` credentials without a provider hook by clearing health after the provider reset window has elapsed. It MUST return `unsupported` for credentials that require provider-specific refresh when no hook is registered, rather than silently marking them healthy.
+The generic refresh layer MUST run before pool selection. It MAY recover expired `cooldown` or reset-window `exhausted` credentials without a provider hook by clearing health after the provider reset window has elapsed. It MUST return `unsupported` for credentials that require provider-specific refresh when no refresh hook is registered.
+
+After generic refresh, `refreshForRuntimeStart` MUST skip native checks when any credential can bind. Otherwise it MAY check at most one matching enabled native Codex profile per start or recheck, only on an `unsupported` result following an authentication refusal. A regular, nonempty `auth.json` newer than the refusal is a hint only. Symlinks do not qualify. A late refusal from an old turn can postdate a renewed login. An equal or earlier file timestamp keeps automatic recovery blocked until a newer login is available.
+
+The check MUST use MCP isolation and only `PATH`, `HOME` and `CODEX_HOME` in its environment. It MUST NOT start a thread or turn or request token refresh. A network requiring inherited proxy or custom CA settings may therefore keep the profile blocked. On POSIX the check MUST own a separate process group and terminate it on completion, including timeout.
+
+The profile identifies the current ChatGPT login. Recovery does not pin it to the previous account ID. Require usable windows and `ordinaryUsageAllowed === true` from `account/rateLimits/read` (minimum verified CLI version for this check is 0.179.0). This capability is required even when percentages look available. Missing, null or ambiguous evidence MUST keep the profile blocked. The check MUST be bounded (8 s for the account protocol), shared per credential and revision, and rate limited across processes (five minutes for a failed read, at least 30 seconds for a different revision, both from claim acquisition). Do not persist login contents or provider replies.
+
+After acquiring the write lock and before clearing the failure, recheck the file revision, claim, enabled credential, failure generation and quota window. A late success or usage report MUST NOT replace a rejected native login. For Codex provider profiles, a confirmed active window MUST survive a concurrent authentication refusal. Overlapping account limits MUST keep the longest deadline and its provider reset together, regardless of arrival order. A shorter report cannot shorten the health deadline. A limit arriving during verification invalidates a positive result while that limit is active.
+
+Generic expiry MUST revalidate the enabled credential, failure generation and all deadlines in the write transaction. A stale read MUST NOT clear a newer refusal or an active account window. An explicit operator reset remains separate.
 
 When a retryable credential failure happens before any unsafe side effect is committed, Ravi SHOULD stash the materialized turn input, refresh or recover the failed slot when possible, close the current runtime process, and restart the same session so pool selection can choose the refreshed credential or the next eligible same-provider credential. This retry path MUST NOT emit a user-visible intermediate provider error before the replay attempt.
+
+### Empty Pool At Start
+
+When a start finds no usable credential in a managed pool, the session MUST NOT drop what it was carrying. The launcher MUST keep the start's own queue (the launch prompt, unless the start was rebuilt from held messages, and every message that arrived while it was starting, in order) after the session's held messages, and MUST hold the session until a credential is usable for the same selection (runtime provider, upstream, model, agent), for at most `RETAINED_REQUEST_TTL_MS` (4 h) per message. Automation turns (cron, trigger, heartbeat, follow-up, observer, MCP call) MUST NOT be held for a later replay; they report their own failure, the same rule a daemon restart applies.
+
+The hold MUST recheck the pool using the same pre-selection refresh a start runs (local except for the bounded native login preflight above) on a fixed cadence, and MUST resume the held session from its held messages as soon as the pool has an eligible candidate. For Codex, normalize the upstream as on start and require a usable binding before releasing the hold. Recovery MUST NOT depend on a daemon or runner restart: the pool is read on every start, so a credential that is added, enabled or whose usage window ended is enough. A hold MUST end when nothing is held any more or another start owns the session (checked again after the pool read, right before resuming); that start holds again if it also finds the pool empty. The resume MUST go through normal runtime admission: a full runtime pool refuses it and the hold keeps waiting, it never starts above the pool limit.
+
+A held message is worth running for 4 h, the same deadline as a start refused for lack of capacity (`RETAINED_REQUEST_TTL_MS`, shared). Every recheck MUST drop the held messages past that deadline before asking the pool, without running them, emit `dispatch.resume_expired` and tell each chat and thread at most once per recheck with the receipt (only a person is told, never automation). Record every expiry, including siblings removed after an asynchronous notice. A failed notice leaves the next expired message eligible to notify that destination. After an asynchronous positive check and after each expiry notification, verify expiry, selection and ownership again before releasing the queue once. Newer messages keep waiting; the hold ends when none is left.
+
+The launcher MUST consider the original inputs in both the pending queue and the stash, including on a reconstructed start. Each conversation gets its own reservation without consuming, moving or reordering the inputs. A held request MUST tell its originating conversation that the message is queued for at most the retention deadline, with the outage kind and an estimate when available. A reset is an estimate, never a guarantee of service or replay. A request not held MUST NOT claim to be queued. The recheck scheduler owns only recovery. Failure notices follow the conversation incident rule in `runtime`, including when more messages arrive during the same outage.
+
+`ravi doctor` MUST report each provider pool with no usable credential as a failure, with the labels, the reason of each and the first reset time (`runtime.credential_pools`). A credential refused only for its allowlists counts as usable there (the probe has no agent or model), and a pool whose usage windows all ended is a warning that it recovers on the next start, not a failure.
+
+Incident (01/12/2026): both Claude OAuth credentials hit the weekly limit at 14:14Z; every Claude session failed to start with "no model credential is available" and nothing tried again. A third credential was added at 14:43Z, but the held messages only ran after the daemon restarted at 14:50Z (~36 min down).
 
 OAuth refresh operations MUST be protected by a lock at the credential/profile boundary because refresh tokens may be single-use. If a concurrent process refreshes first and the external store now contains fresher tokens, Ravi SHOULD adopt the fresher state instead of retrying with the stale refresh token.
 
@@ -375,6 +402,8 @@ Capture `retry-after`, `request-id`, `anthropic-ratelimit-requests-*`, `anthropi
 
 Claude Code CLI/SDK may surface subscription or OAuth usage limits as result errors or exceptions rather than raw HTTP. The adapter MUST preserve enough native error detail to classify those cases without leaking credentials.
 
+Claude's explicit `You've hit your weekly limit` error identifies exhausted account quota, even when wrapped in SDK `rate_limit` or HTTP 429. It MUST be classified as `quota_exhausted` before transient capacity handling, retaining structured reset/retry headers and the existing exhausted-credential cooldown policy. A generic weekly-limit mention without that native failure signature MUST NOT imply exhaustion.
+
 ### Google Gemini and Vertex AI
 
 Treat these as credential/provider limit signals:
@@ -463,6 +492,36 @@ The runtime host MUST NOT automatically re-run a turn after any provider tool st
 
 Provider overload and network transient failures SHOULD use normal retry/backoff policy, not credential exhaustion marking, unless provider data proves the credential/account is the constrained resource.
 
+### Account windows on live sessions
+
+A Claude subscription rejection for the five-hour or weekly window is an account quota failure. The recognized weekly rejection codes are `seven_day`, `seven_day_opus` and `seven_day_sonnet`. Usage statistics and unrecognized suffixes alone are insufficient. The host MUST distinguish it from shared capacity and ordinary HTTP throttling. A time in arbitrary prose, a healthy badge on another account or an incompatible session key alone grants no retry. A failed selection cannot fall through to process credentials during recovery.
+
+- The credential store records the observed account window separately from its own recheck time. A late success from an overlapping handle MUST NOT release the slot early. A window may retire an idle handle, never preempt an active turn, approval or process-bound work.
+- A managed local attempt can restart only after its failed terminal is durable and the host can prove the input stayed unchanged with no tool start or materialized output. Preserve the current input cohort and the original actor, destination, approval source and queued successors. A receipt of uncertain execution grants no replay.
+- Re-enter normal admission and selection. Only a healthy slot allowed by the same provider, upstream, model and work policy can serve the replacement. Never bypass profile isolation, authorization, explicit provider configuration or broker leases. Start a fresh provider session without resume or fork and use the existing bounded history recovery with its reset and visibility rules.
+- Scope the outage to the Ravi session, agent, provider and model. Claim one switch notice per generation for an eligible original conversation on replacement start. Use the existing credential wait and expiry deadline when selection fails. An observed failed child turn held for credentials uses its existing parent attention delivery and authority. Include the earliest known permitted provider reset in UTC, otherwise say the time is unknown. Do not repeat a failed-turn outcome for a held turn. A successful turn ends the episode. Rechecks do not extend the four-hour retention of the original request.
+- Automatic reviewer admission, its pre-first-turn hold, owner pause, request validation, head check and expiration remain governed by sessions/handoffs. An outage cannot choose a replacement reviewer.
+
+#### Evidence, ownership and notification boundaries
+
+- Require high-confidence account or credential evidence. A rate limit needs an explicit reset to open a window. Quota exhaustion can use an internal recheck with unknown public time. Treat resets beyond the 32-day parsing horizon as unknown. Apply this rule to both held and terminal outage messages.
+- Explicit shared capacity takes precedence over mixed quota wording. A provider-wide rate limit records its retry deadline on provider health and leaves a healthy slot eligible. It MUST preserve an existing individual cooldown deadline even without an account window. Preserve existing overload and network retry behavior. Operator health reset clears account evidence.
+- Before normal live queueing and again after routing, verify a matching session and agent, provider, managed non-broker slot and active window. Require an idle handle (not serving, no process-bound background work, no start reservation, no debounce, no stash) without an abort, open approval, pending turn IDs or a crash recovery attempt. Revalidate the window transactionally before retirement. Queue normally if a guard changes. During an active account window, a later idle-gap check must also preserve any abort, pending turn IDs, crash recovery, tool result, process-bound work or approval on the handle. A live voice call that holds the session against pool reclaim and the idle TTL does not make the handle ineligible: a rejected account is still retired for the next turn (`credential-wait-dispatcher.test.ts`, case `held on a call`).
+- Each distinct session, agent, provider and model has its own generation and deadline. Capture the active model at failure, including a change after launch. Skip persisted native identifiers during recovery. Ordinary starts retain their previous persistence rules. Never mix a successor into a retained cohort's restart envelope.
+- Address the switch to the original human only while the installed replacement is live. Suppress it on sentinel starts and internal work. Reserve account details for a private operator. While a failed child is between rejection and a confirmed hold, defer generic attention for at most the existing abort grace without consuming its claim. Once held, retain the original parent authority and delivery receipt.
+
+### Transient capacity within one logical turn
+
+- Capacity retry MUST require structured HTTP `429`/`503`/`529` or an allowlisted provider capacity/rate-limit code. Quota, billing, authentication, ordinary `400`, assistant text and tool result bodies MUST NOT activate this path. A legacy native capacity sentence MAY be normalized only by its provider adapter at a real error-envelope boundary using an exact signature.
+- Native error normalization MUST retain status, code/type, retry headers and compatible provider session state through `turn.failed`, including JSON-RPC rejection and failure of the first turn.
+- The host MUST use the existing current-turn input replay lane and preserve actor, input ordering, logical channel binding and provider session. It MUST NOT consume a queued successor as retry input or write a duplicate user message.
+- Retry MUST require existing replay authority or affirmative provider proof of a pre-execution rejection, and MUST remain fenced by tools, materialized output, changed input, interruption and durable ownership. Sparse event streams and omitted terminal items are not proof. Codex terminal readback MUST establish a full item list containing no execution/output items (empty or only the original matching user input) for the matching failed turn before granting pre-execution proof.
+- A transient capacity retry MUST use exponential equal jitter (base 1 second, cap 8 seconds), at most three retries, and at most 30 seconds elapsed from the first failure before scheduling another attempt. Provider execution duration counts toward this budget. `Retry-After` is a floor; when it cannot fit, the host MUST stop rather than shorten it.
+- Retry state MUST remain attached to the failed turn input across any runtime restart. Capacity handling MUST precede credential rotation so a different path cannot reset the budget. Model-broker authorization remains mandatory.
+- A graceful-restart snapshot taken during capacity backoff MUST retain only the explicitly authorized retry cohort as pending-only work. The spent count, first-failure time and absolute Retry-After/backoff deadline MUST survive serialization. Resume MUST consume the remaining delay without incrementing or resetting the budget and MUST enforce expiry before provider handoff. A generic terminal attempt without a scheduling checkpoint remains consumed.
+- Waiting MUST be cancellable by explicit abort and MUST not lose or borrow the authority of queued successors.
+- Exhaustion MUST terminalize with `provider_capacity_exhausted`, retain compatible provider session state, and disclose model saturation in the channel. A turn with prior effects MUST stop with a distinct replay-unsafe reason and preserve completed work. Intermediate capacity failures MUST NOT emit terminal channel errors.
+
 Default limits:
 
 - `maxCredentialAttemptsPerTurn`: 3
@@ -488,6 +547,7 @@ Ravi MUST NOT cross-provider fallback for `invalid_request`, `context_limit`, sa
 
 - Success moves a credential toward `healthy`, clears transient failure counters, and records last success.
 - `rate_limited` sets `cooldown` until `retryAfterMs` or `resetAt`.
+- Automatic expiry recovery MUST wait until all present credential and health deadlines have elapsed. A shorter cooldown does not cancel a later reset or an active account window. Recheck the same state under the write lock before changing health.
 - `quota_exhausted` sets `exhausted` or long cooldown depending on provider details.
 - `billing_blocked` sets `exhausted` until operator action.
 - `auth_invalid` sets `invalid` until operator action or successful preflight.
@@ -531,6 +591,7 @@ Minimum commands:
 - `ravi runtime credentials status`
 - `ravi runtime credentials test`
 - `ravi runtime credentials reset-health`
+- `ravi runtime credentials usage` (account usage as the provider reports it; contract in `cli/runtime-credentials`)
 
 Recommended add examples:
 
@@ -603,3 +664,6 @@ JSON output MUST redact secrets and include enough health data for automation.
 - Letting implicit process env override a managed credential slot.
 - Refreshing an external provider-native token without locking or without syncing fresher external state first.
 - Switching active provider as a side effect of refreshing or rotating a credential.
+
+- A restored capacity retry that expires or is cancelled during physical-turn preparation MUST release that turn's authority exactly once before yielding a successor or returning.
+- Capacity retries of consolidated thread reports MUST keep the complete original input cohort ahead of fresh input; a retry receives a new physical delivery id without admitting newly queued reports into that cohort.

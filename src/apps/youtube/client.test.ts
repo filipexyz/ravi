@@ -1,5 +1,6 @@
 import { describe, expect, it, mock } from "bun:test";
-import { parseYouTubeCredential, YouTubeClient } from "./client.js";
+import { parseYouTubeCredential, YouTubeClient, YouTubeCredentialRefusal, youtubeWriteTarget } from "./client.js";
+import { CredentialBrokerError } from "../../credentials/errors.js";
 
 type RequestRecord = { url: URL; init: RequestInit };
 
@@ -43,6 +44,43 @@ describe("YouTubeClient", () => {
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(credentialResolver).not.toHaveBeenCalled();
+  });
+
+  it("passes a broker refusal through with its code and detail, not the onboarding message", async () => {
+    const fetch = fakeFetch(() => {
+      throw new Error("a refused write must fail before fetch");
+    });
+    const detail =
+      "Credential action youtube:default / videos.delete is a write that cannot run from an agent turn. Nobody is asked to approve it in the chat. The operator can run it from their own terminal.";
+    const client = new YouTubeClient({
+      fetch,
+      credentialResolver: async () => {
+        throw new CredentialBrokerError("approval_required", "Credential write cannot run from an agent turn.", {
+          detail,
+        });
+      },
+      connectionInspector: () => null,
+    });
+    const error = await client.deleteVideo("abc").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(YouTubeCredentialRefusal);
+    expect(error).toMatchObject({ code: "approval_required", detail });
+    expect(String((error as Error).message)).toContain(detail);
+    expect(String((error as Error).message)).not.toContain("Configure provider");
+    // A setup failure of the broker keeps the onboarding message, with its code.
+    for (const code of ["connection_not_found", "secret_unavailable", "backend_unavailable"] as const) {
+      const missing = new YouTubeClient({
+        fetch,
+        credentialResolver: async () => {
+          throw new CredentialBrokerError(code, "Credential setup failure.");
+        },
+        connectionInspector: () => null,
+      });
+      const setup = await missing.channelInfo().catch((caught: unknown) => caught);
+      expect(setup).not.toBeInstanceOf(YouTubeCredentialRefusal);
+      expect(String((setup as Error).message)).toContain(
+        `YouTube credential unavailable for connection "default" (${code}). Configure provider "youtube"`,
+      );
+    }
   });
 
   it("fails closed before fetch when the credential broker has no connection", async () => {
@@ -378,5 +416,47 @@ describe("YouTubeClient", () => {
     expect(parseYouTubeCredential(JSON.stringify({ accessToken: "  trimmed-token  " }))).toEqual({
       accessToken: "trimmed-token",
     });
+  });
+});
+
+describe("what a YouTube write shows on the approval card", () => {
+  it("names the resource and the id for a delete, and asks the resolver with it", async () => {
+    const credentialResolver = mock(async (_connection: string, _action: string, _target?: unknown) => ({
+      accessToken: ["ya", "29.fixture-only"].join(""),
+    }));
+    const client = new YouTubeClient({
+      fetch: fakeFetch(() => new Response("", { status: 204 })),
+      credentialResolver,
+      connectionInspector: () => ({ status: "active" }),
+    });
+    await client.deletePlaylist("PL123");
+    expect(credentialResolver).toHaveBeenCalledWith("default", "playlists.delete", {
+      where: "YouTube /playlists",
+      item: "id PL123",
+    });
+  });
+
+  it("names the video and playlist for an add, and the title for a create; a read has no target", () => {
+    const base = "https://www.googleapis.com/youtube/v3";
+    expect(
+      youtubeWriteTarget(
+        `${base}/playlistItems`,
+        { part: "snippet" },
+        {
+          method: "POST",
+          body: JSON.stringify({
+            snippet: { playlistId: "PL1", resourceId: { kind: "youtube#video", videoId: "v9" } },
+          }),
+        },
+      ),
+    ).toEqual({ where: "YouTube /playlistItems", item: "video v9 in playlist PL1" });
+    expect(
+      youtubeWriteTarget(
+        `${base}/playlists`,
+        {},
+        { method: "POST", body: JSON.stringify({ snippet: { title: "Aulas" } }) },
+      ),
+    ).toEqual({ where: "YouTube /playlists", preview: "Aulas" });
+    expect(youtubeWriteTarget(`${base}/videos`, { id: "v1" }, {})).toBeUndefined();
   });
 });

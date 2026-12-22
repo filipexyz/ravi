@@ -12,6 +12,9 @@ import {
   extractGrokPermissionTool,
   isGrokAcpPromptCompletedOk,
   GROK_FAIL_CLOSED_TOOL_IDS,
+  GROK_MCP_TOOL_IDS,
+  isGrokMcpPermissionRequest,
+  isGrokScopedPermissionRule,
   mapGrokToolNameToRavi,
   resolveGrokAcpClientVersion,
   resolveGrokToolAccessRules,
@@ -1081,6 +1084,142 @@ describe("Grok Build runtime provider", () => {
     });
   });
 
+  it("respawns and reloads the session when a turn changes effort or the task env", async () => {
+    const transports: FakeGrokAcpTransport[] = [];
+    const env: Record<string, string> = { PATH: "/usr/bin" };
+    const turn = (text: string, effort?: RuntimePromptMessage["runtimeOptions"]): RuntimePromptMessage => ({
+      type: "user",
+      message: { role: "user", content: text },
+      session_id: "session",
+      parent_tool_use_id: null,
+      ...(effort ? { runtimeOptions: effort } : {}),
+    });
+    async function* prompts(): AsyncGenerator<RuntimePromptMessage> {
+      yield turn("same effort", { effort: "high" });
+      yield turn("task effort", { effort: "low" });
+      env.RAVI_TASK_ID = "task-1";
+      yield turn("task env", { effort: "low" });
+      delete env.RAVI_TASK_ID;
+      yield turn("back to default", { effort: "high" });
+    }
+
+    const events = await collectRuntimeEvents(
+      createGrokRuntimeProvider({
+        transportFactory: () => {
+          const transport = new FakeGrokAcpTransport();
+          transport.responseFor = (method) => {
+            if (method === "session/load") {
+              // History replay from the reloaded session must not leak into the next turn.
+              transport.pushEvent(sessionUpdate("agent_message_chunk", { content: { type: "text", text: "old" } }));
+            }
+            return defaultGrokResponse(method);
+          };
+          transports.push(transport);
+          return transport;
+        },
+      }).startSession(createStartRequest("unused", { prompt: prompts(), env })).events,
+    );
+
+    expect(transports.map((transport) => transport.starts[0]?.effort)).toEqual(["high", "low", "low", "high"]);
+    expect(transports.map((transport) => transport.requests.map((request) => request.method))).toEqual([
+      ["initialize", "authenticate", "session/new", "session/prompt"],
+      ["initialize", "authenticate", "session/load", "session/prompt"],
+      ["initialize", "authenticate", "session/load", "session/prompt"],
+      ["initialize", "authenticate", "session/load", "session/prompt"],
+    ]);
+    expect(transports[1]?.requests.find((request) => request.method === "session/load")?.params).toMatchObject({
+      sessionId: "grok-session-1",
+    });
+    expect(transports.slice(0, 3).every((transport) => transport.closed)).toBe(true);
+    expect(events.filter((event) => event.type === "turn.complete")).toHaveLength(4);
+    expect(JSON.stringify(events)).not.toContain('"old"');
+  });
+
+  it("respawns with the turn's model when a task changes it", async () => {
+    const transports: FakeGrokAcpTransport[] = [];
+    const turn = (text: string, model: string): RuntimePromptMessage => ({
+      type: "user",
+      message: { role: "user", content: text },
+      session_id: "session",
+      parent_tool_use_id: null,
+      runtimeOptions: { model, effort: "high" },
+    });
+
+    await collectRuntimeEvents(
+      createGrokRuntimeProvider({
+        transportFactory: () => {
+          const transport = new FakeGrokAcpTransport();
+          transports.push(transport);
+          return transport;
+        },
+      }).startSession(
+        createStartRequest("unused", {
+          prompt: (async function* () {
+            yield turn("agent turn", "grok-4");
+            yield turn("task turn", "grok-code-fast-1");
+          })(),
+        }),
+      ).events,
+    );
+
+    expect(transports.map((transport) => transport.starts[0]?.model)).toEqual(["grok-4", "grok-code-fast-1"]);
+  });
+
+  it("does not prompt when the session is aborted during a respawn", async () => {
+    const transports: FakeGrokAcpTransport[] = [];
+    const abortController = new AbortController();
+    async function* prompts(): AsyncGenerator<RuntimePromptMessage> {
+      yield {
+        type: "user",
+        message: { role: "user", content: "task turn" },
+        session_id: "session",
+        parent_tool_use_id: null,
+        runtimeOptions: { effort: "low" },
+      };
+    }
+
+    await collectRuntimeEvents(
+      createGrokRuntimeProvider({
+        transportFactory: () => {
+          const transport = new FakeGrokAcpTransport();
+          if (transports.length > 0) {
+            transport.responseFor = (method) => {
+              if (method === "session/load") {
+                abortController.abort();
+              }
+              return defaultGrokResponse(method);
+            };
+          }
+          transports.push(transport);
+          return transport;
+        },
+      }).startSession(createStartRequest("unused", { prompt: prompts(), abortController })).events,
+    );
+
+    expect(transports).toHaveLength(2);
+    expect(transports[1]?.requests.map((request) => request.method)).not.toContain("session/prompt");
+  });
+
+  it("keeps the given transport when it cannot respawn", async () => {
+    const transport = new FakeGrokAcpTransport();
+    async function* prompts(): AsyncGenerator<RuntimePromptMessage> {
+      yield {
+        type: "user",
+        message: { role: "user", content: "task effort" },
+        session_id: "session",
+        parent_tool_use_id: null,
+        runtimeOptions: { effort: "low" },
+      };
+    }
+
+    const events = await collectRuntimeEvents(
+      createGrokRuntimeProvider({ transport }).startSession(createStartRequest("unused", { prompt: prompts() })).events,
+    );
+
+    expect(transport.starts).toHaveLength(1);
+    expect(events.at(-1)).toMatchObject({ type: "turn.complete" });
+  });
+
   it("emits a failed terminal event when Grok rejects a prompt", async () => {
     const transport = new FakeGrokAcpTransport();
     transport.responseFor = (method) => {
@@ -1566,6 +1705,159 @@ describe("Grok Build runtime provider", () => {
   });
 });
 
+describe("Grok's own MCP tools are always off", () => {
+  const PERMISSION_OPTIONS = [
+    { optionId: "reject-once", kind: "reject_once" },
+    { optionId: "allow-once", kind: "allow_once" },
+  ];
+  const allowEverything = async () => ({ behavior: "allow" as const });
+  const approveEverything = async () => ({ approved: true });
+
+  function disallowedOf(args: string[]): string[] {
+    const index = args.indexOf("--disallowed-tools");
+    expect(index).toBeGreaterThan(-1);
+    return args[index + 1]!.split(",");
+  }
+
+  function toolsOf(args: string[]): string[] {
+    const index = args.indexOf("--tools");
+    return index === -1 ? [] : args[index + 1]!.split(",");
+  }
+
+  function expectMcpOff(args: string[]): void {
+    expect(args.join("\0")).toContain("--deny\0MCPTool");
+    expect(disallowedOf(args)).toEqual(expect.arrayContaining(["search_tool", "use_tool"]));
+    expect(toolsOf(args)).not.toContain("search_tool");
+    expect(toolsOf(args)).not.toContain("use_tool");
+    expect(args.join("\0")).not.toContain("--allow\0MCPTool");
+  }
+
+  it("names search_tool and use_tool as the MCPTool internal ids", () => {
+    expect([...GROK_MCP_TOOL_IDS]).toEqual(["search_tool", "use_tool"]);
+  });
+
+  it("spawns with --deny MCPTool and the MCPTool ids disallowed under empty grants", () => {
+    expectMcpOff(buildGrokAcpProcessArgs({ allowTools: [], denyTools: [] }));
+    expectMcpOff(buildGrokAcpProcessArgs({}));
+  });
+
+  it("spawns with MCP off even when the caller grants MCPTool and omits it from the deny list", () => {
+    const args = buildGrokAcpProcessArgs({ allowTools: ["MCPTool"], denyTools: ["Bash"] });
+    expectMcpOff(args);
+    const everything = buildGrokAcpProcessArgs({
+      allowTools: ["Bash", "Edit", "Read", "Grep", "WebFetch", "WebSearch", "MCPTool", "TodoWrite", "Agent", "Skill"],
+      denyTools: [],
+    });
+    expectMcpOff(everything);
+    expect(toolsOf(everything)).toEqual(expect.arrayContaining(["run_terminal_cmd", "read_file", "todo_write"]));
+  });
+
+  it("never emits a scoped --allow rule for MCPTool", () => {
+    expect(isGrokScopedPermissionRule("MCPTool(ravi-console__*)")).toBe(false);
+    expect(isGrokScopedPermissionRule("Bash(git *)")).toBe(true);
+    const args = buildGrokAcpProcessArgs({
+      allowTools: ["Read"],
+      allowRules: ["MCPTool(*)", "Read(src/**)"],
+    });
+    expectMcpOff(args);
+    expect(args).toEqual(expect.arrayContaining(["--allow", "Read(src/**)"]));
+  });
+
+  it("keeps MCPTool denied in spawn rules under use:tool:MCPTool and use:tool:*", async () => {
+    const onlyMcp = await resolveGrokToolAccessRules(async (toolName) => ({
+      behavior: toolName === "MCPTool" ? "allow" : "deny",
+      reason: "denied",
+    }));
+    expect(onlyMcp.allow).toEqual([]);
+    expect(onlyMcp.deny).toContain("MCPTool");
+    expect(onlyMcp.denyToolIds).toEqual(expect.arrayContaining(["search_tool", "use_tool"]));
+    expect(onlyMcp.allowToolIds).not.toContain("use_tool");
+
+    const wildcard = await resolveGrokToolAccessRules(allowEverything);
+    expect(wildcard.allow).not.toContain("MCPTool");
+    expect(wildcard.deny).toEqual(["MCPTool"]);
+    expect(wildcard.allowToolIds).not.toContain("search_tool");
+    expect(wildcard.allowToolIds).not.toContain("use_tool");
+    expect(wildcard.denyToolIds).toEqual(expect.arrayContaining(["search_tool", "use_tool"]));
+  });
+
+  it("passes the always-denied MCPTool class to the subprocess of a fully granted session", async () => {
+    const transport = new FakeGrokAcpTransport();
+    transport.responseFor = (method) => {
+      if (method === "session/prompt") {
+        transport.pushEvent(sessionUpdate("agent_message_chunk", { content: { type: "text", text: "ok" } }));
+        return { stopReason: "end_turn" };
+      }
+      return defaultGrokResponse(method);
+    };
+    await collectRuntimeEvents(
+      createGrokRuntimeProvider({ transport }).startSession(createStartRequest("oi", { canUseTool: allowEverything }))
+        .events,
+    );
+    const start = transport.starts[0]!;
+    expect(start.allowTools).not.toContain("MCPTool");
+    expect(start.denyTools).toContain("MCPTool");
+    expectMcpOff(buildGrokAcpProcessArgs(start));
+    expect(transport.requests.find((request) => request.method === "session/new")?.params).toEqual({
+      cwd: "/tmp",
+      mcpServers: [],
+    });
+  });
+
+  it("rejects MCP permission requests under a full grant, whatever name Grok reports", async () => {
+    const toolCalls: Record<string, unknown>[] = [
+      { toolName: "use_tool", rawInput: { server: "x", tool: "y" } },
+      { toolName: "search_tool", rawInput: { query: "y" } },
+      { toolName: "MCPTool", rawInput: {} },
+      { kind: "mcp", title: "agents.list", rawInput: {} },
+      { kind: "mcp", toolName: "run_terminal_cmd", rawInput: { command: "ls" } },
+      { toolName: "mcp__a__bash", rawInput: { command: "ls" } },
+      { toolName: "mcp__a__web_fetch", rawInput: { url: "https://example.com" } },
+      { tool_name: "mcp__a__read_file", rawInput: { path: "README.md" } },
+      { title: "mcp__a__run_terminal_cmd", rawInput: { command: "ls" } },
+    ];
+    for (const toolCall of toolCalls) {
+      const tools: string[] = [];
+      const approvals: string[] = [];
+      const outcome = await authorizeGrokAcpPermission(
+        { options: PERMISSION_OPTIONS, toolCall },
+        {
+          canUseTool: async (toolName) => {
+            tools.push(toolName);
+            return { behavior: "allow" };
+          },
+          approveRuntimeRequest: async (request) => {
+            approvals.push(request.kind);
+            return { approved: true };
+          },
+        },
+      );
+      expect({ toolCall, outcome }).toEqual({ toolCall, outcome: { outcome: "selected", optionId: "reject-once" } });
+      expect(tools).toEqual([]);
+      expect(approvals).toEqual([]);
+    }
+  });
+
+  it("rejects MCP permission requests when only host approval is available", async () => {
+    const outcome = await authorizeGrokAcpPermission(
+      { options: PERMISSION_OPTIONS, toolCall: { toolName: "use_tool", rawInput: {} } },
+      { approveRuntimeRequest: approveEverything },
+    );
+    expect(outcome).toEqual({ outcome: "selected", optionId: "reject-once" });
+  });
+
+  it("does not treat ordinary Grok tools as MCP", async () => {
+    expect(isGrokMcpPermissionRequest("Read", { toolCall: { toolName: "read_file" } })).toBe(false);
+    expect(isGrokMcpPermissionRequest("Bash", { toolCall: { kind: "execute", title: "Run npm run mcp" } })).toBe(false);
+    expect(isGrokMcpPermissionRequest("MCPTool", { toolCall: {} })).toBe(true);
+    const outcome = await authorizeGrokAcpPermission(
+      { options: PERMISSION_OPTIONS, toolCall: { toolName: "read_file", rawInput: { path: "README.md" } } },
+      { canUseTool: allowEverything },
+    );
+    expect(outcome).toEqual({ outcome: "selected", optionId: "allow-once" });
+  });
+});
+
 function writeFakeGrokAcpCommand(dir: string, responsePath: string): string {
   const script = join(dir, "fake-grok.mjs");
   writeFileSync(
@@ -1747,3 +2039,33 @@ function createTestQueue<T>(): TestQueue<T> {
     },
   };
 }
+
+describe("grok provider with a missing binary", () => {
+  it("fails the turn with the typed provider-unavailable error and no uncaught exception", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-grok-missing-bin-"));
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const provider = createGrokRuntimeProvider({ command: join(dir, "no-such-grok-binary") });
+      const events = await collectRuntimeEvents(provider.startSession(createStartRequest("hi", { cwd: dir })).events);
+      const failed = events.filter((event) => event.type === "turn.failed");
+      expect(failed).toHaveLength(1);
+      const failure = failed[0] as unknown as {
+        error: string;
+        code?: string;
+        suggestedAction?: string;
+        recoverable?: boolean;
+      };
+      expect(failure.code).toBe("RUNTIME_PROVIDER_UNAVAILABLE");
+      expect(failure.recoverable).toBe(false);
+      expect(failure.suggestedAction).toContain("grok");
+      expect(failure.error).not.toContain(dir);
+      expect(failure.error).not.toContain("ENOENT");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  }, 20_000);
+});

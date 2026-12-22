@@ -1,8 +1,22 @@
+import {
+  displayRuntimeCredentialLabel,
+  displayRuntimeCredentialText,
+  displayRuntimeCredentialIdentifier,
+  hasUnsafeRuntimeCredentialLabelCharacter,
+  isRuntimeCredentialIdentifier,
+  RUNTIME_CREDENTIAL_IDENTIFIER_FIELDS,
+  type RuntimeCredentialIdentifierField,
+  runtimeCredentialIdentifierMessage,
+  RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE,
+} from "./credential-label.js";
+import { MAX_RESET_HORIZON_MS } from "./credential-reset-time.js";
+import { isAccountWindow } from "./credential-classifier.js";
 import { createHash, randomUUID } from "node:crypto";
-import type { SQLQueryBindings } from "bun:sqlite";
+import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { getDb } from "../router/router-db.js";
 import { executeWrite } from "../db/write-retry.js";
 import { normalizeLimitOffsetPage, type ListPage } from "../utils/pagination.js";
+import { findRuntimeCredentialSecretShapeMismatch } from "./credential-secret-shape.js";
 import type {
   RuntimeCredentialFailureSignal,
   RuntimeCredentialHealth,
@@ -87,6 +101,12 @@ interface RuntimeProviderHealthRow {
 export interface ListRuntimeCredentialsOptions {
   runtimeProvider?: string;
   upstreamProvider?: string;
+  /** Exact label match (used by provider setup, which looks credentials up by label across ALL pages). */
+  label?: string;
+  /** Exact auth method / auth profile / source kind matches, applied in SQL before the page limit. */
+  authMethod?: string | null;
+  authProfileRef?: string;
+  sourceKind?: string | null;
   status?: RuntimeCredentialStatus;
   includeDisabled?: boolean;
   limit?: number | string | null;
@@ -204,6 +224,21 @@ export function ensureRuntimeCredentialTables(): void {
     );
     CREATE INDEX IF NOT EXISTS idx_runtime_credential_attempts_credential ON runtime_credential_attempts(credential_id, started_at DESC);
 
+    CREATE TABLE IF NOT EXISTS runtime_credential_windows (
+      credential_id TEXT PRIMARY KEY REFERENCES runtime_credentials(id) ON DELETE CASCADE,
+      until_ms INTEGER NOT NULL, provider_reset INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS runtime_profile_checks (
+      credential_id TEXT PRIMARY KEY REFERENCES runtime_credentials(id) ON DELETE CASCADE,
+      revision TEXT NOT NULL, claim TEXT NOT NULL, retry_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS runtime_credential_episodes (
+      session_key TEXT NOT NULL, agent_id TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+      episode TEXT NOT NULL, turn_id TEXT, first_slot TEXT NOT NULL,
+      expires_at INTEGER NOT NULL, switched INTEGER NOT NULL DEFAULT 0, held INTEGER NOT NULL DEFAULT 0,
+      provider_reset INTEGER, parent_notified INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(session_key,agent_id,provider,model), UNIQUE(episode)
+    );
     CREATE TABLE IF NOT EXISTS runtime_provider_health (
       id TEXT PRIMARY KEY,
       runtime_provider TEXT NOT NULL,
@@ -226,7 +261,12 @@ export function createRuntimeCredential(input: RuntimeCredentialInput): RuntimeC
   const now = Date.now();
   const id = input.id?.trim() || `rcred_${randomUUID()}`;
   const enabled = input.enabled ?? true;
-  const status: RuntimeCredentialStatus = enabled ? (input.status ?? "healthy") : "disabled";
+  const shapeMismatch = enabled ? findRuntimeCredentialSecretShapeMismatch(input) : null;
+  const status: RuntimeCredentialStatus = !enabled
+    ? "disabled"
+    : shapeMismatch
+      ? "invalid"
+      : (input.status ?? "healthy");
   const fingerprint = computeRuntimeCredentialFingerprint({ ...input, id });
   const sensitiveEnvKeys = input.sensitiveEnvKeys ?? inferSensitiveEnvKeys(input);
   const remoteForwardEnvKeys = input.remoteForwardEnvKeys ?? inferRemoteForwardEnvKeys(input);
@@ -299,6 +339,10 @@ export function createRuntimeCredential(input: RuntimeCredentialInput): RuntimeC
         ) VALUES (?, 0, 0, ?)
       `,
       ).run(id, now);
+
+      if (shapeMismatch) {
+        applyRuntimeCredentialShapeInvalid(db, id, shapeMismatch.message, now);
+      }
     },
     { label: "runtime-credential-create" },
   );
@@ -329,6 +373,24 @@ export function listRuntimeCredentials(options: ListRuntimeCredentialsOptions = 
   if (options.upstreamProvider) {
     where.push("upstream_provider = ?");
     params.push(options.upstreamProvider);
+  }
+  if (options.label !== undefined) {
+    where.push("label = ?");
+    params.push(options.label);
+  }
+  if (options.authMethod === null) where.push("auth_method IS NULL");
+  else if (options.authMethod !== undefined) {
+    where.push("auth_method = ?");
+    params.push(options.authMethod);
+  }
+  if (options.authProfileRef !== undefined) {
+    where.push("auth_profile_ref = ?");
+    params.push(options.authProfileRef);
+  }
+  if (options.sourceKind === null) where.push("source_kind IS NULL");
+  else if (options.sourceKind !== undefined) {
+    where.push("source_kind = ?");
+    params.push(options.sourceKind);
   }
   if (options.status) {
     where.push("status = ?");
@@ -396,20 +458,233 @@ export function setRuntimeCredentialEnabled(id: string, enabled: boolean): Runti
         | { id: string; status: RuntimeCredentialStatus }
         | undefined;
       if (!existing) throw new Error(`Runtime credential not found: ${id}`);
-      const status = enabled && existing.status === "disabled" ? "healthy" : !enabled ? "disabled" : existing.status;
+      let status: RuntimeCredentialStatus =
+        enabled && existing.status === "disabled" ? "healthy" : !enabled ? "disabled" : existing.status;
+      const current = getRuntimeCredential(id);
+      const shapeMismatch =
+        enabled && status === "healthy" && current ? findRuntimeCredentialSecretShapeMismatch(current) : null;
+      if (shapeMismatch) status = "invalid";
       db.prepare("UPDATE runtime_credentials SET enabled = ?, status = ?, updated_at = ? WHERE id = ?").run(
         enabled ? 1 : 0,
         status,
         now,
         id,
       );
+      if (shapeMismatch) applyRuntimeCredentialShapeInvalid(db, id, shapeMismatch.message, now);
     },
     { label: "runtime-credential-enabled" },
   );
   return getRuntimeCredential(id) ?? failMissingCredential(id);
 }
 
-export function resetRuntimeCredentialHealth(id: string): RuntimeCredentialHealthTransition {
+export const RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH = 80;
+
+/** A runtime provider, upstream provider or auth method that does not follow the identifier grammar. */
+export class RuntimeCredentialIdentifierError extends Error {
+  constructor(readonly field: RuntimeCredentialIdentifierField) {
+    super(runtimeCredentialIdentifierMessage(field));
+    this.name = "RuntimeCredentialIdentifierError";
+  }
+}
+
+/** Refuse an identifier field outside the grammar (raw value; undefined or null is absent, any string is checked, empty included). */
+export function assertRuntimeCredentialIdentifiers(input: {
+  runtimeProvider?: string | null;
+  upstreamProvider?: string | null;
+  authMethod?: string | null;
+}): void {
+  for (const field of RUNTIME_CREDENTIAL_IDENTIFIER_FIELDS) {
+    const value = input[field];
+    if (value === undefined || value === null) continue;
+    if (!isRuntimeCredentialIdentifier(value)) throw new RuntimeCredentialIdentifierError(field);
+  }
+}
+
+/** A rename was refused for the label itself: `invalid` (usage error) or `conflict` (already used). */
+export class RuntimeCredentialLabelError extends Error {
+  constructor(
+    readonly kind: "invalid" | "conflict",
+    message: string,
+  ) {
+    super(message);
+    this.name = "RuntimeCredentialLabelError";
+  }
+}
+
+export interface RuntimeCredentialRename {
+  credentialId: string;
+  runtimeProvider: string;
+  previousLabel: string;
+  label: string;
+  changed: boolean;
+}
+
+/**
+ * Validate a new credential label. The label never takes part in pool selection
+ * or session compatibility, and the stored fingerprint is not recomputed from it
+ * (the fingerprint is frozen at creation and still encodes the original label).
+ * It is, however, the lookup key of the provider setup commands
+ * (`runtime providers claude|codex|grok configure|login`), so a rename must be
+ * followed by `--label <new>` on the next reconfigure. It must stay free of control
+ * and bidi characters (it lands in logs and terminals) and short enough to read.
+ */
+export function normalizeRuntimeCredentialLabel(raw: string): string {
+  // The raw value first: a control at an edge must not be trimmed away before the rule sees it.
+  assertRuntimeCredentialLabelPrintable(raw);
+  const label = raw.trim();
+  if (!label) throw new RuntimeCredentialLabelError("invalid", "Credential label is required");
+  if (label.length > RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH) {
+    throw new RuntimeCredentialLabelError(
+      "invalid",
+      `Credential label is too long (max ${RUNTIME_CREDENTIAL_LABEL_MAX_LENGTH} UTF-16 code units)`,
+    );
+  }
+  assertRuntimeCredentialLabelPrintable(label);
+  return label;
+}
+
+/** Refuse a label with a control, separator, bidi, invisible character or lone surrogate (create, import, provider setup and rename). */
+export function assertRuntimeCredentialLabelPrintable(label: string): void {
+  if (hasUnsafeRuntimeCredentialLabelCharacter(label)) {
+    throw new RuntimeCredentialLabelError("invalid", RUNTIME_CREDENTIAL_LABEL_UNSAFE_MESSAGE);
+  }
+}
+
+export { displayRuntimeCredentialIdentifier, displayRuntimeCredentialLabel, displayRuntimeCredentialText };
+
+export function resolveRuntimeCredentialRename(
+  db: ReturnType<typeof getDb>,
+  id: string,
+  rawLabel: string,
+): RuntimeCredentialRename {
+  const existing = db.prepare("SELECT id, label, runtime_provider FROM runtime_credentials WHERE id = ?").get(id) as
+    | { id: string; label: string; runtime_provider: string }
+    | undefined;
+  if (!existing) throw new Error(`Runtime credential not found: ${id}`);
+  const base = { credentialId: existing.id, runtimeProvider: existing.runtime_provider, previousLabel: existing.label };
+  // The requested label is the stored one: a no-op, whatever the label rules or other rows say. Credentials
+  // created by add/import may carry a duplicate or an over-long label; repeating it must never be refused.
+  if (
+    rawLabel === existing.label ||
+    (rawLabel.trim() === existing.label && !hasUnsafeRuntimeCredentialLabelCharacter(rawLabel))
+  ) {
+    return { ...base, label: existing.label, changed: false };
+  }
+  const label = normalizeRuntimeCredentialLabel(rawLabel);
+  const clash = db
+    .prepare("SELECT 1 AS found FROM runtime_credentials WHERE runtime_provider = ? AND label = ? AND id <> ? LIMIT 1")
+    .get(existing.runtime_provider, label, id) as { found: number } | undefined;
+  if (clash) {
+    throw new RuntimeCredentialLabelError(
+      "conflict",
+      `Credential label "${label}" is already used by another credential of runtime provider ${existing.runtime_provider}`,
+    );
+  }
+  return { ...base, label, changed: existing.label !== label };
+}
+
+// Delayed success, pressure or cooldown reports from another handle cannot
+// turn a failed login into a slot that recovers on a timer.
+function rejectedCodexProfile(db: Database, id: string): boolean {
+  return Boolean(
+    db
+      .query(`SELECT 1 FROM runtime_credentials
+    WHERE id=? AND runtime_provider='codex' AND source_kind='provider-profile'
+    AND last_error_reason='auth_invalid' AND status IN ('invalid','needs_reauth')`)
+      .get(id),
+  );
+}
+
+interface ProfileCheck {
+  credential: RuntimeCredentialRecord;
+  health: RuntimeCredentialHealth;
+  claim: string;
+  isCurrentRevision: () => boolean;
+}
+
+function sameProfileFailure(
+  db: Database,
+  c: RuntimeCredentialRecord,
+  h: RuntimeCredentialHealth,
+  now: number,
+): boolean {
+  return Boolean(
+    db
+      .query(`SELECT 1 FROM runtime_credentials c JOIN runtime_credential_health h ON h.credential_id=c.id
+ WHERE c.id=? AND c.enabled=1 AND c.status IN ('invalid','needs_reauth') AND c.last_error_reason='auth_invalid'
+ AND c.updated_at=? AND c.fingerprint=? AND c.auth_profile_ref=? AND h.last_failure_at=? AND h.request_count=?
+ AND NOT EXISTS (SELECT 1 FROM runtime_credential_windows WHERE credential_id=c.id AND until_ms>?)`)
+      .get(c.id, c.updatedAt, c.fingerprint, c.authProfileRef ?? null, h.lastFailureAt ?? null, h.requestCount, now),
+  );
+}
+
+// Serialize across processes and leave a bounded cooldown after a crashed probe.
+export function claimProfileCheck(
+  c: RuntimeCredentialRecord,
+  h: RuntimeCredentialHealth,
+  revision: string,
+  clock: () => number,
+): string | undefined {
+  return executeWrite(
+    getDb(),
+    (db) => {
+      const now = clock();
+      if (!sameProfileFailure(db, c, h, now)) return;
+      const claim = randomUUID();
+      const retryMs = 300_000;
+      const changedMs = 30_000;
+      const result = db
+        .query(`INSERT INTO runtime_profile_checks(credential_id,revision,claim,retry_at) VALUES(?,?,?,?)
+ ON CONFLICT(credential_id) DO UPDATE SET revision=excluded.revision,claim=excluded.claim,retry_at=excluded.retry_at
+ WHERE retry_at<=? OR (revision<>excluded.revision AND retry_at<=?)`)
+        .run(c.id, revision, claim, now + retryMs, now, now + retryMs - changedMs);
+      return result.changes ? claim : undefined;
+    },
+    { label: "runtime-profile-check" },
+  );
+}
+
+interface ExpiryCheck {
+  credential: RuntimeCredentialRecord;
+  health: RuntimeCredentialHealth | null;
+  checkedAt: number;
+}
+
+// The caller read the pool outside the write transaction. Never let an old
+// expiry clear a concurrent refusal, replacement or longer account window.
+function sameExpiredCredential(db: Database, proof: ExpiryCheck): boolean {
+  const { credential: c, health: h, checkedAt } = proof;
+  return Boolean(
+    db
+      .query(`SELECT 1 FROM runtime_credentials c
+    LEFT JOIN runtime_credential_health h ON h.credential_id=c.id
+    WHERE c.id=? AND c.enabled=1 AND c.status=? AND c.status IN ('cooldown','exhausted')
+      AND c.updated_at=? AND c.fingerprint=? AND c.reset_at IS ?
+      AND h.updated_at IS ? AND h.request_count IS ? AND h.cooldown_until IS ? AND h.reset_at IS ?
+      AND COALESCE(c.reset_at,0)<=? AND COALESCE(h.cooldown_until,0)<=? AND COALESCE(h.reset_at,0)<=?
+      AND NOT EXISTS (SELECT 1 FROM runtime_credential_windows WHERE credential_id=c.id AND until_ms>?)`)
+      .get(
+        c.id,
+        c.status,
+        c.updatedAt,
+        c.fingerprint,
+        c.resetAt ?? null,
+        h?.updatedAt ?? null,
+        h?.requestCount ?? null,
+        h?.cooldownUntil ?? null,
+        h?.resetAt ?? null,
+        checkedAt,
+        checkedAt,
+        checkedAt,
+        checkedAt,
+      ),
+  );
+}
+
+export function resetRuntimeCredentialHealth(
+  id: string,
+  proof?: ProfileCheck | ExpiryCheck,
+): RuntimeCredentialHealthTransition {
   ensureRuntimeCredentialTables();
   const now = Date.now();
   executeWrite(
@@ -417,6 +692,20 @@ export function resetRuntimeCredentialHealth(id: string): RuntimeCredentialHealt
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(id);
       if (!existing) throw new Error(`Runtime credential not found: ${id}`);
+      if (proof) {
+        if (id !== proof.credential.id) return;
+        if ("checkedAt" in proof) {
+          if (!sameExpiredCredential(db, proof)) return;
+        } else if (
+          !sameProfileFailure(db, proof.credential, proof.health, now) ||
+          !db.query("SELECT 1 FROM runtime_profile_checks WHERE credential_id=? AND claim=?").get(id, proof.claim) ||
+          !proof.isCurrentRevision()
+        ) {
+          return;
+        }
+      }
+      db.run("DELETE FROM runtime_profile_checks WHERE credential_id=?", [id]);
+      db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [id]);
       db.prepare(
         `
         UPDATE runtime_credentials
@@ -442,6 +731,9 @@ export function resetRuntimeCredentialHealth(id: string): RuntimeCredentialHealt
         WHERE credential_id = ?
       `,
       ).run(now, id);
+      const refreshed = getRuntimeCredential(id);
+      const shapeMismatch = refreshed?.enabled ? findRuntimeCredentialSecretShapeMismatch(refreshed) : null;
+      if (shapeMismatch) applyRuntimeCredentialShapeInvalid(db, id, shapeMismatch.message, now);
     },
     { label: "runtime-credential-reset-health" },
   );
@@ -449,6 +741,55 @@ export function resetRuntimeCredentialHealth(id: string): RuntimeCredentialHealt
     credential: getRuntimeCredential(id) ?? failMissingCredential(id),
     health: getRuntimeCredentialHealth(id) ?? failMissingHealth(id),
   };
+}
+
+/**
+ * Re-read healthy credentials whose bound secret is present in `env` and mark
+ * shape mismatches invalid. Only call this with the daemon's env: a CLI shell
+ * can hold different values, so read commands warn instead of persisting.
+ */
+export function reconcileRuntimeCredentialSecretShapes(env: Record<string, string | undefined> = process.env): number {
+  ensureRuntimeCredentialTables();
+  const items: RuntimeCredentialRecord[] = [];
+  for (let offset = 0; ; offset += 500) {
+    const page = listRuntimeCredentials({ includeDisabled: true, limit: 500, offset });
+    items.push(...page.items);
+    if (page.items.length === 0 || offset + page.items.length >= page.total) break;
+  }
+  const pending = items.flatMap((credential) => {
+    if (!credential.enabled || (credential.status !== "healthy" && credential.status !== "unknown")) return [];
+    const mismatch = findRuntimeCredentialSecretShapeMismatch(credential, env);
+    return mismatch ? [{ id: credential.id, message: mismatch.message }] : [];
+  });
+  if (!pending.length) return 0;
+  const now = Date.now();
+  executeWrite(
+    getDb(),
+    (db) => {
+      for (const item of pending) applyRuntimeCredentialShapeInvalid(db, item.id, item.message, now);
+    },
+    { label: "runtime-credential-shape-reconcile" },
+  );
+  return pending.length;
+}
+
+export function applyRuntimeCredentialShapeInvalid(
+  db: Database,
+  credentialId: string,
+  message: string,
+  now = Date.now(),
+): void {
+  db.prepare(
+    `
+    UPDATE runtime_credentials
+    SET status = CASE WHEN enabled = 1 THEN 'invalid' ELSE status END,
+        last_error_code = 'secret_shape_mismatch',
+        last_error_reason = 'auth_invalid',
+        last_error_message_redacted = ?,
+        updated_at = ?
+    WHERE id = ?
+  `,
+  ).run(message, now, credentialId);
 }
 
 export function getRuntimeCredentialActiveAttemptCount(credentialId: string): number {
@@ -591,6 +932,12 @@ export function recordRuntimeCredentialSuccess(
     (db) => {
       const existing = db.prepare("SELECT id FROM runtime_credentials WHERE id = ?").get(credentialId);
       if (!existing) throw new Error(`Runtime credential not found: ${credentialId}`);
+      if (rejectedCodexProfile(db, credentialId)) return;
+      // A late success from a different handle cannot erase an active account limit.
+      if (
+        db.query("SELECT 1 FROM runtime_credential_windows WHERE credential_id=? AND until_ms>?").get(credentialId, now)
+      )
+        return;
       db.prepare(
         `
         UPDATE runtime_credentials
@@ -634,13 +981,81 @@ export function recordRuntimeCredentialFailure(
   ensureRuntimeCredentialTables();
   const credential = getRuntimeCredential(credentialId);
   if (!credential) throw new Error(`Runtime credential not found: ${credentialId}`);
+  // Structured/header resets must respect the same horizon as textual notices.
+  // Preserve the refusal, but never display an invalid date or pin the slot indefinitely.
+  if (
+    isAccountWindow(signal) &&
+    signal.resetAt !== undefined &&
+    (!Number.isFinite(signal.resetAt) || signal.resetAt > now + MAX_RESET_HORIZON_MS)
+  ) {
+    signal = { ...signal, resetAt: undefined, retryAfterMs: undefined };
+  }
   const nextStatus = statusForFailure(credential, signal);
-  const cooldownUntil = cooldownUntilForFailure(signal, now);
+  const cooldownUntil =
+    signal.scope === "provider" && signal.kind === "rate_limited" ? undefined : cooldownUntilForFailure(signal, now);
   const providerHealth = providerHealthForSignal(signal, now);
 
   executeWrite(
     getDb(),
     (db) => {
+      if (providerHealth) {
+        db.prepare(
+          `
+          INSERT INTO runtime_provider_health (
+            id, runtime_provider, upstream_provider, model, scope, kind, cooldown_until, last_request_id, reason, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET
+            kind = excluded.kind,
+            cooldown_until = excluded.cooldown_until,
+            last_request_id = excluded.last_request_id,
+            reason = excluded.reason,
+            updated_at = excluded.updated_at
+        `,
+        ).run(
+          providerHealth.id,
+          providerHealth.runtimeProvider,
+          providerHealth.upstreamProvider ?? null,
+          providerHealth.model ?? null,
+          providerHealth.scope ?? null,
+          providerHealth.kind,
+          providerHealth.cooldownUntil ?? null,
+          providerHealth.lastRequestId ?? null,
+          providerHealth.reason ?? null,
+          now,
+        );
+      }
+      const nativeProfile = credential.runtimeProvider === "codex" && credential.sourceKind === "provider-profile";
+      const accountWindow =
+        isAccountWindow(signal) && cooldownUntil !== undefined && cooldownUntil > now && signal.retryableByCredential;
+      // Commit a deadline and its provider evidence together, in either order
+      // relative to a 401. A shorter report cannot shorten health either.
+      if (nativeProfile && accountWindow) {
+        const recorded = db
+          .query(`INSERT INTO runtime_credential_windows(credential_id,until_ms,provider_reset) VALUES(?,?,?)
+          ON CONFLICT(credential_id) DO UPDATE SET until_ms=excluded.until_ms,provider_reset=excluded.provider_reset
+          WHERE excluded.until_ms>until_ms`)
+          .run(credentialId, cooldownUntil, signal.resetAt ?? null);
+        if (!recorded.changes) return;
+      }
+      if (signal.kind !== "auth_invalid" && rejectedCodexProfile(db, credentialId)) return;
+      if (signal.scope === "provider") {
+        // A provider throttle must not remove an existing account deadline,
+        // including an ordinary cooldown with no confirmed window.
+        if (
+          signal.kind === "rate_limited" &&
+          db
+            .query("SELECT 1 FROM runtime_credential_health WHERE credential_id=? AND cooldown_until>?")
+            .get(credentialId, now)
+        )
+          return;
+        // Shared pressure from an overlapping handle cannot replace an account reset.
+        if (
+          db
+            .query("SELECT 1 FROM runtime_credential_windows WHERE credential_id=? AND until_ms>?")
+            .get(credentialId, now)
+        )
+          return;
+      }
       db.prepare(
         `
         UPDATE runtime_credentials
@@ -689,30 +1104,15 @@ export function recordRuntimeCredentialFailure(
         now,
       );
 
-      if (providerHealth) {
-        db.prepare(
-          `
-          INSERT INTO runtime_provider_health (
-            id, runtime_provider, upstream_provider, model, scope, kind, cooldown_until, last_request_id, reason, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET
-            kind = excluded.kind,
-            cooldown_until = excluded.cooldown_until,
-            last_request_id = excluded.last_request_id,
-            reason = excluded.reason,
-            updated_at = excluded.updated_at
-        `,
-        ).run(
-          providerHealth.id,
-          providerHealth.runtimeProvider,
-          providerHealth.upstreamProvider ?? null,
-          providerHealth.model ?? null,
-          providerHealth.scope ?? null,
-          providerHealth.kind,
-          providerHealth.cooldownUntil ?? null,
-          providerHealth.lastRequestId ?? null,
-          providerHealth.reason ?? null,
-          now,
+      if (nativeProfile) return;
+      db.run("DELETE FROM runtime_credential_windows WHERE credential_id=?", [credentialId]);
+      // Only a proven account/credential constraint permits an automatic slot change.
+      // The synthetic hourly recheck is never the provider's promised reset.
+      if (accountWindow) {
+        db.run(
+          `INSERT OR REPLACE INTO runtime_credential_windows(credential_id,until_ms,provider_reset)
+                VALUES(?,?,?)`,
+          [credentialId, cooldownUntil, signal.resetAt ?? null],
         );
       }
     },
@@ -739,6 +1139,12 @@ export function recordRuntimeCredentialLimitPressure(
   executeWrite(
     getDb(),
     (db) => {
+      if (rejectedCodexProfile(db, credentialId)) return;
+      // A pressure estimate is weaker evidence than a live account rejection.
+      if (
+        db.query("SELECT 1 FROM runtime_credential_windows WHERE credential_id=? AND until_ms>?").get(credentialId, now)
+      )
+        return;
       db.prepare(
         `
         UPDATE runtime_credentials
@@ -844,8 +1250,11 @@ export function serializeRuntimeCredential(
 }
 
 function validateRuntimeCredentialInput(input: RuntimeCredentialInput): void {
+  // The raw value, first: a control at an edge must not be trimmed away before the rule sees it.
+  assertRuntimeCredentialLabelPrintable(input.label);
   if (!input.label.trim()) throw new Error("Credential label is required");
-  if (!input.runtimeProvider.trim()) throw new Error("Runtime provider is required");
+  if (typeof input.runtimeProvider !== "string") throw new Error("Runtime provider is required");
+  assertRuntimeCredentialIdentifiers(input);
   if (input.authMethod === "model-broker") {
     throw new Error("Model-broker routes must be leased by a registered broker, not stored as local credentials");
   }
@@ -948,7 +1357,7 @@ function statusForFailure(
   signal: RuntimeCredentialFailureSignal,
 ): RuntimeCredentialStatus {
   if (!credential.enabled) return "disabled";
-  if (signal.kind === "rate_limited") return "cooldown";
+  if (signal.kind === "rate_limited" && signal.scope !== "provider") return "cooldown";
   if (signal.kind === "quota_exhausted" || signal.kind === "billing_blocked") return "exhausted";
   if (signal.kind === "auth_invalid") return credential.authMethod?.includes("oauth") ? "needs_reauth" : "invalid";
   if (signal.kind === "permission_denied")
@@ -956,11 +1365,26 @@ function statusForFailure(
   return credential.status === "disabled" ? "disabled" : credential.status;
 }
 
+/**
+ * Re-check window for an exhausted quota whose reset time the provider did not
+ * give in any form (event, header or notice text). Provider usage windows
+ * (Claude five-hour and weekly, Codex windows) can reset at any hour, so a
+ * 24-hour guess kept a credential out of the pool for up to a day after its
+ * limit had already reset (27/11: a weekly limit that reset at 14:00 stayed
+ * blocked until 11:25 the next day and emptied the pool). Re-checking hourly
+ * costs at most one failed attempt per hour on a credential that is still
+ * exhausted; that attempt is classified again and re-arms the window.
+ */
+const UNKNOWN_QUOTA_RESET_RECHECK_MS = 60 * 60_000;
+/** Billing blocks clear on a payment, not on a usage window; keep the day. */
+const BILLING_BLOCK_RECHECK_MS = 24 * 60 * 60_000;
+
 function cooldownUntilForFailure(signal: RuntimeCredentialFailureSignal, now: number): number | undefined {
   if (signal.resetAt) return signal.resetAt;
   if (signal.retryAfterMs) return now + signal.retryAfterMs;
   if (signal.kind === "rate_limited") return now + 60_000;
-  if (signal.kind === "quota_exhausted" || signal.kind === "billing_blocked") return now + 24 * 60 * 60_000;
+  if (signal.kind === "quota_exhausted") return now + UNKNOWN_QUOTA_RESET_RECHECK_MS;
+  if (signal.kind === "billing_blocked") return now + BILLING_BLOCK_RECHECK_MS;
   return undefined;
 }
 

@@ -1,6 +1,14 @@
 import { getAccountForAgent, type AgentConfig } from "../router/index.js";
+import { getContactDetails } from "../contacts.js";
+import { logger } from "../utils/logger.js";
+import { approvalOrigin, readApprovalSourceHint } from "./context-source.js";
+import { resolveBridgeInvocation } from "../bridge/authority.js";
+import { assertBridgeProvider, isBridgeSessionRef } from "../bridge/isolation.js";
 import {
   dbGetContext,
+  dbGetAgent,
+  dbGetSessionDefaultChatId,
+  dbRenewActiveContext,
   dbUpdateContextCapabilities,
   dbUpdateContextRuntimeState,
   type ContextCapability,
@@ -9,19 +17,27 @@ import {
 } from "../router/router-db.js";
 import {
   buildEffectiveCapabilities,
-  hasAnyCapability,
   TURN_SCOPED_AUTHORITY_KIND,
   type AuthorityPrincipal,
 } from "../permissions/delegation.js";
 import {
   AGENT_IDENTITY_AUTHORITY_MODE,
-  AGENT_IDENTITY_AUTHORITY_RESOLVER,
-  AGENT_IDENTITY_SUBJECT_TYPE,
-  buildAgentIdentitySubjectId,
   type AgentIdentityCompartment,
 } from "../permissions/agent-identity-permissions-provider.js";
-import { materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
-import { consoleIdentityFromBinding, readCachedActorBinding } from "../cloud-auth/actor-bindings.js";
+import {
+  resolveContactChatOverlay,
+  type ContactChatOverlay,
+} from "../permissions/contact-policy-permissions-provider.js";
+import { canWithCapabilities } from "../permissions/capability-snapshot.js";
+import {
+  confinedToSessionWorkspace,
+  isTurnHeldBelowAgent,
+  RAVI_TURN_HELD_BELOW_AGENT_ENV,
+  RAVI_TURN_OWNER_AUTHORITY_ENV,
+} from "../permissions/source/hold.js";
+import { ensureSessionScratchDir } from "../permissions/provider-config-paths.js";
+import { isActorBreakGlassDeny } from "../permissions/actor-break-glass.js";
+import { consoleIdentityFromBinding, readActorBindingForActiveLogin } from "../cloud-auth/actor-bindings.js";
 import { dbResolveActiveTaskBindingForSession } from "../tasks/task-db.js";
 import type { TaskRuntimeResolution } from "../tasks/types.js";
 import { buildRuntimeEnv, buildTaskRuntimeEnv } from "./host-env.js";
@@ -34,9 +50,32 @@ import {
   revokeRuntimeContext,
   snapshotAgentCapabilities,
 } from "./runtime-context-store.js";
+import { revokeRuntimeContextDependents } from "./context-registry.js";
+import { holdTurnContextForLiveJobs } from "../jobs/continuation.js";
 import type { RuntimeCapabilities, RuntimeProviderId } from "./types.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
 import { resolveRuntimeTurnOrigin } from "./turn-origin.js";
+import { readCronRunAuthority } from "../cron/authority.js";
+import { readTriggerRunAuthority } from "../triggers/authority.js";
+import { TURN_REPLY_TARGET_METADATA_KEY, type TurnReplyTarget } from "./turn-reply-target.js";
+import { isRuntimeContextLive } from "./context-liveness.js";
+import { isWorkHandoff, resolveHumanRequestCaller } from "./human-request.js";
+import { resolvePersonCredentialCaller } from "./person-credential.js";
+import { MCP_CALL_ID_PATTERN } from "../mcp/calls-db.js";
+import { getLocalPermissionSource } from "../permissions/source/local-default.js";
+import {
+  resolveActorPrincipal,
+  resolveActorResolution,
+  resolveSurfacePrincipal,
+} from "../permissions/source/turn-actor.js";
+import { deriveRelayCaller, type RelayCaller } from "../permissions/source/relay-caller.js";
+import { deriveTurnPower } from "../permissions/source/turn-power.js";
+import {
+  carriesOwnerAuthority,
+  isNarrowedRelay,
+  isOverlayActive,
+  issuedIdentityStillHolds,
+} from "../permissions/source/issued-marks.js";
 
 export interface RuntimeRequestContextOptions {
   dbSessionKey: string;
@@ -49,6 +88,165 @@ export interface RuntimeRequestContextOptions {
   runtimeResolution: TaskRuntimeResolution;
   resolvedSource?: RuntimeMessageTarget;
   approvalSource?: RuntimeMessageTarget;
+}
+
+/** Host-owned lease: token use alone must never extend an invocation's authority. */
+export function startActiveRuntimeRequestContextLease(
+  options: RuntimeRequestContextOptions & {
+    runtimeContext: ContextRecord;
+    isActive: () => boolean;
+    signal: AbortSignal;
+    /**
+     * Whether the abort is a newer message superseding this turn (not an
+     * explicit stop). Only then is the revocation recorded as superseded.
+     */
+    abortedBySuccessor?: () => boolean;
+  },
+): () => void {
+  const issued = structuredClone(options.runtimeContext);
+  // Bridge credentials and delegated children have independent lifetimes.
+  if (
+    issued.kind !== TURN_SCOPED_AUTHORITY_KIND ||
+    issued.metadata?.authorityMode !== AGENT_IDENTITY_AUTHORITY_MODE ||
+    issued.metadata?.parentContextId ||
+    issued.metadata?.bridgeTurnId
+  )
+    return () => {};
+  const prompt = structuredClone(options.prompt);
+  const resolvedSource = options.resolvedSource ? structuredClone(options.resolvedSource) : undefined;
+  let stopped = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const stop = (cascade = false, reason = "turn_context_completed") => {
+    if (stopped) return;
+    stopped = true;
+    if (timer) clearInterval(timer);
+    options.signal.removeEventListener("abort", onAbort);
+    // Cached host services must stop authorizing even if persistence fails.
+    if (options.runtimeContext.contextId === issued.contextId) options.runtimeContext.revokedAt = Date.now();
+    try {
+      const stored = dbGetContext(issued.contextId);
+      if (!stored) return;
+      // A detached job this turn registered is still running: the context is
+      // held for it, an allowlist of reads and the job itself only (`jobs/continuation.ts`),
+      // instead of revoked. What borrowed the turn's authority still ends here.
+      if (holdTurnContextForLiveJobs(issued.contextId, reason)) {
+        revokeRuntimeContextDependents(issued.contextId, { cascade, reason });
+        return;
+      }
+      const revoked = revokeRuntimeContext(issued.contextId, { cascade, reason }).context;
+      if (options.runtimeContext.contextId === issued.contextId)
+        replaceRuntimeContextSnapshot(options.runtimeContext, revoked);
+    } catch (error) {
+      logger.child("runtime:context-lease").error("Failed to persist turn context revocation", {
+        contextId: issued.contextId,
+        error,
+      });
+    }
+  };
+  const onAbort = () =>
+    stop(true, options.abortedBySuccessor?.() === true ? "turn_context_superseded" : "turn_context_aborted");
+  const renew = () => {
+    if (stopped) return;
+    if (!options.isActive() || options.runtimeContext.contextId !== issued.contextId) {
+      stop();
+      return;
+    }
+    try {
+      const stored = dbGetContext(issued.contextId);
+      // Never revive an expired/revoked/deleted credential, including a revoke
+      // racing the previous heartbeat. Rotation revokes only the captured id.
+      if (!stored || !isRuntimeContextLive(stored) || !dbGetAgent(options.agent.id)) {
+        stop(true, "turn_context_not_live");
+        return;
+      }
+      const actor = issued.metadata?.actorPrincipal;
+      const actorId = typeof actor === "string" && actor.startsWith("contact:") ? actor.slice(8) : undefined;
+      const relayContact = issued.metadata?.relayCallerContactId;
+      const contacts = [actorId, typeof relayContact === "string" ? relayContact : undefined];
+      for (const contactId of contacts) {
+        if (!contactId) continue;
+        const contact = getContactDetails(contactId, { includeDuplicateCandidates: false });
+        if (!contact || contact.policy?.status === "blocked" || contact.policy?.optOut) {
+          stop(true, "turn_actor_no_longer_eligible");
+          return;
+        }
+      }
+      if (typeof actor === "string" && actor.startsWith("agent:") && !dbGetAgent(actor.slice(6))) {
+        stop(true, "turn_actor_no_longer_eligible");
+        return;
+      }
+      const current = deriveRuntimeContextForPrompt({
+        agentId: options.agent.id,
+        sessionKey: options.dbSessionKey,
+        sessionName: options.sessionName,
+        prompt,
+        resolvedSource,
+        capabilities: buildRuntimeContextCapabilities(options.agent.id, options.sessionName, prompt),
+        metadata: issued.metadata ?? {},
+      });
+      const sameIdentity = issuedIdentityStillHolds(issued.metadata, current.metadata);
+      // `deny_*` (a person held below break-glass) is never fed to the
+      // intersection: a deny of the admin shortcut would erase every key.
+      const positive = (capabilities: ContextCapability[]) =>
+        capabilities.filter((capability) => !isActorBreakGlassDeny(capability));
+      const retained = buildEffectiveCapabilities({
+        agentCapabilities: positive(issued.capabilities),
+        actorCapabilities: positive(current.capabilities),
+      });
+      const capabilityKeys = (capabilities: ContextCapability[]) =>
+        [
+          ...new Set(
+            capabilities.map(({ permission, objectType, objectId }) => `${permission}:${objectType}:${objectId}`),
+          ),
+        ].sort();
+      const retainedKeys = new Set(capabilityKeys(retained));
+      // `deny_*` entries (a person held below break-glass) are not positive
+      // authority: compare positive keys only. A deny the current authority
+      // has and the issued one lacks is a reduction, so it revokes.
+      const issuedPositive = positive(issued.capabilities);
+      const issuedDenyKeys = new Set(capabilityKeys(issued.capabilities.filter(isActorBreakGlassDeny)));
+      // A break-glass deny present now but absent from the issued context
+      // revokes only if the issued positive capabilities allowed its target
+      // (e.g. an owner losing the owner tag mid-turn). A new deny over a
+      // target the issued turn could not reach (e.g. the agent promoted to
+      // full-access mid-turn) is not a reduction and does not revoke; the
+      // stored capabilities are never widened by renewal either way.
+      const newDeny = current.capabilities.filter(isActorBreakGlassDeny).some((deny) => {
+        const [key] = capabilityKeys([deny]);
+        if (!key || issuedDenyKeys.has(key)) return false;
+        const target = deny.permission.slice("deny_".length);
+        return canWithCapabilities(issuedPositive, target, deny.objectType, deny.objectId);
+      });
+      if (!sameIdentity || newDeny || !capabilityKeys(issuedPositive).every((key) => retainedKeys.has(key))) {
+        stop(true, "turn_authority_reduced");
+        return;
+      }
+      // Atomic update checks liveness again. Capabilities, source and provenance
+      // are unchanged; grants added mid-turn only apply on the next turn.
+      const renewed = dbRenewActiveContext(issued.contextId, stored.expiresAt, DEFAULT_DERIVED_CONTEXT_TTL_MS);
+      if (!renewed) {
+        stop(true, "turn_context_not_live");
+        return;
+      }
+      replaceRuntimeContextSnapshot(options.runtimeContext, renewed);
+    } catch (error) {
+      logger.child("runtime:context-lease").warn("Active turn authority revalidation failed", {
+        contextId: issued.contextId,
+        error,
+      });
+      stop(true, "turn_authority_revalidation_failed");
+    }
+  };
+  options.signal.addEventListener("abort", onAbort, { once: true });
+  if (options.signal.aborted) onAbort();
+  // Relay narrowing carries historical caller snapshots. Their individual
+  // grant revocation is not fully represented in relay lineage, so preserve
+  // the original bounded lifetime until that authority can be revalidated.
+  else if (!isNarrowedRelay(issued.metadata)) {
+    timer = setInterval(renew, 60_000);
+    timer.unref();
+  }
+  return () => stop();
 }
 
 export function buildRuntimeRequestContext(options: RuntimeRequestContextOptions) {
@@ -65,6 +263,7 @@ export function buildRuntimeRequestContext(options: RuntimeRequestContextOptions
     approvalSource,
   } = options;
 
+  if (prompt._bridgeTurnId || isBridgeSessionRef(dbSessionKey)) assertBridgeProvider(runtimeProviderId);
   const capabilities = buildRuntimeContextCapabilities(agent.id, sessionName, prompt);
   // A fresh runtime launch owns the session's authority slot. Any turn-scoped
   // context still live here belongs to a runtime that is already gone: idle
@@ -84,6 +283,7 @@ export function buildRuntimeRequestContext(options: RuntimeRequestContextOptions
     resolvedSource,
     capabilities,
     metadata: buildRuntimeContextMetadata({
+      sessionKey: dbSessionKey,
       prompt,
       resolvedSource,
       runtimeProviderId,
@@ -139,7 +339,11 @@ export function refreshRuntimeRequestContextForTurn(options: {
   runtimeResolution: TaskRuntimeResolution;
   resolvedSource?: RuntimeMessageTarget;
   approvalSource?: RuntimeMessageTarget;
+  /** Where this turn's answer goes, as the runtime bound it for the turn. */
+  replyTarget?: TurnReplyTarget;
 }): ContextRecord {
+  if (options.prompt._bridgeTurnId || isBridgeSessionRef(options.dbSessionKey))
+    assertBridgeProvider(options.runtimeProviderId);
   const derived = deriveRuntimeContextForPrompt({
     agentId: options.agent.id,
     sessionKey: options.dbSessionKey,
@@ -148,12 +352,14 @@ export function refreshRuntimeRequestContextForTurn(options: {
     resolvedSource: options.resolvedSource,
     capabilities: buildRuntimeContextCapabilities(options.agent.id, options.sessionName, options.prompt),
     metadata: buildRuntimeContextMetadata({
+      sessionKey: options.dbSessionKey,
       prompt: options.prompt,
       resolvedSource: options.resolvedSource,
       runtimeProviderId: options.runtimeProviderId,
       model: options.model,
       runtimeResolution: options.runtimeResolution,
-      approvalSource: options.approvalSource,
+      approvalSource: options.prompt._approvalSource,
+      replyTarget: options.replyTarget,
     }),
   });
 
@@ -181,7 +387,7 @@ export function refreshRuntimeRequestContextForTurn(options: {
         reason: "turn_context_rotated",
       });
     }
-    Object.assign(options.runtimeContext, nextContext);
+    replaceRuntimeContextSnapshot(options.runtimeContext, nextContext);
   }
 
   options.toolContext.contextId = options.runtimeContext.contextId;
@@ -276,15 +482,38 @@ function deriveRuntimeContextForPrompt(options: {
   metadata: Record<string, unknown>;
   source: ContextSource | undefined;
 } {
-  const identity = buildAgentIdentityRuntimeContextInputForPrompt(options);
-  return {
-    capabilities: identity.capabilities,
-    metadata: {
-      ...options.metadata,
-      ...identity.metadata,
-    },
-    source: buildContextSource(options.resolvedSource),
-  };
+  if (options.prompt._bridgeTurnId || /^agent:[^:]+:console:[0-9a-f-]{36}$/.test(options.sessionKey)) {
+    if (!options.prompt._bridgeTurnId) throw new Error("Console turns require a fresh human delegation");
+    const bridge = resolveBridgeInvocation(options.prompt._bridgeTurnId, options.sessionKey, options.agentId);
+    return { ...bridge, metadata: { ...options.metadata, ...bridge.metadata } };
+  }
+  const identity = deriveAgentIdentityForTurn(options);
+  const turnOrigin = resolveRuntimeTurnOrigin(options.prompt._turnOrigin);
+  const callerContextId = turnOrigin?.callerContextId;
+  // A relay that is not the caller's own conversation (an answer through an Ask) narrows the turn
+  // through the caller context but never borrows its chat for approval cards.
+  const borrowsApprovalOrigin = turnOrigin?.borrowApprovalOrigin !== false;
+  // Older hints carry an empty account id; read them with the same tolerance as a stored hint.
+  const suppliedSource = readApprovalSourceHint(options.metadata.approvalSource);
+  // An exact caller with no origin must not fall back to a historical hint.
+  const caller = callerContextId ? dbGetContext(callerContextId) : undefined;
+  const approvalSource = !borrowsApprovalOrigin
+    ? undefined
+    : callerContextId
+      ? caller
+        ? approvalOrigin(caller)
+        : undefined
+      : suppliedSource;
+  // `source` is this turn's own origin only. A borrowed origin lives in `metadata.approvalSource`, which only the
+  // approval path reads, so no command, follow or delivery can take it as an implicit destination.
+  const source = buildContextSource(options.resolvedSource);
+  const metadata = { ...options.metadata, ...identity.metadata };
+  delete metadata.approvalSource;
+  delete metadata.approvalSourceOnly;
+  const borrowedSource = buildContextSource(approvalSource);
+  if (borrowedSource) metadata.approvalSource = borrowedSource;
+  if (!source && borrowedSource) metadata.approvalSourceOnly = true;
+  return { capabilities: identity.capabilities, metadata, source };
 }
 
 function persistRuntimeContextInPlace(
@@ -306,113 +535,286 @@ function persistRuntimeContextInPlace(
       source: derived.source,
       metadata: derived.metadata,
     });
-    Object.assign(runtimeContext, persisted);
+    replaceRuntimeContextSnapshot(runtimeContext, persisted);
     return true;
   } catch {
     return false;
   }
 }
 
-function buildAgentIdentityRuntimeContextInputForPrompt(options: {
-  agentId: string;
-  prompt: RuntimeLaunchPrompt;
-  resolvedSource?: RuntimeMessageTarget;
-  capabilities: ContextCapability[];
-}): {
+/** Keep host service references, but never inherit omitted fields from the previous turn. */
+function replaceRuntimeContextSnapshot(target: ContextRecord, snapshot: ContextRecord): void {
+  // The registry stores only key hashes: a snapshot read back for the same
+  // context carries no key, so the key already held in memory is kept.
+  const keptKey = !snapshot.contextKey && snapshot.contextId === target.contextId ? target.contextKey : undefined;
+  for (const key of Object.keys(target)) {
+    if (!Object.hasOwn(snapshot, key)) Reflect.deleteProperty(target, key);
+  }
+  Object.assign(target, snapshot);
+  if (keptKey) target.contextKey = keptKey;
+}
+
+function buildAgentIdentityRuntimeContextInputForPrompt(options: AgentIdentityTurnInput): {
   capabilities: ContextCapability[];
   metadata: Record<string, unknown>;
+  agentIdentityCapabilities: ContextCapability[];
 } {
-  const actorMetadata = resolveAuthorityActorMetadata(options.prompt, options.resolvedSource);
-  const actorPrincipal = resolveActorPrincipal(actorMetadata);
-  const surfacePrincipal = resolveSurfacePrincipal(actorMetadata);
+  const facts = options.facts ?? resolveTurnActorFacts(options);
+  const { actorMetadata, actorPrincipal, surfacePrincipal, actorResolution } = facts;
   const consoleBinding = resolveConsoleBindingMetadata(actorPrincipal);
   const actorDisplayName = cleanStringValue(actorMetadata?.senderName);
   const surfaceDisplayName = cleanStringValue(actorMetadata?.groupName);
-  const actorResolution = resolveActorResolution(
-    actorMetadata,
-    actorPrincipal,
-    hasPromptExternalAuthoritySurface(options.prompt),
-  );
+  const contactOverlay =
+    resolveStoredAutomationCreatorOverlay(options.prompt) ??
+    resolveUserOverlay(actorPrincipal, surfacePrincipal, actorMetadata);
 
-  return buildAgentIdentityRuntimeContextInput({
+  return deriveTurnPower({
     agentId: options.agentId,
-    prompt: options.prompt,
     capabilities: options.capabilities,
+    observationCapabilities: parseObservationPermissionGrants(options.prompt._observation?.permissionGrants),
+    compartment: resolveAgentIdentityCompartment(options.prompt, actorPrincipal, surfacePrincipal),
     actorPrincipal,
     actorResolution,
+    directHumanTurn: facts.directHumanTurn,
     surfacePrincipal,
     actorDisplayName,
     surfaceDisplayName,
     consoleBinding,
+    contactOverlay,
+    relayCaller: () => resolveRelayCaller(options.prompt),
   });
 }
 
-function buildAgentIdentityRuntimeContextInput(options: {
-  agentId: string;
-  prompt: RuntimeLaunchPrompt;
-  capabilities: ContextCapability[];
-  actorPrincipal: AuthorityPrincipal | null;
-  actorResolution: "resolved" | "missing_contact" | "not_applicable";
-  surfacePrincipal: AuthorityPrincipal | null;
-  actorDisplayName?: string;
-  surfaceDisplayName?: string;
-  consoleBinding?: { consoleUserId?: string; consoleOrgId?: string };
-}): {
+/** Who acted and where, as the issuer reads it from the prompt, and whether the host stamped it a direct human turn. */
+function resolveTurnActorFacts(options: AgentIdentityTurnInput) {
+  const actorMetadata = resolveAuthorityActorMetadata(options.prompt, options.resolvedSource, options.sessionKey);
+  const actorPrincipal = resolveActorPrincipal(actorMetadata);
+  const surfacePrincipal = resolveSurfacePrincipal(actorMetadata);
+  const actorResolution = resolveActorResolution(actorPrincipal, {
+    promptHasExternalSurface: hasPromptExternalAuthoritySurface(options.prompt),
+    actorHasExternalSurface: isExternalAuthoritySurface(actorMetadata),
+  });
+  return {
+    actorMetadata,
+    actorPrincipal,
+    surfacePrincipal,
+    actorResolution,
+    directHumanTurn: isDirectHumanTurn(options.prompt, actorPrincipal, actorResolution, options.resolvedSource),
+  };
+}
+
+/**
+ * The person and chat of a direct human turn (the host-stamped kind: no relay, job, observation or bridge), or null.
+ * Only such a turn is a person's turn the permission source can be asked about with ids alone.
+ */
+function directHumanTurnRef(
+  facts: TurnActorFacts,
+): { contactId: string; chatId: string; channel?: string; accountId?: string } | null {
+  if (!facts.directHumanTurn || facts.actorPrincipal?.subjectType !== "contact") return null;
+  if (facts.surfacePrincipal?.subjectType !== "chat") return null;
+  const channel = cleanStringValue(facts.actorMetadata?.channel);
+  const accountId = cleanStringValue(facts.actorMetadata?.accountId);
+  return {
+    contactId: facts.actorPrincipal.subjectId,
+    chatId: facts.surfacePrincipal.subjectId,
+    ...(channel ? { channel } : {}),
+    ...(accountId ? { accountId } : {}),
+  };
+}
+
+/**
+ * The identity derivation of a turn. A direct human turn is a question to the permission source (the one place that
+ * decides what a person's turn may do), asked with the turn itself; every other kind of turn (job, relay, cron, trigger,
+ * observation, task, bridge) is still derived here and moves behind the source one kind at a time.
+ */
+function deriveAgentIdentityForTurn(options: AgentIdentityTurnInput): {
   capabilities: ContextCapability[];
   metadata: Record<string, unknown>;
+  agentIdentityCapabilities: ContextCapability[];
 } {
-  const observationCapabilities = parseObservationPermissionGrants(options.prompt._observation?.permissionGrants);
-  const compartment = resolveAgentIdentityCompartment(options.prompt, options.actorPrincipal, options.surfacePrincipal);
-  const agentIdentitySubjectId = buildAgentIdentitySubjectId(options.agentId, compartment);
-  const agentIdentityPrincipal = {
-    subjectType: AGENT_IDENTITY_SUBJECT_TYPE,
-    subjectId: agentIdentitySubjectId,
-  };
-  const shouldMaterializeIdentity = options.actorResolution !== "missing_contact";
-  const agentIdentityCapabilities = shouldMaterializeIdentity
-    ? materializeSubjectCapabilities(AGENT_IDENTITY_SUBJECT_TYPE, agentIdentitySubjectId, {
-        executorAgentId: options.agentId,
-        executorCapabilities: options.capabilities,
-        compartmentType: compartment.type,
-        compartmentId: compartment.id,
-        authorityModel: AGENT_IDENTITY_AUTHORITY_MODE,
-      })
-    : [];
-  const taskSelfCapabilityCount = countTaskSelfCapabilities(options.capabilities);
-  const taskSelfTaskId = resolveTaskSelfTaskId(options.capabilities);
-  const effectiveCapabilities = buildEffectiveCapabilities({
-    agentCapabilities: agentIdentityCapabilities,
-    actorCapabilities: agentIdentityCapabilities,
-    turnCapabilities: hasAnyCapability(observationCapabilities) ? observationCapabilities : undefined,
+  const facts = resolveTurnActorFacts(options);
+  const ref = directHumanTurnRef(facts);
+  if (!ref) return buildAgentIdentityRuntimeContextInputForPrompt({ ...options, facts });
+  const decision = getLocalPermissionSource().decide({
+    kind: "person-turn",
+    agentId: options.agentId,
+    ...ref,
+    turn: { ...options, facts },
   });
-
+  if (!decision.issuance) {
+    throw new Error("The permission source answered a person's turn without the metadata its context is issued with.");
+  }
   return {
-    capabilities: effectiveCapabilities,
+    capabilities: [...decision.capabilities],
+    metadata: { ...decision.issuance.metadata },
+    agentIdentityCapabilities: [...decision.ceiling],
+  };
+}
+
+/**
+ * How long the authority an app hook borrows for one turn may live. It outlives the hook's key (the longest hook
+ * timeout, `APP_PROMPT_HOOK_MAX_TIMEOUT_MS`, plus 5 s): the key is its child and dies with it.
+ */
+export const APP_HOOK_TURN_AUTHORITY_TTL_MS = 30_000;
+
+/**
+ * The authority this turn will run with, issued for an app hook (spec apps/hooks, PR 6): the same derivation as the
+ * turn's own context (`createRuntimeContextForPrompt`: agent snapshot, task self, contact overlay, relay caller,
+ * cron and trigger authority), so the hook can never hold more than the turn. It is short-lived and the caller
+ * revokes it, with its children, as soon as the hook ends. Console bridge turns are refused: their delegation is
+ * consumed by the turn itself.
+ */
+export function issueTurnAuthorityForAppHook(options: {
+  agentId: string;
+  sessionKey: string;
+  sessionName: string;
+  prompt: RuntimeLaunchPrompt;
+  resolvedSource?: RuntimeMessageTarget;
+  appId: string;
+}): ContextRecord {
+  if (options.prompt._bridgeTurnId || isBridgeSessionRef(options.sessionKey)) {
+    throw new Error("a Console bridge turn does not lend its authority to app hooks");
+  }
+  const derived = deriveRuntimeContextForPrompt({
+    agentId: options.agentId,
+    sessionKey: options.sessionKey,
+    sessionName: options.sessionName,
+    prompt: options.prompt,
+    resolvedSource: options.resolvedSource,
+    capabilities: buildRuntimeContextCapabilities(options.agentId, options.sessionName, options.prompt),
     metadata: {
-      authorityMode: AGENT_IDENTITY_AUTHORITY_MODE,
-      authorityResolver: AGENT_IDENTITY_AUTHORITY_RESOLVER,
-      executorAgentId: options.agentId,
-      actorPrincipal: options.actorPrincipal ? formatPrincipal(options.actorPrincipal) : "unknown",
-      actorResolution: options.actorResolution,
-      actorAuthorizationMode: options.actorResolution === "not_applicable" ? "not-applicable" : "invoke-only",
-      ...(options.actorDisplayName ? { actorDisplayName: options.actorDisplayName } : {}),
-      ...(options.surfacePrincipal ? { surfacePrincipal: formatPrincipal(options.surfacePrincipal) } : {}),
-      ...(options.surfaceDisplayName ? { surfaceDisplayName: options.surfaceDisplayName } : {}),
-      surfaceAuthorizationMode: "compartment",
-      agentIdentityPrincipal: formatPrincipal(agentIdentityPrincipal),
-      agentIdentityCompartment: `${compartment.type}:${compartment.id}`,
-      agentIdentityCapabilityCount: agentIdentityCapabilities.length,
-      ...(taskSelfCapabilityCount > 0 ? { taskSelfCapabilityCount } : {}),
-      ...(taskSelfTaskId ? { taskSelfTaskId } : {}),
-      actorCapabilityCount: 0,
-      surfaceCapabilityCount: 0,
-      turnCapabilityCount: observationCapabilities.length,
-      ...(observationCapabilities.length > 0 ? { turnCapabilities: observationCapabilities } : {}),
-      effectiveCapabilityCount: effectiveCapabilities.length,
-      ...(options.consoleBinding?.consoleUserId ? { consoleUserId: options.consoleBinding.consoleUserId } : {}),
-      ...(options.consoleBinding?.consoleOrgId ? { consoleOrgId: options.consoleBinding.consoleOrgId } : {}),
+      ...buildTurnAuthorityMetadata(options.prompt, options.resolvedSource, options.sessionKey),
+      appHookAuthority: { appId: options.appId },
+    },
+  });
+  return createRuntimeContext({
+    kind: TURN_SCOPED_AUTHORITY_KIND,
+    agentId: options.agentId,
+    sessionKey: options.sessionKey,
+    sessionName: options.sessionName,
+    source: derived.source,
+    capabilities: derived.capabilities,
+    metadata: derived.metadata,
+    ttlMs: APP_HOOK_TURN_AUTHORITY_TTL_MS,
+  });
+}
+
+/** What the identity derivation reads of a turn: the prompt as it is, with the session and the agent's capabilities. */
+interface AgentIdentityTurnInput {
+  agentId: string;
+  sessionKey?: string;
+  prompt: RuntimeLaunchPrompt;
+  resolvedSource?: RuntimeMessageTarget;
+  capabilities: ContextCapability[];
+  /** The actor facts of this prompt when the caller already resolved them: they are read once per turn, not twice. */
+  facts?: TurnActorFacts;
+}
+
+type TurnActorFacts = ReturnType<typeof resolveTurnActorFacts>;
+
+function isAgentIdentityTurnInput(value: unknown): value is AgentIdentityTurnInput {
+  if (!value || typeof value !== "object") return false;
+  const turn = value as Partial<AgentIdentityTurnInput>;
+  return typeof turn.agentId === "string" && Boolean(turn.prompt) && Array.isArray(turn.capabilities);
+}
+
+/**
+ * The authority the permission source answers for a person's turn: what a turn of `contactId` in the Ravi chat `chatId`
+ * is issued by `agentId` (agent identity, their chat grants, owner authority, break-glass) and the agent identity's own
+ * capabilities there, the ceiling any person's power is cut by, with the metadata the issuer records in the same pass.
+ *
+ * When the turn itself asks (`turn`), this is the derivation of that real prompt: the same call that issues its
+ * context. Without `turn` (the authority parity report, `permissions show`, the replay) it is the derivation of a
+ * direct turn of that person, built from the ids alone: no relay, automation, observation or task.
+ */
+export function deriveTurnAuthority(input: {
+  agentId: string;
+  contactId: string;
+  chatId: string;
+  channel?: string;
+  accountId?: string;
+  turn?: unknown;
+}): { today: ContextCapability[]; ceiling: ContextCapability[]; metadata: Record<string, unknown> } {
+  if (input.turn !== undefined) {
+    if (!isAgentIdentityTurnInput(input.turn) || input.turn.agentId !== input.agentId) {
+      throw new Error("The turn handed to the permission source is not the turn of the agent that asks.");
+    }
+    // The turn must be the one of the person and the chat the question names: a source answers for who it was asked.
+    const facts = input.turn.facts ?? resolveTurnActorFacts(input.turn);
+    if (
+      facts.actorPrincipal?.subjectType !== "contact" ||
+      facts.actorPrincipal.subjectId !== input.contactId ||
+      facts.surfacePrincipal?.subjectType !== "chat" ||
+      facts.surfacePrincipal.subjectId !== input.chatId
+    ) {
+      throw new Error(
+        "The turn handed to the permission source is not the turn of the person and chat that were asked.",
+      );
+    }
+    const result = buildAgentIdentityRuntimeContextInputForPrompt({ ...input.turn, facts });
+    return { today: result.capabilities, ceiling: result.agentIdentityCapabilities, metadata: result.metadata };
+  }
+  const prompt: RuntimeLaunchPrompt = {
+    prompt: "",
+    source: {
+      channel: input.channel ?? "",
+      accountId: input.accountId ?? "",
+      chatId: input.chatId,
+      canonicalChatId: input.chatId,
+      actorType: "contact",
+      contactId: input.contactId,
     },
   };
+  const result = buildAgentIdentityRuntimeContextInputForPrompt({
+    agentId: input.agentId,
+    prompt,
+    capabilities: buildRuntimeContextCapabilities(input.agentId),
+  });
+  return { today: result.capabilities, ceiling: result.agentIdentityCapabilities, metadata: result.metadata };
+}
+
+/**
+ * A job a contact wrote from a turn narrowed to their chat grants runs every
+ * turn under those grants as they are now: none left means no capabilities.
+ * The runner captured owner/chat with the prompt; queued work must not adopt
+ * a new owner or lose its overlay after an edit or one-shot deletion.
+ */
+function resolveStoredAutomationCreatorOverlay(prompt: RuntimeLaunchPrompt): ContactChatOverlay | null {
+  if (!prompt._cron || !prompt._jobId) return null;
+  const job = readCronRunAuthority(prompt._cronAuthority, prompt._jobId);
+  const owner = job?.ownerPrincipal ?? "";
+  if (!job?.creatorChat || !owner.startsWith("contact:")) return null;
+  const overlay = resolveContactChatOverlay({ contactId: owner.slice("contact:".length), chatId: job.creatorChat });
+  return { ...overlay, active: true };
+}
+
+function resolveUserOverlay(
+  actorPrincipal: AuthorityPrincipal | null,
+  surfacePrincipal: AuthorityPrincipal | null,
+  actorMetadata: (MessageActorMetadata & { channel?: string; instanceId?: string }) | undefined,
+): ContactChatOverlay | null {
+  if (actorPrincipal?.subjectType !== "contact" || surfacePrincipal?.subjectType !== "chat") return null;
+  return resolveContactChatOverlay({
+    contactId: actorPrincipal.subjectId,
+    chatId: surfacePrincipal.subjectId,
+    channel: cleanStringValue(actorMetadata?.channel),
+    instanceId: cleanStringValue(actorMetadata?.instanceId),
+  });
+}
+
+/**
+ * A turn another turn produced (a session relay, a Slack thread bootstrap,
+ * report or return) never holds more than that turn when it was narrowed to a
+ * contact's chat grants. The caller context is looked up in ravi.db; one that
+ * no longer exists or whose profile authority was reduced narrows to nothing.
+ */
+function resolveRelayCaller(prompt: RuntimeLaunchPrompt): RelayCaller {
+  const origin = resolveRuntimeTurnOrigin(prompt._turnOrigin);
+  return deriveRelayCaller({
+    origin: origin ? { callerContextId: origin.callerContextId, workHandoff: isWorkHandoff(origin) } : null,
+    personCredential: () => resolvePersonCredentialCaller(prompt),
+    humanRequest: () => resolveHumanRequestCaller(prompt) !== null,
+  });
 }
 
 function resolveConsoleBindingMetadata(actorPrincipal: AuthorityPrincipal | null): {
@@ -421,22 +823,10 @@ function resolveConsoleBindingMetadata(actorPrincipal: AuthorityPrincipal | null
 } {
   if (actorPrincipal?.subjectType !== "contact") return {};
   try {
-    return consoleIdentityFromBinding(readCachedActorBinding(actorPrincipal.subjectId));
+    return consoleIdentityFromBinding(readActorBindingForActiveLogin(actorPrincipal.subjectId));
   } catch {
     return {};
   }
-}
-
-function countTaskSelfCapabilities(capabilities: ContextCapability[]): number {
-  return capabilities.filter(isTaskSelfCapability).length;
-}
-
-function resolveTaskSelfTaskId(capabilities: ContextCapability[]): string | undefined {
-  return capabilities.find(isTaskSelfCapability)?.objectId;
-}
-
-function isTaskSelfCapability(capability: ContextCapability): boolean {
-  return capability.source?.startsWith("task-runtime:self:") === true;
 }
 
 function resolveAgentIdentityCompartment(
@@ -474,6 +864,7 @@ export function shouldUseTurnScopedAuthorityForPrompt(
 function resolveAuthorityActorMetadata(
   prompt: RuntimeLaunchPrompt,
   resolvedSource?: RuntimeMessageTarget,
+  sessionKey?: string,
 ):
   | (MessageActorMetadata & {
       channel?: string;
@@ -490,6 +881,14 @@ function resolveAuthorityActorMetadata(
   const source = resolvedSource ?? prompt.source;
   const context = prompt.context;
   const turnOrigin = resolveRuntimeTurnOrigin(prompt._turnOrigin);
+  const human = resolveHumanRequestCaller(prompt);
+  const humanActor = human?.caller.metadata?.actor as MessageActorMetadata | undefined;
+  // A relay produced with a person's credential is that person's turn, never
+  // the operator's or the producer's: the actor is the contact, and the surface
+  // is the session's chat, so their grants there apply as if they had typed.
+  const person = human ? null : resolvePersonCredentialCaller(prompt);
+  const personChatId = person && sessionKey ? (dbGetSessionDefaultChatId(sessionKey) ?? undefined) : undefined;
+  const asContact = Boolean(human || person);
   const promptPrincipal =
     resolveTurnOriginPrincipal(turnOrigin) ?? resolveAutomationPromptPrincipal(prompt, source, context);
   const promptIdentityProvenance = turnOrigin
@@ -499,39 +898,57 @@ function resolveAuthorityActorMetadata(
   return {
     ...(source ?? {}),
     ...(context ?? {}),
-    canonicalChatId: context?.canonicalChatId ?? source?.canonicalChatId,
-    actorType: promptPrincipal
-      ? promptPrincipal.subjectType === "agent"
-        ? "agent"
-        : "automation"
-      : (context?.actorType ?? source?.actorType),
-    contactId: promptPrincipal ? undefined : (context?.contactId ?? source?.contactId),
-    actorAgentId:
-      promptPrincipal?.subjectType === "agent"
+    canonicalChatId: context?.canonicalChatId ?? source?.canonicalChatId ?? personChatId,
+    actorType: asContact
+      ? "contact"
+      : promptPrincipal
+        ? promptPrincipal.subjectType === "agent"
+          ? "agent"
+          : "automation"
+        : (context?.actorType ?? source?.actorType),
+    contactId:
+      human?.contactId ??
+      person?.contactId ??
+      (promptPrincipal ? undefined : (context?.contactId ?? source?.contactId)),
+    actorAgentId: asContact
+      ? undefined
+      : promptPrincipal?.subjectType === "agent"
         ? promptPrincipal.subjectId
         : promptPrincipal
           ? undefined
           : (context?.actorAgentId ?? source?.actorAgentId),
-    automationId:
-      promptPrincipal?.subjectType === "automation"
+    automationId: person
+      ? undefined
+      : promptPrincipal?.subjectType === "automation"
         ? promptPrincipal.subjectId
         : promptPrincipal
           ? undefined
           : (context?.automationId ?? source?.automationId),
     identityProvenance: promptIdentityProvenance ?? context?.identityProvenance ?? source?.identityProvenance,
-    platformIdentityId: promptPrincipal ? undefined : (context?.platformIdentityId ?? source?.platformIdentityId),
-    rawSenderId: promptPrincipal ? undefined : (context?.rawSenderId ?? source?.rawSenderId),
-    normalizedSenderId: promptPrincipal ? undefined : (context?.normalizedSenderId ?? source?.normalizedSenderId),
-    identityConfidence: promptPrincipal ? undefined : (context?.identityConfidence ?? source?.identityConfidence),
+    platformIdentityId:
+      humanActor?.platformIdentityId ??
+      (promptPrincipal ? undefined : (context?.platformIdentityId ?? source?.platformIdentityId)),
+    rawSenderId:
+      humanActor?.rawSenderId ?? (promptPrincipal ? undefined : (context?.rawSenderId ?? source?.rawSenderId)),
+    normalizedSenderId:
+      humanActor?.normalizedSenderId ??
+      (promptPrincipal ? undefined : (context?.normalizedSenderId ?? source?.normalizedSenderId)),
+    identityConfidence:
+      humanActor?.identityConfidence ??
+      (promptPrincipal ? undefined : (context?.identityConfidence ?? source?.identityConfidence)),
     accountId: context?.accountId ?? source?.accountId,
     chatId: context?.chatId ?? source?.chatId,
     threadId: source?.threadId,
     sourceMessageId: source?.sourceMessageId,
-    senderName: turnOrigin
-      ? turnOrigin.producer === "session-relay"
-        ? (turnOrigin.session?.name ?? turnOrigin.principal.id)
-        : turnOrigin.principal.id
-      : context?.senderName,
+    senderName: human
+      ? cleanStringValue(human.caller.metadata?.actorDisplayName)
+      : person
+        ? person.displayName
+        : turnOrigin
+          ? turnOrigin.producer === "session-relay"
+            ? (turnOrigin.session?.name ?? turnOrigin.principal.id)
+            : turnOrigin.principal.id
+          : context?.senderName,
     groupName: context?.groupName,
   };
 }
@@ -561,56 +978,44 @@ function isExternalAuthoritySurface(
   );
 }
 
-function resolveActorResolution(
-  actorMetadata: MessageActorMetadata | undefined,
-  actorPrincipal: AuthorityPrincipal | null,
-  promptHasExternalAuthoritySurface: boolean,
-): "resolved" | "missing_contact" | "not_applicable" {
-  if (actorPrincipal) return "resolved";
-  if (promptHasExternalAuthoritySurface && isExternalAuthoritySurface(actorMetadata)) return "missing_contact";
-  return "not_applicable";
-}
-
 function hasPromptExternalAuthoritySurface(prompt: RuntimeLaunchPrompt): boolean {
   // A resolved source may be only the session's persisted reply target. Missing
   // actor identity is fail-closed only when the producer supplied the surface.
   return isExternalAuthoritySurface(prompt.source) || isExternalAuthoritySurface(prompt.context);
 }
 
-function resolveActorPrincipal(actorMetadata: MessageActorMetadata | undefined): AuthorityPrincipal | null {
-  if (actorMetadata?.actorType === "contact" && actorMetadata.contactId) {
-    return { subjectType: "contact", subjectId: actorMetadata.contactId };
-  }
-  if (actorMetadata?.actorType === "agent" && actorMetadata.actorAgentId) {
-    return { subjectType: "agent", subjectId: actorMetadata.actorAgentId };
-  }
-  if (actorMetadata?.actorType === "automation" && actorMetadata.automationId) {
-    return { subjectType: "automation", subjectId: actorMetadata.automationId };
-  }
-  return null;
-}
-
-function resolveSurfacePrincipal(actorMetadata: MessageActorMetadata | undefined): AuthorityPrincipal | null {
-  const rawChatId = (actorMetadata as (MessageActorMetadata & { chatId?: unknown }) | undefined)?.chatId;
-  const chatId = actorMetadata?.canonicalChatId ?? (typeof rawChatId === "string" ? rawChatId : undefined);
-  if (!chatId) return null;
-  return { subjectType: "chat", subjectId: chatId };
-}
-
-function formatPrincipal(principal: AuthorityPrincipal): string {
-  return `${principal.subjectType}:${principal.subjectId}`;
+/**
+ * The host's own stamp that this turn is a person typing on a verified platform surface (spec permissions/block, "the
+ * owner"): the sender was resolved to a contact from the channel's inbound identity, and nothing produced the turn but
+ * that message. A relay, a handoff, a thread bootstrap, a cron, a trigger, a follow-up, an observer, a person credential,
+ * a Console bridge turn or a turn that continues another one never gets it. Written here only, from fields the host sets.
+ */
+function isDirectHumanTurn(
+  prompt: RuntimeLaunchPrompt,
+  actorPrincipal: AuthorityPrincipal | null,
+  actorResolution: "resolved" | "missing_contact" | "not_applicable",
+  resolvedSource?: RuntimeMessageTarget,
+): boolean {
+  if (actorResolution !== "resolved" || actorPrincipal?.subjectType !== "contact") return false;
+  if (resolveRuntimeTurnOrigin(prompt._turnOrigin)) return false;
+  if (prompt._bridgeTurnId) return false;
+  if (resolveAutomationPromptPrincipal(prompt, resolvedSource ?? prompt.source, prompt.context)) return false;
+  if (resolveHumanRequestCaller(prompt) || resolvePersonCredentialCaller(prompt)) return false;
+  const relay = resolveRelayCaller(prompt);
+  if (relay.narrowing !== undefined || relay.contactId || relay.ownerContactId) return false;
+  return hasPromptExternalAuthoritySurface(prompt);
 }
 
 function buildRuntimeContextMetadata(options: {
+  sessionKey: string;
   prompt: RuntimeLaunchPrompt;
   resolvedSource?: RuntimeMessageTarget;
   runtimeProviderId: RuntimeProviderId;
   model: string;
   runtimeResolution: TaskRuntimeResolution;
   approvalSource?: RuntimeMessageTarget;
+  replyTarget?: TurnReplyTarget;
 }): Record<string, unknown> {
-  const actorMetadata = buildRuntimeContextActorMetadata(options.prompt, options.resolvedSource);
-  const turnOrigin = resolveRuntimeTurnOrigin(options.prompt._turnOrigin);
   return {
     runtimeProvider: options.runtimeProviderId,
     runtimeModel: options.model,
@@ -629,8 +1034,39 @@ function buildRuntimeContextMetadata(options: {
     runtimeEffortSource: options.runtimeResolution.sources.effort,
     runtimeThinkingSource: options.runtimeResolution.sources.thinking,
     ...(options.approvalSource ? { approvalSource: options.approvalSource } : {}),
+    ...(options.replyTarget ? { [TURN_REPLY_TARGET_METADATA_KEY]: options.replyTarget } : {}),
+    ...buildTurnAuthorityMetadata(options.prompt, options.resolvedSource, options.sessionKey),
+  };
+}
+
+/**
+ * The part of a turn context's metadata that decides authority: who acts (actor), how the turn came in (origin,
+ * human request, cron or trigger run, observation, thread). Shared by the turn's own context and by the context an
+ * app hook gets for the same turn (spec apps/hooks, PR 6), so the two can never be derived differently.
+ */
+function buildTurnAuthorityMetadata(
+  prompt: RuntimeLaunchPrompt,
+  resolvedSource: RuntimeMessageTarget | undefined,
+  sessionKey: string,
+): Record<string, unknown> {
+  const options = { prompt, resolvedSource, sessionKey };
+  const actorMetadata = buildRuntimeContextActorMetadata(options.prompt, options.resolvedSource, options.sessionKey);
+  const turnOrigin = resolveRuntimeTurnOrigin(options.prompt._turnOrigin);
+  const human = resolveHumanRequestCaller(options.prompt);
+  return {
     ...(actorMetadata ? { actor: actorMetadata, actorMetadata } : {}),
     ...(turnOrigin ? { turnOrigin } : {}),
+    ...(human
+      ? { humanRequest: { callerContextId: human.caller.contextId, originContextId: human.originContextId } }
+      : {}),
+    ...(options.prompt._cron && options.prompt._jobId
+      ? { cronRunAuthority: readCronRunAuthority(options.prompt._cronAuthority, options.prompt._jobId) }
+      : {}),
+    ...(options.prompt._trigger && options.prompt._triggerId
+      ? {
+          triggerRunAuthority: readTriggerRunAuthority(options.prompt._triggerAuthority, options.prompt._triggerId),
+        }
+      : {}),
     ...(options.prompt._observation ? { observation: { ...options.prompt._observation } } : {}),
     ...(options.prompt._thread ? { raviThread: options.prompt._thread } : {}),
   };
@@ -639,8 +1075,9 @@ function buildRuntimeContextMetadata(options: {
 function buildRuntimeContextActorMetadata(
   prompt: RuntimeLaunchPrompt,
   resolvedSource?: RuntimeMessageTarget,
+  sessionKey?: string,
 ): Record<string, unknown> | null {
-  const actor = resolveAuthorityActorMetadata(prompt, resolvedSource);
+  const actor = resolveAuthorityActorMetadata(prompt, resolvedSource, sessionKey);
   const context = prompt.context;
   const turnOrigin = resolveRuntimeTurnOrigin(prompt._turnOrigin);
   const metadata: Record<string, unknown> = {};
@@ -703,11 +1140,25 @@ function resolveAutomationPromptPrincipal(
       subjectId: "session-followup",
     };
   }
+  if (prompt._mcpCall) {
+    // A background MCP call's outcome: its own automation principal, never the
+    // operator or the person who started the call. A malformed id fails closed.
+    const callId = typeof prompt._mcpCall.id === "string" ? prompt._mcpCall.id : "";
+    return {
+      subjectType: "automation",
+      subjectId: MCP_CALL_ID_PATTERN.test(callId) ? `mcp-call:${callId}` : "mcp-call:invalid",
+    };
+  }
   if (prompt._heartbeat) {
     return { subjectType: "automation", subjectId: "heartbeat" };
   }
   if (prompt._daemonRestartResume) {
     if (hasResolvedExternalActor(source) || hasResolvedExternalActor(context)) {
+      return null;
+    }
+    // An interrupted turn from a sender Ravi could not resolve stays unresolved:
+    // the restart must not lift it to the daemon's own authority.
+    if (hasRecordedExternalSender(source) || hasRecordedExternalSender(context)) {
       return null;
     }
     return { subjectType: "automation", subjectId: "daemon-restart" };
@@ -734,6 +1185,27 @@ function hasResolvedExternalActor(
   );
 }
 
+function hasRecordedExternalSender(
+  metadata:
+    | {
+        actorType?: string;
+        rawSenderId?: string;
+        normalizedSenderId?: string;
+        platformIdentityId?: string;
+        senderId?: string;
+      }
+    | undefined,
+): boolean {
+  return Boolean(
+    metadata &&
+      (metadata.actorType === "unknown" ||
+        cleanStringValue(metadata.rawSenderId) ||
+        cleanStringValue(metadata.normalizedSenderId) ||
+        cleanStringValue(metadata.platformIdentityId) ||
+        cleanStringValue(metadata.senderId)),
+  );
+}
+
 function buildAutomationIdentityProvenance(prompt: RuntimeLaunchPrompt): Record<string, unknown> | undefined {
   if (prompt._observation) {
     return {
@@ -753,6 +1225,14 @@ function buildAutomationIdentityProvenance(prompt: RuntimeLaunchPrompt): Record<
       source: "session-followup",
       ...(prompt._sessionFollowupCadenceId ? { cadenceId: prompt._sessionFollowupCadenceId } : {}),
       ...(prompt._sessionFollowupRunId ? { runId: prompt._sessionFollowupRunId } : {}),
+    };
+  }
+  if (prompt._mcpCall) {
+    return {
+      source: "mcp-call",
+      ...(typeof prompt._mcpCall.id === "string" && MCP_CALL_ID_PATTERN.test(prompt._mcpCall.id)
+        ? { callId: prompt._mcpCall.id }
+        : {}),
     };
   }
   if (prompt._heartbeat) return { source: "heartbeat" };
@@ -787,6 +1267,8 @@ function buildContextSource(resolvedSource?: RuntimeMessageTarget) {
 
 const MANAGED_RAVI_RUNTIME_ENV_KEYS = [
   "RAVI_CONTEXT_KEY",
+  RAVI_TURN_HELD_BELOW_AGENT_ENV,
+  RAVI_TURN_OWNER_AUTHORITY_ENV,
   "RAVI_SESSION_KEY",
   "RAVI_SESSION_NAME",
   "RAVI_AGENT_ID",
@@ -823,6 +1305,9 @@ function refreshManagedRaviRuntimeEnv(runtimeEnv: Record<string, string>, raviEn
   Object.assign(runtimeEnv, raviEnv);
 }
 
+export const OBSERVER_NO_TOOLS_GRANT = "none";
+export const OBSERVER_NO_TOOLS_OBJECT_ID = "observer:none";
+
 function parseObservationPermissionGrants(values?: string[]): ContextCapability[] {
   return (values ?? []).flatMap((value) => parseObservationPermissionGrant(value));
 }
@@ -830,6 +1315,12 @@ function parseObservationPermissionGrants(values?: string[]): ContextCapability[
 function parseObservationPermissionGrant(value: string): ContextCapability[] {
   const grant = value.trim();
   if (!grant) return [];
+
+  // `none` keeps the turn constrained to a capability nothing matches, so the observer
+  // gets no tools. An empty grant list would instead leave the agent's own ceiling.
+  if (grant === OBSERVER_NO_TOOLS_GRANT) {
+    return [{ permission: "use", objectType: "tool", objectId: OBSERVER_NO_TOOLS_OBJECT_ID, source: "observer-rule" }];
+  }
 
   const direct = /^([^:\s]+):([^:\s]+):(.+)$/.exec(grant);
   if (direct) {
@@ -906,6 +1397,8 @@ export function buildRuntimeRequestEnv(options: {
   providerEnv?: Record<string, string>;
   runtimeCapabilities: RuntimeCapabilities;
   forceSanitizeSecrets?: boolean;
+  /** Provider being started; selects the provider config and login variables it may inherit from the daemon env. */
+  runtimeProviderId?: string;
 }): Record<string, string> {
   const baseRuntimeEnv = Object.fromEntries(
     Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
@@ -916,6 +1409,27 @@ export function buildRuntimeRequestEnv(options: {
     options.providerEnv,
     options.runtimeCapabilities,
     options.forceSanitizeSecrets,
+    { runtimeProviderId: options.runtimeProviderId },
+  );
+}
+
+/**
+ * A turn that must not get the provider's own execution power: a person held
+ * below the agent's break-glass, a held relay, or a contact narrowed to the
+ * chat's grants (an active overlay) whose grants do not run every executable.
+ * The overlay case carries no break-glass deny, so it is checked by what the
+ * turn may execute, not by the deny marker. Only `execute:executable:*` (or
+ * break-glass) keeps the agent's sandbox: a grant for named executables
+ * (`execute:executable:ravi`) is still held, because the provider's own tools
+ * are not limited to those names. This fails closed.
+ */
+export function turnRunsBelowAgentExecution(context: {
+  metadata?: Record<string, unknown> | null;
+  capabilities?: ContextCapability[] | null;
+}): boolean {
+  if (isTurnHeldBelowAgent(context)) return true;
+  return (
+    isOverlayActive(context.metadata) && !canWithCapabilities(context.capabilities ?? [], "execute", "executable", "*")
   );
 }
 
@@ -977,6 +1491,17 @@ function buildRaviRuntimeEnv(options: {
     raviEnv.RAVI_THREAD_HANDOFF_ID = prompt._thread.handoffId;
     if (prompt._thread.slug) raviEnv.RAVI_THREAD_SLUG = prompt._thread.slug;
   }
+
+  // Read by the provider in the daemon (never from the agent's process): a turn of a
+  // person held below the agent runs without execution power the provider would grant.
+  if (turnRunsBelowAgentExecution(runtimeContext)) raviEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] = "1";
+  // The owner acts with their own power, so the provider does not apply the agent profile's sandbox.
+  else if (carriesOwnerAuthority(runtimeContext.metadata)) {
+    raviEnv[RAVI_TURN_OWNER_AUTHORITY_ENV] = "1";
+  }
+
+  // A confined person writes only in the session's scratch directory: it exists before the first write.
+  if (confinedToSessionWorkspace(runtimeContext)) ensureSessionScratchDir(runtimeContext.sessionKey ?? dbSessionKey);
 
   Object.assign(raviEnv, buildTaskRuntimeEnv(sessionName, sessionCwd, prompt.taskBarrierTaskId));
   return raviEnv;

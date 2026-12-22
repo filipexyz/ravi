@@ -104,7 +104,10 @@ Rules:
   mode. Break-glass is a separate operator path.
 - A surface with no provider-owned policy MUST NOT zero the agent identity.
 - Surface/user overlays MAY reduce or require additional checks only when a
-  future provider explicitly implements that overlay on top of agent identity.
+  provider explicitly implements that overlay on top of agent identity. The
+  chat-scoped user overlay (`permissions/user-overlay`) is the implemented one:
+  in governed chats it intersects the contact's chat grants with the agent
+  identity and never exceeds it.
 - `contact_policies.status=allowed` permits interaction, not tools. It MUST NOT imply `use tool:*`, `execute executable:*`, `execute group:*`, session access, or contact writes.
 
 Legacy delegated fallback formula:
@@ -153,6 +156,17 @@ The context MUST be short-lived. A user-initiated invocation context SHOULD expi
 Agent identity contexts snapshot provider-owned state at turn start. Snapshots
 are audit artifacts, not a second source of truth:
 
+- Long active turns MAY renew the validity of their issued snapshot only while
+  the host still owns that physical turn, before the credential expires, and
+  after rematerializing the same actor/compartment/turn constraints. Renewal
+  MUST NOT add capabilities; a reduced or no-longer-eligible authority MUST
+  revoke the context and descendants. Existing immediate revocation paths
+  remain authoritative between renewal checks. Completion/abort MUST stop
+  renewal and revoke the captured turn key without touching the next turn.
+  Historical caller snapshots marked `relayNarrowing` MUST keep their original
+  expiry until individual grant revocation can be revalidated through their
+  full lineage; they MUST NOT receive active-turn renewal.
+
 - A grant created after a denial MUST take effect by the next turn of the
   affected session without daemon restart or manual context surgery.
 - A revocation MUST stop authorizing by the next authority check (existing
@@ -162,7 +176,16 @@ are audit artifacts, not a second source of truth:
   (`agentIdentityCapabilityCount`, `actorCapabilityCount`,
   `surfaceCapabilityCount`, ...) describe the moment the context was built.
   In agent-identity mode, `actorCapabilityCount=0` or `surfaceCapabilityCount=0`
-  is not itself a denial reason.
+  is not itself a denial reason, except with
+  `actorAuthorizationMode=user-overlay`, where `actorCapabilityCount` is the
+  contact's chat grant count and does gate the turn.
+- Contact chat grants, chat-tag coverage, and global contact tags are read at
+  turn start. `ravi permissions deny --apply` MUST revoke live contexts whose
+  overlay used the removed grant, so revocation stops authorizing at the next
+  check. New grants and chat-tag changes apply from the next turn.
+- The Bash/tool hook's live executor ceiling MUST NOT widen a user-overlay
+  turn: it authorizes only what both the issued snapshot and the live ceiling
+  allow.
 - The long-term direction is to evaluate authority against the live graph at
   check time and keep per-turn snapshots only for audit provenance. Any
   caching layer MUST key on actor identity and an authority version, and a

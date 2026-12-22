@@ -1,0 +1,12 @@
+{"v":1,"t":"evt","eventId":"e10","key":"message:5511900000002@s.whatsapp.net:3EB0A1B2C3D4","ev":"message","at":1796070100000,"ack":true,"data":{"chat":"5511900000002@s.whatsapp.net","messageId":"3EB0A1B2C3D4","timestamp":1796070099000,"sender":{"jid":"5511900000002@s.whatsapp.net","lid":"100000000000002@lid","pn":"5511900000002@s.whatsapp.net"},"isGroup":false,"isFromMe":false,"addressingMode":"pn","pushName":"Contact Two","ingestMode":"realtime","body":{"type":"text","text":"oi"}}}
+{"v":1,"t":"ack","eventId":"e10","status":"accepted"}
+{"v":1,"t":"req","id":"s1","op":"setTyping","args":{"chat":"5511900000002@s.whatsapp.net","state":"composing"}}
+{"v":1,"t":"res","id":"s1","op":"setTyping","ok":true,"result":{}}
+{"v":1,"t":"req","id":"s2","op":"sendText","args":{"to":"5511900000002@s.whatsapp.net","text":"olá","quotedId":"3EB0A1B2C3D4","clientId":"c-1"}}
+{"v":1,"t":"res","id":"s2","op":"sendText","ok":true,"result":{"messageId":"3EB0FFEEDDCC","timestamp":1796070101000}}
+{"v":1,"t":"req","id":"s3","op":"markRead","args":{"chat":"5511900000002@s.whatsapp.net","messageIds":["3EB0A1B2C3D4"]}}
+{"v":1,"t":"res","id":"s3","op":"markRead","ok":true,"result":{}}
+{"v":1,"t":"evt","eventId":"e11","ev":"receipt","at":1796070102000,"ack":false,"data":{"chat":"5511900000002@s.whatsapp.net","messageIds":["3EB0FFEEDDCC"],"from":"5511900000002@s.whatsapp.net","receiptType":"read","timestamp":1796070102000}}
+{"v":1,"t":"evt","eventId":"e12","ev":"presence","at":1796070103000,"ack":false,"data":{"chat":"5511900000002@s.whatsapp.net","from":"5511900000002@s.whatsapp.net","state":"composing"}}
+{"v":1,"t":"evt","eventId":"e13","key":"message:5511900000004@s.whatsapp.net:3EB0A1B2C3D5","ev":"message","at":1796070104000,"ack":true,"data":{"chat":"5511900000004@s.whatsapp.net","messageId":"3EB0A1B2C3D5","timestamp":1796070103000,"sender":{"jid":"5511900000004@s.whatsapp.net","pn":"5511900000004@s.whatsapp.net"},"isGroup":false,"isFromMe":false,"addressingMode":"pn","ingestMode":"realtime","body":{"type":"text","text":"mensagem de remetente bloqueado"}}}
+{"v":1,"t":"ack","eventId":"e13","status":"rejected","reason":"sender blocked by policy"}

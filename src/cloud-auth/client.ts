@@ -1,13 +1,17 @@
 import { inspectExecutionPlane } from "../isolation/execution-plane.js";
 import { projectPublicIssues } from "../cli/redaction.js";
 import { fetchWithTimeout } from "../utils/paths.js";
-import { CloudAuthError, classifyConsoleNetworkError, normalizeCloudAuthErrorCode } from "./errors.js";
+import {
+  CloudAuthError,
+  type CloudAuthErrorCode,
+  classifyConsoleNetworkError,
+  normalizeCloudAuthErrorCode,
+} from "./errors.js";
 import { parseActorBinding } from "./actor-bindings.js";
 import type {
   ActorBinding,
   ActorBindingResolveQuery,
   ActorBindingUnlinkInput,
-  ActorBindingUpsertInput,
   CloudAuthOrganization,
   CloudAuthUser,
   CloudCredentials,
@@ -17,22 +21,61 @@ import type {
   CredentialRefreshInput,
   DeviceAuthorizationResponse,
   DeviceTokenResponse,
+  LinkRequestCreateInput,
+  LinkRequestCreateResult,
+  LinkRequestRecord,
+  LinkRequestStatus,
+  LinkRequestStatusResult,
   LogoutInput,
 } from "./types.js";
 import { DEFAULT_CONSOLE_URL } from "./types.js";
 import { completeVerificationUri } from "./verification-uri.js";
+import { readCloudLastIdentity } from "./last-identity.js";
+import { recordCloudLoginLost } from "./login-lost.js";
+import { withCloudRefreshLock } from "./refresh-lock.js";
+import { readCloudCredentials } from "./storage.js";
+import type { TurnLinkFlow } from "../identity-link/turn-link-copy.js";
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+
+/** Same name as `ACTOR_CONTACT_HEADER` in `turn-actor.ts`, kept here so this module never loads it eagerly. */
+const ACTOR_CONTACT_HEADER = "x-ravi-actor-contact";
+const LINK_REQUESTS_PATH = "/api/cli/link/requests";
+/** `ravi link`'s own calls never start another link. */
+const LINK_PATH_PREFIX = "/api/cli/link";
+const LINK_REQUEST_STATUSES: readonly LinkRequestStatus[] = ["pending", "approved", "denied", "expired", "cancelled"];
 
 export interface ConsoleApiClientOptions {
   consoleUrl?: string;
   fetch?: FetchLike;
   timeoutMs?: number;
+  /**
+   * The contact who wrote the current turn, sent as `x-ravi-actor-contact` on
+   * authenticated calls (default: `turnActorContactId`, read once per client).
+   */
+  actorContact?: () => string | null | Promise<string | null>;
+  /**
+   * Console refused a call for that contact (`ACTOR_NOT_LINKED`): start their
+   * `ravi link` and say what was set in motion (default: `startTurnLink`).
+   */
+  startActorLink?: (contactId: string) => Promise<TurnLinkFlow>;
 }
+
+const AUTHORITY_DOCUMENT_PATH = "/api/cli/authority/document";
+const AUTHORITY_KEYS_PATH = "/api/cli/authority/jwks";
+
+/**
+ * Calls that are about the `ravi login` session itself, or about the whole installation (its authority document),
+ * never name the turn's author.
+ */
+const SESSION_PATHS = ["/api/cli/auth/", "/api/cli/me", "/api/cli/authority/"];
 
 export class ConsoleApiClient {
   readonly consoleUrl: string;
   private readonly fetchImpl: FetchLike;
+  private readonly actorContact: () => string | null | Promise<string | null>;
+  private readonly startActorLink: (contactId: string) => Promise<TurnLinkFlow>;
+  private actorContactValue: Promise<string | null> | null = null;
 
   constructor(options: ConsoleApiClientOptions = {}) {
     this.consoleUrl = normalizeConsoleUrl(options.consoleUrl ?? DEFAULT_CONSOLE_URL);
@@ -40,6 +83,21 @@ export class ConsoleApiClient {
       options.fetch ??
       ((url, init) => {
         return fetchWithTimeout(url, init, options.timeoutMs);
+      });
+    this.actorContact =
+      options.actorContact ??
+      (async () => {
+        // Only a runtime turn can have an author other than the operator; the
+        // check covers commands the daemon gateway runs for a turn, whose
+        // process has no RAVI_CONTEXT_KEY.
+        const { turnActorContactId } = await import("./turn-actor.js");
+        return turnActorContactId();
+      });
+    this.startActorLink =
+      options.startActorLink ??
+      (async (contactId) => {
+        const { startTurnLink } = await import("../identity-link/turn-link.js");
+        return startTurnLink(contactId);
       });
   }
 
@@ -93,24 +151,49 @@ export class ConsoleApiClient {
   }
 
   /**
-   * Merged Console contract (ravi-console#18):
-   * `POST /api/cli/link` upserts the ambient contact↔user binding.
+   * `POST /api/cli/link/requests`: start a link the person approves in the
+   * browser. An already linked contact answers `already_linked` without
+   * creating state; a pending request for the same contact is replaced.
+   * The returned `approveUrl` carries a single-use token: hand it only to
+   * the person, never to logs, NATS or agent output.
    */
-  async upsertActorBinding(
-    input: ActorBindingUpsertInput,
-    accessToken: string,
-  ): Promise<{ binding: ActorBinding; created: boolean }> {
+  async createLinkRequest(input: LinkRequestCreateInput, accessToken: string): Promise<LinkRequestCreateResult> {
     const payload = await this.requestJson<unknown>(
       "POST",
-      "/api/cli/link",
-      toConsoleLinkUpsertBody(input),
+      LINK_REQUESTS_PATH,
+      toConsoleLinkRequestBody(input),
       accessToken,
     );
     const root = objectValue(payload);
-    return {
-      binding: parseActorBinding(payload),
-      created: root?.created === true,
-    };
+    if (root?.status === "already_linked") {
+      return { status: "already_linked", binding: parseActorBinding(payload) };
+    }
+    const approveUrl = stringValue(root?.approveUrl);
+    if (root?.status !== "pending" || !approveUrl) {
+      throw new CloudAuthError("PAYLOAD_INVALID", "Console link request response is incomplete.");
+    }
+    return { status: "pending", request: parseLinkRequest(root.request), approveUrl };
+  }
+
+  async getLinkRequest(requestId: string, accessToken: string): Promise<LinkRequestStatusResult> {
+    const payload = await this.requestJson<unknown>(
+      "GET",
+      `${LINK_REQUESTS_PATH}/${encodeURIComponent(requestId)}`,
+      undefined,
+      accessToken,
+    );
+    const root = objectValue(payload);
+    return { request: parseLinkRequest(root?.request), binding: parseOptionalActorBinding(payload) };
+  }
+
+  async cancelLinkRequest(requestId: string, accessToken: string): Promise<LinkRequestRecord> {
+    const payload = await this.requestJson<unknown>(
+      "DELETE",
+      `${LINK_REQUESTS_PATH}/${encodeURIComponent(requestId)}`,
+      undefined,
+      accessToken,
+    );
+    return parseLinkRequest(objectValue(payload)?.request);
   }
 
   async unlinkActorBinding(
@@ -126,26 +209,41 @@ export class ConsoleApiClient {
     return { unlinked: true, binding: parseOptionalActorBinding(payload) };
   }
 
+  /**
+   * Active bindings of this installation for a Console user. Without a
+   * contact the Console answers in the plural (`{ version, bindings: [...] }`);
+   * an entry that does not parse is skipped, never the whole list.
+   */
+  async listActorBindingsForUser(consoleUserId: string, accessToken: string): Promise<ActorBinding[]> {
+    const params = new URLSearchParams({ consoleUserId });
+    const payload = await this.requestJson<unknown>(
+      "GET",
+      `/api/cli/link?${params.toString()}`,
+      undefined,
+      accessToken,
+    );
+    const list = objectValue(payload)?.bindings;
+    if (!Array.isArray(list)) return [];
+    const bindings: ActorBinding[] = [];
+    for (const entry of list) {
+      const binding = parseOptionalActorBinding(entry);
+      if (binding) bindings.push(binding);
+    }
+    return bindings;
+  }
+
+  /** Active binding of this installation for the contact, or null. */
   async resolveActorBinding(query: ActorBindingResolveQuery, accessToken: string): Promise<ActorBinding | null> {
     const params = new URLSearchParams();
     if (query.contactId) params.set("contactId", query.contactId);
     if (query.consoleUserId) params.set("consoleUserId", query.consoleUserId);
-    if (query.installationId) params.set("installationId", query.installationId);
-    if (query.organizationId) params.set("organizationId", query.organizationId);
-    try {
-      const payload = await this.requestJson<unknown>(
-        "GET",
-        `/api/cli/link?${params.toString()}`,
-        undefined,
-        accessToken,
-      );
-      return parseOptionalActorBinding(payload);
-    } catch (error) {
-      if (error instanceof CloudAuthError && (error.status === 404 || error.code === "PAYLOAD_INVALID")) {
-        return null;
-      }
-      throw error;
-    }
+    const payload = await this.requestJson<unknown>(
+      "GET",
+      `/api/cli/link?${params.toString()}`,
+      undefined,
+      accessToken,
+    );
+    return parseOptionalActorBinding(payload);
   }
 
   async createPageUploadSession(
@@ -174,6 +272,36 @@ export class ConsoleApiClient {
     return this.requestJson<PageSiteReleaseActivateResponse>("POST", "/api/cli/artifacts/publish", input, accessToken);
   }
 
+  /**
+   * The installation's signed authority document (spec cloud/authority), or `null` when the Console still serves the
+   * copy named by `etag` (304). Read for the whole installation, so it never names a turn's author.
+   */
+  async getAuthorityDocument(
+    accessToken: string,
+    etag?: string | null,
+  ): Promise<{ jws: string; etag: string | null } | null> {
+    const headers: Record<string, string> = { Accept: "application/json", Authorization: `Bearer ${accessToken}` };
+    if (etag) headers["If-None-Match"] = etag;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.consoleUrl}${AUTHORITY_DOCUMENT_PATH}`, { method: "GET", headers });
+    } catch (error) {
+      throw classifyConsoleNetworkError(error, inspectExecutionPlane());
+    }
+    if (response.status === 304) return null;
+    if (response.status === 402) throw await consolePaymentRequiredError(response);
+    const payload = await readJsonBody(response);
+    if (!response.ok) throw mapConsoleError(response.status, payload, response.headers, AUTHORITY_DOCUMENT_PATH);
+    const jws = stringValue(objectValue(payload)?.document);
+    if (!jws) throw new CloudAuthError("PAYLOAD_INVALID", "Console returned no authority document.");
+    return { jws, etag: response.headers.get("etag") };
+  }
+
+  /** The keys the Console signs authority documents with (a public route). */
+  async getAuthorityKeys(): Promise<unknown> {
+    return this.requestJson<unknown>("GET", AUTHORITY_KEYS_PATH);
+  }
+
   async requestJson<T>(
     method: string,
     path: string,
@@ -186,7 +314,12 @@ export class ConsoleApiClient {
       ...extraHeaders,
     };
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+    let contactId: string | null = null;
+    if (accessToken) {
+      headers.Authorization = `Bearer ${accessToken}`;
+      contactId = await this.turnActorContact(path);
+      if (contactId) headers[ACTOR_CONTACT_HEADER] = contactId;
+    }
 
     let response: Response;
     try {
@@ -199,11 +332,50 @@ export class ConsoleApiClient {
       throw classifyConsoleNetworkError(error, inspectExecutionPlane());
     }
 
+    if (response.status === 402) throw await consolePaymentRequiredError(response);
     const payload = await readJsonBody(response);
     if (!response.ok) {
-      throw mapConsoleError(response.status, payload);
+      const error = mapConsoleError(response.status, payload, response.headers, path);
+      // The person of the turn has no link: start it, so the refusal says what happens next.
+      if (contactId && error.code === "ACTOR_NOT_LINKED" && !path.startsWith(LINK_PATH_PREFIX)) {
+        const { withTurnLinkFlow } = await import("../identity-link/turn-link.js");
+        throw withTurnLinkFlow(error, await this.startActorLink(contactId).catch(() => "unavailable" as const));
+      }
+      throw error;
     }
     return (payload ?? {}) as T;
+  }
+
+  /**
+   * An authenticated GET whose success body is bytes (a file the Console
+   * proxies). Failures carry the same JSON envelope and mapping as `requestJson`.
+   */
+  async requestBytes(path: string, accessToken: string): Promise<{ bytes: Uint8Array; contentType: string | null }> {
+    const headers: Record<string, string> = { Accept: "*/*", Authorization: `Bearer ${accessToken}` };
+    const contactId = await this.turnActorContact(path);
+    if (contactId) headers[ACTOR_CONTACT_HEADER] = contactId;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.consoleUrl}${path}`, { method: "GET", headers });
+    } catch (error) {
+      throw classifyConsoleNetworkError(error, inspectExecutionPlane());
+    }
+    if (response.status === 402) throw await consolePaymentRequiredError(response);
+    if (!response.ok) {
+      throw mapConsoleError(response.status, await readJsonBody(response), response.headers, path);
+    }
+    return {
+      bytes: new Uint8Array(await response.arrayBuffer()),
+      contentType: response.headers.get("content-type"),
+    };
+  }
+
+  private async turnActorContact(path: string): Promise<string | null> {
+    if (SESSION_PATHS.some((prefix) => path.startsWith(prefix))) return null;
+    this.actorContactValue ??= Promise.resolve()
+      .then(() => this.actorContact())
+      .catch(() => null);
+    return this.actorContactValue;
   }
 
   private async requestFormJson<T>(method: string, url: string, body: URLSearchParams): Promise<T> {
@@ -223,9 +395,10 @@ export class ConsoleApiClient {
       });
     }
 
+    if (response.status === 402) throw await consolePaymentRequiredError(response);
     const payload = await readJsonBody(response);
     if (!response.ok) {
-      throw mapOAuthDeviceError(response.status, payload);
+      throw mapOAuthDeviceError(response.status, payload, response.headers);
     }
     return (payload ?? {}) as T;
   }
@@ -297,6 +470,10 @@ export interface ArtifactPublishFinalizeInput {
     replaceRelease?: boolean;
     reason?: string | null;
     visibility?: string;
+    /** Capability ids such as `ravi.identity.assertion`. Omitted when empty. */
+    uses?: string[];
+    /** Page kit presentation metadata from `/api/cli/pages/kit`, passed through unchanged. */
+    presentation?: Record<string, unknown>;
   };
   source?: Record<string, unknown>;
 }
@@ -357,20 +534,10 @@ export function credentialsFromConsoleResponse(
     throw new CloudAuthError("PAYLOAD_INVALID", "Console did not return Ravi CLI credentials.");
   }
 
-  const installation =
-    objectValue(source.installation) ??
-    objectValue(root.installation) ??
-    ({ id: stringValue(source.installationId) ?? stringValue(root.installationId) } as Record<string, unknown>);
-
   return {
     version: 1,
     consoleUrl,
-    installationId:
-      stringValue(source.installationId) ??
-      stringValue(root.installationId) ??
-      stringValue(installation.id) ??
-      stringValue(installation.installationId) ??
-      fallbackInstallationId,
+    installationId: consoleInstallationId(source) ?? consoleInstallationId(root) ?? fallbackInstallationId,
     accessToken,
     refreshToken,
     accessTokenExpiresAt:
@@ -399,34 +566,172 @@ export function credentialsFromConsoleResponse(
   };
 }
 
-export async function refreshCredentialsForStore(input: {
+/**
+ * The Console names the install it enrolled as `localInstallation`; every CLI
+ * call is pinned to that id. Older shapes (`installationId`, `installation`)
+ * are read only when it is absent.
+ */
+export function consoleInstallationId(value: unknown): string | null {
+  const record = objectValue(value);
+  if (!record) return null;
+  const local = objectValue(record.localInstallation);
+  const legacy = objectValue(record.installation);
+  return (
+    stringValue(local?.id) ??
+    stringValue(record.installationId) ??
+    stringValue(legacy?.id) ??
+    stringValue(legacy?.installationId)
+  );
+}
+
+/** Codes that mean the stored login is gone for good: only a new `ravi login` brings it back. */
+const LOGIN_LOST_CODES: ReadonlySet<CloudAuthErrorCode> = new Set([
+  "AUTH_REQUIRED",
+  "AUTH_EXPIRED",
+  "INSTALLATION_REVOKED",
+  "CREDENTIALS_INVALID",
+]);
+
+/** A stored access token this close to expiry is refreshed instead of reused. */
+const ACCESS_TOKEN_REUSE_SKEW_MS = 60_000;
+
+export interface RefreshCredentialsForStoreInput {
   client: ConsoleApiClient;
   credentials: CloudCredentials;
   write: (credentials: CloudCredentials) => void;
   delete: () => void;
-}): Promise<CloudCredentials> {
-  try {
-    const refreshed = await input.client.refresh(
-      {
-        refreshToken: input.credentials.refreshToken,
-        installationId: input.credentials.installationId,
-      },
-      input.credentials,
-    );
-    input.write(refreshed);
-    return refreshed;
-  } catch (error) {
-    const cloudError = mapRefreshFailure(error);
-    if (
-      cloudError.code === "AUTH_REQUIRED" ||
-      cloudError.code === "AUTH_EXPIRED" ||
-      cloudError.code === "INSTALLATION_REVOKED" ||
-      cloudError.code === "CREDENTIALS_INVALID"
-    ) {
-      input.delete();
+  /**
+   * Reads the login as stored right now. Default: the active login of this
+   * machine. Under the refresh lock it decides whether another process already
+   * rotated the token, in which case that newer login is used as it is.
+   */
+  read?: () => CloudCredentials | null;
+  /** Runs the refresh under the machine-wide lock. Default: `withCloudRefreshLock`. */
+  lock?: <T>(fn: () => Promise<T>) => Promise<T>;
+  /** Records that the login was lost, for the owner notice. Default: `recordCloudLoginLost`. */
+  onLoginLost?: (error: CloudAuthError, credentials: CloudCredentials) => void;
+  now?: () => number;
+}
+
+/**
+ * Refresh the Console login once for the whole machine.
+ *
+ * The Console rotates the refresh token on every use and revokes the login
+ * when an already used one comes back more than two minutes later. Several
+ * local processes (daemon, channel runner, apps, one-off commands) hold the
+ * same login, often in memory for a long time, so each one refreshing on its
+ * own lost the login on 02/12. Here every refresh takes one file lock and
+ * reads the stored login again first: if another process already rotated it,
+ * that login is returned without calling the Console. A refusal only removes
+ * the stored login when the store still holds the token that was refused, so
+ * a failed refresh never deletes a newer, working login.
+ */
+export async function refreshCredentialsForStore(input: RefreshCredentialsForStoreInput): Promise<CloudCredentials> {
+  const read = input.read ?? readStoredCredentialsSafely;
+  const lock = input.lock ?? (<T>(fn: () => Promise<T>) => withCloudRefreshLock(fn));
+  const now = input.now ?? Date.now;
+  return lock(async () => {
+    const stored = read();
+    let base = input.credentials;
+    if (stored && sameCloudLogin(stored, input.credentials) && stored.refreshToken !== input.credentials.refreshToken) {
+      // Another process (or a new `ravi login`) already replaced the token this caller holds.
+      if (!accessTokenExpiring(stored, now())) return stored;
+      base = stored;
     }
-    throw cloudError;
+    try {
+      const refreshed = await input.client.refresh(
+        {
+          refreshToken: base.refreshToken,
+          installationId: base.installationId,
+        },
+        base,
+      );
+      input.write(refreshed);
+      return refreshed;
+    } catch (error) {
+      const cloudError = mapRefreshFailure(error);
+      const latest = read();
+      if (latest && sameCloudLogin(latest, base) && latest.refreshToken !== base.refreshToken) {
+        // A process outside this lock (an older Ravi) rotated it meanwhile: its login is the good one.
+        return latest;
+      }
+      if (cloudError.code === "AUTH_PENDING") {
+        throw new CloudAuthError(
+          "AUTH_PENDING",
+          "Another local process refreshed the Console login at the same moment. Retry: the newest stored login is used.",
+          { status: cloudError.status, cause: cloudError, retryable: true, requestId: cloudError.requestId },
+        );
+      }
+      if (!LOGIN_LOST_CODES.has(cloudError.code)) throw cloudError;
+      if (!latest || latest.refreshToken === base.refreshToken) {
+        input.delete();
+      }
+      const lost = loginLostError(cloudError);
+      try {
+        (input.onLoginLost ?? recordLoginLostDefault)(lost, base);
+      } catch {
+        // no-cause: the notice record is best effort; the refusal below still reaches the caller with its cause.
+      }
+      throw lost;
+    }
+  });
+}
+
+function readStoredCredentialsSafely(): CloudCredentials | null {
+  try {
+    return readCloudCredentials();
+  } catch {
+    // no-cause: an unreadable store is treated as empty here; the refresh then uses the caller's login.
+    return null;
   }
+}
+
+function sameCloudLogin(a: CloudCredentials, b: CloudCredentials): boolean {
+  if (a.installationId !== b.installationId) return false;
+  const userA = a.user?.id?.trim() || null;
+  const userB = b.user?.id?.trim() || null;
+  return !userA || !userB || userA === userB;
+}
+
+function accessTokenExpiring(credentials: CloudCredentials, nowMs: number): boolean {
+  if (!credentials.accessTokenExpiresAt) return false;
+  const expiresAt = Date.parse(credentials.accessTokenExpiresAt);
+  if (!Number.isFinite(expiresAt)) return false;
+  return expiresAt - nowMs <= ACCESS_TOKEN_REUSE_SKEW_MS;
+}
+
+/** The refusal with its cause and the one step that fixes it. */
+function loginLostError(error: CloudAuthError): CloudAuthError {
+  const why =
+    error.code === "INSTALLATION_REVOKED"
+      ? "the Console revoked this machine's installation"
+      : error.code === "CREDENTIALS_INVALID"
+        ? "the Console no longer accepts the stored login"
+        : "the Console ended this machine's login session (expired, revoked, or its refresh token was used twice)";
+  return new CloudAuthError(
+    error.code,
+    `The Console login of this machine was lost: ${why}. Every Console command fails until the owner approves a new login; the daemon sends the owner an approval link in their own chat, and agents cannot approve it for them. Cause: ${error.message}`,
+    {
+      status: error.status,
+      cause: error,
+      retryable: false,
+      ...(error.requestId ? { requestId: error.requestId } : {}),
+    },
+  );
+}
+
+function recordLoginLostDefault(error: CloudAuthError, credentials: CloudCredentials): void {
+  // A login stored before its identity was read names no account; the last known one of this Console does.
+  const known = credentials.user?.id || credentials.user?.email ? null : readCloudLastIdentity();
+  const last = known && known.consoleUrl === credentials.consoleUrl ? known : null;
+  recordCloudLoginLost({
+    code: error.code,
+    reason: error.message,
+    consoleUrl: credentials.consoleUrl ?? null,
+    userId: credentials.user?.id ?? last?.userId ?? null,
+    userEmail: credentials.user?.email ?? last?.userEmail ?? null,
+    organizationName: credentials.organization?.name ?? last?.organizationName ?? null,
+  });
 }
 
 export async function getMeWithAutoRefresh(input: {
@@ -449,7 +754,8 @@ export async function getMeWithAutoRefresh(input: {
 
 function mapRefreshFailure(error: unknown): CloudAuthError {
   if (error instanceof CloudAuthError) {
-    if (error.code === "PAYLOAD_INVALID") {
+    // A 404 used to arrive as PAYLOAD_INVALID; keep treating it as stale credentials.
+    if (error.code === "PAYLOAD_INVALID" || (error.code === "NOT_FOUND" && error.status === 404)) {
       return new CloudAuthError("CREDENTIALS_INVALID", "Console refresh returned invalid credentials.", {
         status: error.status,
         cause: error,
@@ -473,13 +779,14 @@ async function readJsonBody(response: Response): Promise<unknown> {
   }
 }
 
-function toConsoleLinkUpsertBody(input: ActorBindingUpsertInput): Record<string, unknown> {
+function toConsoleLinkRequestBody(input: LinkRequestCreateInput): Record<string, unknown> {
+  const displayName = input.requester?.displayName?.trim();
+  const expectedEmail = input.expectedEmail?.trim();
   return {
     contactId: input.contactId,
-    ...(input.installationId ? { installationId: input.installationId } : {}),
-    ...(input.organizationId ? { organizationId: input.organizationId } : {}),
-    ...(input.consoleUserId ? { consoleUserId: input.consoleUserId } : {}),
     ...(input.platformIdentities ? { platformIdentities: input.platformIdentities } : {}),
+    ...(displayName ? { requester: { displayName } } : {}),
+    ...(expectedEmail ? { expectedEmail } : {}),
   };
 }
 
@@ -487,8 +794,25 @@ function toConsoleLinkUnlinkBody(input: ActorBindingUnlinkInput): Record<string,
   return {
     ...(input.contactId ? { contactId: input.contactId } : {}),
     ...(input.bindingId ? { bindingId: input.bindingId } : {}),
-    ...(input.installationId ? { installationId: input.installationId } : {}),
-    ...(input.organizationId ? { organizationId: input.organizationId } : {}),
+  };
+}
+
+function parseLinkRequest(value: unknown): LinkRequestRecord {
+  const record = objectValue(value);
+  const id = stringValue(record?.id);
+  const status = stringValue(record?.status);
+  const expiresAt = stringValue(record?.expiresAt);
+  if (!id || !expiresAt || !status || !(LINK_REQUEST_STATUSES as readonly string[]).includes(status)) {
+    throw new CloudAuthError("PAYLOAD_INVALID", "Console link request response is incomplete.");
+  }
+  const approvedAt = stringValue(record?.approvedAt);
+  const failureReason = stringValue(record?.failureReason);
+  return {
+    id,
+    status: status as LinkRequestStatus,
+    expiresAt,
+    ...(approvedAt ? { approvedAt } : {}),
+    ...(failureReason ? { failureReason } : {}),
   };
 }
 
@@ -504,51 +828,205 @@ function parseOptionalActorBinding(payload: unknown): ActorBinding | null {
   }
 }
 
-function mapConsoleError(status: number, payload: unknown): CloudAuthError {
+/**
+ * A Console HTTP 402 (a plan, payment or project limit) is decided by the status, BEFORE the body is read, and built from
+ * local data only: its code, message and exit are the catalog's. Of the body, at most one TOKEN is kept, and only when it
+ * equals an entry of this fixed local list (exact equality: no trim, no case change, no normalization): it keeps the Console's own typed refusal (`ravi cloud` reads it as
+ * `consoleCode`). Prose, `message`, `issues`, `error_description`, a `requestId` and the `Retry-After` header are never
+ * copied, and a body that cannot be read (cut, empty, not JSON) changes nothing.
+ */
+const PAYMENT_REQUIRED_CONSOLE_CODES: ReadonlyMap<string, string> = new Map([
+  ["cloud_credits_insufficient", "CLOUD_CREDITS_INSUFFICIENT"],
+]);
+
+function paymentRequiredToken(payload: unknown): string | undefined {
+  const data = objectValue(payload);
+  const raw = objectValue(data?.error)?.code ?? data?.code ?? data?.error;
+  return typeof raw === "string" ? PAYMENT_REQUIRED_CONSOLE_CODES.get(raw) : undefined;
+}
+
+/** Best effort: a body that cannot be read or parsed gives no token and never throws. */
+async function readPaymentRequiredToken(response: Response): Promise<string | undefined> {
+  try {
+    const text = await response.text();
+    return text.trim() ? paymentRequiredToken(JSON.parse(text)) : undefined;
+  } catch {
+    // no-cause: a body that cannot be read or parsed gives no token, and the 402 does not depend on it.
+    return undefined;
+  }
+}
+
+async function consolePaymentRequiredError(response: Response): Promise<CloudAuthError> {
+  const consoleCode = await readPaymentRequiredToken(response);
+  return new CloudAuthError("CONSOLE_PAYMENT_REQUIRED", defaultErrorMessage("CONSOLE_PAYMENT_REQUIRED"), {
+    status: 402,
+    ...(consoleCode ? { consoleCode } : {}),
+  });
+}
+
+function mapConsoleError(status: number, payload: unknown, headers: Headers | undefined, path: string): CloudAuthError {
   const data = objectValue(payload);
   const nested = objectValue(data?.error);
   const rawCode = data?.code ?? nested?.code ?? data?.error;
-  const fallback = statusToErrorCode(status);
-  const code = normalizeCloudAuthErrorCode(rawCode, fallback);
+  // A bare 409 means "still pending" only on the login/refresh flow.
+  // A Console from before link approval requests answers the route with a bare 404.
+  // The same holds for a Console from before Knowledge: a 404 on
+  // `/api/cli/knowledge/*` without a CLI error code means "unavailable", while
+  // its own 404s (missing ref, unknown segment) always carry `error.code`.
+  const fallback =
+    status === 404 && rawCode === undefined && isConsoleLinkRequestsPath(path)
+      ? "LINK_REQUESTS_UNAVAILABLE"
+      : status === 404 && !hasConsoleErrorCode(data, nested) && isConsoleKnowledgePath(path)
+        ? "KNOWLEDGE_UNAVAILABLE"
+        : // A Console from before bug comments answers the route with a bare 404;
+          // its own 404 (unknown bug) carries `error.code`.
+          status === 404 && !hasConsoleErrorCode(data, nested) && isConsoleBugCommentsPath(path)
+          ? "SERVER_UNAVAILABLE"
+          : statusToErrorCode(status, { authFlow: isConsoleAuthPath(path) });
+  const code = normalizeCloudAuthErrorCode(rawCode, fallback, { linkAliases: isConsoleLinkPath(path) });
   const message =
     stringValue(data?.message) ??
     stringValue(nested?.message) ??
     stringValue(data?.error_description) ??
     defaultErrorMessage(code);
   const issues = projectPublicIssues(data?.issues ?? nested?.issues);
-  return new CloudAuthError(code, message, { status, ...(issues ? { issues } : {}) });
+  // A page kit 422 may carry its diagnostics at the top level of the body.
+  const nestedDetails =
+    objectValue(nested?.details) ?? (Array.isArray(data?.diagnostics) ? { diagnostics: data.diagnostics } : undefined);
+  // A conflict reason sent next to the code instead of inside `details` still names the conflict.
+  const reason = stringValue(nested?.reason) ?? stringValue(data?.reason);
+  const details =
+    reason && /^[a-z][a-z0-9_]{0,63}$/.test(reason) && typeof nestedDetails?.reason !== "string"
+      ? { ...(nestedDetails ?? {}), reason }
+      : nestedDetails;
+  // Whatever its shape, a reason in any of the three places makes the response a refusal (the CLI decides later which it knows).
+  const consoleNamedReason = [nestedDetails?.reason, nested?.reason, data?.reason].some(
+    (value) => typeof value === "string" && value.trim() !== "",
+  );
+  const requestId = stringValue(nested?.requestId) ?? stringValue(data?.requestId) ?? undefined;
+  // Keep a Console code the CLI does not know (it maps to the fallback) so callers can act on it.
+  // Lowercase codes (`cloud_credential_missing`) are kept in their uppercase form.
+  const upperCode = typeof rawCode === "string" ? rawCode.trim().toUpperCase() : undefined;
+  const consoleCode =
+    upperCode && /^[A-Z][A-Z0-9_]{1,63}$/.test(upperCode) && upperCode !== code ? upperCode : undefined;
+  return new CloudAuthError(code, message, {
+    ...cloudAuthErrorOptions(status, headers, data, issues),
+    ...(details ? { details } : {}),
+    ...(requestId ? { requestId } : {}),
+    ...(consoleCode ? { consoleCode } : {}),
+    ...(consoleNamedReason ? { consoleNamedReason } : {}),
+  });
 }
 
-function mapOAuthDeviceError(status: number, payload: unknown): CloudAuthError {
+function isConsoleAuthPath(path: string): boolean {
+  return path === "/api/cli/auth" || path.startsWith("/api/cli/auth/") || path.startsWith("/api/cli/auth?");
+}
+
+function isConsoleLinkRequestsPath(path: string): boolean {
+  return path === LINK_REQUESTS_PATH || path.startsWith(`${LINK_REQUESTS_PATH}/`);
+}
+
+const KNOWLEDGE_PATH = "/api/cli/knowledge";
+
+function isConsoleKnowledgePath(path: string): boolean {
+  return path === KNOWLEDGE_PATH || path.startsWith(`${KNOWLEDGE_PATH}/`) || path.startsWith(`${KNOWLEDGE_PATH}?`);
+}
+
+function isConsoleBugCommentsPath(path: string): boolean {
+  return /^\/api\/cli\/bugs\/[^/?]+\/comments(?:[/?]|$)/.test(path);
+}
+
+/** A string `code` in the body or in the CLI envelope's `error`. */
+function hasConsoleErrorCode(data: Record<string, unknown> | null, nested: Record<string, unknown> | null): boolean {
+  return stringValue(data?.code) !== null || stringValue(nested?.code) !== null || stringValue(data?.error) !== null;
+}
+
+function isConsoleLinkPath(path: string): boolean {
+  return path === "/api/cli/link" || path.startsWith("/api/cli/link/") || path.startsWith("/api/cli/link?");
+}
+
+function mapOAuthDeviceError(status: number, payload: unknown, headers?: Headers): CloudAuthError {
   const data = objectValue(payload);
   const rawCode = stringValue(data?.error);
   const rawDescription = stringValue(data?.error_description) ?? stringValue(data?.message);
   const normalized = rawCode?.toLowerCase();
+  const options = cloudAuthErrorOptions(status, headers, data);
 
   if (normalized === "authorization_pending" || normalized === "slow_down") {
-    return new CloudAuthError("AUTH_PENDING", rawDescription ?? "Login is still pending.", { status });
+    return new CloudAuthError("AUTH_PENDING", rawDescription ?? "Login is still pending.", options);
   }
   if (normalized === "expired_token") {
-    return new CloudAuthError("AUTH_EXPIRED", rawDescription ?? "Login code expired.", { status });
+    return new CloudAuthError("AUTH_EXPIRED", rawDescription ?? "Login code expired.", options);
   }
   if (normalized === "access_denied") {
-    return new CloudAuthError("ORG_ACCESS_DENIED", rawDescription ?? "Login was denied.", { status });
+    return new CloudAuthError("ORG_ACCESS_DENIED", rawDescription ?? "Login was denied.", options);
   }
   if (normalized === "invalid_client") {
     return new CloudAuthError("SERVER_UNAVAILABLE", rawDescription ?? "Console CLI auth client is misconfigured.", {
-      status,
+      ...options,
+      retryable: false,
     });
   }
 
   const fallback = statusToErrorCode(status);
   const code = normalizeCloudAuthErrorCode(rawCode, fallback);
-  return new CloudAuthError(code, rawDescription ?? defaultErrorMessage(code), { status });
+  return new CloudAuthError(code, rawDescription ?? defaultErrorMessage(code), options);
 }
 
-function statusToErrorCode(status: number) {
+function cloudAuthErrorOptions(
+  status: number,
+  headers: Headers | undefined,
+  payload: Record<string, unknown> | null,
+  issues?: ReturnType<typeof projectPublicIssues>,
+): { status: number; issues?: NonNullable<ReturnType<typeof projectPublicIssues>>; retryAfterMs?: number } {
+  const retryAfterMs = retryAfterMsFrom(headers, payload);
+  return {
+    status,
+    ...(issues ? { issues } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+  };
+}
+
+/** Prefer the HTTP Retry-After header. Fall back to a numeric `retry_after` / `retryAfter` body field (seconds). */
+function retryAfterMsFrom(
+  headers: Headers | undefined,
+  payload: Record<string, unknown> | null,
+  nowMs = Date.now(),
+): number | undefined {
+  const fromHeader = retryAfterMsFromHeader(headers?.get("retry-after"), nowMs);
+  if (fromHeader !== undefined) return fromHeader;
+  return retryAfterMsFromPayload(payload);
+}
+
+function retryAfterMsFromHeader(value: string | null | undefined, nowMs: number): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) return secondsToRetryMs(Number(trimmed));
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isFinite(timestamp)) return undefined;
+  return Math.max(0, timestamp - nowMs);
+}
+
+function retryAfterMsFromPayload(payload: Record<string, unknown> | null): number | undefined {
+  if (!payload) return undefined;
+  const nested = objectValue(payload.error);
+  const raw = payload.retry_after ?? payload.retryAfter ?? nested?.retry_after ?? nested?.retryAfter;
+  if (typeof raw === "number") return secondsToRetryMs(raw);
+  if (typeof raw === "string" && raw.trim()) return secondsToRetryMs(Number(raw));
+  return undefined;
+}
+
+function secondsToRetryMs(seconds: number): number | undefined {
+  if (!Number.isFinite(seconds) || seconds < 0) return undefined;
+  return Math.round(seconds * 1000);
+}
+
+function statusToErrorCode(status: number, options: { authFlow?: boolean } = {}): CloudAuthErrorCode {
   if (status === 401) return "AUTH_REQUIRED";
   if (status === 403) return "ORG_ACCESS_DENIED";
-  if (status === 408 || status === 409 || status === 425) return "AUTH_PENDING";
+  if (status === 409) return options.authFlow === false ? "CONFLICT" : "AUTH_PENDING";
+  if (status === 408 || status === 425) return "AUTH_PENDING";
   if (status === 429) return "RATE_LIMITED";
   if (status >= 500) return "SERVER_UNAVAILABLE";
   return "PAYLOAD_INVALID";
@@ -566,8 +1044,16 @@ function defaultErrorMessage(code: string): string {
       return "This local Ravi installation was revoked. Run `ravi login` again.";
     case "RATE_LIMITED":
       return "Console rate limit reached. Try again later.";
+    case "CONSOLE_PAYMENT_REQUIRED":
+      return "The Console refused the request with HTTP 402 (a plan, payment or project limit).";
     case "SERVER_UNAVAILABLE":
       return "Console is unavailable. Try again later.";
+    case "KNOWLEDGE_TURN_NOT_OPERATOR":
+      return "Knowledge answers only the operator's own turns: the terminal, the operator's direct chat and the operator's routines.";
+    case "KNOWLEDGE_DISABLED":
+      return "Knowledge is not enabled for this organization.";
+    case "KNOWLEDGE_UNAVAILABLE":
+      return "This Console does not serve Knowledge yet.";
     default:
       return "Console request failed.";
   }
@@ -611,7 +1097,7 @@ function expiresInToIso(value: number | null): string | null {
 function requireClientId(config: ConsoleAuthConfig): string {
   const clientId = stringValue(config.clientId);
   if (config.configured === false || !clientId) {
-    throw new CloudAuthError("SERVER_UNAVAILABLE", "Console CLI auth is not configured.");
+    throw new CloudAuthError("SERVER_UNAVAILABLE", "Console CLI auth is not configured.", { retryable: false });
   }
   return clientId;
 }
@@ -619,7 +1105,7 @@ function requireClientId(config: ConsoleAuthConfig): string {
 function requireAuthEndpoint(config: ConsoleAuthConfig, key: "deviceAuthorization" | "token"): string {
   const endpoint = stringValue(config.endpoints?.[key]);
   if (config.configured === false || !endpoint) {
-    throw new CloudAuthError("SERVER_UNAVAILABLE", "Console CLI auth is not configured.");
+    throw new CloudAuthError("SERVER_UNAVAILABLE", "Console CLI auth is not configured.", { retryable: false });
   }
   return endpoint;
 }

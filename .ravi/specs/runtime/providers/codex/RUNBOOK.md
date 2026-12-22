@@ -15,11 +15,12 @@
 ```bash
 ravi sessions runtime list <session> --json
 ravi sessions runtime read <session> --json
-ravi sessions runtime steer <session> "..." --json
 ravi sessions runtime interrupt <session> --json
 ravi sessions runtime rollback <session> 1 --json
 ravi sessions runtime fork <session> --json
 ```
+
+`sessions runtime steer` and `follow-up` are refused on the host with `RUNTIME_CONTROL_DISABLED` (nothing reaches Codex). To add input to a running session, use `ravi sessions send <session> "..." --steer` or `--immediate`; on Codex that goes through the Ravi queue or an interrupt, not native `turn/steer`.
 
 ## CLI Context Debug
 
@@ -35,3 +36,11 @@ ravi sessions runtime fork <session> --json
 - Confirm the shell command env contains `RAVI_CONTEXT_KEY`; if it does not, debug `shell_environment_policy`, not the hook output.
 - Confirm model-initiated Ravi actions use shell commands, for example `ravi tasks list`, not native Codex dynamic tools.
 - If provider raw method `item/tool/call` appears, confirm it produces a failed semantic tool event and no `hostServices.executeDynamicTool` call.
+
+## Rolling Back Past The Minimal Hook Entry
+
+From #1382 the installed hook runs `dist/bundle/codex-hook.js` and carries `onFailure: "block"`. A release older than #1382 has no such file. Codex 0.174 blocks a Bash call when the PreToolUse hook answers deny or exits 2, and, because of `onFailure: "block"`, also when the hook fails (a missing file gives `Module not found`, exit 1). So a Codex app-server that still holds a `hooks.json` naming `codex-hook.js` after a rollback refuses every Bash call with "PreToolUse hook failed. This hook is configured to block continuation on failure." It fails closed; it does not skip Ravi. After `ravi update --rollback` or `--version` to a release before #1382:
+
+1. The rollback restarts the daemon; the next Codex runtime start rewrites `hooks.json` (`ensureCodexBashHookConfig`) to the older release's command, and the hook guard checks `hooks/list` before each `thread/start`.
+2. If Bash calls in a Codex session are refused with the message above, a Codex app-server from before the rollback is still alive: `pgrep -fl 'codex app-server'`, stop it (`kill <pid>`) and let the session start again.
+3. Never delete `dist/bundle/codex-hook.js` from an installed release by hand.

@@ -115,6 +115,43 @@ Expected:
 
 ## Smoke Commands
 
+- `src/channels/slack/thread-lifecycle.test.ts` reproduces human channel turn
+  -> persisted initiating context -> delivered thread root -> bootstrap ->
+  verified contact actor, retaining agent producer provenance and Bases attribution.
+- `src/runtime/runtime-request-context.test.ts` covers queued and chained
+  handoffs, speaker changes, spoofed/derived callers, revocations, authority
+  ceilings and notification exclusion; personal/shared connectors remain denied.
+- `src/runtime/delegated-requester.test.ts` covers delegated work: a parent
+  handoff started by the thread's own `inform`, `answer` or `session.return`
+  acts for the thread's first requester; refused: a thread nobody asked into,
+  a non-thread session, a closed thread, a parent turn caused by the parent's
+  own session, another session's Ask/Inform, another thread's return or a
+  trigger, an unidentified person in the parent, a different parent session or
+  agent, a blocked first requester (no fallthrough), a forged `turnOrigin` on a
+  CLI child and a requester older than 72 hours. A handoff from a parent cron
+  run acts for an operator-owned cron as the operator and a contact-owned cron
+  as that contact (not the thread's earlier requester); a cron with no human
+  owner, a blocked contact owner, a withdrawn or 72-hour-old run and a cron
+  principal on a non-turn context are refused; so are a cron run of another
+  session, a parent-session turn recorded for another agent and a snapshot
+  naming another job, and a snapshot that says operator without the current
+  binding acts as that contact, not as the operator. A thread or task turn
+  that acts for a requester owns any cron it creates as its own actor
+  principal, never `operator`. A task created from a verified
+  request (directly or from an inheriting thread turn) acts for that person in
+  its dispatch turn; no request, a turn no person started, a finished task, a
+  requester older than 72 hours, a foreign agent and a forged task scope on a
+  CLI child stay refused.
+- `src/router/router-db.contexts.test.ts` covers
+  `dbGetOpenThreadHumanRequestTurns`: open thread only, turn-runtime contexts
+  of the child session carrying `humanRequest`, oldest first.
+- `src/runtime/runtime-request-context.test.ts` covers the lease: a successor
+  abort records `turn_context_superseded` and keeps the handoff; any other
+  abort records `turn_context_aborted` and invalidates it.
+- The same suite MUST reject an already admitted child after ancestor
+  revocation or contact block, preserve explicit revocation across real lease
+  shutdown, and preserve connector restrictions through actor projection.
+
 ```bash
 bun test src/omni/consumer-context.test.ts src/gateway-session-trace.test.ts
 bun test src/channels/slack/instance-alias.test.ts src/channels/slack/socket-mode.test.ts
@@ -132,3 +169,10 @@ Implementation is not complete until:
 - message/session traces can explain resolved actor and raw provenance
 - contact timelines can link back to message/session/chat provenance for meaningful events
 - no identity-sensitive code depends on raw provider ids when structured actor metadata is available
+- Trace of a handed-over turn: `src/runtime/turn-acting-for.test.ts` and the
+  `verified human work handoffs` block of
+  `src/runtime/runtime-request-context.test.ts` prove the `acting_for`
+  description (person through `ask`, three hops, an `inform` that acts for
+  the relaying agent, a blocked requester that is never named), and
+  `src/session-trace/session-trace.test.ts` proves it reaches the stored
+  `adapter.request` payload.

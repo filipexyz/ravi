@@ -1,8 +1,9 @@
-import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { describe, expect, it, mock } from "bun:test";
+import { linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChannelConfig } from "../../router/router-db.js";
+import { SensitiveUploadPathError } from "../../security/sensitive-upload-path.js";
 import { resolveSlackMediaChannel, sendSlackMedia } from "./media.js";
 
 function slackChannel(overrides: Partial<ChannelConfig> = {}): ChannelConfig {
@@ -44,6 +45,60 @@ describe("resolveSlackMediaChannel", () => {
 });
 
 describe("sendSlackMedia", () => {
+  it("forwards explicit delivery authority and stops before transport access on denial", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-slack-media-"));
+    const filePath = join(dir, "photo.png");
+    writeFileSync(filePath, "png");
+    const fetchImpl = mock(async () => Response.json({ ok: true })) as unknown as typeof fetch;
+    const resolveSecret = mock(async () => {
+      throw new Error("Credential authorization denied");
+    });
+    const authority = { kind: "internal-service", service: "slack-delivery" } as const;
+    try {
+      await expect(
+        sendSlackMedia(
+          { accountId: "hana-slack", chatId: "C123", filePath, filename: "photo.png" },
+          { channels: { hana: slackChannel() }, resolveSecret, fetchImpl, authority },
+        ),
+      ).rejects.toThrow("Credential authorization denied");
+      expect(resolveSecret).toHaveBeenCalledWith({
+        provider: "slack",
+        connection: "hana-slack-credentials",
+        action: "files.getUploadURLExternal",
+        authority,
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a sensitive file before resolving credentials or touching the transport", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-slack-media-"));
+    const env = join(dir, ".env");
+    writeFileSync(env, "TOKEN=fixture-only");
+    const original = join(dir, "notes.txt");
+    writeFileSync(original, "x");
+    const hardLink = join(dir, "innocent.png");
+    linkSync(original, hardLink);
+    const resolveSecret = mock(async () => ({ secret: "{}" }));
+    const fetchImpl = mock(async () => Response.json({ ok: true })) as unknown as typeof fetch;
+    try {
+      for (const filePath of [env, hardLink, join(dir, "missing.png")]) {
+        await expect(
+          sendSlackMedia(
+            { accountId: "hana-slack", chatId: "C123", filePath, filename: "x" },
+            { channels: { hana: slackChannel() }, resolveSecret, fetchImpl },
+          ),
+        ).rejects.toBeInstanceOf(SensitiveUploadPathError);
+      }
+      expect(resolveSecret).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("uploads bytes and completes a channel-thread share with a caption", async () => {
     const dir = mkdtempSync(join(tmpdir(), "ravi-slack-media-"));
     const filePath = join(dir, "sample.png");

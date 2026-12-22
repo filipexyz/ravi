@@ -1,0 +1,274 @@
+import { errorDiagnostic } from "../utils/error-diagnostic.js";
+import { z } from "zod";
+import { ContractError } from "../cli/agent-contract.js";
+
+export const SHA = /^[a-f0-9]{40}$/;
+export const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+export const LIMITS = { commits: 100, objects: 5000, bytes: 50 * 1024 * 1024, blobBytes: 8 * 1024 * 1024 };
+export const PUBLICATION_CONTEXT_REQUIRED_MESSAGE =
+  "pr publish requires an authenticated session context; run through the gateway/agent.";
+const sha = z.string().regex(SHA);
+const repo = z.string().max(200).regex(REPO);
+const branch = z
+  .string()
+  .min(1)
+  .max(255)
+  .regex(/^[^\s\x00-\x1f~^:?*[\\]+$/);
+export const phaseSchema = z.enum(["preflight", "objects", "ref", "pr", "follow", "ready", "verify", "complete"]);
+export type PublicationPhase = z.infer<typeof phaseSchema>;
+export const planSchema = z.object({
+  repo,
+  base: branch,
+  head: branch,
+  localSha: sha,
+  treeSha: sha,
+  remoteSha: sha.nullable(),
+  commitCount: z.number().int().nonnegative(),
+  objectCount: z.number().int().nonnegative(),
+  uploadBytes: z.number().int().nonnegative(),
+  refAction: z.enum(["create", "advance", "reuse"]),
+  prAction: z.enum(["create", "reuse", "ready"]),
+  prNumber: z.number().int().positive().nullable(),
+  replySession: z.string().min(1).max(255),
+  followAction: z.literal("reconcile"),
+});
+export type PublicationPlan = z.infer<typeof planSchema>;
+export const resultSchema = z.object({
+  publicationId: z.string(),
+  attemptId: z.string(),
+  repo,
+  base: branch,
+  head: branch,
+  localSha: sha,
+  remoteSha: sha,
+  treeSha: sha,
+  pr: z.object({
+    number: z.number().int().positive(),
+    url: z.string().url(),
+    reused: z.boolean(),
+    ready: z.literal(true),
+    /**
+     * Whether the PR description names the published head: `stale` when a reused PR still says an earlier one
+     * (publish never edits an existing PR), `unmarked` when it carries no publication line. Absent: not read.
+     */
+    bodyHead: z.enum(["current", "stale", "unmarked"]).optional(),
+  }),
+  follow: z.object({
+    watchId: z.string(),
+    ciWatchId: z.string(),
+    triggerId: z.string(),
+    replySession: z.string(),
+    verifiedAt: z.string(),
+  }),
+  checks: z.object({ state: z.enum(["pending", "success", "failure"]), count: z.number().int().nonnegative() }),
+});
+export const partialSchema = z.object({
+  publicationId: z
+    .string()
+    .regex(/^prpub_[a-f0-9]{24}$/)
+    .optional(),
+  attemptId: z.string().uuid().optional(),
+  phase: phaseSchema,
+  repo,
+  head: branch,
+  localSha: sha,
+  refPublished: z.boolean(),
+  prNumber: z.number().int().positive().nullable(),
+  uncertain: z.boolean(),
+  localPollingPaused: z.literal(true).optional(),
+  /** A person put a ready PR back to draft while the publication ran: it was not promoted again. */
+  draftRefused: z.literal(true).optional(),
+});
+/** Where a publication was when its budget ran out. Uploaded counts are objects GitHub confirmed in this attempt. */
+export const timeoutSchema = z.object({
+  phase: phaseSchema,
+  budgetMs: z.number().int().positive(),
+  objectsUploaded: z.number().int().nonnegative(),
+  objectCount: z.number().int().nonnegative().nullable(),
+  bytesUploaded: z.number().int().nonnegative(),
+  uploadBytes: z.number().int().nonnegative().nullable(),
+});
+export type PublicationTimeout = z.infer<typeof timeoutSchema>;
+
+export function prError(
+  code: string,
+  message: string,
+  details: Record<string, unknown> = {},
+  exitCode = 1,
+): ContractError {
+  return new ContractError("pr publish", code, message, exitCode, {
+    ...errorDiagnostic(message, { operation: "pr publish" }),
+    ...{
+      retryable: false,
+      suggestedAction: "Correct the reported condition and rerun ravi pr publish with the same expected SHA.",
+      ...details,
+    },
+  });
+}
+
+/** Next step per failed-publication code; a code without one gets the generic step. */
+const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
+  ["GIT_OBJECT_MISMATCH", "Compare local and remote object hashes; never accept a replacement SHA or move the ref."],
+  [
+    "NON_FAST_FORWARD",
+    "Integrate the remote work explicitly or choose another work branch; publication never forces a ref.",
+  ],
+  [
+    "REMOTE_REF_CHANGED",
+    "Integrate the remote work explicitly or choose another work branch; publication never forces a ref.",
+  ],
+  [
+    "FOLLOW_RUNTIME_UNAVAILABLE",
+    "Update/start the normal Ravi runtime, then rerun publication with the same expected SHA.",
+  ],
+  [
+    "PUBLICATION_TIMEOUT",
+    "Rerun the same command with the same --expect-sha: objects GitHub already holds are skipped. A larger budget is " +
+      "RAVI_PR_PUBLISH_TIMEOUT_MS in the environment of the process that publishes, which for a session turn is the " +
+      "daemon; a variable in the caller's own shell does not cross the gateway.",
+  ],
+  [
+    "PR_PUBLICATION_INCOMPLETE",
+    "Inspect partial publication state and rerun the same publication with --expect-sha to reconcile.",
+  ],
+  [
+    "PUBLICATION_REQUEST_TIMEOUT",
+    "Inspect partial publication state and rerun the same publication with --expect-sha to reconcile.",
+  ],
+  [
+    "PUBLICATION_AUDIT_FAILED",
+    "Inspect partial publication state and rerun the same publication with --expect-sha to reconcile.",
+  ],
+  [
+    "CONTEXT_EXPIRED",
+    "The turn's runtime context expired before the command ran, so this is not a missing grant: rerun the same command with the same --expect-sha from a new turn and keep that turn open until it exits.",
+  ],
+  [
+    "GITHUB_SECRET_DETECTED",
+    "Remove the secret from the commit. For a test fixture, build the token-shaped string at runtime (for example by concatenation) so it no longer matches a real token pattern, commit, and rerun ravi pr publish.",
+  ],
+  [
+    "LOCAL_HEAD_CHANGED",
+    "Check which commit you mean to publish, then rerun with --expect-sha set to that local HEAD.",
+  ],
+  ["PUBLICATION_LIMIT", "Split the branch into smaller publications under the limits in ravi pr publish --help."],
+  [
+    "GIT_FORMAT_UNSUPPORTED",
+    "Publish a branch without the unsupported git feature (signed or nonstandard commits, new submodules, LFS, SHA-256).",
+  ],
+  [
+    "PUBLICATION_BUSY",
+    "Wait for the other publication of this branch to finish, then rerun with the same --expect-sha.",
+  ],
+  [
+    "RUNTIME_CONTEXT_INACTIVE",
+    "The context that started publication is no longer live, so this is not a missing grant: rerun the same command with the same --expect-sha from a live turn and keep it open until it exits; uploaded objects are skipped.",
+  ],
+  [
+    "PUBLICATION_RESPONSE_TOO_LARGE",
+    "Inspect the oversized git or GitHub response; a rerun alone hits the same output limit.",
+  ],
+  ["WORKTREE_DIRTY", "Commit the intended changes before publishing the branch."],
+  ["PR_CONFLICT", "Resolve the existing PR explicitly or choose another branch; no automatic retarget or reopen."],
+]);
+
+/** Every code with its own next step; each also has its own headline (`publicationFailureHeadline`). */
+export const PUBLICATION_RECOVERY_CODES: readonly string[] = [...PUBLICATION_RECOVERY_ACTIONS.keys()];
+
+export const DRAFT_REFUSED_RECOVERY =
+  "Ask the person who set the PR back to draft before running ravi pr publish again: a rerun finds a draft and promotes it.";
+
+export const PAUSED_CI_RECOVERY =
+  "See dist/bundle/watch-local-state.md in the installed package. After a successful poll, rerun the same publication with --expect-sha.";
+
+export function publicationRecoveryAction(code: string, details: Record<string, unknown> = {}): string {
+  if (code === "PR_PUBLICATION_INCOMPLETE" && partialSchema.safeParse(details.partial).data?.localPollingPaused)
+    return PAUSED_CI_RECOVERY;
+  if (code === "PR_PUBLICATION_INCOMPLETE" && partialSchema.safeParse(details.partial).data?.draftRefused)
+    return DRAFT_REFUSED_RECOVERY;
+  return (
+    PUBLICATION_RECOVERY_ACTIONS.get(code) ??
+    "Inspect ravi pr publish --help and correct the reported condition before retrying."
+  );
+}
+
+const mib = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+
+/**
+ * The headline a remote caller reads for a failed publication, built from the code and the typed fields
+ * `projectPublicationDetails` allows. The daemon's own text never crosses (no payload passthrough), so a code
+ * without an entry keeps the generic headline.
+ */
+export function publicationFailureHeadline(code: string, details: Record<string, unknown> = {}): string | undefined {
+  switch (code) {
+    case "PUBLICATION_TIMEOUT": {
+      const timeout = timeoutSchema.safeParse(details.timeout);
+      if (!timeout.success) return "pr publish ran out of its time budget before it finished.";
+      const { budgetMs, phase, objectsUploaded, objectCount, bytesUploaded, uploadBytes } = timeout.data;
+      const progress =
+        objectCount === null || uploadBytes === null
+          ? "before the upload size was measured"
+          : `after GitHub confirmed ${objectsUploaded} of ${objectCount} objects (${mib(bytesUploaded)} of ${mib(uploadBytes)})`;
+      return `pr publish ran out of its ${Math.round(budgetMs / 1000)}s budget in phase ${phase}, ${progress}.`;
+    }
+    case "PUBLICATION_REQUEST_TIMEOUT":
+      return "One git or GitHub request of pr publish passed its own time limit while the publication still had budget left.";
+    case "PR_PUBLICATION_INCOMPLETE": {
+      const partial = partialSchema.safeParse(details.partial);
+      if (!partial.success) return "pr publish stopped before it finished; part of it may already be on GitHub.";
+      const { phase, refPublished, prNumber, localPollingPaused, draftRefused } = partial.data;
+      if (draftRefused)
+        return `A person put the PR back to draft while pr publish ran (phase ${phase}${prNumber ? `, PR #${prNumber}` : ""}); it was not promoted again.`;
+      if (localPollingPaused)
+        return `Local CI polling is paused. pr publish stopped in phase ${phase}${prNumber ? ` (PR #${prNumber})` : ""}.`;
+      return `pr publish stopped in phase ${phase}${refPublished ? ", after the branch reached GitHub" : ""}${prNumber ? ` (PR #${prNumber})` : ""}.`;
+    }
+    case "RUNTIME_CONTEXT_INACTIVE":
+      return "The turn that started pr publish is no longer live, so the publication stopped; part of it may already be on GitHub.";
+    case "CONTEXT_EXPIRED":
+      return "The turn's runtime context expired, so pr publish did not run.";
+    case "GITHUB_SECRET_DETECTED":
+      return "GitHub push protection refused the upload: a secret was detected.";
+    case "NON_FAST_FORWARD":
+      return "The remote branch has commits the local head does not contain; pr publish never forces a ref.";
+    case "REMOTE_REF_CHANGED":
+      return "The remote branch changed during publication; no ref update was attempted.";
+    case "LOCAL_HEAD_CHANGED":
+      return "The local branch or HEAD is not the expected commit (--expect-sha).";
+    case "WORKTREE_DIRTY":
+      return "The worktree has uncommitted changes, so pr publish did not start.";
+    case "PUBLICATION_LIMIT":
+      return "The branch exceeds a publication limit (commits, objects or bytes).";
+    case "GIT_FORMAT_UNSUPPORTED":
+      return "The branch uses a git format pr publish does not support.";
+    case "PR_CONFLICT":
+      return "An existing PR for this branch does not fit this publication; there is no automatic retarget or reopen.";
+    case "PUBLICATION_BUSY":
+      return "Another publication is active for this repository and branch.";
+    case "FOLLOW_RUNTIME_UNAVAILABLE":
+      return "The PR's CI follow could not be set up because the Ravi runtime is not available.";
+    case "GIT_OBJECT_MISMATCH":
+      return "A local git object does not match its identity, so pr publish stopped before moving the ref.";
+    case "PUBLICATION_AUDIT_FAILED":
+      return "pr publish could not write its publication record in the Ravi database; check the remote state before retrying.";
+    case "PUBLICATION_RESPONSE_TOO_LARGE":
+      return "A git or GitHub response of pr publish exceeded the output limit; a rerun hits the same limit.";
+    default:
+      return undefined;
+  }
+}
+
+/** This is the complete allowlist for remote plans/partial failures, never a payload passthrough. */
+export function projectPublicationDetails(value: Record<string, unknown>): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  const plan = planSchema.safeParse(value.plan);
+  if (plan.success) result.plan = plan.data;
+  const partial = partialSchema.safeParse(value.partial);
+  if (partial.success) result.partial = partial.data;
+  const timeout = timeoutSchema.safeParse(value.timeout);
+  if (timeout.success) result.timeout = timeout.data;
+  for (const key of ["expectedSha", "actualSha"])
+    if (typeof value[key] === "string" && SHA.test(value[key] as string)) result[key] = value[key];
+  if (["blob", "tree", "commit"].includes(String(value.objectType))) result.objectType = value.objectType;
+  return result;
+}

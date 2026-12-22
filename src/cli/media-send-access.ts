@@ -11,7 +11,7 @@
  * so discovery outside a turn snapshot stays unchanged.
  */
 
-import { canWithCapabilities } from "../permissions/capability-snapshot.js";
+import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
 import type { ContextCapability } from "../router/router-db.js";
 import type { ChatActionAvailability } from "../channels/chat-actions.js";
 import type { CommandAccessOptions } from "./decorators.js";
@@ -41,10 +41,7 @@ const MEDIA_SEND_CAPABILITY_CANDIDATES = [
 
 export function capabilitiesAllowMediaSend(capabilities: readonly ContextCapability[] | null | undefined): boolean {
   if (!capabilities?.length) return false;
-  const snapshot = capabilities as ContextCapability[];
-  return MEDIA_SEND_CAPABILITY_CANDIDATES.some((candidate) =>
-    canWithCapabilities(snapshot, candidate.permission, candidate.objectType, candidate.objectId),
-  );
+  return askSnapshotSource(capabilities, MEDIA_SEND_CAPABILITY_CANDIDATES);
 }
 
 /**

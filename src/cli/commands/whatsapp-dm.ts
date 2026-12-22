@@ -1,3 +1,4 @@
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 /**
  * WhatsApp DM Commands - Send messages and read receipts
  */
@@ -9,7 +10,7 @@ import { hashForAudit } from "../provenance.js";
 import { commandEnvelopeReturnSchema, declareCommandReturns } from "./operational-return-schemas.js";
 import { nats } from "../../nats.js";
 import { getContact, getContactIdentities, normalizePhone, formatPhone, searchContacts } from "../../contacts.js";
-import { getFirstAccountName } from "../../router/router-db.js";
+import { resolveWhatsAppAccount } from "../whatsapp-account.js";
 import { phoneToJid, jidToSessionId } from "../../utils/phone.js";
 import { getRecentHistory } from "../../db.js";
 
@@ -33,11 +34,14 @@ function failDmContactNotFound(op: string, contactRef: string, asJson?: boolean)
     ...(digits.length >= 4 ? searchContacts(digits.slice(-4)) : []),
   ].flatMap((contact) => [contact.name ?? "", contact.phone ?? ""]);
   contractFail(op, "CONTACT_NOT_FOUND", `Cannot resolve to WhatsApp JID: ${contactRef}`, {
-    asJson,
-    details: {
-      suggestedAction: "Check the contact id/phone (list with: ravi contacts list --json)",
-      suggestions: suggestSimilar(contactRef, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: "Check the contact id/phone (list with: ravi contacts list --json)",
+        suggestions: suggestSimilar(contactRef, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`Cannot resolve to WhatsApp JID: ${contactRef}`, { operation: op }),
   });
 }
 
@@ -102,7 +106,7 @@ export class WhatsAppDmCommands {
     execute?: boolean,
   ) {
     const { jid, displayName } = resolveWhatsAppJid("whatsapp dm send", contactRef, asJson);
-    const accountId = account ?? getFirstAccountName() ?? "";
+    const accountId = resolveWhatsAppAccount(account);
 
     // Strip common bash escape artifacts (e.g. Claude writes "oi\!" instead of "oi!")
     const cleanMessage = message.replace(/\\([!#$&*?])/g, "$1");
@@ -251,7 +255,7 @@ export class WhatsAppDmCommands {
     execute?: boolean,
   ) {
     const { jid, displayName } = resolveWhatsAppJid("whatsapp dm ack", contactRef, asJson);
-    const accountId = account ?? getFirstAccountName() ?? "";
+    const accountId = resolveWhatsAppAccount(account);
 
     if (execute !== true) {
       contractDryRun(

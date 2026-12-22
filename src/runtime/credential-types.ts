@@ -166,6 +166,8 @@ export interface RuntimeCredentialLimitPressure {
 }
 
 export interface RuntimeCredentialSelectionRequest {
+  /** Host-only restriction during recovery. This can only narrow the pool. */
+  recoveringQuota?: boolean;
   runtimeProvider: RuntimeProviderId;
   upstreamProvider?: string;
   model?: string;
@@ -200,6 +202,8 @@ export interface RuntimeCredentialAttemptBinding {
   authMethod?: string;
   sessionCompatibilityKey?: string;
   authProfileRef?: string;
+  /** Process auth env keys removed because this credential is the auth authority. */
+  blockedProcessAuthEnvKeys?: string[];
   resolvedEnv: Record<string, string>;
   sensitiveEnvKeys: string[];
   remoteForwardEnvKeys: string[];

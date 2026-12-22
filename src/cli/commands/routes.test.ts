@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import type { SessionEntry } from "../../router/types.js";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => mock.restore());
 
@@ -23,14 +24,23 @@ type RouteRecord = {
 
 let routes: RouteRecord[] = [];
 let instanceNames = new Set<string>(["main"]);
+let channelLines = new Map<string, { name: string; provider: string; deletedAt?: number }>();
 let deleteInstanceCalls: string[] = [];
 let deleteRouteCalls: Array<{ pattern: string; accountId: string }> = [];
 let contactStatuses = new Map<string, { status: string }>();
 let allowContactCalls: string[] = [];
+let routerConfigOverride: Record<string, unknown> = {};
 let liveWinner: { route?: { pattern?: string | null } | null; agentId: string } | null = null;
 let matchRouteCalls: Array<{ phone?: string; isGroup?: boolean; groupId?: string }> = [];
 let sessions: Array<Partial<SessionEntry> & Pick<SessionEntry, "sessionKey" | "agentId">> = [];
 let deletedSessionKeys: string[] = [];
+let detachCalls: Array<{ accountId: string; pattern: string; targetAgent: string; channel?: string }> = [];
+let stickyDetachResult: { detached: number; preserved: Array<Record<string, unknown>> } = {
+  detached: 0,
+  preserved: [],
+};
+let stickyOverrides: Array<Record<string, unknown>> = [];
+let explicitSessionKeys = new Set<string>();
 let pendingEntries: Array<{
   accountId: string;
   phone: string;
@@ -41,16 +51,7 @@ let pendingEntries: Array<{
   updatedAt: number;
 }> = [];
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   ...actualCliContextModule,
@@ -109,6 +110,7 @@ mock.module("../../router/router-db.js", () => ({
           instanceId: `omni-${name}`,
         }
       : null,
+  dbGetChannel: (name: string) => channelLines.get(name) ?? null,
   dbGetInstanceByInstanceId: () => null,
   dbListInstances: () =>
     [...instanceNames].map((name) => ({
@@ -185,7 +187,7 @@ mock.module("../../router/router-db.js", () => ({
 
 mock.module("../../router/index.js", () => ({
   ...actualRouterIndexModule,
-  loadRouterConfig: () => ({}),
+  loadRouterConfig: () => routerConfigOverride,
   matchRoute: (_config: unknown, params: { phone?: string; isGroup?: boolean; groupId?: string }) => {
     matchRouteCalls.push({ phone: params.phone, isGroup: params.isGroup, groupId: params.groupId });
     return liveWinner;
@@ -235,6 +237,21 @@ mock.module("../../router/sessions.js", () => ({
   },
 }));
 
+mock.module("../../router/route-sticky-attach.js", () => ({
+  detachRouteBookkeepingSubscriptions: (input: {
+    accountId: string;
+    pattern: string;
+    targetAgent: string;
+    channel?: string;
+  }) => {
+    detachCalls.push(input);
+    return stickyDetachResult;
+  },
+  listRouteStickyOverrides: () => stickyOverrides,
+  sessionHasExplicitAttach: (sessionKey: string) => explicitSessionKeys.has(sessionKey),
+  isExplicitSessionAttach: (attachedByType: string) => attachedByType === "user" || attachedByType === "agent",
+}));
+
 mock.module("../runtime-target.js", () => ({
   inspectCliRuntimeTarget: (name: string) => ({
     name,
@@ -273,12 +290,18 @@ describe("RoutesCommands", () => {
   beforeEach(() => {
     routes = [];
     instanceNames = new Set(["main"]);
+    channelLines = new Map();
     contactStatuses = new Map();
     allowContactCalls = [];
+    routerConfigOverride = {};
     liveWinner = null;
     matchRouteCalls = [];
     sessions = [];
     deletedSessionKeys = [];
+    detachCalls = [];
+    stickyDetachResult = { detached: 0, preserved: [] };
+    stickyOverrides = [];
+    explicitSessionKeys = new Set();
     pendingEntries = [];
     deleteRouteCalls = [];
   });
@@ -422,6 +445,75 @@ describe("RoutesCommands", () => {
     expect((payload.liveEffect as Record<string, unknown>).status).toBe("verified");
   });
 
+  it("refuses a forced session on a DM route whose scope resolves to the shared main session", () => {
+    routerConfigOverride = { defaultDmScope: "main", agents: { main: { id: "main" } } };
+    const add = (dmScope?: string) =>
+      new InstancesRoutesCommands().add(
+        "main",
+        "5511947879044",
+        "main",
+        undefined,
+        undefined,
+        "luis-dm",
+        dmScope,
+        undefined,
+        undefined,
+        true,
+      );
+
+    expect(() => add()).toThrow("would rename main's shared main session");
+    // explicit scope is a decision, not an accident
+    expect(() => captureJson(() => add("per-peer"))).not.toThrow();
+    expect(() => captureJson(() => add("main"))).not.toThrow();
+    // groups and threads are not DM scope
+    expect(() =>
+      captureJson(() =>
+        new InstancesRoutesCommands().add(
+          "main",
+          "group:120363000000000001",
+          "main",
+          undefined,
+          undefined,
+          "board",
+          undefined,
+          undefined,
+          undefined,
+          true,
+        ),
+      ),
+    ).not.toThrow();
+  });
+
+  it("guards routes set agent and dmScope clear when a forced session would rename the shared main session", () => {
+    routerConfigOverride = {
+      defaultDmScope: "main",
+      agents: { main: { id: "main" }, sales: { id: "sales", dmScope: "per-peer" } },
+    };
+    routes = [
+      {
+        id: 1,
+        accountId: "main",
+        pattern: "5511947879044",
+        agent: "sales",
+        priority: 0,
+        dmScope: "per-peer",
+        session: "luis-dm",
+      },
+    ];
+    const set = (key: string, value: string) =>
+      new InstancesRoutesCommands().set("main", "5511947879044", key, value, undefined, true);
+
+    // N1: clearing the explicit scope falls back to a main-scoped agent default
+    routes[0] = { ...routes[0], agent: "main" };
+    expect(() => set("dmScope", "-")).toThrow("would rename main's shared main session");
+    // N1: moving the route to a main-scoped agent while keeping the forced session
+    routes[0] = { ...routes[0], agent: "sales", dmScope: undefined };
+    expect(() => set("agent", "main")).toThrow("would rename main's shared main session");
+    // explicit per-peer scope keeps it fine
+    routes[0] = { ...routes[0], agent: "sales", dmScope: "per-peer" };
+    expect(() => captureJson(() => set("agent", "main"))).not.toThrow();
+  });
+
   it("prints route mutation results in --json mode", () => {
     pendingEntries = [
       {
@@ -458,6 +550,14 @@ describe("RoutesCommands", () => {
     expect(payload.removedPending).toBe(true);
     expect((payload.route as Record<string, unknown>).priority).toBe(7);
     expect((payload.liveEffect as Record<string, unknown>).status).toBe("verified");
+    expect(detachCalls).toEqual([
+      expect.objectContaining({
+        accountId: "main",
+        pattern: "5511999999999",
+        targetAgent: "sales",
+        channel: "whatsapp",
+      }),
+    ]);
   });
 
   it("cleans conflicting sessions only inside the mutated instance", () => {
@@ -580,6 +680,105 @@ describe("RoutesCommands", () => {
     expect(payload.removedPending).toBe(true);
     expect(allowContactCalls).toEqual([]);
     expect(routes).toContainEqual(expect.objectContaining({ pattern: "group:123", agent: "sales" }));
+  });
+
+  it("releases automatic chat pins when a pending chat is approved", () => {
+    pendingEntries = [
+      {
+        accountId: "main",
+        phone: "123@g.us",
+        name: "Launch",
+        chatId: "123@g.us",
+        isGroup: true,
+        createdAt: 1,
+        updatedAt: 2,
+      },
+    ];
+
+    const payload = captureJson(() => {
+      new InstancesPendingCommands().approve("main", "123@g.us", "sales", true);
+    });
+
+    expect(detachCalls).toEqual([
+      expect.objectContaining({ accountId: "main", pattern: "group:123", targetAgent: "sales" }),
+    ]);
+    expect(payload.detachedSubscriptions).toBe(stickyDetachResult.detached);
+  });
+
+  it("only cleans sessions of the exact group id", () => {
+    instanceNames = new Set(["ravi-rbbt-slack"]);
+    routes = [
+      {
+        id: 1,
+        accountId: "ravi-rbbt-slack",
+        pattern: "group:c123",
+        agent: "specialist",
+        priority: 0,
+        channel: "slack",
+      },
+    ];
+    sessions = [
+      {
+        sessionKey: "agent:other:slack:ravi-rbbt-slack:group:C123",
+        agentId: "other",
+        accountId: "ravi-rbbt-slack",
+        lastAccountId: "ravi-rbbt-slack",
+      },
+      {
+        sessionKey: "agent:other:slack:ravi-rbbt-slack:group:C1234",
+        agentId: "other",
+        accountId: "ravi-rbbt-slack",
+        lastAccountId: "ravi-rbbt-slack",
+      },
+    ];
+
+    captureJson(() => {
+      new InstancesRoutesCommands().set(
+        "ravi-rbbt-slack",
+        "group:c123",
+        "session",
+        "specialist-fixed",
+        undefined,
+        true,
+      );
+    });
+
+    expect(deletedSessionKeys).toEqual(["agent:other:slack:ravi-rbbt-slack:group:C123"]);
+  });
+
+  it("releases automatic chat pins when a route gets a fixed session (bug a2d9fc1c)", () => {
+    instanceNames = new Set(["ravi-rbbt-slack"]);
+    routes = [
+      {
+        id: 1,
+        accountId: "ravi-rbbt-slack",
+        pattern: "group:c0abc123",
+        agent: "specialist",
+        priority: 0,
+        channel: "slack",
+      },
+    ];
+
+    const payload = captureJson(() => {
+      new InstancesRoutesCommands().set(
+        "ravi-rbbt-slack",
+        "group:c0abc123",
+        "session",
+        "specialist-fixed",
+        undefined,
+        true,
+      );
+    });
+
+    expect(detachCalls).toEqual([
+      expect.objectContaining({
+        accountId: "ravi-rbbt-slack",
+        pattern: "group:c0abc123",
+        targetAgent: "specialist",
+        channel: "slack",
+      }),
+    ]);
+    expect(payload.stickyAttach).toEqual({ overrides: stickyOverrides });
   });
 
   it("stores X@lid as lid:X and verifies live effect instead of skipping it as broad", () => {
@@ -755,6 +954,139 @@ describe("RoutesCommands", () => {
     expect(deletedSessionKeys.sort()).toEqual(["agent:alex:whatsapp:main:dm:999", "agent:main:dm:224420715061374"]);
     expect(sessions.map((session) => session.sessionKey)).toEqual(["agent:main:main"]);
   });
+
+  it("deletes an exact phone DM session and asks route subscriptions to detach", () => {
+    routes = [
+      {
+        id: 1,
+        accountId: "main",
+        pattern: "5511999999999",
+        agent: "michael-test",
+        channel: "whatsapp",
+      },
+    ];
+    sessions = [
+      {
+        sessionKey: "agent:michael-test:whatsapp:main:dm:5511999999999",
+        agentId: "michael-test",
+        accountId: "main",
+        lastAccountId: "main",
+      },
+      {
+        sessionKey: "agent:michael-test:whatsapp:main:dm:55119999999999",
+        agentId: "michael-test",
+        accountId: "main",
+        lastAccountId: "main",
+      },
+      {
+        sessionKey: "agent:nba-front-user:whatsapp:main:dm:5511999999999",
+        agentId: "nba-front-user",
+        accountId: "main",
+        lastAccountId: "main",
+      },
+    ];
+
+    const payload = captureJson(() => {
+      new InstancesRoutesCommands().set("main", "5511999999999", "agent", "nba-front-user", undefined, true);
+    });
+
+    expect(payload.cleanedSessions).toBe(1);
+    expect(payload.detachedSubscriptions).toBe(0);
+    expect(deletedSessionKeys).toEqual(["agent:michael-test:whatsapp:main:dm:5511999999999"]);
+    expect(detachCalls).toEqual([
+      expect.objectContaining({
+        accountId: "main",
+        pattern: "5511999999999",
+        targetAgent: "nba-front-user",
+        channel: "whatsapp",
+      }),
+    ]);
+    expect(sessions.map((session) => session.sessionKey).sort()).toEqual([
+      "agent:michael-test:whatsapp:main:dm:55119999999999",
+      "agent:nba-front-user:whatsapp:main:dm:5511999999999",
+    ]);
+  });
+
+  it("keeps a session that still has an explicit attach when the route agent changes", () => {
+    routes = [
+      {
+        id: 1,
+        accountId: "main",
+        pattern: "5511999999999",
+        agent: "michael-test",
+      },
+    ];
+    const sessionKey = "agent:michael-test:whatsapp:main:dm:5511999999999";
+    explicitSessionKeys.add(sessionKey);
+    sessions = [
+      {
+        sessionKey,
+        agentId: "michael-test",
+        accountId: "main",
+        lastAccountId: "main",
+      },
+    ];
+    stickyDetachResult = { detached: 0, preserved: [{ chatId: "chat_dm", explicit: true }] };
+    stickyOverrides = [
+      {
+        chatId: "chat_dm",
+        sessionKey,
+        agentId: "michael-test",
+        attachedByType: "user",
+        attachedReason: "cli-attach",
+        explicit: true,
+        detachCommand: `ravi sessions detach ${sessionKey} --chat chat_dm`,
+      },
+    ];
+
+    const payload = captureJson(() => {
+      new InstancesRoutesCommands().set("main", "5511999999999", "agent", "nba-front-user", undefined, true);
+    });
+
+    expect(deletedSessionKeys).toEqual([]);
+    expect(payload.cleanedSessions).toBe(0);
+    expect(payload.detachedSubscriptions).toBe(0);
+    const sticky = payload.stickyAttach as { overrides: Array<Record<string, unknown>> };
+    expect(sticky.overrides[0]?.explicit).toBe(true);
+    expect(sticky.overrides[0]?.agentId).toBe("michael-test");
+  });
+
+  it("warns in routes explain when a subscription still overrides the live winner", () => {
+    routes = [
+      {
+        id: 1,
+        accountId: "main",
+        pattern: "5511999999999",
+        agent: "nba-front-user",
+        channel: "whatsapp",
+      },
+    ];
+    liveWinner = {
+      route: { pattern: "5511999999999" },
+      agentId: "nba-front-user",
+    };
+    stickyOverrides = [
+      {
+        chatId: "chat_dm",
+        sessionKey: "agent:michael-test:whatsapp:main:dm:5511999999999",
+        agentId: "michael-test",
+        attachedByType: "user",
+        attachedReason: "cli-attach",
+        explicit: true,
+        detachCommand: "ravi sessions detach agent:michael-test:whatsapp:main:dm:5511999999999 --chat chat_dm",
+      },
+    ];
+
+    const output = captureLogs(() => {
+      new RoutesCommands().explain("main", "5511999999999", "whatsapp");
+    });
+
+    expect(output).toContain("Live effect:   verified");
+    expect(output).toContain("Winning agent: nba-front-user");
+    expect(output).toContain("Sticky attach: an active subscription still overrides the live route agent");
+    expect(output).toContain("agent michael-test, explicit attach");
+    expect(output).toContain("ravi sessions detach agent:michael-test:whatsapp:main:dm:5511999999999 --chat chat_dm");
+  });
 });
 
 describe("instances/routes agent-first contract", () => {
@@ -768,6 +1100,10 @@ describe("instances/routes agent-first contract", () => {
     matchRouteCalls = [];
     sessions = [];
     deletedSessionKeys = [];
+    detachCalls = [];
+    stickyDetachResult = { detached: 0, preserved: [] };
+    stickyOverrides = [];
+    explicitSessionKeys = new Set();
     pendingEntries = [];
     deleteRouteCalls = [];
   });
@@ -847,6 +1183,42 @@ describe("instances/routes agent-first contract", () => {
     expect(envelope.error.suggestions).toContain("main");
     expect((envelope.error.suggestions as string[]).length).toBeLessThanOrEqual(3);
     expect(deleteInstanceCalls).toHaveLength(0);
+  });
+
+  it("takes routes for a native account that has a channel line and no instance, and still refuses an unknown name", () => {
+    channelLines.set("hana", { name: "hana", provider: "whatsapp" });
+    routerConfigOverride = { agents: { main: { id: "main" } } };
+
+    const added = captureJson(() =>
+      new InstancesRoutesCommands().add(
+        "hana",
+        "5511900000003",
+        "main",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    );
+    expect((added.route as Record<string, unknown>).accountId).toBe("hana");
+
+    const listed = captureJson(() => new RoutesCommands().list("hana", true));
+    expect(listed.total).toBe(1);
+
+    captureLogs(() => new InstancesRoutesCommands().remove("hana", "5511900000003", undefined, true));
+    expect(deleteRouteCalls).toEqual([{ pattern: "5511900000003", accountId: "hana" }]);
+
+    const thrown = captureThrown(() => new RoutesCommands().list("nobody", true));
+    expect((thrown as InstanceType<typeof ContractError>).envelope().error.code).toBe("INSTANCE_NOT_FOUND");
+  });
+
+  it("does not treat a soft-deleted channel line as an account", () => {
+    channelLines.set("gone", { name: "gone", provider: "whatsapp", deletedAt: 1 });
+    const thrown = captureThrown(() => new RoutesCommands().list("gone", true));
+    expect((thrown as InstanceType<typeof ContractError>).envelope().error.code).toBe("INSTANCE_NOT_FOUND");
   });
 
   it("emits ROUTE_NOT_FOUND envelope with pattern suggestions on --json (exit 1)", () => {

@@ -4,6 +4,80 @@
 
 import Foundation
 
+public struct AccessRequestOptions: Codable, Sendable {
+  public var console: String?
+  public var execute: Bool?
+  public var message: String?
+
+  public init(console: String? = nil, execute: Bool? = nil, message: String? = nil) {
+    self.console = console
+    self.execute = execute
+    self.message = message
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case execute = "execute"
+    case message = "message"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.message {
+      body["message"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AccessRequestReturn = RaviJSON
+
+public struct AccessStatusOptions: Codable, Sendable {
+  public var console: String?
+
+  public init(console: String? = nil) {
+    self.console = console
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AccessStatusReturn: Codable, Sendable {
+  public var approvalNote: String
+  public var approvalUrl: String
+  public var consoleUrl: String
+  public var request: RaviJSON
+  public var success: Bool
+
+  public init(approvalNote: String, approvalUrl: String, consoleUrl: String, request: RaviJSON, success: Bool) {
+    self.approvalNote = approvalNote
+    self.approvalUrl = approvalUrl
+    self.consoleUrl = consoleUrl
+    self.request = request
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case approvalNote = "approvalNote"
+    case approvalUrl = "approvalUrl"
+    case consoleUrl = "consoleUrl"
+    case request = "request"
+    case success = "success"
+  }
+}
+
 public struct AdaptersListOptions: Codable, Sendable {
   public var limit: String?
   public var offset: String?
@@ -109,6 +183,330 @@ public struct AdaptersShowReturn: Codable, Sendable {
     case status = "status"
     case transport = "transport"
     case updatedAt = "updatedAt"
+  }
+}
+
+public struct AgendaBriefingOptions: Codable, Sendable {
+  public var clear: Bool?
+  public var file: String?
+  public var text: String?
+
+  public init(clear: Bool? = nil, file: String? = nil, text: String? = nil) {
+    self.clear = clear
+    self.file = file
+    self.text = text
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case clear = "clear"
+    case file = "file"
+    case text = "text"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.clear {
+      body["clear"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.file {
+      body["file"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.text {
+      body["text"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgendaBriefingReturn: Codable, Sendable {
+  public var event: RaviJSON
+
+  public init(event: RaviJSON) {
+    self.event = event
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case event = "event"
+  }
+}
+
+public struct AgendaListOptions: Codable, Sendable {
+  public var days: String?
+  public var limit: String?
+  public var offset: String?
+
+  public init(days: String? = nil, limit: String? = nil, offset: String? = nil) {
+    self.days = days
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case days = "days"
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.days {
+      body["days"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgendaListReturn: Codable, Sendable {
+  public var events: [RaviJSON]
+  public var from: String
+  public var pagination: RaviJSON
+  public var to: String
+  public var total: Double
+  public var truncated: Bool
+
+  public init(events: [RaviJSON], from: String, pagination: RaviJSON, to: String, total: Double, truncated: Bool) {
+    self.events = events
+    self.from = from
+    self.pagination = pagination
+    self.to = to
+    self.total = total
+    self.truncated = truncated
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case events = "events"
+    case from = "from"
+    case pagination = "pagination"
+    case to = "to"
+    case total = "total"
+    case truncated = "truncated"
+  }
+}
+
+public struct AgendaRecordOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var project: String?
+
+  public init(execute: Bool? = nil, project: String? = nil) {
+    self.execute = execute
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgendaRecordReturn: Codable, Sendable {
+  public var event: RaviJSON
+
+  public init(event: RaviJSON) {
+    self.event = event
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case event = "event"
+  }
+}
+
+public struct AgendaSettingsOptions: Codable, Sendable {
+  public var briefing: String?
+  public var briefingMinutes: String?
+  public var connection: String?
+  public var execute: Bool?
+  public var followup: String?
+  public var project: String?
+  public var record: String?
+  public var sync: String?
+
+  public init(briefing: String? = nil, briefingMinutes: String? = nil, connection: String? = nil, execute: Bool? = nil, followup: String? = nil, project: String? = nil, record: String? = nil, sync: String? = nil) {
+    self.briefing = briefing
+    self.briefingMinutes = briefingMinutes
+    self.connection = connection
+    self.execute = execute
+    self.followup = followup
+    self.project = project
+    self.record = record
+    self.sync = sync
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case briefing = "briefing"
+    case briefingMinutes = "briefingMinutes"
+    case connection = "connection"
+    case execute = "execute"
+    case followup = "followup"
+    case project = "project"
+    case record = "record"
+    case sync = "sync"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.briefing {
+      body["briefing"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.briefingMinutes {
+      body["briefingMinutes"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.connection {
+      body["connection"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.followup {
+      body["followup"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.record {
+      body["record"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sync {
+      body["sync"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgendaSettingsReturn: Codable, Sendable {
+  public var connection: RaviJSON
+
+  public init(connection: RaviJSON) {
+    self.connection = connection
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case connection = "connection"
+  }
+}
+
+public struct AgendaShowReturn: Codable, Sendable {
+  public var event: RaviJSON
+
+  public init(event: RaviJSON) {
+    self.event = event
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case event = "event"
+  }
+}
+
+public struct AgendaSkipReturn: Codable, Sendable {
+  public var event: RaviJSON
+
+  public init(event: RaviJSON) {
+    self.event = event
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case event = "event"
+  }
+}
+
+public struct AgendaStatusReturn: Codable, Sendable {
+  public var connections: [RaviJSON]
+  public var meetingsEnabled: Bool
+  public var policy: RaviJSON
+  public var projects: [RaviJSON]
+
+  public init(connections: [RaviJSON], meetingsEnabled: Bool, policy: RaviJSON, projects: [RaviJSON]) {
+    self.connections = connections
+    self.meetingsEnabled = meetingsEnabled
+    self.policy = policy
+    self.projects = projects
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case connections = "connections"
+    case meetingsEnabled = "meetingsEnabled"
+    case policy = "policy"
+    case projects = "projects"
+  }
+}
+
+public struct AgendaUndoOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgendaUndoReturn: Codable, Sendable {
+  public var event: RaviJSON
+
+  public init(event: RaviJSON) {
+    self.event = event
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case event = "event"
+  }
+}
+
+public struct AgentsAskOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgentsAskReturn: Codable, Sendable {
+  public var next: String
+  public var request: RaviJSON
+  public var session: RaviJSON
+  public var success: Bool
+  public var target: String
+
+  public init(next: String, request: RaviJSON, session: RaviJSON, success: Bool, target: String) {
+    self.next = next
+    self.request = request
+    self.session = session
+    self.success = success
+    self.target = target
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case next = "next"
+    case request = "request"
+    case session = "session"
+    case success = "success"
+    case target = "target"
   }
 }
 
@@ -255,6 +653,111 @@ public struct AgentsDeleteReturn: Codable, Sendable {
   }
 }
 
+public struct AgentsDirectoryOptions: Codable, Sendable {
+  public var project: String?
+
+  public init(project: String? = nil) {
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgentsDirectoryReturn: Codable, Sendable {
+  public var agents: [RaviJSON]
+  public var can: RaviJSON
+  public var project: RaviJSON
+  public var query: String
+  public var total: Double
+
+  public init(agents: [RaviJSON], can: RaviJSON, project: RaviJSON, query: String, total: Double) {
+    self.agents = agents
+    self.can = can
+    self.project = project
+    self.query = query
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agents = "agents"
+    case can = "can"
+    case project = "project"
+    case query = "query"
+    case total = "total"
+  }
+}
+
+public struct AgentsInstallOptions: Codable, Sendable {
+  public var cwd: String?
+  public var execute: Bool?
+  public var id: String?
+
+  public init(cwd: String? = nil, execute: Bool? = nil, id: String? = nil) {
+    self.cwd = cwd
+    self.execute = execute
+    self.id = id
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case cwd = "cwd"
+    case execute = "execute"
+    case id = "id"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.cwd {
+      body["cwd"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.id {
+      body["id"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgentsInstallReturn: Codable, Sendable {
+  public var agent: RaviJSON
+  public var granted: [String]
+  public var next: [String]
+  public var profile: RaviJSON
+  public var ref: String
+  public var skipped: [RaviJSON]
+  public var success: Bool
+  public var version: Double
+
+  public init(agent: RaviJSON, granted: [String], next: [String], profile: RaviJSON, ref: String, skipped: [RaviJSON], success: Bool, version: Double) {
+    self.agent = agent
+    self.granted = granted
+    self.next = next
+    self.profile = profile
+    self.ref = ref
+    self.skipped = skipped
+    self.success = success
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case granted = "granted"
+    case next = "next"
+    case profile = "profile"
+    case ref = "ref"
+    case skipped = "skipped"
+    case success = "success"
+    case version = "version"
+  }
+}
+
 public struct AgentsListOptions: Codable, Sendable {
   public var fields: String?
   public var limit: String?
@@ -315,6 +818,51 @@ public struct AgentsListReturn: Codable, Sendable {
     case items = "items"
     case pagination = "pagination"
     case total = "total"
+  }
+}
+
+public struct AgentsListingOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgentsListingReturn: Codable, Sendable {
+  public var acceptsRequests: Bool
+  public var agent: String
+  public var changed: Bool
+  public var hint: String?
+  public var listed: Bool
+  public var reported: Bool
+
+  public init(acceptsRequests: Bool, agent: String, changed: Bool, hint: String? = nil, listed: Bool, reported: Bool) {
+    self.acceptsRequests = acceptsRequests
+    self.agent = agent
+    self.changed = changed
+    self.hint = hint
+    self.listed = listed
+    self.reported = reported
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case acceptsRequests = "acceptsRequests"
+    case agent = "agent"
+    case changed = "changed"
+    case hint = "hint"
+    case listed = "listed"
+    case reported = "reported"
   }
 }
 
@@ -390,17 +938,20 @@ public struct AgentsModelBrokerReturn: Codable, Sendable {
 public struct AgentsPermissionsOptions: Codable, Sendable {
   public var capabilities: String?
   public var clearCapabilities: Bool?
+  public var contactSandbox: String?
   public var execute: Bool?
 
-  public init(capabilities: String? = nil, clearCapabilities: Bool? = nil, execute: Bool? = nil) {
+  public init(capabilities: String? = nil, clearCapabilities: Bool? = nil, contactSandbox: String? = nil, execute: Bool? = nil) {
     self.capabilities = capabilities
     self.clearCapabilities = clearCapabilities
+    self.contactSandbox = contactSandbox
     self.execute = execute
   }
 
   enum CodingKeys: String, CodingKey {
     case capabilities = "capabilities"
     case clearCapabilities = "clearCapabilities"
+    case contactSandbox = "contactSandbox"
     case execute = "execute"
   }
 
@@ -410,6 +961,9 @@ public struct AgentsPermissionsOptions: Codable, Sendable {
     }
     if let value = self.clearCapabilities {
       body["clearCapabilities"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.contactSandbox {
+      body["contactSandbox"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.execute {
       body["execute"] = try RaviJSON.fromEncodable(value)
@@ -480,6 +1034,231 @@ public struct AgentsPermissionsReturn: Codable, Sendable {
   }
 }
 
+public struct AgentsPublishOptions: Codable, Sendable {
+  public var description: String?
+  public var execute: Bool?
+  public var note: String?
+  public var propose: Bool?
+  public var scope: String?
+  public var slug: String?
+
+  public init(description: String? = nil, execute: Bool? = nil, note: String? = nil, propose: Bool? = nil, scope: String? = nil, slug: String? = nil) {
+    self.description = description
+    self.execute = execute
+    self.note = note
+    self.propose = propose
+    self.scope = scope
+    self.slug = slug
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case description = "description"
+    case execute = "execute"
+    case note = "note"
+    case propose = "propose"
+    case scope = "scope"
+    case slug = "slug"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.description {
+      body["description"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.propose {
+      body["propose"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.slug {
+      body["slug"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgentsPublishReturn: Codable, Sendable {
+  public var agent: String
+  public var cloud: RaviJSON
+  public var contentHash: String
+  public var item: RaviJSON
+  public var leftOut: [RaviJSON]
+  public var manifest: RaviJSON
+  public var next: RaviJSON
+  public var proposal: RaviJSON
+  public var ref: String
+  public var success: Bool
+  public var unchanged: Bool
+  public var version: RaviJSON
+
+  public init(agent: String, cloud: RaviJSON, contentHash: String, item: RaviJSON, leftOut: [RaviJSON], manifest: RaviJSON, next: RaviJSON, proposal: RaviJSON, ref: String, success: Bool, unchanged: Bool, version: RaviJSON) {
+    self.agent = agent
+    self.cloud = cloud
+    self.contentHash = contentHash
+    self.item = item
+    self.leftOut = leftOut
+    self.manifest = manifest
+    self.next = next
+    self.proposal = proposal
+    self.ref = ref
+    self.success = success
+    self.unchanged = unchanged
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case cloud = "cloud"
+    case contentHash = "contentHash"
+    case item = "item"
+    case leftOut = "leftOut"
+    case manifest = "manifest"
+    case next = "next"
+    case proposal = "proposal"
+    case ref = "ref"
+    case success = "success"
+    case unchanged = "unchanged"
+    case version = "version"
+  }
+}
+
+public struct AgentsRequestsOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgentsRequestsReturn: Codable, Sendable {
+  public var acceptsRequests: Bool
+  public var agent: String
+  public var changed: Bool
+  public var hint: String?
+  public var listed: Bool
+  public var reported: Bool
+
+  public init(acceptsRequests: Bool, agent: String, changed: Bool, hint: String? = nil, listed: Bool, reported: Bool) {
+    self.acceptsRequests = acceptsRequests
+    self.agent = agent
+    self.changed = changed
+    self.hint = hint
+    self.listed = listed
+    self.reported = reported
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case acceptsRequests = "acceptsRequests"
+    case agent = "agent"
+    case changed = "changed"
+    case hint = "hint"
+    case listed = "listed"
+    case reported = "reported"
+  }
+}
+
+public struct AgentsRequestsCancelReturn: Codable, Sendable {
+  public var request: RaviJSON
+  public var success: Bool
+
+  public init(request: RaviJSON, success: Bool) {
+    self.request = request
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case request = "request"
+    case success = "success"
+  }
+}
+
+public struct AgentsRequestsListOptions: Codable, Sendable {
+  public var all: Bool?
+  public var limit: String?
+  public var offset: String?
+  public var received: Bool?
+
+  public init(all: Bool? = nil, limit: String? = nil, offset: String? = nil, received: Bool? = nil) {
+    self.all = all
+    self.limit = limit
+    self.offset = offset
+    self.received = received
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case all = "all"
+    case limit = "limit"
+    case offset = "offset"
+    case received = "received"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.all {
+      body["all"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.received {
+      body["received"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgentsRequestsListReturn: Codable, Sendable {
+  public var box: String
+  public var hint: String?
+  public var installation: RaviJSON
+  public var local: [RaviJSON]?
+  public var pagination: RaviJSON
+  public var requests: [RaviJSON]
+  public var stale: Bool
+  public var state: String
+  public var total: Double
+
+  public init(box: String, hint: String? = nil, installation: RaviJSON, local: [RaviJSON]? = nil, pagination: RaviJSON, requests: [RaviJSON], stale: Bool, state: String, total: Double) {
+    self.box = box
+    self.hint = hint
+    self.installation = installation
+    self.local = local
+    self.pagination = pagination
+    self.requests = requests
+    self.stale = stale
+    self.state = state
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case box = "box"
+    case hint = "hint"
+    case installation = "installation"
+    case local = "local"
+    case pagination = "pagination"
+    case requests = "requests"
+    case stale = "stale"
+    case state = "state"
+    case total = "total"
+  }
+}
+
 public struct AgentsResetOptions: Codable, Sendable {
   public var execute: Bool?
 
@@ -534,6 +1313,54 @@ public struct AgentsResetReturn: Codable, Sendable {
   }
 }
 
+public struct AgentsSearchOptions: Codable, Sendable {
+  public var limit: String?
+  public var project: String?
+
+  public init(limit: String? = nil, project: String? = nil) {
+    self.limit = limit
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgentsSearchReturn: Codable, Sendable {
+  public var items: [RaviJSON]
+  public var library: RaviJSON
+  public var query: String
+  public var stale: Bool
+  public var total: Double
+
+  public init(items: [RaviJSON], library: RaviJSON, query: String, stale: Bool, total: Double) {
+    self.items = items
+    self.library = library
+    self.query = query
+    self.stale = stale
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case items = "items"
+    case library = "library"
+    case query = "query"
+    case stale = "stale"
+    case total = "total"
+  }
+}
+
 public struct AgentsSessionReturn: Codable, Sendable {
   public var agent: [String: RaviJSON]
   public var sessions: [[String: RaviJSON]]
@@ -553,19 +1380,37 @@ public struct AgentsSessionReturn: Codable, Sendable {
 }
 
 public struct AgentsSetOptions: Codable, Sendable {
+  public var clearSessionOverrides: Bool?
+  public var dryRun: Bool?
   public var force: Bool?
+  public var model: String?
 
-  public init(force: Bool? = nil) {
+  public init(clearSessionOverrides: Bool? = nil, dryRun: Bool? = nil, force: Bool? = nil, model: String? = nil) {
+    self.clearSessionOverrides = clearSessionOverrides
+    self.dryRun = dryRun
     self.force = force
+    self.model = model
   }
 
   enum CodingKeys: String, CodingKey {
+    case clearSessionOverrides = "clearSessionOverrides"
+    case dryRun = "dryRun"
     case force = "force"
+    case model = "model"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.clearSessionOverrides {
+      body["clearSessionOverrides"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dryRun {
+      body["dryRun"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.force {
       body["force"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.model {
+      body["model"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
@@ -606,23 +1451,7 @@ public struct AgentsSetReturn: Codable, Sendable {
   }
 }
 
-public struct AgentsShowReturn: Codable, Sendable {
-  public var agent: RaviJSON
-  public var permissionsCommand: String
-  public var runtimePermissions: RaviJSON
-
-  public init(agent: RaviJSON, permissionsCommand: String, runtimePermissions: RaviJSON) {
-    self.agent = agent
-    self.permissionsCommand = permissionsCommand
-    self.runtimePermissions = runtimePermissions
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case agent = "agent"
-    case permissionsCommand = "permissionsCommand"
-    case runtimePermissions = "runtimePermissions"
-  }
-}
+public typealias AgentsShowReturn = RaviJSON
 
 public struct AgentsSpecModeReturn: Codable, Sendable {
   public var action: String?
@@ -698,6 +1527,104 @@ public struct AgentsSyncInstructionsReturn: Codable, Sendable {
     case total = "total"
   }
 }
+
+public struct AgentsUpdateOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var keepLocal: Bool?
+  public var takeLibrary: Bool?
+
+  public init(execute: Bool? = nil, keepLocal: Bool? = nil, takeLibrary: Bool? = nil) {
+    self.execute = execute
+    self.keepLocal = keepLocal
+    self.takeLibrary = takeLibrary
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case keepLocal = "keepLocal"
+    case takeLibrary = "takeLibrary"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.keepLocal {
+      body["keepLocal"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.takeLibrary {
+      body["takeLibrary"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AgentsUpdateReturn: Codable, Sendable {
+  public var agent: String
+  public var granted: [String]
+  public var kept: [String]
+  public var plan: RaviJSON
+  public var previousVersion: Double
+  public var profile: RaviJSON
+  public var ref: String
+  public var success: Bool
+  public var upToDate: Bool
+  public var version: Double
+  public var written: [String]
+
+  public init(agent: String, granted: [String], kept: [String], plan: RaviJSON, previousVersion: Double, profile: RaviJSON, ref: String, success: Bool, upToDate: Bool, version: Double, written: [String]) {
+    self.agent = agent
+    self.granted = granted
+    self.kept = kept
+    self.plan = plan
+    self.previousVersion = previousVersion
+    self.profile = profile
+    self.ref = ref
+    self.success = success
+    self.upToDate = upToDate
+    self.version = version
+    self.written = written
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case granted = "granted"
+    case kept = "kept"
+    case plan = "plan"
+    case previousVersion = "previousVersion"
+    case profile = "profile"
+    case ref = "ref"
+    case success = "success"
+    case upToDate = "upToDate"
+    case version = "version"
+    case written = "written"
+  }
+}
+
+public struct AppsAllowOptions: Codable, Sendable {
+  public var agent: String?
+  public var execute: Bool?
+
+  public init(agent: String? = nil, execute: Bool? = nil) {
+    self.agent = agent
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsAllowReturn = RaviJSON
 
 public struct AppsCheckReturn: Codable, Sendable {
   public var checked: Double
@@ -788,6 +1715,115 @@ public struct AppsGuideReturn: Codable, Sendable {
     case skillGate = "skillGate"
   }
 }
+
+public struct AppsHooksListOptions: Codable, Sendable {
+  public var agent: String?
+  public var limit: String?
+  public var offset: String?
+
+  public init(agent: String? = nil, limit: String? = nil, offset: String? = nil) {
+    self.agent = agent
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AppsHooksListReturn: Codable, Sendable {
+  public var bindings: [RaviJSON]
+  public var declared: [RaviJSON]
+  public var pagination: RaviJSON
+  public var total: Double
+
+  public init(bindings: [RaviJSON], declared: [RaviJSON], pagination: RaviJSON, total: Double) {
+    self.bindings = bindings
+    self.declared = declared
+    self.pagination = pagination
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case bindings = "bindings"
+    case declared = "declared"
+    case pagination = "pagination"
+    case total = "total"
+  }
+}
+
+public struct AppsHooksOffOptions: Codable, Sendable {
+  public var agent: String?
+  public var hook: String?
+
+  public init(agent: String? = nil, hook: String? = nil) {
+    self.agent = agent
+    self.hook = hook
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case hook = "hook"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.hook {
+      body["hook"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsHooksOffReturn = RaviJSON
+
+public struct AppsHooksOnOptions: Codable, Sendable {
+  public var agent: String?
+  public var execute: Bool?
+  public var hook: String?
+
+  public init(agent: String? = nil, execute: Bool? = nil, hook: String? = nil) {
+    self.agent = agent
+    self.execute = execute
+    self.hook = hook
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case execute = "execute"
+    case hook = "hook"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.hook {
+      body["hook"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsHooksOnReturn = RaviJSON
 
 public struct AppsImportCliOptions: Codable, Sendable {
   public var description: String?
@@ -930,6 +1966,82 @@ public struct AppsImportCliReturn: Codable, Sendable {
   }
 }
 
+public struct AppsIndexSignOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var key: String?
+
+  public init(execute: Bool? = nil, key: String? = nil) {
+    self.execute = execute
+    self.key = key
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case key = "key"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.key {
+      body["key"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsIndexSignReturn = RaviJSON
+
+public struct AppsInstallOptions: Codable, Sendable {
+  public var allow: String?
+  public var allowCode: Bool?
+  public var execute: Bool?
+  public var from: String?
+  public var trust: Bool?
+  public var version: String?
+
+  public init(allow: String? = nil, allowCode: Bool? = nil, execute: Bool? = nil, from: String? = nil, trust: Bool? = nil, version: String? = nil) {
+    self.allow = allow
+    self.allowCode = allowCode
+    self.execute = execute
+    self.from = from
+    self.trust = trust
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case allow = "allow"
+    case allowCode = "allowCode"
+    case execute = "execute"
+    case from = "from"
+    case trust = "trust"
+    case version = "version"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.allow {
+      body["allow"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.allowCode {
+      body["allowCode"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.from {
+      body["from"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.trust {
+      body["trust"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.version {
+      body["version"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsInstallReturn = RaviJSON
+
 public struct AppsListOptions: Codable, Sendable {
   public var limit: String?
   public var offset: String?
@@ -1010,6 +2122,95 @@ public struct AppsPromptsReturn: Codable, Sendable {
     case skillGate = "skillGate"
   }
 }
+
+public struct AppsRefreshReturn: Codable, Sendable {
+  public var apps: Double
+  public var blockSerial: Double
+  public var changed: Bool
+  public var indexSerial: Double
+  public var keysSerial: Double
+  public var refreshedAt: RaviJSON
+  public var source: String
+
+  public init(apps: Double, blockSerial: Double, changed: Bool, indexSerial: Double, keysSerial: Double, refreshedAt: RaviJSON, source: String) {
+    self.apps = apps
+    self.blockSerial = blockSerial
+    self.changed = changed
+    self.indexSerial = indexSerial
+    self.keysSerial = keysSerial
+    self.refreshedAt = refreshedAt
+    self.source = source
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case apps = "apps"
+    case blockSerial = "blockSerial"
+    case changed = "changed"
+    case indexSerial = "indexSerial"
+    case keysSerial = "keysSerial"
+    case refreshedAt = "refreshedAt"
+    case source = "source"
+  }
+}
+
+public struct AppsRevokeOptions: Codable, Sendable {
+  public var agent: String?
+
+  public init(agent: String? = nil) {
+    self.agent = agent
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AppsRevokeReturn: Codable, Sendable {
+  public var agent: String
+  public var changed: Bool
+  public var exposedTo: [String]?
+  public var id: String
+
+  public init(agent: String, changed: Bool, exposedTo: [String]? = nil, id: String) {
+    self.agent = agent
+    self.changed = changed
+    self.exposedTo = exposedTo
+    self.id = id
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case changed = "changed"
+    case exposedTo = "exposedTo"
+    case id = "id"
+  }
+}
+
+public struct AppsRollbackOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsRollbackReturn = RaviJSON
 
 public struct AppsRunOptions: Codable, Sendable {
   public var execute: Bool?
@@ -1218,6 +2419,45 @@ public struct AppsScaffoldReturn: Codable, Sendable {
   }
 }
 
+public struct AppsSearchOptions: Codable, Sendable {
+  public var refresh: Bool?
+
+  public init(refresh: Bool? = nil) {
+    self.refresh = refresh
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case refresh = "refresh"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.refresh {
+      body["refresh"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AppsSearchReturn: Codable, Sendable {
+  public var apps: [RaviJSON]
+  public var indexSerial: Double
+  public var refreshedAt: RaviJSON
+  public var source: String
+
+  public init(apps: [RaviJSON], indexSerial: Double, refreshedAt: RaviJSON, source: String) {
+    self.apps = apps
+    self.indexSerial = indexSerial
+    self.refreshedAt = refreshedAt
+    self.source = source
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case apps = "apps"
+    case indexSerial = "indexSerial"
+    case refreshedAt = "refreshedAt"
+    case source = "source"
+  }
+}
+
 public struct AppsShowReturn: Codable, Sendable {
   public var app: RaviJSON
 
@@ -1227,6 +2467,112 @@ public struct AppsShowReturn: Codable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case app = "app"
+  }
+}
+
+public struct AppsTrustOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsTrustReturn = RaviJSON
+
+public struct AppsUninstallReturn: Codable, Sendable {
+  public var id: String
+  public var trash: String
+  public var uninstalled: Bool
+  public var version: String
+
+  public init(id: String, trash: String, uninstalled: Bool, version: String) {
+    self.id = id
+    self.trash = trash
+    self.uninstalled = uninstalled
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id = "id"
+    case trash = "trash"
+    case uninstalled = "uninstalled"
+    case version = "version"
+  }
+}
+
+public struct AppsUntrustReturn: Codable, Sendable {
+  public var changed: Bool
+  public var id: String
+  public var trusted: Bool
+
+  public init(changed: Bool, id: String, trusted: Bool) {
+    self.changed = changed
+    self.id = id
+    self.trusted = trusted
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case id = "id"
+    case trusted = "trusted"
+  }
+}
+
+public struct AppsUpdateOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var now: Bool?
+  public var version: String?
+
+  public init(execute: Bool? = nil, now: Bool? = nil, version: String? = nil) {
+    self.execute = execute
+    self.now = now
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case now = "now"
+    case version = "version"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.now {
+      body["now"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.version {
+      body["version"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias AppsUpdateReturn = RaviJSON
+
+public struct AppsVerifyReturn: Codable, Sendable {
+  public var apps: [RaviJSON]
+  public var ok: Bool
+
+  public init(apps: [RaviJSON], ok: Bool) {
+    self.apps = apps
+    self.ok = ok
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case apps = "apps"
+    case ok = "ok"
   }
 }
 
@@ -2610,6 +3956,3537 @@ public struct AudioVoicesReturn: Codable, Sendable {
   }
 }
 
+public struct AuthorityParityOptions: Codable, Sendable {
+  public var days: String?
+
+  public init(days: String? = nil) {
+    self.days = days
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case days = "days"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.days {
+      body["days"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct AuthorityParityReturn: Codable, Sendable {
+  public var days: Double
+  public var document: RaviJSON
+  public var documentError: RaviJSON
+  public var generatedAt: Double
+  public var jobs: [RaviJSON]
+  public var rows: [RaviJSON]
+  public var sessionsWithoutChat: Double
+  public var summary: RaviJSON
+
+  public init(days: Double, document: RaviJSON, documentError: RaviJSON, generatedAt: Double, jobs: [RaviJSON], rows: [RaviJSON], sessionsWithoutChat: Double, summary: RaviJSON) {
+    self.days = days
+    self.document = document
+    self.documentError = documentError
+    self.generatedAt = generatedAt
+    self.jobs = jobs
+    self.rows = rows
+    self.sessionsWithoutChat = sessionsWithoutChat
+    self.summary = summary
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case days = "days"
+    case document = "document"
+    case documentError = "documentError"
+    case generatedAt = "generatedAt"
+    case jobs = "jobs"
+    case rows = "rows"
+    case sessionsWithoutChat = "sessionsWithoutChat"
+    case summary = "summary"
+  }
+}
+
+public struct AuthorityStatusReturn: Codable, Sendable {
+  public var expiresInSeconds: RaviJSON
+  public var record: RaviJSON
+  public var state: String
+
+  public init(expiresInSeconds: RaviJSON, record: RaviJSON, state: String) {
+    self.expiresInSeconds = expiresInSeconds
+    self.record = record
+    self.state = state
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case expiresInSeconds = "expiresInSeconds"
+    case record = "record"
+    case state = "state"
+  }
+}
+
+public struct BasesAggregateOptions: Codable, Sendable {
+  public var agg: [String]?
+  public var console: String?
+  public var filter: String?
+  public var groupBy: String?
+  public var project: String?
+
+  public init(agg: [String]? = nil, console: String? = nil, filter: String? = nil, groupBy: String? = nil, project: String? = nil) {
+    self.agg = agg
+    self.console = console
+    self.filter = filter
+    self.groupBy = groupBy
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agg = "agg"
+    case console = "console"
+    case filter = "filter"
+    case groupBy = "groupBy"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agg {
+      body["agg"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.filter {
+      body["filter"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.groupBy {
+      body["groupBy"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesAggregateReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var groups: [RaviJSON]
+  public var projectRef: String
+  public var success: Bool
+  public var suppressedGroups: Double
+  public var users: [String: RaviJSON]
+
+  public init(baseRef: String, consoleUrl: String, groups: [RaviJSON], projectRef: String, success: Bool, suppressedGroups: Double, users: [String: RaviJSON]) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.groups = groups
+    self.projectRef = projectRef
+    self.success = success
+    self.suppressedGroups = suppressedGroups
+    self.users = users
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case groups = "groups"
+    case projectRef = "projectRef"
+    case success = "success"
+    case suppressedGroups = "suppressedGroups"
+    case users = "users"
+  }
+}
+
+public struct BasesArchiveOptions: Codable, Sendable {
+  public var console: String?
+  public var execute: Bool?
+  public var expectedVersion: String?
+  public var project: String?
+
+  public init(console: String? = nil, execute: Bool? = nil, expectedVersion: String? = nil, project: String? = nil) {
+    self.console = console
+    self.execute = execute
+    self.expectedVersion = expectedVersion
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case execute = "execute"
+    case expectedVersion = "expectedVersion"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesArchiveReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var consoleUrl: String
+  public var projectRef: String
+  public var success: Bool
+
+  public init(base: RaviJSON, consoleUrl: String, projectRef: String, success: Bool) {
+    self.base = base
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case success = "success"
+  }
+}
+
+public struct BasesChartsArchiveOptions: Codable, Sendable {
+  public var console: String?
+  public var execute: Bool?
+  public var expectedVersion: String?
+  public var project: String?
+
+  public init(console: String? = nil, execute: Bool? = nil, expectedVersion: String? = nil, project: String? = nil) {
+    self.console = console
+    self.execute = execute
+    self.expectedVersion = expectedVersion
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case execute = "execute"
+    case expectedVersion = "expectedVersion"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesChartsArchiveReturn: Codable, Sendable {
+  public var baseRef: String
+  public var chart: RaviJSON
+  public var consoleUrl: String
+  public var projectRef: String
+  public var success: Bool
+
+  public init(baseRef: String, chart: RaviJSON, consoleUrl: String, projectRef: String, success: Bool) {
+    self.baseRef = baseRef
+    self.chart = chart
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case chart = "chart"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case success = "success"
+  }
+}
+
+public struct BasesChartsCreateOptions: Codable, Sendable {
+  public var console: String?
+  public var idempotencyKey: String?
+  public var name: String?
+  public var project: String?
+  public var spec: String?
+  public var view: String?
+
+  public init(console: String? = nil, idempotencyKey: String? = nil, name: String? = nil, project: String? = nil, spec: String? = nil, view: String? = nil) {
+    self.console = console
+    self.idempotencyKey = idempotencyKey
+    self.name = name
+    self.project = project
+    self.spec = spec
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case idempotencyKey = "idempotencyKey"
+    case name = "name"
+    case project = "project"
+    case spec = "spec"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.spec {
+      body["spec"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesChartsCreateReturn: Codable, Sendable {
+  public var baseRef: String
+  public var chart: RaviJSON
+  public var consoleUrl: String
+  public var idempotencyKey: String
+  public var projectRef: String
+  public var success: Bool
+
+  public init(baseRef: String, chart: RaviJSON, consoleUrl: String, idempotencyKey: String, projectRef: String, success: Bool) {
+    self.baseRef = baseRef
+    self.chart = chart
+    self.consoleUrl = consoleUrl
+    self.idempotencyKey = idempotencyKey
+    self.projectRef = projectRef
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case chart = "chart"
+    case consoleUrl = "consoleUrl"
+    case idempotencyKey = "idempotencyKey"
+    case projectRef = "projectRef"
+    case success = "success"
+  }
+}
+
+public struct BasesChartsDataOptions: Codable, Sendable {
+  public var console: String?
+  public var project: String?
+
+  public init(console: String? = nil, project: String? = nil) {
+    self.console = console
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesChartsDataReturn: Codable, Sendable {
+  public var baseRef: String
+  public var chart: RaviJSON
+  public var consoleUrl: String
+  public var data: [[String: RaviJSON]]
+  public var fields: [String: RaviJSON]
+  public var projectRef: String
+  public var success: Bool
+  public var suppressedGroups: Double
+  public var users: [String: RaviJSON]
+
+  public init(baseRef: String, chart: RaviJSON, consoleUrl: String, data: [[String: RaviJSON]], fields: [String: RaviJSON], projectRef: String, success: Bool, suppressedGroups: Double, users: [String: RaviJSON]) {
+    self.baseRef = baseRef
+    self.chart = chart
+    self.consoleUrl = consoleUrl
+    self.data = data
+    self.fields = fields
+    self.projectRef = projectRef
+    self.success = success
+    self.suppressedGroups = suppressedGroups
+    self.users = users
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case chart = "chart"
+    case consoleUrl = "consoleUrl"
+    case data = "data"
+    case fields = "fields"
+    case projectRef = "projectRef"
+    case success = "success"
+    case suppressedGroups = "suppressedGroups"
+    case users = "users"
+  }
+}
+
+public struct BasesChartsListOptions: Codable, Sendable {
+  public var console: String?
+  public var fields: String?
+  public var limit: String?
+  public var offset: String?
+  public var project: String?
+
+  public init(console: String? = nil, fields: String? = nil, limit: String? = nil, offset: String? = nil, project: String? = nil) {
+    self.console = console
+    self.fields = fields
+    self.limit = limit
+    self.offset = offset
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case fields = "fields"
+    case limit = "limit"
+    case offset = "offset"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.fields {
+      body["fields"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesChartsListReturn: Codable, Sendable {
+  public var baseRef: String
+  public var charts: [RaviJSON]
+  public var consoleUrl: String
+  public var items: [RaviJSON]
+  public var pagination: RaviJSON
+  public var projectRef: String
+  public var success: Bool
+  public var total: Double
+
+  public init(baseRef: String, charts: [RaviJSON], consoleUrl: String, items: [RaviJSON], pagination: RaviJSON, projectRef: String, success: Bool, total: Double) {
+    self.baseRef = baseRef
+    self.charts = charts
+    self.consoleUrl = consoleUrl
+    self.items = items
+    self.pagination = pagination
+    self.projectRef = projectRef
+    self.success = success
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case charts = "charts"
+    case consoleUrl = "consoleUrl"
+    case items = "items"
+    case pagination = "pagination"
+    case projectRef = "projectRef"
+    case success = "success"
+    case total = "total"
+  }
+}
+
+public struct BasesChartsShowOptions: Codable, Sendable {
+  public var console: String?
+  public var project: String?
+
+  public init(console: String? = nil, project: String? = nil) {
+    self.console = console
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesChartsShowReturn: Codable, Sendable {
+  public var baseRef: String
+  public var chart: RaviJSON
+  public var consoleUrl: String
+  public var projectRef: String
+  public var success: Bool
+
+  public init(baseRef: String, chart: RaviJSON, consoleUrl: String, projectRef: String, success: Bool) {
+    self.baseRef = baseRef
+    self.chart = chart
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case chart = "chart"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case success = "success"
+  }
+}
+
+public struct BasesChartsUpdateOptions: Codable, Sendable {
+  public var console: String?
+  public var expectedVersion: String?
+  public var name: String?
+  public var project: String?
+  public var spec: String?
+
+  public init(console: String? = nil, expectedVersion: String? = nil, name: String? = nil, project: String? = nil, spec: String? = nil) {
+    self.console = console
+    self.expectedVersion = expectedVersion
+    self.name = name
+    self.project = project
+    self.spec = spec
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case expectedVersion = "expectedVersion"
+    case name = "name"
+    case project = "project"
+    case spec = "spec"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.spec {
+      body["spec"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesChartsUpdateReturn: Codable, Sendable {
+  public var baseRef: String
+  public var chart: RaviJSON
+  public var consoleUrl: String
+  public var projectRef: String
+  public var success: Bool
+
+  public init(baseRef: String, chart: RaviJSON, consoleUrl: String, projectRef: String, success: Bool) {
+    self.baseRef = baseRef
+    self.chart = chart
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case chart = "chart"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case success = "success"
+  }
+}
+
+public struct BasesCreateOptions: Codable, Sendable {
+  public var console: String?
+  public var description: String?
+  public var icon: String?
+  public var idempotencyKey: String?
+  public var project: String?
+  public var schema: String?
+  public var slug: String?
+  public var timezone: String?
+
+  public init(console: String? = nil, description: String? = nil, icon: String? = nil, idempotencyKey: String? = nil, project: String? = nil, schema: String? = nil, slug: String? = nil, timezone: String? = nil) {
+    self.console = console
+    self.description = description
+    self.icon = icon
+    self.idempotencyKey = idempotencyKey
+    self.project = project
+    self.schema = schema
+    self.slug = slug
+    self.timezone = timezone
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case description = "description"
+    case icon = "icon"
+    case idempotencyKey = "idempotencyKey"
+    case project = "project"
+    case schema = "schema"
+    case slug = "slug"
+    case timezone = "timezone"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.description {
+      body["description"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.icon {
+      body["icon"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.schema {
+      body["schema"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.slug {
+      body["slug"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.timezone {
+      body["timezone"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesCreateReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var consoleUrl: String
+  public var idempotencyKey: String
+  public var projectRef: String
+  public var success: Bool
+
+  public init(base: RaviJSON, consoleUrl: String, idempotencyKey: String, projectRef: String, success: Bool) {
+    self.base = base
+    self.consoleUrl = consoleUrl
+    self.idempotencyKey = idempotencyKey
+    self.projectRef = projectRef
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case consoleUrl = "consoleUrl"
+    case idempotencyKey = "idempotencyKey"
+    case projectRef = "projectRef"
+    case success = "success"
+  }
+}
+
+public struct BasesListOptions: Codable, Sendable {
+  public var console: String?
+  public var fields: String?
+  public var includeArchived: Bool?
+  public var limit: String?
+  public var offset: String?
+  public var project: String?
+
+  public init(console: String? = nil, fields: String? = nil, includeArchived: Bool? = nil, limit: String? = nil, offset: String? = nil, project: String? = nil) {
+    self.console = console
+    self.fields = fields
+    self.includeArchived = includeArchived
+    self.limit = limit
+    self.offset = offset
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case fields = "fields"
+    case includeArchived = "includeArchived"
+    case limit = "limit"
+    case offset = "offset"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.fields {
+      body["fields"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.includeArchived {
+      body["includeArchived"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesListReturn: Codable, Sendable {
+  public var bases: [RaviJSON]
+  public var consoleUrl: String
+  public var items: [RaviJSON]
+  public var pagination: RaviJSON
+  public var projectRef: String
+  public var success: Bool
+  public var total: Double
+
+  public init(bases: [RaviJSON], consoleUrl: String, items: [RaviJSON], pagination: RaviJSON, projectRef: String, success: Bool, total: Double) {
+    self.bases = bases
+    self.consoleUrl = consoleUrl
+    self.items = items
+    self.pagination = pagination
+    self.projectRef = projectRef
+    self.success = success
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case bases = "bases"
+    case consoleUrl = "consoleUrl"
+    case items = "items"
+    case pagination = "pagination"
+    case projectRef = "projectRef"
+    case success = "success"
+    case total = "total"
+  }
+}
+
+public struct BasesPropsAddOptions: Codable, Sendable {
+  public var agent: String?
+  public var approvers: String?
+  public var config: String?
+  public var console: String?
+  public var description: String?
+  public var expectedSchemaVersion: String?
+  public var idempotencyKey: String?
+  public var inputs: String?
+  public var instructions: String?
+  public var key: String?
+  public var options: String?
+  public var output: String?
+  public var position: String?
+  public var project: String?
+  public var required: Bool?
+  public var resetOn: String?
+  public var type: String?
+
+  public init(agent: String? = nil, approvers: String? = nil, config: String? = nil, console: String? = nil, description: String? = nil, expectedSchemaVersion: String? = nil, idempotencyKey: String? = nil, inputs: String? = nil, instructions: String? = nil, key: String? = nil, options: String? = nil, output: String? = nil, position: String? = nil, project: String? = nil, required: Bool? = nil, resetOn: String? = nil, type: String? = nil) {
+    self.agent = agent
+    self.approvers = approvers
+    self.config = config
+    self.console = console
+    self.description = description
+    self.expectedSchemaVersion = expectedSchemaVersion
+    self.idempotencyKey = idempotencyKey
+    self.inputs = inputs
+    self.instructions = instructions
+    self.key = key
+    self.options = options
+    self.output = output
+    self.position = position
+    self.project = project
+    self.required = required
+    self.resetOn = resetOn
+    self.type = type
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case approvers = "approvers"
+    case config = "config"
+    case console = "console"
+    case description = "description"
+    case expectedSchemaVersion = "expectedSchemaVersion"
+    case idempotencyKey = "idempotencyKey"
+    case inputs = "inputs"
+    case instructions = "instructions"
+    case key = "key"
+    case options = "options"
+    case output = "output"
+    case position = "position"
+    case project = "project"
+    case required = "required"
+    case resetOn = "resetOn"
+    case type = "type"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.approvers {
+      body["approvers"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.config {
+      body["config"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.description {
+      body["description"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedSchemaVersion {
+      body["expectedSchemaVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.inputs {
+      body["inputs"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.instructions {
+      body["instructions"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.key {
+      body["key"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.options {
+      body["options"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.output {
+      body["output"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.position {
+      body["position"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.required {
+      body["required"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.resetOn {
+      body["resetOn"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.type {
+      body["type"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesPropsAddReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var consoleUrl: String
+  public var idempotencyKey: String
+  public var projectRef: String
+  public var property: RaviJSON
+  public var report: RaviJSON
+  public var success: Bool
+
+  public init(base: RaviJSON, consoleUrl: String, idempotencyKey: String, projectRef: String, property: RaviJSON, report: RaviJSON, success: Bool) {
+    self.base = base
+    self.consoleUrl = consoleUrl
+    self.idempotencyKey = idempotencyKey
+    self.projectRef = projectRef
+    self.property = property
+    self.report = report
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case consoleUrl = "consoleUrl"
+    case idempotencyKey = "idempotencyKey"
+    case projectRef = "projectRef"
+    case property = "property"
+    case report = "report"
+    case success = "success"
+  }
+}
+
+public struct BasesPropsDeleteOptions: Codable, Sendable {
+  public var console: String?
+  public var execute: Bool?
+  public var expectedSchemaVersion: String?
+  public var project: String?
+
+  public init(console: String? = nil, execute: Bool? = nil, expectedSchemaVersion: String? = nil, project: String? = nil) {
+    self.console = console
+    self.execute = execute
+    self.expectedSchemaVersion = expectedSchemaVersion
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case execute = "execute"
+    case expectedSchemaVersion = "expectedSchemaVersion"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedSchemaVersion {
+      body["expectedSchemaVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesPropsDeleteReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var consoleUrl: String
+  public var projectRef: String
+  public var property: RaviJSON
+  public var report: RaviJSON
+  public var success: Bool
+
+  public init(base: RaviJSON, consoleUrl: String, projectRef: String, property: RaviJSON, report: RaviJSON, success: Bool) {
+    self.base = base
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.property = property
+    self.report = report
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case property = "property"
+    case report = "report"
+    case success = "success"
+  }
+}
+
+public struct BasesPropsListOptions: Codable, Sendable {
+  public var console: String?
+  public var fields: String?
+  public var includeDeleted: Bool?
+  public var limit: String?
+  public var offset: String?
+  public var project: String?
+
+  public init(console: String? = nil, fields: String? = nil, includeDeleted: Bool? = nil, limit: String? = nil, offset: String? = nil, project: String? = nil) {
+    self.console = console
+    self.fields = fields
+    self.includeDeleted = includeDeleted
+    self.limit = limit
+    self.offset = offset
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case fields = "fields"
+    case includeDeleted = "includeDeleted"
+    case limit = "limit"
+    case offset = "offset"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.fields {
+      body["fields"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.includeDeleted {
+      body["includeDeleted"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesPropsListReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var items: [RaviJSON]
+  public var pagination: RaviJSON
+  public var projectRef: String
+  public var properties: [RaviJSON]
+  public var schemaVersion: Double
+  public var success: Bool
+  public var total: Double
+
+  public init(baseRef: String, consoleUrl: String, items: [RaviJSON], pagination: RaviJSON, projectRef: String, properties: [RaviJSON], schemaVersion: Double, success: Bool, total: Double) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.items = items
+    self.pagination = pagination
+    self.projectRef = projectRef
+    self.properties = properties
+    self.schemaVersion = schemaVersion
+    self.success = success
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case items = "items"
+    case pagination = "pagination"
+    case projectRef = "projectRef"
+    case properties = "properties"
+    case schemaVersion = "schemaVersion"
+    case success = "success"
+    case total = "total"
+  }
+}
+
+public struct BasesPropsRestoreOptions: Codable, Sendable {
+  public var console: String?
+  public var expectedSchemaVersion: String?
+  public var project: String?
+
+  public init(console: String? = nil, expectedSchemaVersion: String? = nil, project: String? = nil) {
+    self.console = console
+    self.expectedSchemaVersion = expectedSchemaVersion
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case expectedSchemaVersion = "expectedSchemaVersion"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedSchemaVersion {
+      body["expectedSchemaVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesPropsRestoreReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var consoleUrl: String
+  public var projectRef: String
+  public var property: RaviJSON
+  public var report: RaviJSON
+  public var success: Bool
+
+  public init(base: RaviJSON, consoleUrl: String, projectRef: String, property: RaviJSON, report: RaviJSON, success: Bool) {
+    self.base = base
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.property = property
+    self.report = report
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case property = "property"
+    case report = "report"
+    case success = "success"
+  }
+}
+
+public struct BasesPropsUpdateOptions: Codable, Sendable {
+  public var config: String?
+  public var console: String?
+  public var description: String?
+  public var execute: Bool?
+  public var expectedSchemaVersion: String?
+  public var key: String?
+  public var name: String?
+  public var options: String?
+  public var position: String?
+  public var project: String?
+  public var required: String?
+  public var type: String?
+
+  public init(config: String? = nil, console: String? = nil, description: String? = nil, execute: Bool? = nil, expectedSchemaVersion: String? = nil, key: String? = nil, name: String? = nil, options: String? = nil, position: String? = nil, project: String? = nil, required: String? = nil, type: String? = nil) {
+    self.config = config
+    self.console = console
+    self.description = description
+    self.execute = execute
+    self.expectedSchemaVersion = expectedSchemaVersion
+    self.key = key
+    self.name = name
+    self.options = options
+    self.position = position
+    self.project = project
+    self.required = required
+    self.type = type
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case config = "config"
+    case console = "console"
+    case description = "description"
+    case execute = "execute"
+    case expectedSchemaVersion = "expectedSchemaVersion"
+    case key = "key"
+    case name = "name"
+    case options = "options"
+    case position = "position"
+    case project = "project"
+    case required = "required"
+    case type = "type"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.config {
+      body["config"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.description {
+      body["description"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedSchemaVersion {
+      body["expectedSchemaVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.key {
+      body["key"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.options {
+      body["options"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.position {
+      body["position"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.required {
+      body["required"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.type {
+      body["type"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesPropsUpdateReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var consoleUrl: String
+  public var projectRef: String
+  public var property: RaviJSON
+  public var report: RaviJSON
+  public var success: Bool
+
+  public init(base: RaviJSON, consoleUrl: String, projectRef: String, property: RaviJSON, report: RaviJSON, success: Bool) {
+    self.base = base
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.property = property
+    self.report = report
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case property = "property"
+    case report = "report"
+    case success = "success"
+  }
+}
+
+public struct BasesRestoreOptions: Codable, Sendable {
+  public var console: String?
+  public var execute: Bool?
+  public var expectedVersion: String?
+  public var project: String?
+
+  public init(console: String? = nil, execute: Bool? = nil, expectedVersion: String? = nil, project: String? = nil) {
+    self.console = console
+    self.execute = execute
+    self.expectedVersion = expectedVersion
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case execute = "execute"
+    case expectedVersion = "expectedVersion"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRestoreReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var consoleUrl: String
+  public var projectRef: String
+  public var success: Bool
+
+  public init(base: RaviJSON, consoleUrl: String, projectRef: String, success: Bool) {
+    self.base = base
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case success = "success"
+  }
+}
+
+public struct BasesRowsAddOptions: Codable, Sendable {
+  public var body: String?
+  public var bodyFile: String?
+  public var console: String?
+  public var idempotencyKey: String?
+  public var project: String?
+  public var set: [String]?
+  public var values: String?
+  public var view: String?
+
+  public init(body: String? = nil, bodyFile: String? = nil, console: String? = nil, idempotencyKey: String? = nil, project: String? = nil, set: [String]? = nil, values: String? = nil, view: String? = nil) {
+    self.body = body
+    self.bodyFile = bodyFile
+    self.console = console
+    self.idempotencyKey = idempotencyKey
+    self.project = project
+    self.set = set
+    self.values = values
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case body = "body"
+    case bodyFile = "bodyFile"
+    case console = "console"
+    case idempotencyKey = "idempotencyKey"
+    case project = "project"
+    case set = "set"
+    case values = "values"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.body {
+      body["body"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.bodyFile {
+      body["bodyFile"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.set {
+      body["set"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.values {
+      body["values"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsAddReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var idempotencyKey: String
+  public var idempotentReplay: Bool
+  public var projectRef: String
+  public var row: RaviJSON
+  public var success: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+  public var warnings: [String]?
+
+  public init(baseRef: String, consoleUrl: String, idempotencyKey: String, idempotentReplay: Bool, projectRef: String, row: RaviJSON, success: Bool, users: [String: RaviJSON], viewId: RaviJSON, warnings: [String]? = nil) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.idempotencyKey = idempotencyKey
+    self.idempotentReplay = idempotentReplay
+    self.projectRef = projectRef
+    self.row = row
+    self.success = success
+    self.users = users
+    self.viewId = viewId
+    self.warnings = warnings
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case idempotencyKey = "idempotencyKey"
+    case idempotentReplay = "idempotentReplay"
+    case projectRef = "projectRef"
+    case row = "row"
+    case success = "success"
+    case users = "users"
+    case viewId = "viewId"
+    case warnings = "warnings"
+  }
+}
+
+public struct BasesRowsApproveOptions: Codable, Sendable {
+  public var console: String?
+  public var execute: Bool?
+  public var expectedVersion: String?
+  public var idempotencyKey: String?
+  public var note: String?
+  public var project: String?
+  public var view: String?
+
+  public init(console: String? = nil, execute: Bool? = nil, expectedVersion: String? = nil, idempotencyKey: String? = nil, note: String? = nil, project: String? = nil, view: String? = nil) {
+    self.console = console
+    self.execute = execute
+    self.expectedVersion = expectedVersion
+    self.idempotencyKey = idempotencyKey
+    self.note = note
+    self.project = project
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case execute = "execute"
+    case expectedVersion = "expectedVersion"
+    case idempotencyKey = "idempotencyKey"
+    case note = "note"
+    case project = "project"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsApproveReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var idempotencyKey: String
+  public var idempotentReplay: Bool
+  public var projectRef: String
+  public var property: String
+  public var row: RaviJSON
+  public var state: String
+  public var success: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, idempotencyKey: String, idempotentReplay: Bool, projectRef: String, property: String, row: RaviJSON, state: String, success: Bool, users: [String: RaviJSON], viewId: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.idempotencyKey = idempotencyKey
+    self.idempotentReplay = idempotentReplay
+    self.projectRef = projectRef
+    self.property = property
+    self.row = row
+    self.state = state
+    self.success = success
+    self.users = users
+    self.viewId = viewId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case idempotencyKey = "idempotencyKey"
+    case idempotentReplay = "idempotentReplay"
+    case projectRef = "projectRef"
+    case property = "property"
+    case row = "row"
+    case state = "state"
+    case success = "success"
+    case users = "users"
+    case viewId = "viewId"
+  }
+}
+
+public struct BasesRowsArchiveOptions: Codable, Sendable {
+  public var console: String?
+  public var expectedVersion: String?
+  public var lastWriteWins: Bool?
+  public var project: String?
+  public var view: String?
+
+  public init(console: String? = nil, expectedVersion: String? = nil, lastWriteWins: Bool? = nil, project: String? = nil, view: String? = nil) {
+    self.console = console
+    self.expectedVersion = expectedVersion
+    self.lastWriteWins = lastWriteWins
+    self.project = project
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case expectedVersion = "expectedVersion"
+    case lastWriteWins = "lastWriteWins"
+    case project = "project"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.lastWriteWins {
+      body["lastWriteWins"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsArchiveReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var idempotentReplay: Bool
+  public var projectRef: String
+  public var row: RaviJSON
+  public var success: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, idempotentReplay: Bool, projectRef: String, row: RaviJSON, success: Bool, users: [String: RaviJSON], viewId: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.idempotentReplay = idempotentReplay
+    self.projectRef = projectRef
+    self.row = row
+    self.success = success
+    self.users = users
+    self.viewId = viewId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case idempotentReplay = "idempotentReplay"
+    case projectRef = "projectRef"
+    case row = "row"
+    case success = "success"
+    case users = "users"
+    case viewId = "viewId"
+  }
+}
+
+public struct BasesRowsExportOptions: Codable, Sendable {
+  public var console: String?
+  public var filter: String?
+  public var format: String?
+  public var includeBody: Bool?
+  public var maxRows: String?
+  public var out: String?
+  public var project: String?
+  public var sort: String?
+  public var view: String?
+
+  public init(console: String? = nil, filter: String? = nil, format: String? = nil, includeBody: Bool? = nil, maxRows: String? = nil, out: String? = nil, project: String? = nil, sort: String? = nil, view: String? = nil) {
+    self.console = console
+    self.filter = filter
+    self.format = format
+    self.includeBody = includeBody
+    self.maxRows = maxRows
+    self.out = out
+    self.project = project
+    self.sort = sort
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case filter = "filter"
+    case format = "format"
+    case includeBody = "includeBody"
+    case maxRows = "maxRows"
+    case out = "out"
+    case project = "project"
+    case sort = "sort"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.filter {
+      body["filter"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.format {
+      body["format"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.includeBody {
+      body["includeBody"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxRows {
+      body["maxRows"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.out {
+      body["out"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sort {
+      body["sort"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsExportReturn: Codable, Sendable {
+  public var baseRef: String
+  public var columns: [String]
+  public var consoleUrl: String
+  public var content: RaviJSON
+  public var format: String
+  public var outFile: RaviJSON
+  public var projectRef: String
+  public var rowCount: Double
+  public var success: Bool
+  public var truncated: Bool
+  public var viewId: RaviJSON
+
+  public init(baseRef: String, columns: [String], consoleUrl: String, content: RaviJSON, format: String, outFile: RaviJSON, projectRef: String, rowCount: Double, success: Bool, truncated: Bool, viewId: RaviJSON) {
+    self.baseRef = baseRef
+    self.columns = columns
+    self.consoleUrl = consoleUrl
+    self.content = content
+    self.format = format
+    self.outFile = outFile
+    self.projectRef = projectRef
+    self.rowCount = rowCount
+    self.success = success
+    self.truncated = truncated
+    self.viewId = viewId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case columns = "columns"
+    case consoleUrl = "consoleUrl"
+    case content = "content"
+    case format = "format"
+    case outFile = "outFile"
+    case projectRef = "projectRef"
+    case rowCount = "rowCount"
+    case success = "success"
+    case truncated = "truncated"
+    case viewId = "viewId"
+  }
+}
+
+public struct BasesRowsFillOptions: Codable, Sendable {
+  public var console: String?
+  public var error: String?
+  public var idempotencyKey: String?
+  public var inputsHash: String?
+  public var project: String?
+  public var value: String?
+
+  public init(console: String? = nil, error: String? = nil, idempotencyKey: String? = nil, inputsHash: String? = nil, project: String? = nil, value: String? = nil) {
+    self.console = console
+    self.error = error
+    self.idempotencyKey = idempotencyKey
+    self.inputsHash = inputsHash
+    self.project = project
+    self.value = value
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case error = "error"
+    case idempotencyKey = "idempotencyKey"
+    case inputsHash = "inputsHash"
+    case project = "project"
+    case value = "value"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.error {
+      body["error"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.inputsHash {
+      body["inputsHash"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.value {
+      body["value"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsFillReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var idempotencyKey: String
+  public var idempotentReplay: Bool
+  public var projectRef: String
+  public var property: String
+  public var row: RaviJSON
+  public var success: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+  public var warnings: [String]?
+
+  public init(baseRef: String, consoleUrl: String, idempotencyKey: String, idempotentReplay: Bool, projectRef: String, property: String, row: RaviJSON, success: Bool, users: [String: RaviJSON], viewId: RaviJSON, warnings: [String]? = nil) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.idempotencyKey = idempotencyKey
+    self.idempotentReplay = idempotentReplay
+    self.projectRef = projectRef
+    self.property = property
+    self.row = row
+    self.success = success
+    self.users = users
+    self.viewId = viewId
+    self.warnings = warnings
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case idempotencyKey = "idempotencyKey"
+    case idempotentReplay = "idempotentReplay"
+    case projectRef = "projectRef"
+    case property = "property"
+    case row = "row"
+    case success = "success"
+    case users = "users"
+    case viewId = "viewId"
+    case warnings = "warnings"
+  }
+}
+
+public struct BasesRowsGetOptions: Codable, Sendable {
+  public var console: String?
+  public var includeArchived: Bool?
+  public var project: String?
+  public var view: String?
+
+  public init(console: String? = nil, includeArchived: Bool? = nil, project: String? = nil, view: String? = nil) {
+    self.console = console
+    self.includeArchived = includeArchived
+    self.project = project
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case includeArchived = "includeArchived"
+    case project = "project"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.includeArchived {
+      body["includeArchived"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsGetReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var projectRef: String
+  public var row: RaviJSON
+  public var success: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, projectRef: String, row: RaviJSON, success: Bool, users: [String: RaviJSON], viewId: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.row = row
+    self.success = success
+    self.users = users
+    self.viewId = viewId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case row = "row"
+    case success = "success"
+    case users = "users"
+    case viewId = "viewId"
+  }
+}
+
+public struct BasesRowsHistoryOptions: Codable, Sendable {
+  public var console: String?
+  public var cursor: String?
+  public var limit: String?
+  public var project: String?
+  public var view: String?
+
+  public init(console: String? = nil, cursor: String? = nil, limit: String? = nil, project: String? = nil, view: String? = nil) {
+    self.console = console
+    self.cursor = cursor
+    self.limit = limit
+    self.project = project
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case cursor = "cursor"
+    case limit = "limit"
+    case project = "project"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cursor {
+      body["cursor"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsHistoryReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var entries: [RaviJSON]
+  public var nextCursor: RaviJSON
+  public var pagination: RaviJSON
+  public var projectRef: String
+  public var success: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, entries: [RaviJSON], nextCursor: RaviJSON, pagination: RaviJSON, projectRef: String, success: Bool, users: [String: RaviJSON], viewId: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.entries = entries
+    self.nextCursor = nextCursor
+    self.pagination = pagination
+    self.projectRef = projectRef
+    self.success = success
+    self.users = users
+    self.viewId = viewId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case entries = "entries"
+    case nextCursor = "nextCursor"
+    case pagination = "pagination"
+    case projectRef = "projectRef"
+    case success = "success"
+    case users = "users"
+    case viewId = "viewId"
+  }
+}
+
+public struct BasesRowsImportOptions: Codable, Sendable {
+  public var batch: String?
+  public var console: String?
+  public var execute: Bool?
+  public var map: [String]?
+  public var project: String?
+
+  public init(batch: String? = nil, console: String? = nil, execute: Bool? = nil, map: [String]? = nil, project: String? = nil) {
+    self.batch = batch
+    self.console = console
+    self.execute = execute
+    self.map = map
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case batch = "batch"
+    case console = "console"
+    case execute = "execute"
+    case map = "map"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.batch {
+      body["batch"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.map {
+      body["map"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsImportReturn: Codable, Sendable {
+  public var baseRef: String
+  public var batchCount: Double
+  public var batches: [RaviJSON]
+  public var columns: [RaviJSON]
+  public var consoleUrl: String
+  public var created: Double
+  public var emptyRowsSkipped: Double
+  public var file: String
+  public var projectRef: String
+  public var rowCount: Double
+  public var success: Bool
+
+  public init(baseRef: String, batchCount: Double, batches: [RaviJSON], columns: [RaviJSON], consoleUrl: String, created: Double, emptyRowsSkipped: Double, file: String, projectRef: String, rowCount: Double, success: Bool) {
+    self.baseRef = baseRef
+    self.batchCount = batchCount
+    self.batches = batches
+    self.columns = columns
+    self.consoleUrl = consoleUrl
+    self.created = created
+    self.emptyRowsSkipped = emptyRowsSkipped
+    self.file = file
+    self.projectRef = projectRef
+    self.rowCount = rowCount
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case batchCount = "batchCount"
+    case batches = "batches"
+    case columns = "columns"
+    case consoleUrl = "consoleUrl"
+    case created = "created"
+    case emptyRowsSkipped = "emptyRowsSkipped"
+    case file = "file"
+    case projectRef = "projectRef"
+    case rowCount = "rowCount"
+    case success = "success"
+  }
+}
+
+public struct BasesRowsPurgeOptions: Codable, Sendable {
+  public var console: String?
+  public var execute: Bool?
+  public var project: String?
+
+  public init(console: String? = nil, execute: Bool? = nil, project: String? = nil) {
+    self.console = console
+    self.execute = execute
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case execute = "execute"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsPurgeReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var projectRef: String
+  public var purged: Bool
+  public var rowId: String
+  public var success: Bool
+
+  public init(baseRef: String, consoleUrl: String, projectRef: String, purged: Bool, rowId: String, success: Bool) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.purged = purged
+    self.rowId = rowId
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case purged = "purged"
+    case rowId = "rowId"
+    case success = "success"
+  }
+}
+
+public struct BasesRowsQueryOptions: Codable, Sendable {
+  public var all: Bool?
+  public var console: String?
+  public var cursor: String?
+  public var filter: String?
+  public var format: String?
+  public var includeArchived: Bool?
+  public var includeBody: Bool?
+  public var limit: String?
+  public var maxRows: String?
+  public var project: String?
+  public var sort: String?
+  public var view: String?
+
+  public init(all: Bool? = nil, console: String? = nil, cursor: String? = nil, filter: String? = nil, format: String? = nil, includeArchived: Bool? = nil, includeBody: Bool? = nil, limit: String? = nil, maxRows: String? = nil, project: String? = nil, sort: String? = nil, view: String? = nil) {
+    self.all = all
+    self.console = console
+    self.cursor = cursor
+    self.filter = filter
+    self.format = format
+    self.includeArchived = includeArchived
+    self.includeBody = includeBody
+    self.limit = limit
+    self.maxRows = maxRows
+    self.project = project
+    self.sort = sort
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case all = "all"
+    case console = "console"
+    case cursor = "cursor"
+    case filter = "filter"
+    case format = "format"
+    case includeArchived = "includeArchived"
+    case includeBody = "includeBody"
+    case limit = "limit"
+    case maxRows = "maxRows"
+    case project = "project"
+    case sort = "sort"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.all {
+      body["all"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cursor {
+      body["cursor"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.filter {
+      body["filter"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.format {
+      body["format"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.includeArchived {
+      body["includeArchived"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.includeBody {
+      body["includeBody"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxRows {
+      body["maxRows"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sort {
+      body["sort"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsQueryReturn: Codable, Sendable {
+  public var baseRef: String
+  public var columns: [String]
+  public var consoleUrl: String
+  public var nextCursor: RaviJSON
+  public var pagination: RaviJSON
+  public var projectRef: String
+  public var rows: [RaviJSON]
+  public var success: Bool
+  public var truncated: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+
+  public init(baseRef: String, columns: [String], consoleUrl: String, nextCursor: RaviJSON, pagination: RaviJSON, projectRef: String, rows: [RaviJSON], success: Bool, truncated: Bool, users: [String: RaviJSON], viewId: RaviJSON) {
+    self.baseRef = baseRef
+    self.columns = columns
+    self.consoleUrl = consoleUrl
+    self.nextCursor = nextCursor
+    self.pagination = pagination
+    self.projectRef = projectRef
+    self.rows = rows
+    self.success = success
+    self.truncated = truncated
+    self.users = users
+    self.viewId = viewId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case columns = "columns"
+    case consoleUrl = "consoleUrl"
+    case nextCursor = "nextCursor"
+    case pagination = "pagination"
+    case projectRef = "projectRef"
+    case rows = "rows"
+    case success = "success"
+    case truncated = "truncated"
+    case users = "users"
+    case viewId = "viewId"
+  }
+}
+
+public struct BasesRowsRejectOptions: Codable, Sendable {
+  public var console: String?
+  public var execute: Bool?
+  public var expectedVersion: String?
+  public var idempotencyKey: String?
+  public var note: String?
+  public var project: String?
+  public var view: String?
+
+  public init(console: String? = nil, execute: Bool? = nil, expectedVersion: String? = nil, idempotencyKey: String? = nil, note: String? = nil, project: String? = nil, view: String? = nil) {
+    self.console = console
+    self.execute = execute
+    self.expectedVersion = expectedVersion
+    self.idempotencyKey = idempotencyKey
+    self.note = note
+    self.project = project
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case execute = "execute"
+    case expectedVersion = "expectedVersion"
+    case idempotencyKey = "idempotencyKey"
+    case note = "note"
+    case project = "project"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsRejectReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var idempotencyKey: String
+  public var idempotentReplay: Bool
+  public var projectRef: String
+  public var property: String
+  public var row: RaviJSON
+  public var state: String
+  public var success: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, idempotencyKey: String, idempotentReplay: Bool, projectRef: String, property: String, row: RaviJSON, state: String, success: Bool, users: [String: RaviJSON], viewId: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.idempotencyKey = idempotencyKey
+    self.idempotentReplay = idempotentReplay
+    self.projectRef = projectRef
+    self.property = property
+    self.row = row
+    self.state = state
+    self.success = success
+    self.users = users
+    self.viewId = viewId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case idempotencyKey = "idempotencyKey"
+    case idempotentReplay = "idempotentReplay"
+    case projectRef = "projectRef"
+    case property = "property"
+    case row = "row"
+    case state = "state"
+    case success = "success"
+    case users = "users"
+    case viewId = "viewId"
+  }
+}
+
+public struct BasesRowsRequestApprovalOptions: Codable, Sendable {
+  public var console: String?
+  public var expectedVersion: String?
+  public var idempotencyKey: String?
+  public var note: String?
+  public var project: String?
+  public var view: String?
+
+  public init(console: String? = nil, expectedVersion: String? = nil, idempotencyKey: String? = nil, note: String? = nil, project: String? = nil, view: String? = nil) {
+    self.console = console
+    self.expectedVersion = expectedVersion
+    self.idempotencyKey = idempotencyKey
+    self.note = note
+    self.project = project
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case expectedVersion = "expectedVersion"
+    case idempotencyKey = "idempotencyKey"
+    case note = "note"
+    case project = "project"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsRequestApprovalReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var idempotencyKey: String
+  public var idempotentReplay: Bool
+  public var projectRef: String
+  public var property: String
+  public var row: RaviJSON
+  public var state: String
+  public var success: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, idempotencyKey: String, idempotentReplay: Bool, projectRef: String, property: String, row: RaviJSON, state: String, success: Bool, users: [String: RaviJSON], viewId: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.idempotencyKey = idempotencyKey
+    self.idempotentReplay = idempotentReplay
+    self.projectRef = projectRef
+    self.property = property
+    self.row = row
+    self.state = state
+    self.success = success
+    self.users = users
+    self.viewId = viewId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case idempotencyKey = "idempotencyKey"
+    case idempotentReplay = "idempotentReplay"
+    case projectRef = "projectRef"
+    case property = "property"
+    case row = "row"
+    case state = "state"
+    case success = "success"
+    case users = "users"
+    case viewId = "viewId"
+  }
+}
+
+public struct BasesRowsRerunOptions: Codable, Sendable {
+  public var console: String?
+  public var project: String?
+
+  public init(console: String? = nil, project: String? = nil) {
+    self.console = console
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsRerunReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var idempotentReplay: Bool
+  public var projectRef: String
+  public var property: String
+  public var row: RaviJSON
+  public var success: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, idempotentReplay: Bool, projectRef: String, property: String, row: RaviJSON, success: Bool, users: [String: RaviJSON], viewId: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.idempotentReplay = idempotentReplay
+    self.projectRef = projectRef
+    self.property = property
+    self.row = row
+    self.success = success
+    self.users = users
+    self.viewId = viewId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case idempotentReplay = "idempotentReplay"
+    case projectRef = "projectRef"
+    case property = "property"
+    case row = "row"
+    case success = "success"
+    case users = "users"
+    case viewId = "viewId"
+  }
+}
+
+public struct BasesRowsRestoreOptions: Codable, Sendable {
+  public var console: String?
+  public var expectedVersion: String?
+  public var lastWriteWins: Bool?
+  public var project: String?
+
+  public init(console: String? = nil, expectedVersion: String? = nil, lastWriteWins: Bool? = nil, project: String? = nil) {
+    self.console = console
+    self.expectedVersion = expectedVersion
+    self.lastWriteWins = lastWriteWins
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case expectedVersion = "expectedVersion"
+    case lastWriteWins = "lastWriteWins"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.lastWriteWins {
+      body["lastWriteWins"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsRestoreReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var idempotentReplay: Bool
+  public var projectRef: String
+  public var row: RaviJSON
+  public var success: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, idempotentReplay: Bool, projectRef: String, row: RaviJSON, success: Bool, users: [String: RaviJSON], viewId: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.idempotentReplay = idempotentReplay
+    self.projectRef = projectRef
+    self.row = row
+    self.success = success
+    self.users = users
+    self.viewId = viewId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case idempotentReplay = "idempotentReplay"
+    case projectRef = "projectRef"
+    case row = "row"
+    case success = "success"
+    case users = "users"
+    case viewId = "viewId"
+  }
+}
+
+public struct BasesRowsUpdateOptions: Codable, Sendable {
+  public var body: String?
+  public var bodyFile: String?
+  public var console: String?
+  public var expectedVersion: String?
+  public var idempotencyKey: String?
+  public var lastWriteWins: Bool?
+  public var project: String?
+  public var set: [String]?
+  public var values: String?
+  public var view: String?
+
+  public init(body: String? = nil, bodyFile: String? = nil, console: String? = nil, expectedVersion: String? = nil, idempotencyKey: String? = nil, lastWriteWins: Bool? = nil, project: String? = nil, set: [String]? = nil, values: String? = nil, view: String? = nil) {
+    self.body = body
+    self.bodyFile = bodyFile
+    self.console = console
+    self.expectedVersion = expectedVersion
+    self.idempotencyKey = idempotencyKey
+    self.lastWriteWins = lastWriteWins
+    self.project = project
+    self.set = set
+    self.values = values
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case body = "body"
+    case bodyFile = "bodyFile"
+    case console = "console"
+    case expectedVersion = "expectedVersion"
+    case idempotencyKey = "idempotencyKey"
+    case lastWriteWins = "lastWriteWins"
+    case project = "project"
+    case set = "set"
+    case values = "values"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.body {
+      body["body"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.bodyFile {
+      body["bodyFile"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.lastWriteWins {
+      body["lastWriteWins"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.set {
+      body["set"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.values {
+      body["values"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesRowsUpdateReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var idempotencyKey: String
+  public var idempotentReplay: Bool
+  public var projectRef: String
+  public var row: RaviJSON
+  public var success: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+  public var warnings: [String]?
+
+  public init(baseRef: String, consoleUrl: String, idempotencyKey: String, idempotentReplay: Bool, projectRef: String, row: RaviJSON, success: Bool, users: [String: RaviJSON], viewId: RaviJSON, warnings: [String]? = nil) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.idempotencyKey = idempotencyKey
+    self.idempotentReplay = idempotentReplay
+    self.projectRef = projectRef
+    self.row = row
+    self.success = success
+    self.users = users
+    self.viewId = viewId
+    self.warnings = warnings
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case idempotencyKey = "idempotencyKey"
+    case idempotentReplay = "idempotentReplay"
+    case projectRef = "projectRef"
+    case row = "row"
+    case success = "success"
+    case users = "users"
+    case viewId = "viewId"
+    case warnings = "warnings"
+  }
+}
+
+public struct BasesShowOptions: Codable, Sendable {
+  public var console: String?
+  public var project: String?
+
+  public init(console: String? = nil, project: String? = nil) {
+    self.console = console
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesShowReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var consoleUrl: String
+  public var projectRef: String
+  public var success: Bool
+
+  public init(base: RaviJSON, consoleUrl: String, projectRef: String, success: Bool) {
+    self.base = base
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case success = "success"
+  }
+}
+
+public struct BasesSubscribeOptions: Codable, Sendable {
+  public var agent: String?
+  public var console: String?
+  public var events: String?
+  public var message: String?
+  public var project: String?
+  public var props: String?
+  public var session: String?
+  public var trigger: Bool?
+  public var view: String?
+
+  public init(agent: String? = nil, console: String? = nil, events: String? = nil, message: String? = nil, project: String? = nil, props: String? = nil, session: String? = nil, trigger: Bool? = nil, view: String? = nil) {
+    self.agent = agent
+    self.console = console
+    self.events = events
+    self.message = message
+    self.project = project
+    self.props = props
+    self.session = session
+    self.trigger = trigger
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case console = "console"
+    case events = "events"
+    case message = "message"
+    case project = "project"
+    case props = "props"
+    case session = "session"
+    case trigger = "trigger"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.events {
+      body["events"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.message {
+      body["message"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.props {
+      body["props"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.trigger {
+      body["trigger"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesSubscribeReturn: Codable, Sendable {
+  public var consoleUrl: String
+  public var delivery: RaviJSON
+  public var filter: RaviJSON
+  public var projectRef: String
+  public var subscription: RaviJSON
+  public var success: Bool
+  public var trigger: RaviJSON?
+
+  public init(consoleUrl: String, delivery: RaviJSON, filter: RaviJSON, projectRef: String, subscription: RaviJSON, success: Bool, trigger: RaviJSON? = nil) {
+    self.consoleUrl = consoleUrl
+    self.delivery = delivery
+    self.filter = filter
+    self.projectRef = projectRef
+    self.subscription = subscription
+    self.success = success
+    self.trigger = trigger
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case consoleUrl = "consoleUrl"
+    case delivery = "delivery"
+    case filter = "filter"
+    case projectRef = "projectRef"
+    case subscription = "subscription"
+    case success = "success"
+    case trigger = "trigger"
+  }
+}
+
+public struct BasesSubscriptionsOptions: Codable, Sendable {
+  public var console: String?
+  public var project: String?
+
+  public init(console: String? = nil, project: String? = nil) {
+    self.console = console
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesSubscriptionsReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var projectRef: String
+  public var subscriptions: [RaviJSON]
+  public var success: Bool
+
+  public init(baseRef: String, consoleUrl: String, projectRef: String, subscriptions: [RaviJSON], success: Bool) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.subscriptions = subscriptions
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case subscriptions = "subscriptions"
+    case success = "success"
+  }
+}
+
+public struct BasesUnsubscribeOptions: Codable, Sendable {
+  public var console: String?
+  public var project: String?
+
+  public init(console: String? = nil, project: String? = nil) {
+    self.console = console
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesUnsubscribeReturn: Codable, Sendable {
+  public var consoleUrl: String
+  public var projectRef: String
+  public var subscription: RaviJSON
+  public var success: Bool
+
+  public init(consoleUrl: String, projectRef: String, subscription: RaviJSON, success: Bool) {
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.subscription = subscription
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case subscription = "subscription"
+    case success = "success"
+  }
+}
+
+public struct BasesUpdateOptions: Codable, Sendable {
+  public var console: String?
+  public var description: String?
+  public var expectedVersion: String?
+  public var icon: String?
+  public var name: String?
+  public var project: String?
+  public var slug: String?
+  public var timezone: String?
+
+  public init(console: String? = nil, description: String? = nil, expectedVersion: String? = nil, icon: String? = nil, name: String? = nil, project: String? = nil, slug: String? = nil, timezone: String? = nil) {
+    self.console = console
+    self.description = description
+    self.expectedVersion = expectedVersion
+    self.icon = icon
+    self.name = name
+    self.project = project
+    self.slug = slug
+    self.timezone = timezone
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case description = "description"
+    case expectedVersion = "expectedVersion"
+    case icon = "icon"
+    case name = "name"
+    case project = "project"
+    case slug = "slug"
+    case timezone = "timezone"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.description {
+      body["description"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.icon {
+      body["icon"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.slug {
+      body["slug"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.timezone {
+      body["timezone"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesUpdateReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var consoleUrl: String
+  public var projectRef: String
+  public var success: Bool
+
+  public init(base: RaviJSON, consoleUrl: String, projectRef: String, success: Bool) {
+    self.base = base
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case success = "success"
+  }
+}
+
+public struct BasesViewsArchiveOptions: Codable, Sendable {
+  public var console: String?
+  public var execute: Bool?
+  public var expectedVersion: String?
+  public var project: String?
+
+  public init(console: String? = nil, execute: Bool? = nil, expectedVersion: String? = nil, project: String? = nil) {
+    self.console = console
+    self.execute = execute
+    self.expectedVersion = expectedVersion
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case execute = "execute"
+    case expectedVersion = "expectedVersion"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesViewsArchiveReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var projectRef: String
+  public var success: Bool
+  public var view: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, projectRef: String, success: Bool, view: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.success = success
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case success = "success"
+    case view = "view"
+  }
+}
+
+public struct BasesViewsBindOptions: Codable, Sendable {
+  public var console: String?
+  public var field: [String]?
+  public var project: String?
+  public var variant: String?
+
+  public init(console: String? = nil, field: [String]? = nil, project: String? = nil, variant: String? = nil) {
+    self.console = console
+    self.field = field
+    self.project = project
+    self.variant = variant
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case field = "field"
+    case project = "project"
+    case variant = "variant"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.field {
+      body["field"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.variant {
+      body["variant"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesViewsBindReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var projectRef: String
+  public var success: Bool
+  public var view: RaviJSON
+  public var widget: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, projectRef: String, success: Bool, view: RaviJSON, widget: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.success = success
+    self.view = view
+    self.widget = widget
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case success = "success"
+    case view = "view"
+    case widget = "widget"
+  }
+}
+
+public struct BasesViewsCreateOptions: Codable, Sendable {
+  public var console: String?
+  public var idempotencyKey: String?
+  public var name: String?
+  public var project: String?
+  public var spec: String?
+
+  public init(console: String? = nil, idempotencyKey: String? = nil, name: String? = nil, project: String? = nil, spec: String? = nil) {
+    self.console = console
+    self.idempotencyKey = idempotencyKey
+    self.name = name
+    self.project = project
+    self.spec = spec
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case idempotencyKey = "idempotencyKey"
+    case name = "name"
+    case project = "project"
+    case spec = "spec"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.spec {
+      body["spec"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesViewsCreateReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var idempotencyKey: String
+  public var projectRef: String
+  public var success: Bool
+  public var view: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, idempotencyKey: String, projectRef: String, success: Bool, view: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.idempotencyKey = idempotencyKey
+    self.projectRef = projectRef
+    self.success = success
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case idempotencyKey = "idempotencyKey"
+    case projectRef = "projectRef"
+    case success = "success"
+    case view = "view"
+  }
+}
+
+public struct BasesViewsListOptions: Codable, Sendable {
+  public var console: String?
+  public var fields: String?
+  public var limit: String?
+  public var offset: String?
+  public var project: String?
+
+  public init(console: String? = nil, fields: String? = nil, limit: String? = nil, offset: String? = nil, project: String? = nil) {
+    self.console = console
+    self.fields = fields
+    self.limit = limit
+    self.offset = offset
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case fields = "fields"
+    case limit = "limit"
+    case offset = "offset"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.fields {
+      body["fields"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesViewsListReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var items: [RaviJSON]
+  public var pagination: RaviJSON
+  public var projectRef: String
+  public var success: Bool
+  public var total: Double
+  public var views: [RaviJSON]
+
+  public init(baseRef: String, consoleUrl: String, items: [RaviJSON], pagination: RaviJSON, projectRef: String, success: Bool, total: Double, views: [RaviJSON]) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.items = items
+    self.pagination = pagination
+    self.projectRef = projectRef
+    self.success = success
+    self.total = total
+    self.views = views
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case items = "items"
+    case pagination = "pagination"
+    case projectRef = "projectRef"
+    case success = "success"
+    case total = "total"
+    case views = "views"
+  }
+}
+
+public struct BasesViewsQueryOptions: Codable, Sendable {
+  public var all: Bool?
+  public var console: String?
+  public var cursor: String?
+  public var filter: String?
+  public var format: String?
+  public var includeBody: Bool?
+  public var limit: String?
+  public var maxRows: String?
+  public var project: String?
+  public var sort: String?
+
+  public init(all: Bool? = nil, console: String? = nil, cursor: String? = nil, filter: String? = nil, format: String? = nil, includeBody: Bool? = nil, limit: String? = nil, maxRows: String? = nil, project: String? = nil, sort: String? = nil) {
+    self.all = all
+    self.console = console
+    self.cursor = cursor
+    self.filter = filter
+    self.format = format
+    self.includeBody = includeBody
+    self.limit = limit
+    self.maxRows = maxRows
+    self.project = project
+    self.sort = sort
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case all = "all"
+    case console = "console"
+    case cursor = "cursor"
+    case filter = "filter"
+    case format = "format"
+    case includeBody = "includeBody"
+    case limit = "limit"
+    case maxRows = "maxRows"
+    case project = "project"
+    case sort = "sort"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.all {
+      body["all"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cursor {
+      body["cursor"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.filter {
+      body["filter"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.format {
+      body["format"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.includeBody {
+      body["includeBody"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxRows {
+      body["maxRows"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sort {
+      body["sort"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesViewsQueryReturn: Codable, Sendable {
+  public var baseRef: String
+  public var columns: [String]
+  public var consoleUrl: String
+  public var nextCursor: RaviJSON
+  public var pagination: RaviJSON
+  public var projectRef: String
+  public var rows: [RaviJSON]
+  public var success: Bool
+  public var truncated: Bool
+  public var users: [String: RaviJSON]
+  public var viewId: RaviJSON
+
+  public init(baseRef: String, columns: [String], consoleUrl: String, nextCursor: RaviJSON, pagination: RaviJSON, projectRef: String, rows: [RaviJSON], success: Bool, truncated: Bool, users: [String: RaviJSON], viewId: RaviJSON) {
+    self.baseRef = baseRef
+    self.columns = columns
+    self.consoleUrl = consoleUrl
+    self.nextCursor = nextCursor
+    self.pagination = pagination
+    self.projectRef = projectRef
+    self.rows = rows
+    self.success = success
+    self.truncated = truncated
+    self.users = users
+    self.viewId = viewId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case columns = "columns"
+    case consoleUrl = "consoleUrl"
+    case nextCursor = "nextCursor"
+    case pagination = "pagination"
+    case projectRef = "projectRef"
+    case rows = "rows"
+    case success = "success"
+    case truncated = "truncated"
+    case users = "users"
+    case viewId = "viewId"
+  }
+}
+
+public struct BasesViewsShareOptions: Codable, Sendable {
+  public var archive: Bool?
+  public var console: String?
+  public var create: Bool?
+  public var execute: Bool?
+  public var project: String?
+  public var site: String?
+  public var write: String?
+  public var writeOnly: Bool?
+
+  public init(archive: Bool? = nil, console: String? = nil, create: Bool? = nil, execute: Bool? = nil, project: String? = nil, site: String? = nil, write: String? = nil, writeOnly: Bool? = nil) {
+    self.archive = archive
+    self.console = console
+    self.create = create
+    self.execute = execute
+    self.project = project
+    self.site = site
+    self.write = write
+    self.writeOnly = writeOnly
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case archive = "archive"
+    case console = "console"
+    case create = "create"
+    case execute = "execute"
+    case project = "project"
+    case site = "site"
+    case write = "write"
+    case writeOnly = "writeOnly"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.archive {
+      body["archive"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.create {
+      body["create"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.site {
+      body["site"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.write {
+      body["write"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.writeOnly {
+      body["writeOnly"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesViewsShareReturn: Codable, Sendable {
+  public var baseRef: String
+  public var changed: Bool
+  public var consoleUrl: String
+  public var disclosure: [String]
+  public var grants: RaviJSON
+  public var projectRef: String
+  public var site: RaviJSON
+  public var success: Bool
+  public var view: RaviJSON
+
+  public init(baseRef: String, changed: Bool, consoleUrl: String, disclosure: [String], grants: RaviJSON, projectRef: String, site: RaviJSON, success: Bool, view: RaviJSON) {
+    self.baseRef = baseRef
+    self.changed = changed
+    self.consoleUrl = consoleUrl
+    self.disclosure = disclosure
+    self.grants = grants
+    self.projectRef = projectRef
+    self.site = site
+    self.success = success
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case changed = "changed"
+    case consoleUrl = "consoleUrl"
+    case disclosure = "disclosure"
+    case grants = "grants"
+    case projectRef = "projectRef"
+    case site = "site"
+    case success = "success"
+    case view = "view"
+  }
+}
+
+public struct BasesViewsShowOptions: Codable, Sendable {
+  public var console: String?
+  public var project: String?
+
+  public init(console: String? = nil, project: String? = nil) {
+    self.console = console
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesViewsShowReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var projectRef: String
+  public var success: Bool
+  public var view: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, projectRef: String, success: Bool, view: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.success = success
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case success = "success"
+    case view = "view"
+  }
+}
+
+public struct BasesViewsUpdateOptions: Codable, Sendable {
+  public var console: String?
+  public var expectedVersion: String?
+  public var name: String?
+  public var project: String?
+  public var spec: String?
+
+  public init(console: String? = nil, expectedVersion: String? = nil, name: String? = nil, project: String? = nil, spec: String? = nil) {
+    self.console = console
+    self.expectedVersion = expectedVersion
+    self.name = name
+    self.project = project
+    self.spec = spec
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case expectedVersion = "expectedVersion"
+    case name = "name"
+    case project = "project"
+    case spec = "spec"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expectedVersion {
+      body["expectedVersion"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.spec {
+      body["spec"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct BasesViewsUpdateReturn: Codable, Sendable {
+  public var baseRef: String
+  public var consoleUrl: String
+  public var projectRef: String
+  public var success: Bool
+  public var view: RaviJSON
+
+  public init(baseRef: String, consoleUrl: String, projectRef: String, success: Bool, view: RaviJSON) {
+    self.baseRef = baseRef
+    self.consoleUrl = consoleUrl
+    self.projectRef = projectRef
+    self.success = success
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseRef = "baseRef"
+    case consoleUrl = "consoleUrl"
+    case projectRef = "projectRef"
+    case success = "success"
+    case view = "view"
+  }
+}
+
+public struct BridgeEnrollOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias BridgeEnrollReturn = RaviJSON
+
+public struct BridgeInitOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias BridgeInitReturn = RaviJSON
+
+public struct BridgeRevokeOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias BridgeRevokeReturn = RaviJSON
+
 public struct BridgesCreateOptions: Codable, Sendable {
   public var allow: String?
   public var console: String?
@@ -3833,21 +8710,39 @@ public struct ChannelsBackendRuntimeReadbackReturn: Codable, Sendable {
 
 public struct ChannelsCreateOptions: Codable, Sendable {
   public var credentialConnection: String?
+  public var execute: Bool?
+  public var force: Bool?
+  public var mode: String?
   public var provider: String?
 
-  public init(credentialConnection: String? = nil, provider: String? = nil) {
+  public init(credentialConnection: String? = nil, execute: Bool? = nil, force: Bool? = nil, mode: String? = nil, provider: String? = nil) {
     self.credentialConnection = credentialConnection
+    self.execute = execute
+    self.force = force
+    self.mode = mode
     self.provider = provider
   }
 
   enum CodingKeys: String, CodingKey {
     case credentialConnection = "credentialConnection"
+    case execute = "execute"
+    case force = "force"
+    case mode = "mode"
     case provider = "provider"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.credentialConnection {
       body["credentialConnection"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.force {
+      body["force"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.mode {
+      body["mode"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.provider {
       body["provider"] = try RaviJSON.fromEncodable(value)
@@ -3976,15 +8871,17 @@ public struct ChannelsRestartReturn: Codable, Sendable {
   public var action: String
   public var changed: Bool
   public var pm2Status: RaviJSON?
+  public var previousPid: Int?
   public var reason: String?
   public var runnerEnv: RaviJSON?
   public var status: RaviJSON?
   public var target: RaviJSON?
 
-  public init(action: String, changed: Bool, pm2Status: RaviJSON? = nil, reason: String? = nil, runnerEnv: RaviJSON? = nil, status: RaviJSON? = nil, target: RaviJSON? = nil) {
+  public init(action: String, changed: Bool, pm2Status: RaviJSON? = nil, previousPid: Int? = nil, reason: String? = nil, runnerEnv: RaviJSON? = nil, status: RaviJSON? = nil, target: RaviJSON? = nil) {
     self.action = action
     self.changed = changed
     self.pm2Status = pm2Status
+    self.previousPid = previousPid
     self.reason = reason
     self.runnerEnv = runnerEnv
     self.status = status
@@ -3995,10 +8892,35 @@ public struct ChannelsRestartReturn: Codable, Sendable {
     case action = "action"
     case changed = "changed"
     case pm2Status = "pm2Status"
+    case previousPid = "previousPid"
     case reason = "reason"
     case runnerEnv = "runnerEnv"
     case status = "status"
     case target = "target"
+  }
+}
+
+public struct ChannelsSetOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var force: Bool?
+
+  public init(execute: Bool? = nil, force: Bool? = nil) {
+    self.execute = execute
+    self.force = force
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case force = "force"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.force {
+      body["force"] = try RaviJSON.fromEncodable(value)
+    }
   }
 }
 
@@ -4020,22 +8942,71 @@ public struct ChannelsSetReturn: Codable, Sendable {
   }
 }
 
+public struct ChannelsShadowReportOptions: Codable, Sendable {
+  public var minGroups: String?
+  public var minMessages: String?
+  public var since: String?
+
+  public init(minGroups: String? = nil, minMessages: String? = nil, since: String? = nil) {
+    self.minGroups = minGroups
+    self.minMessages = minMessages
+    self.since = since
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case minGroups = "minGroups"
+    case minMessages = "minMessages"
+    case since = "since"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.minGroups {
+      body["minGroups"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.minMessages {
+      body["minMessages"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.since {
+      body["since"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ChannelsShadowReportReturn: Codable, Sendable {
+  public var report: RaviJSON
+  public var status: String
+
+  public init(report: RaviJSON, status: String) {
+    self.report = report
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case report = "report"
+    case status = "status"
+  }
+}
+
 public struct ChannelsShowReturn: Codable, Sendable {
   public var createdAt: Double
   public var credentialConnection: String?
   public var defaults: [String: RaviJSON]?
   public var deletedAt: Double?
   public var enabled: Bool?
+  public var mode: String?
+  public var modeSince: Double?
   public var name: String
   public var provider: String
   public var updatedAt: Double
 
-  public init(createdAt: Double, credentialConnection: String? = nil, defaults: [String: RaviJSON]? = nil, deletedAt: Double? = nil, enabled: Bool? = nil, name: String, provider: String, updatedAt: Double) {
+  public init(createdAt: Double, credentialConnection: String? = nil, defaults: [String: RaviJSON]? = nil, deletedAt: Double? = nil, enabled: Bool? = nil, mode: String? = nil, modeSince: Double? = nil, name: String, provider: String, updatedAt: Double) {
     self.createdAt = createdAt
     self.credentialConnection = credentialConnection
     self.defaults = defaults
     self.deletedAt = deletedAt
     self.enabled = enabled
+    self.mode = mode
+    self.modeSince = modeSince
     self.name = name
     self.provider = provider
     self.updatedAt = updatedAt
@@ -4047,6 +9018,8 @@ public struct ChannelsShowReturn: Codable, Sendable {
     case defaults = "defaults"
     case deletedAt = "deletedAt"
     case enabled = "enabled"
+    case mode = "mode"
+    case modeSince = "modeSince"
     case name = "name"
     case provider = "provider"
     case updatedAt = "updatedAt"
@@ -4075,15 +9048,17 @@ public struct ChannelsStartReturn: Codable, Sendable {
   public var action: String
   public var changed: Bool
   public var pm2Status: RaviJSON?
+  public var previousPid: Int?
   public var reason: String?
   public var runnerEnv: RaviJSON?
   public var status: RaviJSON?
   public var target: RaviJSON?
 
-  public init(action: String, changed: Bool, pm2Status: RaviJSON? = nil, reason: String? = nil, runnerEnv: RaviJSON? = nil, status: RaviJSON? = nil, target: RaviJSON? = nil) {
+  public init(action: String, changed: Bool, pm2Status: RaviJSON? = nil, previousPid: Int? = nil, reason: String? = nil, runnerEnv: RaviJSON? = nil, status: RaviJSON? = nil, target: RaviJSON? = nil) {
     self.action = action
     self.changed = changed
     self.pm2Status = pm2Status
+    self.previousPid = previousPid
     self.reason = reason
     self.runnerEnv = runnerEnv
     self.status = status
@@ -4094,6 +9069,7 @@ public struct ChannelsStartReturn: Codable, Sendable {
     case action = "action"
     case changed = "changed"
     case pm2Status = "pm2Status"
+    case previousPid = "previousPid"
     case reason = "reason"
     case runnerEnv = "runnerEnv"
     case status = "status"
@@ -4108,14 +9084,18 @@ public struct ChannelsStatusReturn: Codable, Sendable {
   public var processName: String
   public var processes: [RaviJSON]
   public var runner: RaviJSON?
+  public var runtime: RaviJSON
+  public var warnings: [String]
 
-  public init(channels: RaviJSON, health: RaviJSON? = nil, pm2Available: Bool, processName: String, processes: [RaviJSON], runner: RaviJSON? = nil) {
+  public init(channels: RaviJSON, health: RaviJSON? = nil, pm2Available: Bool, processName: String, processes: [RaviJSON], runner: RaviJSON? = nil, runtime: RaviJSON, warnings: [String]) {
     self.channels = channels
     self.health = health
     self.pm2Available = pm2Available
     self.processName = processName
     self.processes = processes
     self.runner = runner
+    self.runtime = runtime
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
@@ -4125,6 +9105,8 @@ public struct ChannelsStatusReturn: Codable, Sendable {
     case processName = "processName"
     case processes = "processes"
     case runner = "runner"
+    case runtime = "runtime"
+    case warnings = "warnings"
   }
 }
 
@@ -4132,15 +9114,17 @@ public struct ChannelsStopReturn: Codable, Sendable {
   public var action: String
   public var changed: Bool
   public var pm2Status: RaviJSON?
+  public var previousPid: Int?
   public var reason: String?
   public var runnerEnv: RaviJSON?
   public var status: RaviJSON?
   public var target: RaviJSON?
 
-  public init(action: String, changed: Bool, pm2Status: RaviJSON? = nil, reason: String? = nil, runnerEnv: RaviJSON? = nil, status: RaviJSON? = nil, target: RaviJSON? = nil) {
+  public init(action: String, changed: Bool, pm2Status: RaviJSON? = nil, previousPid: Int? = nil, reason: String? = nil, runnerEnv: RaviJSON? = nil, status: RaviJSON? = nil, target: RaviJSON? = nil) {
     self.action = action
     self.changed = changed
     self.pm2Status = pm2Status
+    self.previousPid = previousPid
     self.reason = reason
     self.runnerEnv = runnerEnv
     self.status = status
@@ -4151,6 +9135,7 @@ public struct ChannelsStopReturn: Codable, Sendable {
     case action = "action"
     case changed = "changed"
     case pm2Status = "pm2Status"
+    case previousPid = "previousPid"
     case reason = "reason"
     case runnerEnv = "runnerEnv"
     case status = "status"
@@ -4825,15 +9810,534 @@ public struct ChatsReadReturn: Codable, Sendable {
   }
 }
 
+public struct CloudAgentsApproveOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var project: String?
+
+  public init(execute: Bool? = nil, project: String? = nil) {
+    self.execute = execute
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudAgentsApproveReturn: Codable, Sendable {
+  public var agent: RaviJSON
+  public var success: Bool
+
+  public init(agent: RaviJSON, success: Bool) {
+    self.agent = agent
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case success = "success"
+  }
+}
+
+public struct CloudAgentsArchiveOptions: Codable, Sendable {
+  public var project: String?
+
+  public init(project: String? = nil) {
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudAgentsArchiveReturn: Codable, Sendable {
+  public var agent: RaviJSON
+  public var archived: Bool
+  public var id: String
+  public var success: Bool
+
+  public init(agent: RaviJSON, archived: Bool, id: String, success: Bool) {
+    self.agent = agent
+    self.archived = archived
+    self.id = id
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case archived = "archived"
+    case id = "id"
+    case success = "success"
+  }
+}
+
+public struct CloudAgentsCapOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var project: String?
+
+  public init(execute: Bool? = nil, project: String? = nil) {
+    self.execute = execute
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudAgentsCapReturn: Codable, Sendable {
+  public var agent: RaviJSON
+  public var success: Bool
+
+  public init(agent: RaviJSON, success: Bool) {
+    self.agent = agent
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case success = "success"
+  }
+}
+
+public struct CloudAgentsDeployOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var project: String?
+  public var version: String?
+
+  public init(execute: Bool? = nil, project: String? = nil, version: String? = nil) {
+    self.execute = execute
+    self.project = project
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case project = "project"
+    case version = "version"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.version {
+      body["version"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudAgentsDeployReturn: Codable, Sendable {
+  public var agent: RaviJSON
+  public var changed: Bool
+  public var success: Bool
+  public var warnings: [String]
+
+  public init(agent: RaviJSON, changed: Bool, success: Bool, warnings: [String]) {
+    self.agent = agent
+    self.changed = changed
+    self.success = success
+    self.warnings = warnings
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case changed = "changed"
+    case success = "success"
+    case warnings = "warnings"
+  }
+}
+
+public struct CloudAgentsListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+  public var project: String?
+
+  public init(limit: String? = nil, offset: String? = nil, project: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudAgentsListReturn: Codable, Sendable {
+  public var agents: [RaviJSON]
+  public var pagination: RaviJSON
+  public var project: String
+  public var success: Bool
+
+  public init(agents: [RaviJSON], pagination: RaviJSON, project: String, success: Bool) {
+    self.agents = agents
+    self.pagination = pagination
+    self.project = project
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agents = "agents"
+    case pagination = "pagination"
+    case project = "project"
+    case success = "success"
+  }
+}
+
+public struct CloudAgentsMemoryResetOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var project: String?
+
+  public init(execute: Bool? = nil, project: String? = nil) {
+    self.execute = execute
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudAgentsMemoryResetReturn: Codable, Sendable {
+  public var agentId: String
+  public var archivedStores: Double
+  public var name: String
+  public var success: Bool
+
+  public init(agentId: String, archivedStores: Double, name: String, success: Bool) {
+    self.agentId = agentId
+    self.archivedStores = archivedStores
+    self.name = name
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agentId = "agentId"
+    case archivedStores = "archivedStores"
+    case name = "name"
+    case success = "success"
+  }
+}
+
+public struct CloudAgentsShowOptions: Codable, Sendable {
+  public var project: String?
+
+  public init(project: String? = nil) {
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudAgentsShowReturn: Codable, Sendable {
+  public var agent: RaviJSON
+  public var success: Bool
+
+  public init(agent: RaviJSON, success: Bool) {
+    self.agent = agent
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case success = "success"
+  }
+}
+
+public struct CloudCatalogInstallOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var project: String?
+
+  public init(execute: Bool? = nil, project: String? = nil) {
+    self.execute = execute
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudCatalogInstallReturn: Codable, Sendable {
+  public var agents: [RaviJSON]
+  public var installed: RaviJSON
+  public var project: String
+  public var success: Bool
+
+  public init(agents: [RaviJSON], installed: RaviJSON, project: String, success: Bool) {
+    self.agents = agents
+    self.installed = installed
+    self.project = project
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agents = "agents"
+    case installed = "installed"
+    case project = "project"
+    case success = "success"
+  }
+}
+
+public struct CloudCatalogListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+  public var sector: String?
+
+  public init(limit: String? = nil, offset: String? = nil, sector: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+    self.sector = sector
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+    case sector = "sector"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sector {
+      body["sector"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudCatalogListReturn: Codable, Sendable {
+  public var entries: [RaviJSON]
+  public var packs: [RaviJSON]
+  public var pagination: RaviJSON
+  public var success: Bool
+
+  public init(entries: [RaviJSON], packs: [RaviJSON], pagination: RaviJSON, success: Bool) {
+    self.entries = entries
+    self.packs = packs
+    self.pagination = pagination
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case entries = "entries"
+    case packs = "packs"
+    case pagination = "pagination"
+    case success = "success"
+  }
+}
+
+public struct CloudCatalogPacksInstallOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var project: String?
+
+  public init(execute: Bool? = nil, project: String? = nil) {
+    self.execute = execute
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudCatalogPacksInstallReturn: Codable, Sendable {
+  public var agents: [RaviJSON]
+  public var installed: RaviJSON
+  public var project: String
+  public var success: Bool
+
+  public init(agents: [RaviJSON], installed: RaviJSON, project: String, success: Bool) {
+    self.agents = agents
+    self.installed = installed
+    self.project = project
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agents = "agents"
+    case installed = "installed"
+    case project = "project"
+    case success = "success"
+  }
+}
+
+public struct CloudCreditsShowReturn: Codable, Sendable {
+  public var credits: RaviJSON
+  public var success: Bool
+
+  public init(credits: RaviJSON, success: Bool) {
+    self.credits = credits
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case credits = "credits"
+    case success = "success"
+  }
+}
+
+public struct CloudCreditsTopupOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudCreditsTopupReturn: Codable, Sendable {
+  public var credits: RaviJSON
+  public var entry: RaviJSON
+  public var success: Bool
+
+  public init(credits: RaviJSON, entry: RaviJSON, success: Bool) {
+    self.credits = credits
+    self.entry = entry
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case credits = "credits"
+    case entry = "entry"
+    case success = "success"
+  }
+}
+
+public struct CloudKeyRemoveReturn: Codable, Sendable {
+  public var credential: RaviJSON
+  public var success: Bool
+
+  public init(credential: RaviJSON, success: Bool) {
+    self.credential = credential
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case credential = "credential"
+    case success = "success"
+  }
+}
+
+public struct CloudKeyStatusReturn: Codable, Sendable {
+  public var credential: RaviJSON
+  public var success: Bool
+
+  public init(credential: RaviJSON, success: Bool) {
+    self.credential = credential
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case credential = "credential"
+    case success = "success"
+  }
+}
+
 public struct CloudProjectsCreateOptions: Codable, Sendable {
   public var console: String?
-  public var defaultPageSite: String?
+  public var defaultPageSite: RaviJSON?
   public var description: String?
   public var execute: Bool?
   public var name: String?
   public var visibility: String?
 
-  public init(console: String? = nil, defaultPageSite: String? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
+  public init(console: String? = nil, defaultPageSite: RaviJSON? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
     self.console = console
     self.defaultPageSite = defaultPageSite
     self.description = description
@@ -4954,6 +10458,615 @@ public struct CloudProjectsListReturn: Codable, Sendable {
     case projects = "projects"
     case success = "success"
     case total = "total"
+  }
+}
+
+public struct CloudRunsAnswerOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudRunsAnswerReturn: Codable, Sendable {
+  public var question: RaviJSON
+  public var run: RaviJSON
+  public var success: Bool
+
+  public init(question: RaviJSON, run: RaviJSON, success: Bool) {
+    self.question = question
+    self.run = run
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case question = "question"
+    case run = "run"
+    case success = "success"
+  }
+}
+
+public struct CloudRunsApproveOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudRunsApproveReturn: Codable, Sendable {
+  public var approval: RaviJSON
+  public var run: RaviJSON
+  public var success: Bool
+
+  public init(approval: RaviJSON, run: RaviJSON, success: Bool) {
+    self.approval = approval
+    self.run = run
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case approval = "approval"
+    case run = "run"
+    case success = "success"
+  }
+}
+
+public struct CloudRunsDenyOptions: Codable, Sendable {
+  public var reason: String?
+
+  public init(reason: String? = nil) {
+    self.reason = reason
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case reason = "reason"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudRunsDenyReturn: Codable, Sendable {
+  public var approval: RaviJSON
+  public var run: RaviJSON
+  public var success: Bool
+
+  public init(approval: RaviJSON, run: RaviJSON, success: Bool) {
+    self.approval = approval
+    self.run = run
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case approval = "approval"
+    case run = "run"
+    case success = "success"
+  }
+}
+
+public struct CloudRunsListOptions: Codable, Sendable {
+  public var agent: String?
+  public var cursor: String?
+  public var limit: String?
+  public var project: String?
+  public var status: String?
+
+  public init(agent: String? = nil, cursor: String? = nil, limit: String? = nil, project: String? = nil, status: String? = nil) {
+    self.agent = agent
+    self.cursor = cursor
+    self.limit = limit
+    self.project = project
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case cursor = "cursor"
+    case limit = "limit"
+    case project = "project"
+    case status = "status"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cursor {
+      body["cursor"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.status {
+      body["status"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudRunsListReturn: Codable, Sendable {
+  public var cursor: RaviJSON
+  public var project: String
+  public var runs: [RaviJSON]
+  public var success: Bool
+
+  public init(cursor: RaviJSON, project: String, runs: [RaviJSON], success: Bool) {
+    self.cursor = cursor
+    self.project = project
+    self.runs = runs
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case cursor = "cursor"
+    case project = "project"
+    case runs = "runs"
+    case success = "success"
+  }
+}
+
+public struct CloudRunsOutputsOptions: Codable, Sendable {
+  public var download: String?
+
+  public init(download: String? = nil) {
+    self.download = download
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case download = "download"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.download {
+      body["download"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudRunsOutputsReturn: Codable, Sendable {
+  public var directory: RaviJSON
+  public var downloaded: [RaviJSON]
+  public var outputs: [RaviJSON]
+  public var runId: String
+  public var success: Bool
+
+  public init(directory: RaviJSON, downloaded: [RaviJSON], outputs: [RaviJSON], runId: String, success: Bool) {
+    self.directory = directory
+    self.downloaded = downloaded
+    self.outputs = outputs
+    self.runId = runId
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case directory = "directory"
+    case downloaded = "downloaded"
+    case outputs = "outputs"
+    case runId = "runId"
+    case success = "success"
+  }
+}
+
+public struct CloudRunsReplyOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudRunsReplyReturn: Codable, Sendable {
+  public var run: RaviJSON
+  public var success: Bool
+
+  public init(run: RaviJSON, success: Bool) {
+    self.run = run
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case run = "run"
+    case success = "success"
+  }
+}
+
+public struct CloudRunsShowReturn: Codable, Sendable {
+  public var run: RaviJSON
+  public var success: Bool
+
+  public init(run: RaviJSON, success: Bool) {
+    self.run = run
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case run = "run"
+    case success = "success"
+  }
+}
+
+public struct CloudRunsStartOptions: Codable, Sendable {
+  public var bindThread: Bool?
+  public var budget: String?
+  public var execute: Bool?
+  public var file: [String]?
+  public var idempotencyKey: String?
+  public var maxIterations: String?
+  public var noDeliver: Bool?
+  public var outcome: String?
+  public var project: String?
+  public var repo: [String]?
+  public var rowsLimit: String?
+  public var rowsView: String?
+
+  public init(bindThread: Bool? = nil, budget: String? = nil, execute: Bool? = nil, file: [String]? = nil, idempotencyKey: String? = nil, maxIterations: String? = nil, noDeliver: Bool? = nil, outcome: String? = nil, project: String? = nil, repo: [String]? = nil, rowsLimit: String? = nil, rowsView: String? = nil) {
+    self.bindThread = bindThread
+    self.budget = budget
+    self.execute = execute
+    self.file = file
+    self.idempotencyKey = idempotencyKey
+    self.maxIterations = maxIterations
+    self.noDeliver = noDeliver
+    self.outcome = outcome
+    self.project = project
+    self.repo = repo
+    self.rowsLimit = rowsLimit
+    self.rowsView = rowsView
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case bindThread = "bindThread"
+    case budget = "budget"
+    case execute = "execute"
+    case file = "file"
+    case idempotencyKey = "idempotencyKey"
+    case maxIterations = "maxIterations"
+    case noDeliver = "noDeliver"
+    case outcome = "outcome"
+    case project = "project"
+    case repo = "repo"
+    case rowsLimit = "rowsLimit"
+    case rowsView = "rowsView"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.bindThread {
+      body["bindThread"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.budget {
+      body["budget"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.file {
+      body["file"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxIterations {
+      body["maxIterations"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.noDeliver {
+      body["noDeliver"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.outcome {
+      body["outcome"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.repo {
+      body["repo"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.rowsLimit {
+      body["rowsLimit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.rowsView {
+      body["rowsView"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudRunsStartReturn: Codable, Sendable {
+  public var run: RaviJSON
+  public var success: Bool
+  public var thread: RaviJSON?
+
+  public init(run: RaviJSON, success: Bool, thread: RaviJSON? = nil) {
+    self.run = run
+    self.success = success
+    self.thread = thread
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case run = "run"
+    case success = "success"
+    case thread = "thread"
+  }
+}
+
+public struct CloudRunsStopReturn: Codable, Sendable {
+  public var run: RaviJSON
+  public var success: Bool
+
+  public init(run: RaviJSON, success: Bool) {
+    self.run = run
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case run = "run"
+    case success = "success"
+  }
+}
+
+public struct CloudSchedulesAddOptions: Codable, Sendable {
+  public var budget: String?
+  public var cron: String?
+  public var disabled: Bool?
+  public var execute: Bool?
+  public var noDeliver: Bool?
+  public var project: String?
+  public var prompt: String?
+  public var timezone: String?
+
+  public init(budget: String? = nil, cron: String? = nil, disabled: Bool? = nil, execute: Bool? = nil, noDeliver: Bool? = nil, project: String? = nil, prompt: String? = nil, timezone: String? = nil) {
+    self.budget = budget
+    self.cron = cron
+    self.disabled = disabled
+    self.execute = execute
+    self.noDeliver = noDeliver
+    self.project = project
+    self.prompt = prompt
+    self.timezone = timezone
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case budget = "budget"
+    case cron = "cron"
+    case disabled = "disabled"
+    case execute = "execute"
+    case noDeliver = "noDeliver"
+    case project = "project"
+    case prompt = "prompt"
+    case timezone = "timezone"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.budget {
+      body["budget"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cron {
+      body["cron"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.disabled {
+      body["disabled"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.noDeliver {
+      body["noDeliver"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.prompt {
+      body["prompt"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.timezone {
+      body["timezone"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudSchedulesAddReturn: Codable, Sendable {
+  public var schedule: RaviJSON
+  public var success: Bool
+
+  public init(schedule: RaviJSON, success: Bool) {
+    self.schedule = schedule
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case schedule = "schedule"
+    case success = "success"
+  }
+}
+
+public struct CloudSchedulesListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+  public var project: String?
+
+  public init(limit: String? = nil, offset: String? = nil, project: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudSchedulesListReturn: Codable, Sendable {
+  public var pagination: RaviJSON
+  public var project: String
+  public var schedules: [RaviJSON]
+  public var success: Bool
+
+  public init(pagination: RaviJSON, project: String, schedules: [RaviJSON], success: Bool) {
+    self.pagination = pagination
+    self.project = project
+    self.schedules = schedules
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case pagination = "pagination"
+    case project = "project"
+    case schedules = "schedules"
+    case success = "success"
+  }
+}
+
+public struct CloudSchedulesRemoveReturn: Codable, Sendable {
+  public var id: String
+  public var removed: Bool
+  public var success: Bool
+
+  public init(id: String, removed: Bool, success: Bool) {
+    self.id = id
+    self.removed = removed
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id = "id"
+    case removed = "removed"
+    case success = "success"
+  }
+}
+
+public struct CloudSchedulesUpdateOptions: Codable, Sendable {
+  public var budget: String?
+  public var cron: String?
+  public var disable: Bool?
+  public var enable: Bool?
+  public var execute: Bool?
+  public var heartbeat: Bool?
+  public var noDeliver: Bool?
+  public var project: String?
+  public var prompt: String?
+  public var timezone: String?
+
+  public init(budget: String? = nil, cron: String? = nil, disable: Bool? = nil, enable: Bool? = nil, execute: Bool? = nil, heartbeat: Bool? = nil, noDeliver: Bool? = nil, project: String? = nil, prompt: String? = nil, timezone: String? = nil) {
+    self.budget = budget
+    self.cron = cron
+    self.disable = disable
+    self.enable = enable
+    self.execute = execute
+    self.heartbeat = heartbeat
+    self.noDeliver = noDeliver
+    self.project = project
+    self.prompt = prompt
+    self.timezone = timezone
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case budget = "budget"
+    case cron = "cron"
+    case disable = "disable"
+    case enable = "enable"
+    case execute = "execute"
+    case heartbeat = "heartbeat"
+    case noDeliver = "noDeliver"
+    case project = "project"
+    case prompt = "prompt"
+    case timezone = "timezone"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.budget {
+      body["budget"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cron {
+      body["cron"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.disable {
+      body["disable"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.enable {
+      body["enable"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.heartbeat {
+      body["heartbeat"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.noDeliver {
+      body["noDeliver"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.prompt {
+      body["prompt"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.timezone {
+      body["timezone"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudSchedulesUpdateReturn: Codable, Sendable {
+  public var schedule: RaviJSON
+  public var success: Bool
+
+  public init(schedule: RaviJSON, success: Bool) {
+    self.schedule = schedule
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case schedule = "schedule"
+    case success = "success"
   }
 }
 
@@ -5170,6 +11283,582 @@ public struct CloudScopeShowReturn: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case scope = "scope"
     case success = "success"
+  }
+}
+
+public struct CloudSecretsListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+  public var project: String?
+
+  public init(limit: String? = nil, offset: String? = nil, project: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudSecretsListReturn: Codable, Sendable {
+  public var pagination: RaviJSON
+  public var project: RaviJSON
+  public var secrets: [RaviJSON]
+  public var success: Bool
+
+  public init(pagination: RaviJSON, project: RaviJSON, secrets: [RaviJSON], success: Bool) {
+    self.pagination = pagination
+    self.project = project
+    self.secrets = secrets
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case pagination = "pagination"
+    case project = "project"
+    case secrets = "secrets"
+    case success = "success"
+  }
+}
+
+public struct CloudSecretsRemoveOptions: Codable, Sendable {
+  public var project: String?
+
+  public init(project: String? = nil) {
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudSecretsRemoveReturn: Codable, Sendable {
+  public var id: String
+  public var name: String
+  public var removed: Bool
+  public var success: Bool
+
+  public init(id: String, name: String, removed: Bool, success: Bool) {
+    self.id = id
+    self.name = name
+    self.removed = removed
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id = "id"
+    case name = "name"
+    case removed = "removed"
+    case success = "success"
+  }
+}
+
+public struct CloudSettingsSetOptions: Codable, Sendable {
+  public var billingMode: String?
+  public var dailyEventRuns: String?
+  public var execute: Bool?
+  public var monthlyCap: String?
+
+  public init(billingMode: String? = nil, dailyEventRuns: String? = nil, execute: Bool? = nil, monthlyCap: String? = nil) {
+    self.billingMode = billingMode
+    self.dailyEventRuns = dailyEventRuns
+    self.execute = execute
+    self.monthlyCap = monthlyCap
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case billingMode = "billingMode"
+    case dailyEventRuns = "dailyEventRuns"
+    case execute = "execute"
+    case monthlyCap = "monthlyCap"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.billingMode {
+      body["billingMode"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dailyEventRuns {
+      body["dailyEventRuns"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.monthlyCap {
+      body["monthlyCap"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudSettingsSetReturn: Codable, Sendable {
+  public var changes: [String]
+  public var settings: RaviJSON
+  public var success: Bool
+
+  public init(changes: [String], settings: RaviJSON, success: Bool) {
+    self.changes = changes
+    self.settings = settings
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changes = "changes"
+    case settings = "settings"
+    case success = "success"
+  }
+}
+
+public struct CloudSettingsShowReturn: Codable, Sendable {
+  public var settings: RaviJSON
+  public var success: Bool
+
+  public init(settings: RaviJSON, success: Bool) {
+    self.settings = settings
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case settings = "settings"
+    case success = "success"
+  }
+}
+
+public struct CloudTriggersCreateOptions: Codable, Sendable {
+  public var base: String?
+  public var batchWindow: String?
+  public var budget: String?
+  public var dailyCap: String?
+  public var dedupeWindow: String?
+  public var deliverTo: String?
+  public var disabled: Bool?
+  public var events: [String]?
+  public var execute: Bool?
+  public var mailbox: String?
+  public var project: String?
+  public var prompt: String?
+  public var site: String?
+  public var source: String?
+  public var view: String?
+
+  public init(base: String? = nil, batchWindow: String? = nil, budget: String? = nil, dailyCap: String? = nil, dedupeWindow: String? = nil, deliverTo: String? = nil, disabled: Bool? = nil, events: [String]? = nil, execute: Bool? = nil, mailbox: String? = nil, project: String? = nil, prompt: String? = nil, site: String? = nil, source: String? = nil, view: String? = nil) {
+    self.base = base
+    self.batchWindow = batchWindow
+    self.budget = budget
+    self.dailyCap = dailyCap
+    self.dedupeWindow = dedupeWindow
+    self.deliverTo = deliverTo
+    self.disabled = disabled
+    self.events = events
+    self.execute = execute
+    self.mailbox = mailbox
+    self.project = project
+    self.prompt = prompt
+    self.site = site
+    self.source = source
+    self.view = view
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case batchWindow = "batchWindow"
+    case budget = "budget"
+    case dailyCap = "dailyCap"
+    case dedupeWindow = "dedupeWindow"
+    case deliverTo = "deliverTo"
+    case disabled = "disabled"
+    case events = "events"
+    case execute = "execute"
+    case mailbox = "mailbox"
+    case project = "project"
+    case prompt = "prompt"
+    case site = "site"
+    case source = "source"
+    case view = "view"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.base {
+      body["base"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.batchWindow {
+      body["batchWindow"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.budget {
+      body["budget"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dailyCap {
+      body["dailyCap"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dedupeWindow {
+      body["dedupeWindow"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.deliverTo {
+      body["deliverTo"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.disabled {
+      body["disabled"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.events {
+      body["events"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.mailbox {
+      body["mailbox"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.prompt {
+      body["prompt"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.site {
+      body["site"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.source {
+      body["source"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.view {
+      body["view"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudTriggersCreateReturn: Codable, Sendable {
+  public var success: Bool
+  public var trigger: RaviJSON
+
+  public init(success: Bool, trigger: RaviJSON) {
+    self.success = success
+    self.trigger = trigger
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case success = "success"
+    case trigger = "trigger"
+  }
+}
+
+public struct CloudTriggersListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+  public var project: String?
+
+  public init(limit: String? = nil, offset: String? = nil, project: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudTriggersListReturn: Codable, Sendable {
+  public var pagination: RaviJSON
+  public var project: String
+  public var success: Bool
+  public var triggers: [RaviJSON]
+
+  public init(pagination: RaviJSON, project: String, success: Bool, triggers: [RaviJSON]) {
+    self.pagination = pagination
+    self.project = project
+    self.success = success
+    self.triggers = triggers
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case pagination = "pagination"
+    case project = "project"
+    case success = "success"
+    case triggers = "triggers"
+  }
+}
+
+public struct CloudTriggersRemoveReturn: Codable, Sendable {
+  public var id: String
+  public var removed: Bool
+  public var success: Bool
+
+  public init(id: String, removed: Bool, success: Bool) {
+    self.id = id
+    self.removed = removed
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id = "id"
+    case removed = "removed"
+    case success = "success"
+  }
+}
+
+public struct CloudTriggersTestReturn: Codable, Sendable {
+  public var id: String
+  public var success: Bool
+  public var test: RaviJSON
+
+  public init(id: String, success: Bool, test: RaviJSON) {
+    self.id = id
+    self.success = success
+    self.test = test
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id = "id"
+    case success = "success"
+    case test = "test"
+  }
+}
+
+public struct CloudTriggersUpdateOptions: Codable, Sendable {
+  public var batchWindow: String?
+  public var budget: String?
+  public var dailyCap: String?
+  public var dedupeWindow: String?
+  public var deliverTo: String?
+  public var disable: Bool?
+  public var enable: Bool?
+  public var events: [String]?
+  public var execute: Bool?
+  public var project: String?
+  public var prompt: String?
+
+  public init(batchWindow: String? = nil, budget: String? = nil, dailyCap: String? = nil, dedupeWindow: String? = nil, deliverTo: String? = nil, disable: Bool? = nil, enable: Bool? = nil, events: [String]? = nil, execute: Bool? = nil, project: String? = nil, prompt: String? = nil) {
+    self.batchWindow = batchWindow
+    self.budget = budget
+    self.dailyCap = dailyCap
+    self.dedupeWindow = dedupeWindow
+    self.deliverTo = deliverTo
+    self.disable = disable
+    self.enable = enable
+    self.events = events
+    self.execute = execute
+    self.project = project
+    self.prompt = prompt
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case batchWindow = "batchWindow"
+    case budget = "budget"
+    case dailyCap = "dailyCap"
+    case dedupeWindow = "dedupeWindow"
+    case deliverTo = "deliverTo"
+    case disable = "disable"
+    case enable = "enable"
+    case events = "events"
+    case execute = "execute"
+    case project = "project"
+    case prompt = "prompt"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.batchWindow {
+      body["batchWindow"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.budget {
+      body["budget"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dailyCap {
+      body["dailyCap"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dedupeWindow {
+      body["dedupeWindow"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.deliverTo {
+      body["deliverTo"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.disable {
+      body["disable"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.enable {
+      body["enable"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.events {
+      body["events"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.prompt {
+      body["prompt"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudTriggersUpdateReturn: Codable, Sendable {
+  public var success: Bool
+  public var trigger: RaviJSON
+
+  public init(success: Bool, trigger: RaviJSON) {
+    self.success = success
+    self.trigger = trigger
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case success = "success"
+    case trigger = "trigger"
+  }
+}
+
+public struct CloudWebhookRemoveReturn: Codable, Sendable {
+  public var success: Bool
+  public var webhook: RaviJSON
+
+  public init(success: Bool, webhook: RaviJSON) {
+    self.success = success
+    self.webhook = webhook
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case success = "success"
+    case webhook = "webhook"
+  }
+}
+
+public struct CloudWebhookShowReturn: Codable, Sendable {
+  public var success: Bool
+  public var webhook: RaviJSON
+
+  public init(success: Bool, webhook: RaviJSON) {
+    self.success = success
+    self.webhook = webhook
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case success = "success"
+    case webhook = "webhook"
+  }
+}
+
+public struct CloudWorkerDisableReturn: Codable, Sendable {
+  public var changed: Bool
+  public var enabled: Bool
+  public var enabledAt: RaviJSON
+  public var success: Bool
+
+  public init(changed: Bool, enabled: Bool, enabledAt: RaviJSON, success: Bool) {
+    self.changed = changed
+    self.enabled = enabled
+    self.enabledAt = enabledAt
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case enabled = "enabled"
+    case enabledAt = "enabledAt"
+    case success = "success"
+  }
+}
+
+public struct CloudWorkerKeyRemoveReturn: Codable, Sendable {
+  public var removed: Bool
+  public var success: Bool
+  public var workerId: String
+
+  public init(removed: Bool, success: Bool, workerId: String) {
+    self.removed = removed
+    self.success = success
+    self.workerId = workerId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case removed = "removed"
+    case success = "success"
+    case workerId = "workerId"
+  }
+}
+
+public struct CloudWorkerListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+
+  public init(limit: String? = nil, offset: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CloudWorkerListReturn: Codable, Sendable {
+  public var enabled: Bool
+  public var enabledAt: RaviJSON
+  public var orphanKeys: [String]
+  public var pagination: RaviJSON
+  public var success: Bool
+  public var workers: [RaviJSON]
+
+  public init(enabled: Bool, enabledAt: RaviJSON, orphanKeys: [String], pagination: RaviJSON, success: Bool, workers: [RaviJSON]) {
+    self.enabled = enabled
+    self.enabledAt = enabledAt
+    self.orphanKeys = orphanKeys
+    self.pagination = pagination
+    self.success = success
+    self.workers = workers
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case enabled = "enabled"
+    case enabledAt = "enabledAt"
+    case orphanKeys = "orphanKeys"
+    case pagination = "pagination"
+    case success = "success"
+    case workers = "workers"
   }
 }
 
@@ -5422,6 +12111,51 @@ public struct ConnectorsListReturn: Codable, Sendable {
   }
 }
 
+public struct ConnectorsModeOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ConnectorsModeReturn: Codable, Sendable {
+  public var agentId: String
+  public var changed: Bool
+  public var label: String
+  public var mode: String
+  public var previousMode: String
+  public var provider: String
+
+  public init(agentId: String, changed: Bool, label: String, mode: String, previousMode: String, provider: String) {
+    self.agentId = agentId
+    self.changed = changed
+    self.label = label
+    self.mode = mode
+    self.previousMode = previousMode
+    self.provider = provider
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agentId = "agentId"
+    case changed = "changed"
+    case label = "label"
+    case mode = "mode"
+    case previousMode = "previousMode"
+    case provider = "provider"
+  }
+}
+
 public struct ConnectorsRevokeOptions: Codable, Sendable {
   public var execute: Bool?
   public var yes: Bool?
@@ -5627,6 +12361,24 @@ public struct ContactsBackfillOptions: Codable, Sendable {
 
 public typealias ContactsBackfillReturn = [String: RaviJSON]
 
+public struct ContactsBlockOptions: Codable, Sendable {
+  public var dryRun: Bool?
+
+  public init(dryRun: Bool? = nil) {
+    self.dryRun = dryRun
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case dryRun = "dryRun"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.dryRun {
+      body["dryRun"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
 public typealias ContactsBlockReturn = [String: RaviJSON]
 
 public typealias ContactsCheckReturn = [String: RaviJSON]
@@ -5700,6 +12452,66 @@ public struct ContactsLinkOptions: Codable, Sendable {
 }
 
 public typealias ContactsLinkReturn = [String: RaviJSON]
+
+public struct ContactsLinkAgentOptions: Codable, Sendable {
+  public var channel: String?
+  public var id: String?
+  public var instance: String?
+  public var name: String?
+  public var reason: String?
+
+  public init(channel: String? = nil, id: String? = nil, instance: String? = nil, name: String? = nil, reason: String? = nil) {
+    self.channel = channel
+    self.id = id
+    self.instance = instance
+    self.name = name
+    self.reason = reason
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case channel = "channel"
+    case id = "id"
+    case instance = "instance"
+    case name = "name"
+    case reason = "reason"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.channel {
+      body["channel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.id {
+      body["id"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.instance {
+      body["instance"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ContactsLinkAgentReturn: Codable, Sendable {
+  public var agent: String
+  public var identity: RaviJSON
+  public var status: String
+
+  public init(agent: String, identity: RaviJSON, status: String) {
+    self.agent = agent
+    self.identity = identity
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case identity = "identity"
+    case status = "status"
+  }
+}
 
 public struct ContactsListOptions: Codable, Sendable {
   public var fields: String?
@@ -6061,6 +12873,48 @@ public struct ContactsUnlinkOptions: Codable, Sendable {
 
 public typealias ContactsUnlinkReturn = [String: RaviJSON]
 
+public struct ContactsUnlinkAgentOptions: Codable, Sendable {
+  public var reason: String?
+
+  public init(reason: String? = nil) {
+    self.reason = reason
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case reason = "reason"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ContactsUnlinkAgentReturn: Codable, Sendable {
+  public var agent: String
+  public var changedCount: Double
+  public var identity: RaviJSON
+  public var reason: String
+  public var status: String
+
+  public init(agent: String, changedCount: Double, identity: RaviJSON, reason: String, status: String) {
+    self.agent = agent
+    self.changedCount = changedCount
+    self.identity = identity
+    self.reason = reason
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case changedCount = "changedCount"
+    case identity = "identity"
+    case reason = "reason"
+    case status = "status"
+  }
+}
+
 public typealias ContactsUntagReturn = [String: RaviJSON]
 
 public struct ContextAuthorizeReturn: Codable, Sendable {
@@ -6099,6 +12953,36 @@ public struct ContextAuthorizeReturn: Codable, Sendable {
     case objectType = "objectType"
     case permission = "permission"
     case reason = "reason"
+  }
+}
+
+public struct ContextBridgeToolHookOptions: Codable, Sendable {
+  public var payload: String?
+
+  public init(payload: String? = nil) {
+    self.payload = payload
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case payload = "payload"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.payload {
+      body["payload"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ContextBridgeToolHookReturn: Codable, Sendable {
+  public var hookSpecificOutput: RaviJSON?
+
+  public init(hookSpecificOutput: RaviJSON? = nil) {
+    self.hookSpecificOutput = hookSpecificOutput
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case hookSpecificOutput = "hookSpecificOutput"
   }
 }
 
@@ -6493,14 +13377,16 @@ public struct ContextIssueOptions: Codable, Sendable {
   public var asSessionName: String?
   public var inherit: Bool?
   public var ttl: String?
+  public var withSessionActor: Bool?
 
-  public init(allow: String? = nil, asAgent: String? = nil, asSessionKey: String? = nil, asSessionName: String? = nil, inherit: Bool? = nil, ttl: String? = nil) {
+  public init(allow: String? = nil, asAgent: String? = nil, asSessionKey: String? = nil, asSessionName: String? = nil, inherit: Bool? = nil, ttl: String? = nil, withSessionActor: Bool? = nil) {
     self.allow = allow
     self.asAgent = asAgent
     self.asSessionKey = asSessionKey
     self.asSessionName = asSessionName
     self.inherit = inherit
     self.ttl = ttl
+    self.withSessionActor = withSessionActor
   }
 
   enum CodingKeys: String, CodingKey {
@@ -6510,6 +13396,7 @@ public struct ContextIssueOptions: Codable, Sendable {
     case asSessionName = "asSessionName"
     case inherit = "inherit"
     case ttl = "ttl"
+    case withSessionActor = "withSessionActor"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
@@ -6531,6 +13418,9 @@ public struct ContextIssueOptions: Codable, Sendable {
     if let value = self.ttl {
       body["ttl"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.withSessionActor {
+      body["withSessionActor"] = try RaviJSON.fromEncodable(value)
+    }
   }
 }
 
@@ -6550,8 +13440,9 @@ public struct ContextIssueReturn: Codable, Sendable {
   public var sessionKey: RaviJSON
   public var sessionName: RaviJSON
   public var source: RaviJSON
+  public var warnings: [String]?
 
-  public init(agentId: RaviJSON, capabilities: [RaviJSON], capabilitiesCount: Double, cliName: String, contextId: String, contextKey: String, createdAt: Double, env: [String: String], expiresAt: RaviJSON, kind: String, metadata: RaviJSON, parentContextId: String, sessionKey: RaviJSON, sessionName: RaviJSON, source: RaviJSON) {
+  public init(agentId: RaviJSON, capabilities: [RaviJSON], capabilitiesCount: Double, cliName: String, contextId: String, contextKey: String, createdAt: Double, env: [String: String], expiresAt: RaviJSON, kind: String, metadata: RaviJSON, parentContextId: String, sessionKey: RaviJSON, sessionName: RaviJSON, source: RaviJSON, warnings: [String]? = nil) {
     self.agentId = agentId
     self.capabilities = capabilities
     self.capabilitiesCount = capabilitiesCount
@@ -6567,6 +13458,7 @@ public struct ContextIssueReturn: Codable, Sendable {
     self.sessionKey = sessionKey
     self.sessionName = sessionName
     self.source = source
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
@@ -6585,6 +13477,7 @@ public struct ContextIssueReturn: Codable, Sendable {
     case sessionKey = "sessionKey"
     case sessionName = "sessionName"
     case source = "source"
+    case warnings = "warnings"
   }
 }
 
@@ -7203,6 +14096,57 @@ public struct CredentialsConnectionsEnableReturn: Codable, Sendable {
   }
 }
 
+public struct CredentialsConnectionsInventoryOptions: Codable, Sendable {
+  public var auditLimit: String?
+  public var skipDescribe: Bool?
+
+  public init(auditLimit: String? = nil, skipDescribe: Bool? = nil) {
+    self.auditLimit = auditLimit
+    self.skipDescribe = skipDescribe
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case auditLimit = "auditLimit"
+    case skipDescribe = "skipDescribe"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.auditLimit {
+      body["auditLimit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.skipDescribe {
+      body["skipDescribe"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CredentialsConnectionsInventoryReturn: Codable, Sendable {
+  public var audit: [RaviJSON]
+  public var degraded: Bool
+  public var degradedReasons: [String]
+  public var generatedAt: Double
+  public var items: [RaviJSON]
+  public var total: Double
+
+  public init(audit: [RaviJSON], degraded: Bool, degradedReasons: [String], generatedAt: Double, items: [RaviJSON], total: Double) {
+    self.audit = audit
+    self.degraded = degraded
+    self.degradedReasons = degradedReasons
+    self.generatedAt = generatedAt
+    self.items = items
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case audit = "audit"
+    case degraded = "degraded"
+    case degradedReasons = "degradedReasons"
+    case generatedAt = "generatedAt"
+    case items = "items"
+    case total = "total"
+  }
+}
+
 public struct CredentialsConnectionsListOptions: Codable, Sendable {
   public var all: Bool?
   public var fields: String?
@@ -7356,6 +14300,105 @@ public struct CredentialsPoliciesExplainReturn: Codable, Sendable {
     case connection = "connection"
     case provider = "provider"
     case requiredCapabilities = "requiredCapabilities"
+  }
+}
+
+public struct CredentialsRequestOptions: Codable, Sendable {
+  public var backend: String?
+  public var execute: Bool?
+  public var label: String?
+  public var reason: String?
+  public var scopes: String?
+  public var user: String?
+
+  public init(backend: String? = nil, execute: Bool? = nil, label: String? = nil, reason: String? = nil, scopes: String? = nil, user: String? = nil) {
+    self.backend = backend
+    self.execute = execute
+    self.label = label
+    self.reason = reason
+    self.scopes = scopes
+    self.user = user
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case backend = "backend"
+    case execute = "execute"
+    case label = "label"
+    case reason = "reason"
+    case scopes = "scopes"
+    case user = "user"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.backend {
+      body["backend"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.label {
+      body["label"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scopes {
+      body["scopes"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.user {
+      body["user"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CredentialsRequestReturn: Codable, Sendable {
+  public var delivery: String
+  public var expiresAt: Double
+  public var keyFingerprint: String?
+  public var requestId: String
+  public var target: String
+  public var url: String?
+
+  public init(delivery: String, expiresAt: Double, keyFingerprint: String? = nil, requestId: String, target: String, url: String? = nil) {
+    self.delivery = delivery
+    self.expiresAt = expiresAt
+    self.keyFingerprint = keyFingerprint
+    self.requestId = requestId
+    self.target = target
+    self.url = url
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case delivery = "delivery"
+    case expiresAt = "expiresAt"
+    case keyFingerprint = "keyFingerprint"
+    case requestId = "requestId"
+    case target = "target"
+    case url = "url"
+  }
+}
+
+public struct CredentialsRequestStatusReturn: Codable, Sendable {
+  public var activation: String
+  public var receipt: String?
+  public var requestId: String
+  public var status: String
+  public var target: String
+
+  public init(activation: String, receipt: String? = nil, requestId: String, status: String, target: String) {
+    self.activation = activation
+    self.receipt = receipt
+    self.requestId = requestId
+    self.status = status
+    self.target = target
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case activation = "activation"
+    case receipt = "receipt"
+    case requestId = "requestId"
+    case status = "status"
+    case target = "target"
   }
 }
 
@@ -9250,6 +16293,57 @@ public struct CrmTaskSnoozeReturn: Codable, Sendable {
   }
 }
 
+public struct CronAckFailuresOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var job: String?
+
+  public init(execute: Bool? = nil, job: String? = nil) {
+    self.execute = execute
+    self.job = job
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case job = "job"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.job {
+      body["job"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct CronAckFailuresReturn: Codable, Sendable {
+  public var changedCount: Double
+  public var denied: Double
+  public var jobs: [RaviJSON]
+  public var pending: Double
+  public var status: String
+  public var target: RaviJSON
+
+  public init(changedCount: Double, denied: Double, jobs: [RaviJSON], pending: Double, status: String, target: RaviJSON) {
+    self.changedCount = changedCount
+    self.denied = denied
+    self.jobs = jobs
+    self.pending = pending
+    self.status = status
+    self.target = target
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changedCount = "changedCount"
+    case denied = "denied"
+    case jobs = "jobs"
+    case pending = "pending"
+    case status = "status"
+    case target = "target"
+  }
+}
+
 public struct CronAddOptions: Codable, Sendable {
   public var account: String?
   public var agent: String?
@@ -9264,11 +16358,14 @@ public struct CronAddOptions: Codable, Sendable {
   public var isolated: Bool?
   public var message: String?
   public var onError: String?
+  public var reportTo: String?
   public var shell: String?
+  public var thread: Bool?
   public var timeout: String?
   public var tz: String?
+  public var visible: Bool?
 
-  public init(account: String? = nil, agent: String? = nil, at: String? = nil, cron: String? = nil, deleteAfter: Bool? = nil, description: String? = nil, envFile: String? = nil, every: String? = nil, exec: String? = nil, idempotencyKey: String? = nil, isolated: Bool? = nil, message: String? = nil, onError: String? = nil, shell: String? = nil, timeout: String? = nil, tz: String? = nil) {
+  public init(account: String? = nil, agent: String? = nil, at: String? = nil, cron: String? = nil, deleteAfter: Bool? = nil, description: String? = nil, envFile: String? = nil, every: String? = nil, exec: String? = nil, idempotencyKey: String? = nil, isolated: Bool? = nil, message: String? = nil, onError: String? = nil, reportTo: String? = nil, shell: String? = nil, thread: Bool? = nil, timeout: String? = nil, tz: String? = nil, visible: Bool? = nil) {
     self.account = account
     self.agent = agent
     self.at = at
@@ -9282,9 +16379,12 @@ public struct CronAddOptions: Codable, Sendable {
     self.isolated = isolated
     self.message = message
     self.onError = onError
+    self.reportTo = reportTo
     self.shell = shell
+    self.thread = thread
     self.timeout = timeout
     self.tz = tz
+    self.visible = visible
   }
 
   enum CodingKeys: String, CodingKey {
@@ -9301,9 +16401,12 @@ public struct CronAddOptions: Codable, Sendable {
     case isolated = "isolated"
     case message = "message"
     case onError = "onError"
+    case reportTo = "reportTo"
     case shell = "shell"
+    case thread = "thread"
     case timeout = "timeout"
     case tz = "tz"
+    case visible = "visible"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
@@ -9346,14 +16449,23 @@ public struct CronAddOptions: Codable, Sendable {
     if let value = self.onError {
       body["onError"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.reportTo {
+      body["reportTo"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.shell {
       body["shell"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.thread {
+      body["thread"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.timeout {
       body["timeout"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.tz {
       body["tz"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.visible {
+      body["visible"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
@@ -9363,12 +16475,14 @@ public struct CronAddReturn: Codable, Sendable {
   public var job: RaviJSON
   public var status: String
   public var target: RaviJSON
+  public var warnings: [String]?
 
-  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON) {
+  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON, warnings: [String]? = nil) {
     self.changedCount = changedCount
     self.job = job
     self.status = status
     self.target = target
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
@@ -9376,6 +16490,7 @@ public struct CronAddReturn: Codable, Sendable {
     case job = "job"
     case status = "status"
     case target = "target"
+    case warnings = "warnings"
   }
 }
 
@@ -9384,12 +16499,14 @@ public struct CronDisableReturn: Codable, Sendable {
   public var job: RaviJSON
   public var status: String
   public var target: RaviJSON
+  public var warnings: [String]?
 
-  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON) {
+  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON, warnings: [String]? = nil) {
     self.changedCount = changedCount
     self.job = job
     self.status = status
     self.target = target
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
@@ -9397,6 +16514,7 @@ public struct CronDisableReturn: Codable, Sendable {
     case job = "job"
     case status = "status"
     case target = "target"
+    case warnings = "warnings"
   }
 }
 
@@ -9405,12 +16523,14 @@ public struct CronEnableReturn: Codable, Sendable {
   public var job: RaviJSON
   public var status: String
   public var target: RaviJSON
+  public var warnings: [String]?
 
-  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON) {
+  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON, warnings: [String]? = nil) {
     self.changedCount = changedCount
     self.job = job
     self.status = status
     self.target = target
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
@@ -9418,6 +16538,7 @@ public struct CronEnableReturn: Codable, Sendable {
     case job = "job"
     case status = "status"
     case target = "target"
+    case warnings = "warnings"
   }
 }
 
@@ -9513,12 +16634,14 @@ public struct CronRmReturn: Codable, Sendable {
   public var job: RaviJSON
   public var status: String
   public var target: RaviJSON
+  public var warnings: [String]?
 
-  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON) {
+  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON, warnings: [String]? = nil) {
     self.changedCount = changedCount
     self.job = job
     self.status = status
     self.target = target
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
@@ -9526,6 +16649,7 @@ public struct CronRmReturn: Codable, Sendable {
     case job = "job"
     case status = "status"
     case target = "target"
+    case warnings = "warnings"
   }
 }
 
@@ -9552,12 +16676,14 @@ public struct CronRunReturn: Codable, Sendable {
   public var job: RaviJSON
   public var status: String
   public var target: RaviJSON
+  public var warnings: [String]?
 
-  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON) {
+  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON, warnings: [String]? = nil) {
     self.changedCount = changedCount
     self.job = job
     self.status = status
     self.target = target
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
@@ -9565,6 +16691,7 @@ public struct CronRunReturn: Codable, Sendable {
     case job = "job"
     case status = "status"
     case target = "target"
+    case warnings = "warnings"
   }
 }
 
@@ -9573,12 +16700,14 @@ public struct CronSetReturn: Codable, Sendable {
   public var job: RaviJSON
   public var status: String
   public var target: RaviJSON
+  public var warnings: [String]?
 
-  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON) {
+  public init(changedCount: Double, job: RaviJSON, status: String, target: RaviJSON, warnings: [String]? = nil) {
     self.changedCount = changedCount
     self.job = job
     self.status = status
     self.target = target
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
@@ -9586,6 +16715,7 @@ public struct CronSetReturn: Codable, Sendable {
     case job = "job"
     case status = "status"
     case target = "target"
+    case warnings = "warnings"
   }
 }
 
@@ -9745,6 +16875,51 @@ public struct DaemonLogsReturn: Codable, Sendable {
   }
 }
 
+public struct DaemonProfileOptions: Codable, Sendable {
+  public var for_: String?
+
+  public init(for_: String? = nil) {
+    self.for_ = for_
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case for_ = "for"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.for_ {
+      body["for"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct DaemonProfileReturn: Codable, Sendable {
+  public var cpuShare: RaviJSON
+  public var forMs: Double
+  public var js: RaviJSON
+  public var loop: RaviJSON
+  public var requestedSeconds: Double?
+  public var sql: RaviJSON
+
+  public init(cpuShare: RaviJSON, forMs: Double, js: RaviJSON, loop: RaviJSON, requestedSeconds: Double? = nil, sql: RaviJSON) {
+    self.cpuShare = cpuShare
+    self.forMs = forMs
+    self.js = js
+    self.loop = loop
+    self.requestedSeconds = requestedSeconds
+    self.sql = sql
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case cpuShare = "cpuShare"
+    case forMs = "forMs"
+    case js = "js"
+    case loop = "loop"
+    case requestedSeconds = "requestedSeconds"
+    case sql = "sql"
+  }
+}
+
 public struct DaemonRestartOptions: Codable, Sendable {
   public var build: Bool?
   public var message: String?
@@ -9806,14 +16981,16 @@ public struct DaemonStatusReturn: Codable, Sendable {
   public var processes: [[String: RaviJSON]]
   public var ravi: [String: RaviJSON]
   public var runtime: RaviJSON
+  public var warnings: [String]
 
-  public init(infrastructure: [String: RaviJSON], pm2Available: Bool, processName: String, processes: [[String: RaviJSON]], ravi: [String: RaviJSON], runtime: RaviJSON) {
+  public init(infrastructure: [String: RaviJSON], pm2Available: Bool, processName: String, processes: [[String: RaviJSON]], ravi: [String: RaviJSON], runtime: RaviJSON, warnings: [String]) {
     self.infrastructure = infrastructure
     self.pm2Available = pm2Available
     self.processName = processName
     self.processes = processes
     self.ravi = ravi
     self.runtime = runtime
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
@@ -9823,6 +17000,7 @@ public struct DaemonStatusReturn: Codable, Sendable {
     case processes = "processes"
     case ravi = "ravi"
     case runtime = "runtime"
+    case warnings = "warnings"
   }
 }
 
@@ -9853,6 +17031,518 @@ public struct DaemonUninstallReturn: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case action = "action"
     case changed = "changed"
+  }
+}
+
+public struct DaemonUpdateOptions: Codable, Sendable {
+  public var expectedIntegrity: String?
+  public var next: Bool?
+  public var runningRelease: String?
+  public var stable: Bool?
+  public var version: String?
+
+  public init(expectedIntegrity: String? = nil, next: Bool? = nil, runningRelease: String? = nil, stable: Bool? = nil, version: String? = nil) {
+    self.expectedIntegrity = expectedIntegrity
+    self.next = next
+    self.runningRelease = runningRelease
+    self.stable = stable
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case expectedIntegrity = "expectedIntegrity"
+    case next = "next"
+    case runningRelease = "runningRelease"
+    case stable = "stable"
+    case version = "version"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.expectedIntegrity {
+      body["expectedIntegrity"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.next {
+      body["next"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.runningRelease {
+      body["runningRelease"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.stable {
+      body["stable"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.version {
+      body["version"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct DaemonUpdateReturn: Codable, Sendable {
+  public var action: String
+  public var changed: Bool
+  public var logPath: String
+  public var message: String
+  public var mode: String
+  public var origin: RaviJSON
+  public var package: String
+  public var requested: String
+  public var resultPath: String
+  public var runId: String
+  public var success: Bool
+
+  public init(action: String, changed: Bool, logPath: String, message: String, mode: String, origin: RaviJSON, package: String, requested: String, resultPath: String, runId: String, success: Bool) {
+    self.action = action
+    self.changed = changed
+    self.logPath = logPath
+    self.message = message
+    self.mode = mode
+    self.origin = origin
+    self.package = package
+    self.requested = requested
+    self.resultPath = resultPath
+    self.runId = runId
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case action = "action"
+    case changed = "changed"
+    case logPath = "logPath"
+    case message = "message"
+    case mode = "mode"
+    case origin = "origin"
+    case package = "package"
+    case requested = "requested"
+    case resultPath = "resultPath"
+    case runId = "runId"
+    case success = "success"
+  }
+}
+
+public struct DbPruneOptions: Codable, Sendable {
+  public var checkpoint: Bool?
+  public var dryRun: Bool?
+  public var execute: Bool?
+  public var vacuum: Bool?
+
+  public init(checkpoint: Bool? = nil, dryRun: Bool? = nil, execute: Bool? = nil, vacuum: Bool? = nil) {
+    self.checkpoint = checkpoint
+    self.dryRun = dryRun
+    self.execute = execute
+    self.vacuum = vacuum
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case checkpoint = "checkpoint"
+    case dryRun = "dryRun"
+    case execute = "execute"
+    case vacuum = "vacuum"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.checkpoint {
+      body["checkpoint"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dryRun {
+      body["dryRun"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.vacuum {
+      body["vacuum"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias DbPruneReturn = RaviJSON
+
+public struct DecisionsAnswerOptions: Codable, Sendable {
+  public var by: String?
+  public var chosen: String?
+  public var confirmRisk: Bool?
+  public var execute: Bool?
+  public var revision: String?
+  public var scope: String?
+  public var sourceMessage: String?
+  public var sourceQuote: String?
+  public var supersedes: String?
+  public var text: String?
+
+  public init(by: String? = nil, chosen: String? = nil, confirmRisk: Bool? = nil, execute: Bool? = nil, revision: String? = nil, scope: String? = nil, sourceMessage: String? = nil, sourceQuote: String? = nil, supersedes: String? = nil, text: String? = nil) {
+    self.by = by
+    self.chosen = chosen
+    self.confirmRisk = confirmRisk
+    self.execute = execute
+    self.revision = revision
+    self.scope = scope
+    self.sourceMessage = sourceMessage
+    self.sourceQuote = sourceQuote
+    self.supersedes = supersedes
+    self.text = text
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case by = "by"
+    case chosen = "chosen"
+    case confirmRisk = "confirmRisk"
+    case execute = "execute"
+    case revision = "revision"
+    case scope = "scope"
+    case sourceMessage = "sourceMessage"
+    case sourceQuote = "sourceQuote"
+    case supersedes = "supersedes"
+    case text = "text"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.by {
+      body["by"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.chosen {
+      body["chosen"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.confirmRisk {
+      body["confirmRisk"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.revision {
+      body["revision"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sourceMessage {
+      body["sourceMessage"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sourceQuote {
+      body["sourceQuote"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.supersedes {
+      body["supersedes"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.text {
+      body["text"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct DecisionsAnswerReturn: Codable, Sendable {
+  public var created: Bool?
+  public var decision: RaviJSON
+  public var deliveries: [RaviJSON]
+
+  public init(created: Bool? = nil, decision: RaviJSON, deliveries: [RaviJSON]) {
+    self.created = created
+    self.decision = decision
+    self.deliveries = deliveries
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case created = "created"
+    case decision = "decision"
+    case deliveries = "deliveries"
+  }
+}
+
+public struct DecisionsAskOptions: Codable, Sendable {
+  public var ask: String?
+  public var blocks: Bool?
+  public var choiceJson: String?
+  public var execute: Bool?
+  public var key: String?
+  public var owner: String?
+  public var scope: String?
+  public var task: String?
+  public var thread: String?
+
+  public init(ask: String? = nil, blocks: Bool? = nil, choiceJson: String? = nil, execute: Bool? = nil, key: String? = nil, owner: String? = nil, scope: String? = nil, task: String? = nil, thread: String? = nil) {
+    self.ask = ask
+    self.blocks = blocks
+    self.choiceJson = choiceJson
+    self.execute = execute
+    self.key = key
+    self.owner = owner
+    self.scope = scope
+    self.task = task
+    self.thread = thread
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case ask = "ask"
+    case blocks = "blocks"
+    case choiceJson = "choiceJson"
+    case execute = "execute"
+    case key = "key"
+    case owner = "owner"
+    case scope = "scope"
+    case task = "task"
+    case thread = "thread"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.ask {
+      body["ask"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.blocks {
+      body["blocks"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.choiceJson {
+      body["choiceJson"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.key {
+      body["key"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.owner {
+      body["owner"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.task {
+      body["task"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.thread {
+      body["thread"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct DecisionsAskReturn: Codable, Sendable {
+  public var created: Bool?
+  public var decision: RaviJSON
+  public var deliveries: [RaviJSON]
+
+  public init(created: Bool? = nil, decision: RaviJSON, deliveries: [RaviJSON]) {
+    self.created = created
+    self.decision = decision
+    self.deliveries = deliveries
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case created = "created"
+    case decision = "decision"
+    case deliveries = "deliveries"
+  }
+}
+
+public struct DecisionsListOptions: Codable, Sendable {
+  public var all: Bool?
+  public var answeredSince: String?
+  public var limit: String?
+  public var offset: String?
+  public var scope: String?
+  public var task: String?
+  public var thread: String?
+
+  public init(all: Bool? = nil, answeredSince: String? = nil, limit: String? = nil, offset: String? = nil, scope: String? = nil, task: String? = nil, thread: String? = nil) {
+    self.all = all
+    self.answeredSince = answeredSince
+    self.limit = limit
+    self.offset = offset
+    self.scope = scope
+    self.task = task
+    self.thread = thread
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case all = "all"
+    case answeredSince = "answeredSince"
+    case limit = "limit"
+    case offset = "offset"
+    case scope = "scope"
+    case task = "task"
+    case thread = "thread"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.all {
+      body["all"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.answeredSince {
+      body["answeredSince"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.task {
+      body["task"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.thread {
+      body["thread"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct DecisionsListReturn: Codable, Sendable {
+  public var decisions: [RaviJSON]
+  public var pagination: RaviJSON
+
+  public init(decisions: [RaviJSON], pagination: RaviJSON) {
+    self.decisions = decisions
+    self.pagination = pagination
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case decisions = "decisions"
+    case pagination = "pagination"
+  }
+}
+
+public struct DecisionsResolveDeliveryOptions: Codable, Sendable {
+  public var evidence: String?
+  public var execute: Bool?
+  public var outcome: String?
+
+  public init(evidence: String? = nil, execute: Bool? = nil, outcome: String? = nil) {
+    self.evidence = evidence
+    self.execute = execute
+    self.outcome = outcome
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case evidence = "evidence"
+    case execute = "execute"
+    case outcome = "outcome"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.evidence {
+      body["evidence"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.outcome {
+      body["outcome"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct DecisionsResolveDeliveryReturn: Codable, Sendable {
+  public var created: Bool?
+  public var decision: RaviJSON
+  public var deliveries: [RaviJSON]
+
+  public init(created: Bool? = nil, decision: RaviJSON, deliveries: [RaviJSON]) {
+    self.created = created
+    self.decision = decision
+    self.deliveries = deliveries
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case created = "created"
+    case decision = "decision"
+    case deliveries = "deliveries"
+  }
+}
+
+public struct DecisionsRetryOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct DecisionsRetryReturn: Codable, Sendable {
+  public var created: Bool?
+  public var decision: RaviJSON
+  public var deliveries: [RaviJSON]
+
+  public init(created: Bool? = nil, decision: RaviJSON, deliveries: [RaviJSON]) {
+    self.created = created
+    self.decision = decision
+    self.deliveries = deliveries
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case created = "created"
+    case decision = "decision"
+    case deliveries = "deliveries"
+  }
+}
+
+public struct DecisionsShowReturn: Codable, Sendable {
+  public var created: Bool?
+  public var decision: RaviJSON
+  public var deliveries: [RaviJSON]
+  public var history: [RaviJSON]
+  public var presentationSummary: RaviJSON
+
+  public init(created: Bool? = nil, decision: RaviJSON, deliveries: [RaviJSON], history: [RaviJSON], presentationSummary: RaviJSON) {
+    self.created = created
+    self.decision = decision
+    self.deliveries = deliveries
+    self.history = history
+    self.presentationSummary = presentationSummary
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case created = "created"
+    case decision = "decision"
+    case deliveries = "deliveries"
+    case history = "history"
+    case presentationSummary = "presentationSummary"
+  }
+}
+
+public struct DecisionsSupersedeOptions: Codable, Sendable {
+  public var by: String?
+  public var execute: Bool?
+
+  public init(by: String? = nil, execute: Bool? = nil) {
+    self.by = by
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case by = "by"
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.by {
+      body["by"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct DecisionsSupersedeReturn: Codable, Sendable {
+  public var replaced: RaviJSON
+  public var replacement: RaviJSON
+
+  public init(replaced: RaviJSON, replacement: RaviJSON) {
+    self.replaced = replaced
+    self.replacement = replacement
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case replaced = "replaced"
+    case replacement = "replacement"
   }
 }
 
@@ -10598,29 +18288,38 @@ public struct FeedbackSendReturn: Codable, Sendable {
 }
 
 public struct GmailListOptions: Codable, Sendable {
+  public var approval: String?
   public var connector: String?
   public var cursor: String?
   public var label: String?
   public var max: String?
   public var q: String?
+  public var shared: Bool?
 
-  public init(connector: String? = nil, cursor: String? = nil, label: String? = nil, max: String? = nil, q: String? = nil) {
+  public init(approval: String? = nil, connector: String? = nil, cursor: String? = nil, label: String? = nil, max: String? = nil, q: String? = nil, shared: Bool? = nil) {
+    self.approval = approval
     self.connector = connector
     self.cursor = cursor
     self.label = label
     self.max = max
     self.q = q
+    self.shared = shared
   }
 
   enum CodingKeys: String, CodingKey {
+    case approval = "approval"
     case connector = "connector"
     case cursor = "cursor"
     case label = "label"
     case max = "max"
     case q = "q"
+    case shared = "shared"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.approval {
+      body["approval"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.connector {
       body["connector"] = try RaviJSON.fromEncodable(value)
     }
@@ -10635,6 +18334,9 @@ public struct GmailListOptions: Codable, Sendable {
     }
     if let value = self.q {
       body["q"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.shared {
+      body["shared"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
@@ -10658,30 +18360,138 @@ public struct GmailListReturn: Codable, Sendable {
 }
 
 public struct GmailReadOptions: Codable, Sendable {
+  public var approval: String?
   public var connector: String?
   public var format: String?
+  public var shared: Bool?
 
-  public init(connector: String? = nil, format: String? = nil) {
+  public init(approval: String? = nil, connector: String? = nil, format: String? = nil, shared: Bool? = nil) {
+    self.approval = approval
     self.connector = connector
     self.format = format
+    self.shared = shared
   }
 
   enum CodingKeys: String, CodingKey {
+    case approval = "approval"
     case connector = "connector"
     case format = "format"
+    case shared = "shared"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.approval {
+      body["approval"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.connector {
       body["connector"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.format {
       body["format"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.shared {
+      body["shared"] = try RaviJSON.fromEncodable(value)
+    }
   }
 }
 
 public struct GmailReadReturn: Codable, Sendable {
+  public var capability: String
+  public var refreshed: Bool
+  public var result: RaviJSON?
+
+  public init(capability: String, refreshed: Bool, result: RaviJSON? = nil) {
+    self.capability = capability
+    self.refreshed = refreshed
+    self.result = result
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case capability = "capability"
+    case refreshed = "refreshed"
+    case result = "result"
+  }
+}
+
+public struct GmailSendOptions: Codable, Sendable {
+  public var approval: String?
+  public var bcc: String?
+  public var body: String?
+  public var cc: String?
+  public var connector: String?
+  public var execute: Bool?
+  public var html: String?
+  public var inReplyTo: String?
+  public var shared: Bool?
+  public var subject: String?
+  public var to: String?
+
+  public init(approval: String? = nil, bcc: String? = nil, body: String? = nil, cc: String? = nil, connector: String? = nil, execute: Bool? = nil, html: String? = nil, inReplyTo: String? = nil, shared: Bool? = nil, subject: String? = nil, to: String? = nil) {
+    self.approval = approval
+    self.bcc = bcc
+    self.body = body
+    self.cc = cc
+    self.connector = connector
+    self.execute = execute
+    self.html = html
+    self.inReplyTo = inReplyTo
+    self.shared = shared
+    self.subject = subject
+    self.to = to
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case approval = "approval"
+    case bcc = "bcc"
+    case body = "body"
+    case cc = "cc"
+    case connector = "connector"
+    case execute = "execute"
+    case html = "html"
+    case inReplyTo = "inReplyTo"
+    case shared = "shared"
+    case subject = "subject"
+    case to = "to"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.approval {
+      body["approval"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.bcc {
+      body["bcc"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.body {
+      body["body"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cc {
+      body["cc"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.connector {
+      body["connector"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.html {
+      body["html"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.inReplyTo {
+      body["inReplyTo"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.shared {
+      body["shared"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.subject {
+      body["subject"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.to {
+      body["to"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct GmailSendReturn: Codable, Sendable {
   public var capability: String
   public var refreshed: Bool
   public var result: RaviJSON?
@@ -11210,6 +19020,26 @@ public struct HooksTestOptions: Codable, Sendable {
 }
 
 public typealias HooksTestReturn = [String: RaviJSON]
+
+public typealias IdentityLinkReturn = RaviJSON
+
+public struct IdentityUnlinkReturn: Codable, Sendable {
+  public var linked: Bool
+  public var status: String
+  public var success: Bool
+
+  public init(linked: Bool, status: String, success: Bool) {
+    self.linked = linked
+    self.status = status
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case linked = "linked"
+    case status = "status"
+    case success = "success"
+  }
+}
 
 public struct ImageAtlasSplitOptions: Codable, Sendable {
   public var account: String?
@@ -12382,6 +20212,219 @@ public struct InstancesTargetOptions: Codable, Sendable {
 
 public typealias InstancesTargetReturn = [String: RaviJSON]
 
+public struct InvitesCreateOptions: Codable, Sendable {
+  public var console: String?
+  public var email: String?
+  public var execute: Bool?
+  public var reason: String?
+  public var role: String?
+
+  public init(console: String? = nil, email: String? = nil, execute: Bool? = nil, reason: String? = nil, role: String? = nil) {
+    self.console = console
+    self.email = email
+    self.execute = execute
+    self.reason = reason
+    self.role = role
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case email = "email"
+    case execute = "execute"
+    case reason = "reason"
+    case role = "role"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.email {
+      body["email"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.role {
+      body["role"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct InvitesCreateReturn: Codable, Sendable {
+  public var actedBy: RaviJSON
+  public var consoleUrl: String
+  public var invite: RaviJSON
+  public var success: Bool
+  public var url: String
+
+  public init(actedBy: RaviJSON, consoleUrl: String, invite: RaviJSON, success: Bool, url: String) {
+    self.actedBy = actedBy
+    self.consoleUrl = consoleUrl
+    self.invite = invite
+    self.success = success
+    self.url = url
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case actedBy = "actedBy"
+    case consoleUrl = "consoleUrl"
+    case invite = "invite"
+    case success = "success"
+    case url = "url"
+  }
+}
+
+public struct InvitesListOptions: Codable, Sendable {
+  public var console: String?
+  public var limit: String?
+  public var offset: String?
+
+  public init(console: String? = nil, limit: String? = nil, offset: String? = nil) {
+    self.console = console
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct InvitesListReturn: Codable, Sendable {
+  public var consoleUrl: String
+  public var invites: [RaviJSON]
+  public var pagination: RaviJSON
+  public var success: Bool
+  public var total: Double
+
+  public init(consoleUrl: String, invites: [RaviJSON], pagination: RaviJSON, success: Bool, total: Double) {
+    self.consoleUrl = consoleUrl
+    self.invites = invites
+    self.pagination = pagination
+    self.success = success
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case consoleUrl = "consoleUrl"
+    case invites = "invites"
+    case pagination = "pagination"
+    case success = "success"
+    case total = "total"
+  }
+}
+
+public struct InvitesRevokeOptions: Codable, Sendable {
+  public var console: String?
+
+  public init(console: String? = nil) {
+    self.console = console
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct InvitesRevokeReturn: Codable, Sendable {
+  public var actedBy: RaviJSON
+  public var consoleUrl: String
+  public var revoked: Bool
+  public var success: Bool
+
+  public init(actedBy: RaviJSON, consoleUrl: String, revoked: Bool, success: Bool) {
+    self.actedBy = actedBy
+    self.consoleUrl = consoleUrl
+    self.revoked = revoked
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case actedBy = "actedBy"
+    case consoleUrl = "consoleUrl"
+    case revoked = "revoked"
+    case success = "success"
+  }
+}
+
+public struct JobsFinishOptions: Codable, Sendable {
+  public var exit: String?
+  public var id: String?
+  public var silent: Bool?
+
+  public init(exit: String? = nil, id: String? = nil, silent: Bool? = nil) {
+    self.exit = exit
+    self.id = id
+    self.silent = silent
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case exit = "exit"
+    case id = "id"
+    case silent = "silent"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.exit {
+      body["exit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.id {
+      body["id"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.silent {
+      body["silent"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct JobsFinishReturn: Codable, Sendable {
+  public var exitCode: RaviJSON
+  public var id: String
+  public var notified: Bool
+  public var signal: RaviJSON
+  public var status: String
+
+  public init(exitCode: RaviJSON, id: String, notified: Bool, signal: RaviJSON, status: String) {
+    self.exitCode = exitCode
+    self.id = id
+    self.notified = notified
+    self.signal = signal
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case exitCode = "exitCode"
+    case id = "id"
+    case notified = "notified"
+    case signal = "signal"
+    case status = "status"
+  }
+}
+
 public struct JobsKillReturn: Codable, Sendable {
   public var id: String
   public var killed: Bool
@@ -12451,6 +20494,90 @@ public struct JobsListReturn: Codable, Sendable {
     case items = "items"
     case pagination = "pagination"
     case total = "total"
+  }
+}
+
+public struct JobsRegisterOptions: Codable, Sendable {
+  public var agent: String?
+  public var command: String?
+  public var cwd: String?
+  public var exit: String?
+  public var id: String?
+  public var log: String?
+  public var pid: String?
+  public var session: String?
+
+  public init(agent: String? = nil, command: String? = nil, cwd: String? = nil, exit: String? = nil, id: String? = nil, log: String? = nil, pid: String? = nil, session: String? = nil) {
+    self.agent = agent
+    self.command = command
+    self.cwd = cwd
+    self.exit = exit
+    self.id = id
+    self.log = log
+    self.pid = pid
+    self.session = session
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case command = "command"
+    case cwd = "cwd"
+    case exit = "exit"
+    case id = "id"
+    case log = "log"
+    case pid = "pid"
+    case session = "session"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.command {
+      body["command"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cwd {
+      body["cwd"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.exit {
+      body["exit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.id {
+      body["id"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.log {
+      body["log"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.pid {
+      body["pid"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct JobsRegisterReturn: Codable, Sendable {
+  public var id: String
+  public var logPath: String
+  public var origin: String
+  public var pid: RaviJSON
+  public var status: String
+
+  public init(id: String, logPath: String, origin: String, pid: RaviJSON, status: String) {
+    self.id = id
+    self.logPath = logPath
+    self.origin = origin
+    self.pid = pid
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case id = "id"
+    case logPath = "logPath"
+    case origin = "origin"
+    case pid = "pid"
+    case status = "status"
   }
 }
 
@@ -12607,6 +20734,483 @@ public struct JobsWaitReturn: Codable, Sendable {
     case logPath = "logPath"
     case signal = "signal"
     case status = "status"
+  }
+}
+
+public struct KnowledgeForgetOptions: Codable, Sendable {
+  public var about: String?
+  public var execute: Bool?
+  public var redact: Bool?
+
+  public init(about: String? = nil, execute: Bool? = nil, redact: Bool? = nil) {
+    self.about = about
+    self.execute = execute
+    self.redact = redact
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case about = "about"
+    case execute = "execute"
+    case redact = "redact"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.about {
+      body["about"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.redact {
+      body["redact"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct KnowledgeForgetReturn: Codable, Sendable {
+  public var archived: Double
+  public var ftsRowsDeleted: Double
+  public var redacted: Double
+
+  public init(archived: Double, ftsRowsDeleted: Double, redacted: Double) {
+    self.archived = archived
+    self.ftsRowsDeleted = ftsRowsDeleted
+    self.redacted = redacted
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case archived = "archived"
+    case ftsRowsDeleted = "ftsRowsDeleted"
+    case redacted = "redacted"
+  }
+}
+
+public struct KnowledgeMarksOptions: Codable, Sendable {
+  public var url: String?
+
+  public init(url: String? = nil) {
+    self.url = url
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case url = "url"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.url {
+      body["url"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct KnowledgeMarksReturn: Codable, Sendable {
+  public var card: RaviJSON
+  public var issues: [String]
+  public var marks: [RaviJSON]
+  public var next: [String]
+
+  public init(card: RaviJSON, issues: [String], marks: [RaviJSON], next: [String]) {
+    self.card = card
+    self.issues = issues
+    self.marks = marks
+    self.next = next
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case card = "card"
+    case issues = "issues"
+    case marks = "marks"
+    case next = "next"
+  }
+}
+
+public struct KnowledgeProposeOptions: Codable, Sendable {
+  public var audience: String?
+  public var correction: String?
+  public var execute: Bool?
+  public var from: [String]?
+  public var gap: String?
+  public var note: String?
+  public var project: String?
+  public var supersedes: String?
+  public var transcript: String?
+
+  public init(audience: String? = nil, correction: String? = nil, execute: Bool? = nil, from: [String]? = nil, gap: String? = nil, note: String? = nil, project: String? = nil, supersedes: String? = nil, transcript: String? = nil) {
+    self.audience = audience
+    self.correction = correction
+    self.execute = execute
+    self.from = from
+    self.gap = gap
+    self.note = note
+    self.project = project
+    self.supersedes = supersedes
+    self.transcript = transcript
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case audience = "audience"
+    case correction = "correction"
+    case execute = "execute"
+    case from = "from"
+    case gap = "gap"
+    case note = "note"
+    case project = "project"
+    case supersedes = "supersedes"
+    case transcript = "transcript"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.audience {
+      body["audience"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.correction {
+      body["correction"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.from {
+      body["from"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.gap {
+      body["gap"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.supersedes {
+      body["supersedes"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.transcript {
+      body["transcript"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct KnowledgeProposeReturn: Codable, Sendable {
+  public var deduped: Bool
+  public var next: [String]
+  public var proposal: RaviJSON
+
+  public init(deduped: Bool, next: [String], proposal: RaviJSON) {
+    self.deduped = deduped
+    self.next = next
+    self.proposal = proposal
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case deduped = "deduped"
+    case next = "next"
+    case proposal = "proposal"
+  }
+}
+
+public struct KnowledgeReadOptions: Codable, Sendable {
+  public var around: String?
+
+  public init(around: String? = nil) {
+    self.around = around
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case around = "around"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.around {
+      body["around"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct KnowledgeReadReturn: Codable, Sendable {
+  public var excerpt: String
+  public var header: String
+  public var issues: [String]
+  public var next: [String]
+  public var nonce: String
+  public var ref: String
+  public var rule: String
+  public var runId: RaviJSON
+  public var trust: String
+  public var url: RaviJSON
+
+  public init(excerpt: String, header: String, issues: [String], next: [String], nonce: String, ref: String, rule: String, runId: RaviJSON, trust: String, url: RaviJSON) {
+    self.excerpt = excerpt
+    self.header = header
+    self.issues = issues
+    self.next = next
+    self.nonce = nonce
+    self.ref = ref
+    self.rule = rule
+    self.runId = runId
+    self.trust = trust
+    self.url = url
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case excerpt = "excerpt"
+    case header = "header"
+    case issues = "issues"
+    case next = "next"
+    case nonce = "nonce"
+    case ref = "ref"
+    case rule = "rule"
+    case runId = "runId"
+    case trust = "trust"
+    case url = "url"
+  }
+}
+
+public struct KnowledgeRememberOptions: Codable, Sendable {
+  public var about: String?
+  public var agent: String?
+  public var confirm: String?
+  public var key: String?
+  public var kind: String?
+
+  public init(about: String? = nil, agent: String? = nil, confirm: String? = nil, key: String? = nil, kind: String? = nil) {
+    self.about = about
+    self.agent = agent
+    self.confirm = confirm
+    self.key = key
+    self.kind = kind
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case about = "about"
+    case agent = "agent"
+    case confirm = "confirm"
+    case key = "key"
+    case kind = "kind"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.about {
+      body["about"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.confirm {
+      body["confirm"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.key {
+      body["key"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.kind {
+      body["kind"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct KnowledgeRememberReturn: Codable, Sendable {
+  public var activated: Bool
+  public var item: RaviJSON
+  public var next: [String]
+  public var reason: RaviJSON
+
+  public init(activated: Bool, item: RaviJSON, next: [String], reason: RaviJSON) {
+    self.activated = activated
+    self.item = item
+    self.next = next
+    self.reason = reason
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case activated = "activated"
+    case item = "item"
+    case next = "next"
+    case reason = "reason"
+  }
+}
+
+public struct KnowledgeSearchOptions: Codable, Sendable {
+  public var about: String?
+  public var limit: String?
+  public var localOnly: Bool?
+  public var project: String?
+  public var since: String?
+  public var type: String?
+  public var who: String?
+
+  public init(about: String? = nil, limit: String? = nil, localOnly: Bool? = nil, project: String? = nil, since: String? = nil, type: String? = nil, who: String? = nil) {
+    self.about = about
+    self.limit = limit
+    self.localOnly = localOnly
+    self.project = project
+    self.since = since
+    self.type = type
+    self.who = who
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case about = "about"
+    case limit = "limit"
+    case localOnly = "localOnly"
+    case project = "project"
+    case since = "since"
+    case type = "type"
+    case who = "who"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.about {
+      body["about"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.localOnly {
+      body["localOnly"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.since {
+      body["since"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.type {
+      body["type"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.who {
+      body["who"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct KnowledgeSearchReturn: Codable, Sendable {
+  public var audience: String
+  public var issues: [String]
+  public var localRunId: String
+  public var next: [String]
+  public var nonce: String
+  public var query: String
+  public var results: [RaviJSON]
+  public var rule: String
+  public var runId: RaviJSON
+  public var withheld: RaviJSON
+
+  public init(audience: String, issues: [String], localRunId: String, next: [String], nonce: String, query: String, results: [RaviJSON], rule: String, runId: RaviJSON, withheld: RaviJSON) {
+    self.audience = audience
+    self.issues = issues
+    self.localRunId = localRunId
+    self.next = next
+    self.nonce = nonce
+    self.query = query
+    self.results = results
+    self.rule = rule
+    self.runId = runId
+    self.withheld = withheld
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case audience = "audience"
+    case issues = "issues"
+    case localRunId = "localRunId"
+    case next = "next"
+    case nonce = "nonce"
+    case query = "query"
+    case results = "results"
+    case rule = "rule"
+    case runId = "runId"
+    case withheld = "withheld"
+  }
+}
+
+public struct KnowledgeSourcesOptions: Codable, Sendable {
+  public var failing: Bool?
+
+  public init(failing: Bool? = nil) {
+    self.failing = failing
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case failing = "failing"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.failing {
+      body["failing"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct KnowledgeSourcesReturn: Codable, Sendable {
+  public var console: RaviJSON
+  public var issues: [String]
+  public var local: RaviJSON
+  public var next: [String]
+
+  public init(console: RaviJSON, issues: [String], local: RaviJSON, next: [String]) {
+    self.console = console
+    self.issues = issues
+    self.local = local
+    self.next = next
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case issues = "issues"
+    case local = "local"
+    case next = "next"
+  }
+}
+
+public struct KnowledgeWhyOptions: Codable, Sendable {
+  public var last: Bool?
+  public var limit: String?
+  public var run: String?
+  public var session: String?
+
+  public init(last: Bool? = nil, limit: String? = nil, run: String? = nil, session: String? = nil) {
+    self.last = last
+    self.limit = limit
+    self.run = run
+    self.session = session
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case last = "last"
+    case limit = "limit"
+    case run = "run"
+    case session = "session"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.last {
+      body["last"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.run {
+      body["run"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct KnowledgeWhyReturn: Codable, Sendable {
+  public var issues: [String]
+  public var next: [String]
+  public var runs: [RaviJSON]
+
+  public init(issues: [String], next: [String], runs: [RaviJSON]) {
+    self.issues = issues
+    self.next = next
+    self.runs = runs
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case issues = "issues"
+    case next = "next"
+    case runs = "runs"
   }
 }
 
@@ -13700,6 +22304,855 @@ public struct MailThreadsReadReturn: Codable, Sendable {
   }
 }
 
+public struct McpAddOptions: Codable, Sendable {
+  public var agent: [String]?
+  public var arg: [String]?
+  public var auth: String?
+  public var command: String?
+  public var env: [String]?
+  public var execute: Bool?
+  public var protocol_: String?
+  public var url: String?
+  public var urlStdin: Bool?
+
+  public init(agent: [String]? = nil, arg: [String]? = nil, auth: String? = nil, command: String? = nil, env: [String]? = nil, execute: Bool? = nil, protocol_: String? = nil, url: String? = nil, urlStdin: Bool? = nil) {
+    self.agent = agent
+    self.arg = arg
+    self.auth = auth
+    self.command = command
+    self.env = env
+    self.execute = execute
+    self.protocol_ = protocol_
+    self.url = url
+    self.urlStdin = urlStdin
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case arg = "arg"
+    case auth = "auth"
+    case command = "command"
+    case env = "env"
+    case execute = "execute"
+    case protocol_ = "protocol"
+    case url = "url"
+    case urlStdin = "urlStdin"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.arg {
+      body["arg"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.auth {
+      body["auth"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.command {
+      body["command"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.env {
+      body["env"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.protocol_ {
+      body["protocol"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.url {
+      body["url"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.urlStdin {
+      body["urlStdin"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpAddReturn: Codable, Sendable {
+  public var attached: [String]
+  public var secretStored: Bool
+  public var server: RaviJSON
+
+  public init(attached: [String], secretStored: Bool, server: RaviJSON) {
+    self.attached = attached
+    self.secretStored = secretStored
+    self.server = server
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case attached = "attached"
+    case secretStored = "secretStored"
+    case server = "server"
+  }
+}
+
+public struct McpAttachOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpAttachReturn: Codable, Sendable {
+  public var agentId: String
+  public var audience: String
+  public var created: Bool
+  public var server: String
+  public var uploads: Bool
+  public var warnings: [String]
+
+  public init(agentId: String, audience: String, created: Bool, server: String, uploads: Bool, warnings: [String]) {
+    self.agentId = agentId
+    self.audience = audience
+    self.created = created
+    self.server = server
+    self.uploads = uploads
+    self.warnings = warnings
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agentId = "agentId"
+    case audience = "audience"
+    case created = "created"
+    case server = "server"
+    case uploads = "uploads"
+    case warnings = "warnings"
+  }
+}
+
+public struct McpCallOptions: Codable, Sendable {
+  public var agent: String?
+  public var execute: Bool?
+  public var input: String?
+  public var wait: String?
+
+  public init(agent: String? = nil, execute: Bool? = nil, input: String? = nil, wait: String? = nil) {
+    self.agent = agent
+    self.execute = execute
+    self.input = input
+    self.wait = wait
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case execute = "execute"
+    case input = "input"
+    case wait = "wait"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.input {
+      body["input"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.wait {
+      body["wait"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpCallReturn: Codable, Sendable {
+  public var bytes: Double
+  public var callId: RaviJSON
+  public var content: [RaviJSON]
+  public var era: String
+  public var name: String
+  public var outcome: String
+  public var server: String
+  public var structuredContent: RaviJSON
+  public var tool: String
+  public var truncated: Bool
+  public var waitSeconds: Double
+
+  public init(bytes: Double, callId: RaviJSON, content: [RaviJSON], era: String, name: String, outcome: String, server: String, structuredContent: RaviJSON, tool: String, truncated: Bool, waitSeconds: Double) {
+    self.bytes = bytes
+    self.callId = callId
+    self.content = content
+    self.era = era
+    self.name = name
+    self.outcome = outcome
+    self.server = server
+    self.structuredContent = structuredContent
+    self.tool = tool
+    self.truncated = truncated
+    self.waitSeconds = waitSeconds
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case bytes = "bytes"
+    case callId = "callId"
+    case content = "content"
+    case era = "era"
+    case name = "name"
+    case outcome = "outcome"
+    case server = "server"
+    case structuredContent = "structuredContent"
+    case tool = "tool"
+    case truncated = "truncated"
+    case waitSeconds = "waitSeconds"
+  }
+}
+
+public struct McpCallsCancelReturn: Codable, Sendable {
+  public var call: RaviJSON
+  public var cancelRequested: Bool
+
+  public init(call: RaviJSON, cancelRequested: Bool) {
+    self.call = call
+    self.cancelRequested = cancelRequested
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case call = "call"
+    case cancelRequested = "cancelRequested"
+  }
+}
+
+public struct McpCallsListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+  public var server: String?
+  public var session: String?
+  public var state: String?
+
+  public init(limit: String? = nil, offset: String? = nil, server: String? = nil, session: String? = nil, state: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+    self.server = server
+    self.session = session
+    self.state = state
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+    case server = "server"
+    case session = "session"
+    case state = "state"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.server {
+      body["server"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.state {
+      body["state"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpCallsListReturn: Codable, Sendable {
+  public var calls: [RaviJSON]
+  public var pagination: RaviJSON
+  public var scope: String
+  public var total: Double
+
+  public init(calls: [RaviJSON], pagination: RaviJSON, scope: String, total: Double) {
+    self.calls = calls
+    self.pagination = pagination
+    self.scope = scope
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case calls = "calls"
+    case pagination = "pagination"
+    case scope = "scope"
+    case total = "total"
+  }
+}
+
+public struct McpDetachReturn: Codable, Sendable {
+  public var agentId: String
+  public var detached: Bool
+  public var server: String
+  public var skillPinsDropped: Double
+
+  public init(agentId: String, detached: Bool, server: String, skillPinsDropped: Double) {
+    self.agentId = agentId
+    self.detached = detached
+    self.server = server
+    self.skillPinsDropped = skillPinsDropped
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agentId = "agentId"
+    case detached = "detached"
+    case server = "server"
+    case skillPinsDropped = "skillPinsDropped"
+  }
+}
+
+public struct McpDisableReturn: Codable, Sendable {
+  public var changed: Bool
+  public var server: RaviJSON
+
+  public init(changed: Bool, server: RaviJSON) {
+    self.changed = changed
+    self.server = server
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case server = "server"
+  }
+}
+
+public struct McpEnableOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpEnableReturn: Codable, Sendable {
+  public var changed: Bool
+  public var server: RaviJSON
+
+  public init(changed: Bool, server: RaviJSON) {
+    self.changed = changed
+    self.server = server
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case server = "server"
+  }
+}
+
+public struct McpListOptions: Codable, Sendable {
+  public var agent: String?
+  public var limit: String?
+  public var offset: String?
+
+  public init(agent: String? = nil, limit: String? = nil, offset: String? = nil) {
+    self.agent = agent
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpListReturn: Codable, Sendable {
+  public var items: [RaviJSON]
+  public var pagination: RaviJSON
+  public var total: Double
+
+  public init(items: [RaviJSON], pagination: RaviJSON, total: Double) {
+    self.items = items
+    self.pagination = pagination
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case items = "items"
+    case pagination = "pagination"
+    case total = "total"
+  }
+}
+
+public struct McpLogoutReturn: Codable, Sendable {
+  public var removed: Bool
+  public var revocation: String
+  public var server: String
+  public var status: String
+
+  public init(removed: Bool, revocation: String, server: String, status: String) {
+    self.removed = removed
+    self.revocation = revocation
+    self.server = server
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case removed = "removed"
+    case revocation = "revocation"
+    case server = "server"
+    case status = "status"
+  }
+}
+
+public struct McpRemoveReturn: Codable, Sendable {
+  public var callsCancelled: Double
+  public var detachedAgents: [String]
+  public var removed: RaviJSON
+  public var secretDeleteFailed: Bool
+  public var secretDeleted: Bool
+  public var skillPinsDropped: Double
+
+  public init(callsCancelled: Double, detachedAgents: [String], removed: RaviJSON, secretDeleteFailed: Bool, secretDeleted: Bool, skillPinsDropped: Double) {
+    self.callsCancelled = callsCancelled
+    self.detachedAgents = detachedAgents
+    self.removed = removed
+    self.secretDeleteFailed = secretDeleteFailed
+    self.secretDeleted = secretDeleted
+    self.skillPinsDropped = skillPinsDropped
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case callsCancelled = "callsCancelled"
+    case detachedAgents = "detachedAgents"
+    case removed = "removed"
+    case secretDeleteFailed = "secretDeleteFailed"
+    case secretDeleted = "secretDeleted"
+    case skillPinsDropped = "skillPinsDropped"
+  }
+}
+
+public struct McpSetOptions: Codable, Sendable {
+  public var agent: String?
+  public var audience: String?
+  public var execute: Bool?
+  public var protocol_: String?
+  public var uploads: String?
+
+  public init(agent: String? = nil, audience: String? = nil, execute: Bool? = nil, protocol_: String? = nil, uploads: String? = nil) {
+    self.agent = agent
+    self.audience = audience
+    self.execute = execute
+    self.protocol_ = protocol_
+    self.uploads = uploads
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case audience = "audience"
+    case execute = "execute"
+    case protocol_ = "protocol"
+    case uploads = "uploads"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.audience {
+      body["audience"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.protocol_ {
+      body["protocol"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.uploads {
+      body["uploads"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpSetReturn: Codable, Sendable {
+  public var attachments: [RaviJSON]
+  public var changed: Bool
+  public var protocol_: RaviJSON
+  public var server: RaviJSON
+
+  public init(attachments: [RaviJSON], changed: Bool, protocol_: RaviJSON, server: RaviJSON) {
+    self.attachments = attachments
+    self.changed = changed
+    self.protocol_ = protocol_
+    self.server = server
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case attachments = "attachments"
+    case changed = "changed"
+    case protocol_ = "protocol"
+    case server = "server"
+  }
+}
+
+public struct McpShowReturn: Codable, Sendable {
+  public var calls: RaviJSON
+  public var server: RaviJSON
+  public var skills: [RaviJSON]
+  public var uploadCatalog: RaviJSON
+  public var warnings: [String]
+
+  public init(calls: RaviJSON, server: RaviJSON, skills: [RaviJSON], uploadCatalog: RaviJSON, warnings: [String]) {
+    self.calls = calls
+    self.server = server
+    self.skills = skills
+    self.uploadCatalog = uploadCatalog
+    self.warnings = warnings
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case calls = "calls"
+    case server = "server"
+    case skills = "skills"
+    case uploadCatalog = "uploadCatalog"
+    case warnings = "warnings"
+  }
+}
+
+public struct McpSkillsListOptions: Codable, Sendable {
+  public var agent: String?
+  public var limit: String?
+  public var offset: String?
+
+  public init(agent: String? = nil, limit: String? = nil, offset: String? = nil) {
+    self.agent = agent
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpSkillsListReturn: Codable, Sendable {
+  public var agentId: String
+  public var invalid: Double
+  public var pagination: RaviJSON
+  public var pinCheck: String
+  public var restoredPins: [RaviJSON]
+  public var scopeMissing: Bool
+  public var server: String
+  public var skills: [RaviJSON]
+  public var stalePins: [RaviJSON]
+  public var suggestedAction: RaviJSON
+  public var supported: Bool
+  public var total: Double
+  public var unlistedPins: [RaviJSON]
+
+  public init(agentId: String, invalid: Double, pagination: RaviJSON, pinCheck: String, restoredPins: [RaviJSON], scopeMissing: Bool, server: String, skills: [RaviJSON], stalePins: [RaviJSON], suggestedAction: RaviJSON, supported: Bool, total: Double, unlistedPins: [RaviJSON]) {
+    self.agentId = agentId
+    self.invalid = invalid
+    self.pagination = pagination
+    self.pinCheck = pinCheck
+    self.restoredPins = restoredPins
+    self.scopeMissing = scopeMissing
+    self.server = server
+    self.skills = skills
+    self.stalePins = stalePins
+    self.suggestedAction = suggestedAction
+    self.supported = supported
+    self.total = total
+    self.unlistedPins = unlistedPins
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agentId = "agentId"
+    case invalid = "invalid"
+    case pagination = "pagination"
+    case pinCheck = "pinCheck"
+    case restoredPins = "restoredPins"
+    case scopeMissing = "scopeMissing"
+    case server = "server"
+    case skills = "skills"
+    case stalePins = "stalePins"
+    case suggestedAction = "suggestedAction"
+    case supported = "supported"
+    case total = "total"
+    case unlistedPins = "unlistedPins"
+  }
+}
+
+public struct McpSkillsPinOptions: Codable, Sendable {
+  public var agent: String?
+  public var digest: String?
+  public var execute: Bool?
+  public var external: Bool?
+
+  public init(agent: String? = nil, digest: String? = nil, execute: Bool? = nil, external: Bool? = nil) {
+    self.agent = agent
+    self.digest = digest
+    self.execute = execute
+    self.external = external
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case digest = "digest"
+    case execute = "execute"
+    case external = "external"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.digest {
+      body["digest"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.external {
+      body["external"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpSkillsPinReturn: Codable, Sendable {
+  public var agent: String
+  public var created: Bool
+  public var externalAllowed: Bool
+  public var id: String
+  public var manifestDigest: String
+  public var pinned: Bool
+  public var pluginRebuilt: Bool
+  public var skill: String
+  public var warnings: [String]
+
+  public init(agent: String, created: Bool, externalAllowed: Bool, id: String, manifestDigest: String, pinned: Bool, pluginRebuilt: Bool, skill: String, warnings: [String]) {
+    self.agent = agent
+    self.created = created
+    self.externalAllowed = externalAllowed
+    self.id = id
+    self.manifestDigest = manifestDigest
+    self.pinned = pinned
+    self.pluginRebuilt = pluginRebuilt
+    self.skill = skill
+    self.warnings = warnings
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case created = "created"
+    case externalAllowed = "externalAllowed"
+    case id = "id"
+    case manifestDigest = "manifestDigest"
+    case pinned = "pinned"
+    case pluginRebuilt = "pluginRebuilt"
+    case skill = "skill"
+    case warnings = "warnings"
+  }
+}
+
+public struct McpSkillsReadOptions: Codable, Sendable {
+  public var agent: String?
+  public var file: String?
+
+  public init(agent: String? = nil, file: String? = nil) {
+    self.agent = agent
+    self.file = file
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case file = "file"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.file {
+      body["file"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpSkillsReadReturn: Codable, Sendable {
+  public var binary: Bool
+  public var cached: Bool
+  public var digest: String
+  public var file: String
+  public var id: String
+  public var mimeType: RaviJSON
+  public var server: String
+  public var size: Double
+  public var text: RaviJSON
+  public var truncated: Bool
+  public var uri: String
+
+  public init(binary: Bool, cached: Bool, digest: String, file: String, id: String, mimeType: RaviJSON, server: String, size: Double, text: RaviJSON, truncated: Bool, uri: String) {
+    self.binary = binary
+    self.cached = cached
+    self.digest = digest
+    self.file = file
+    self.id = id
+    self.mimeType = mimeType
+    self.server = server
+    self.size = size
+    self.text = text
+    self.truncated = truncated
+    self.uri = uri
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case binary = "binary"
+    case cached = "cached"
+    case digest = "digest"
+    case file = "file"
+    case id = "id"
+    case mimeType = "mimeType"
+    case server = "server"
+    case size = "size"
+    case text = "text"
+    case truncated = "truncated"
+    case uri = "uri"
+  }
+}
+
+public struct McpSkillsUnpinOptions: Codable, Sendable {
+  public var agent: String?
+
+  public init(agent: String? = nil) {
+    self.agent = agent
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpSkillsUnpinReturn: Codable, Sendable {
+  public var agent: String
+  public var id: String
+  public var pluginRebuilt: Bool
+  public var removed: Bool
+
+  public init(agent: String, id: String, pluginRebuilt: Bool, removed: Bool) {
+    self.agent = agent
+    self.id = id
+    self.pluginRebuilt = pluginRebuilt
+    self.removed = removed
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case id = "id"
+    case pluginRebuilt = "pluginRebuilt"
+    case removed = "removed"
+  }
+}
+
+public struct McpToolsOptions: Codable, Sendable {
+  public var agent: String?
+  public var query: String?
+
+  public init(agent: String? = nil, query: String? = nil) {
+    self.agent = agent
+    self.query = query
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case query = "query"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.query {
+      body["query"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct McpToolsReturn: Codable, Sendable {
+  public var agentId: String
+  public var note: RaviJSON
+  public var omitted: [RaviJSON]
+  public var query: RaviJSON
+  public var server: RaviJSON
+  public var tools: [RaviJSON]
+  public var total: Double
+  public var unavailable: [RaviJSON]
+
+  public init(agentId: String, note: RaviJSON, omitted: [RaviJSON], query: RaviJSON, server: RaviJSON, tools: [RaviJSON], total: Double, unavailable: [RaviJSON]) {
+    self.agentId = agentId
+    self.note = note
+    self.omitted = omitted
+    self.query = query
+    self.server = server
+    self.tools = tools
+    self.total = total
+    self.unavailable = unavailable
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agentId = "agentId"
+    case note = "note"
+    case omitted = "omitted"
+    case query = "query"
+    case server = "server"
+    case tools = "tools"
+    case total = "total"
+    case unavailable = "unavailable"
+  }
+}
+
 public struct MediaSendOptions: Codable, Sendable {
   public var account: String?
   public var caption: String?
@@ -13775,6 +23228,44 @@ public struct MediaSendReturn: Codable, Sendable {
   }
 }
 
+public struct MeetingsFetchOptions: Codable, Sendable {
+  public var noNotify: Bool?
+  public var out: String?
+  public var project: String?
+  public var video: Bool?
+
+  public init(noNotify: Bool? = nil, out: String? = nil, project: String? = nil, video: Bool? = nil) {
+    self.noNotify = noNotify
+    self.out = out
+    self.project = project
+    self.video = video
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case noNotify = "noNotify"
+    case out = "out"
+    case project = "project"
+    case video = "video"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.noNotify {
+      body["noNotify"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.out {
+      body["out"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.video {
+      body["video"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias MeetingsFetchReturn = RaviJSON
+
 public struct MeetingsFinalizeOptions: Codable, Sendable {
   public var noPostTranscribe: Bool?
   public var runDir: String?
@@ -13832,6 +23323,257 @@ public struct MeetingsFinalizeReturn: Codable, Sendable {
     case mediaRefCount = "mediaRefCount"
     case session = "session"
     case transcriptSegmentCount = "transcriptSegmentCount"
+  }
+}
+
+public struct MeetingsJoinOptions: Codable, Sendable {
+  public var agent: String?
+  public var artifactId: String?
+  public var asyncWorker: Bool?
+  public var capture: String?
+  public var context: String?
+  public var dryRun: Bool?
+  public var duration: String?
+  public var emptyGrace: String?
+  public var includeSessionContext: Bool?
+  public var initialPrompt: String?
+  public var initialPromptDelay: String?
+  public var live: Bool?
+  public var local: Bool?
+  public var maxDuration: String?
+  public var name: String?
+  public var out: String?
+  public var profile: String?
+  public var profileDir: String?
+  public var project: String?
+  public var provider: String?
+  public var skipFinalize: Bool?
+  public var sync: Bool?
+  public var tools: String?
+  public var url: String?
+  public var voiceRuntime: String?
+
+  public init(agent: String? = nil, artifactId: String? = nil, asyncWorker: Bool? = nil, capture: String? = nil, context: String? = nil, dryRun: Bool? = nil, duration: String? = nil, emptyGrace: String? = nil, includeSessionContext: Bool? = nil, initialPrompt: String? = nil, initialPromptDelay: String? = nil, live: Bool? = nil, local: Bool? = nil, maxDuration: String? = nil, name: String? = nil, out: String? = nil, profile: String? = nil, profileDir: String? = nil, project: String? = nil, provider: String? = nil, skipFinalize: Bool? = nil, sync: Bool? = nil, tools: String? = nil, url: String? = nil, voiceRuntime: String? = nil) {
+    self.agent = agent
+    self.artifactId = artifactId
+    self.asyncWorker = asyncWorker
+    self.capture = capture
+    self.context = context
+    self.dryRun = dryRun
+    self.duration = duration
+    self.emptyGrace = emptyGrace
+    self.includeSessionContext = includeSessionContext
+    self.initialPrompt = initialPrompt
+    self.initialPromptDelay = initialPromptDelay
+    self.live = live
+    self.local = local
+    self.maxDuration = maxDuration
+    self.name = name
+    self.out = out
+    self.profile = profile
+    self.profileDir = profileDir
+    self.project = project
+    self.provider = provider
+    self.skipFinalize = skipFinalize
+    self.sync = sync
+    self.tools = tools
+    self.url = url
+    self.voiceRuntime = voiceRuntime
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case artifactId = "artifactId"
+    case asyncWorker = "asyncWorker"
+    case capture = "capture"
+    case context = "context"
+    case dryRun = "dryRun"
+    case duration = "duration"
+    case emptyGrace = "emptyGrace"
+    case includeSessionContext = "includeSessionContext"
+    case initialPrompt = "initialPrompt"
+    case initialPromptDelay = "initialPromptDelay"
+    case live = "live"
+    case local = "local"
+    case maxDuration = "maxDuration"
+    case name = "name"
+    case out = "out"
+    case profile = "profile"
+    case profileDir = "profileDir"
+    case project = "project"
+    case provider = "provider"
+    case skipFinalize = "skipFinalize"
+    case sync = "sync"
+    case tools = "tools"
+    case url = "url"
+    case voiceRuntime = "voiceRuntime"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.artifactId {
+      body["artifactId"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.asyncWorker {
+      body["asyncWorker"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.capture {
+      body["capture"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.context {
+      body["context"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dryRun {
+      body["dryRun"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.duration {
+      body["duration"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.emptyGrace {
+      body["emptyGrace"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.includeSessionContext {
+      body["includeSessionContext"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.initialPrompt {
+      body["initialPrompt"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.initialPromptDelay {
+      body["initialPromptDelay"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.live {
+      body["live"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.local {
+      body["local"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxDuration {
+      body["maxDuration"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.out {
+      body["out"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.profile {
+      body["profile"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.profileDir {
+      body["profileDir"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.provider {
+      body["provider"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.skipFinalize {
+      body["skipFinalize"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sync {
+      body["sync"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.tools {
+      body["tools"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.url {
+      body["url"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.voiceRuntime {
+      body["voiceRuntime"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias MeetingsJoinReturn = RaviJSON
+
+public struct MeetingsLeaveOptions: Codable, Sendable {
+  public var project: String?
+
+  public init(project: String? = nil) {
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct MeetingsLeaveReturn: Codable, Sendable {
+  public var left: Bool
+  public var meeting: RaviJSON
+
+  public init(left: Bool, meeting: RaviJSON) {
+    self.left = left
+    self.meeting = meeting
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case left = "left"
+    case meeting = "meeting"
+  }
+}
+
+public struct MeetingsListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+  public var project: String?
+
+  public init(limit: String? = nil, offset: String? = nil, project: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct MeetingsListReturn: Codable, Sendable {
+  public var items: [RaviJSON]
+  public var meetings: [RaviJSON]
+  public var pagination: RaviJSON
+  public var project: RaviJSON
+  public var total: Double
+
+  public init(items: [RaviJSON], meetings: [RaviJSON], pagination: RaviJSON, project: RaviJSON, total: Double) {
+    self.items = items
+    self.meetings = meetings
+    self.pagination = pagination
+    self.project = project
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case items = "items"
+    case meetings = "meetings"
+    case pagination = "pagination"
+    case project = "project"
+    case total = "total"
   }
 }
 
@@ -13973,6 +23715,102 @@ public struct MeetingsProfilesValidateReturn: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case results = "results"
     case valid = "valid"
+  }
+}
+
+public struct MeetingsReadOptions: Codable, Sendable {
+  public var maxChars: String?
+
+  public init(maxChars: String? = nil) {
+    self.maxChars = maxChars
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case maxChars = "maxChars"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.maxChars {
+      body["maxChars"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct MeetingsReadReturn: Codable, Sendable {
+  public var access: String
+  public var chat: [RaviJSON]
+  public var consoleUrl: String
+  public var contentTrust: String
+  public var crossOrganization: Bool
+  public var meeting: RaviJSON
+  public var note: String
+  public var organization: RaviJSON
+  public var participants: [RaviJSON]
+  public var project: RaviJSON
+  public var recordings: [RaviJSON]
+  public var success: Bool
+  public var transcript: RaviJSON
+
+  public init(access: String, chat: [RaviJSON], consoleUrl: String, contentTrust: String, crossOrganization: Bool, meeting: RaviJSON, note: String, organization: RaviJSON, participants: [RaviJSON], project: RaviJSON, recordings: [RaviJSON], success: Bool, transcript: RaviJSON) {
+    self.access = access
+    self.chat = chat
+    self.consoleUrl = consoleUrl
+    self.contentTrust = contentTrust
+    self.crossOrganization = crossOrganization
+    self.meeting = meeting
+    self.note = note
+    self.organization = organization
+    self.participants = participants
+    self.project = project
+    self.recordings = recordings
+    self.success = success
+    self.transcript = transcript
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case access = "access"
+    case chat = "chat"
+    case consoleUrl = "consoleUrl"
+    case contentTrust = "contentTrust"
+    case crossOrganization = "crossOrganization"
+    case meeting = "meeting"
+    case note = "note"
+    case organization = "organization"
+    case participants = "participants"
+    case project = "project"
+    case recordings = "recordings"
+    case success = "success"
+    case transcript = "transcript"
+  }
+}
+
+public struct MeetingsShowOptions: Codable, Sendable {
+  public var project: String?
+
+  public init(project: String? = nil) {
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct MeetingsShowReturn: Codable, Sendable {
+  public var meeting: RaviJSON
+
+  public init(meeting: RaviJSON) {
+    self.meeting = meeting
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case meeting = "meeting"
   }
 }
 
@@ -14688,6 +24526,543 @@ public struct ObserversShowReturn: Codable, Sendable {
   }
 }
 
+public struct OwnerClaimOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct OwnerClaimReturn: Codable, Sendable {
+  public var boundToContactId: RaviJSON
+  public var code: String
+  public var codeId: String
+  public var expiresAt: String
+  public var hints: [String]
+  public var issuedBy: String
+  public var status: String
+
+  public init(boundToContactId: RaviJSON, code: String, codeId: String, expiresAt: String, hints: [String], issuedBy: String, status: String) {
+    self.boundToContactId = boundToContactId
+    self.code = code
+    self.codeId = codeId
+    self.expiresAt = expiresAt
+    self.hints = hints
+    self.issuedBy = issuedBy
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case boundToContactId = "boundToContactId"
+    case code = "code"
+    case codeId = "codeId"
+    case expiresAt = "expiresAt"
+    case hints = "hints"
+    case issuedBy = "issuedBy"
+    case status = "status"
+  }
+}
+
+public struct PagesAccessOptions: Codable, Sendable {
+  public var console: String?
+
+  public init(console: String? = nil) {
+    self.console = console
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PagesAccessReturn: Codable, Sendable {
+  public var actedBy: RaviJSON
+  public var consoleUrl: String
+  public var grants: [RaviJSON]
+  public var site: RaviJSON
+  public var success: Bool
+  public var total: Double
+
+  public init(actedBy: RaviJSON, consoleUrl: String, grants: [RaviJSON], site: RaviJSON, success: Bool, total: Double) {
+    self.actedBy = actedBy
+    self.consoleUrl = consoleUrl
+    self.grants = grants
+    self.site = site
+    self.success = success
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case actedBy = "actedBy"
+    case consoleUrl = "consoleUrl"
+    case grants = "grants"
+    case site = "site"
+    case success = "success"
+    case total = "total"
+  }
+}
+
+public struct PagesAssertionAudiencesListOptions: Codable, Sendable {
+  public var console: String?
+  public var limit: String?
+  public var offset: String?
+  public var project: String?
+  public var site: String?
+
+  public init(console: String? = nil, limit: String? = nil, offset: String? = nil, project: String? = nil, site: String? = nil) {
+    self.console = console
+    self.limit = limit
+    self.offset = offset
+    self.project = project
+    self.site = site
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case limit = "limit"
+    case offset = "offset"
+    case project = "project"
+    case site = "site"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.site {
+      body["site"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PagesAssertionAudiencesListReturn: Codable, Sendable {
+  public var audiences: [RaviJSON]
+  public var consoleUrl: String
+  public var jwksUrl: String
+  public var pagination: RaviJSON
+  public var projectRef: String
+  public var siteRef: String
+  public var success: Bool
+  public var total: Double
+
+  public init(audiences: [RaviJSON], consoleUrl: String, jwksUrl: String, pagination: RaviJSON, projectRef: String, siteRef: String, success: Bool, total: Double) {
+    self.audiences = audiences
+    self.consoleUrl = consoleUrl
+    self.jwksUrl = jwksUrl
+    self.pagination = pagination
+    self.projectRef = projectRef
+    self.siteRef = siteRef
+    self.success = success
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case audiences = "audiences"
+    case consoleUrl = "consoleUrl"
+    case jwksUrl = "jwksUrl"
+    case pagination = "pagination"
+    case projectRef = "projectRef"
+    case siteRef = "siteRef"
+    case success = "success"
+    case total = "total"
+  }
+}
+
+public struct PagesAssertionAudiencesRemoveOptions: Codable, Sendable {
+  public var aud: String?
+  public var console: String?
+  public var execute: Bool?
+  public var project: String?
+  public var site: String?
+
+  public init(aud: String? = nil, console: String? = nil, execute: Bool? = nil, project: String? = nil, site: String? = nil) {
+    self.aud = aud
+    self.console = console
+    self.execute = execute
+    self.project = project
+    self.site = site
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case aud = "aud"
+    case console = "console"
+    case execute = "execute"
+    case project = "project"
+    case site = "site"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.aud {
+      body["aud"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.site {
+      body["site"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PagesAssertionAudiencesRemoveReturn: Codable, Sendable {
+  public var action: String
+  public var aud: String
+  public var audiences: [RaviJSON]
+  public var consoleUrl: String
+  public var jwksUrl: String
+  public var origins: [String]
+  public var projectRef: String
+  public var siteRef: String
+  public var success: Bool
+
+  public init(action: String, aud: String, audiences: [RaviJSON], consoleUrl: String, jwksUrl: String, origins: [String], projectRef: String, siteRef: String, success: Bool) {
+    self.action = action
+    self.aud = aud
+    self.audiences = audiences
+    self.consoleUrl = consoleUrl
+    self.jwksUrl = jwksUrl
+    self.origins = origins
+    self.projectRef = projectRef
+    self.siteRef = siteRef
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case action = "action"
+    case aud = "aud"
+    case audiences = "audiences"
+    case consoleUrl = "consoleUrl"
+    case jwksUrl = "jwksUrl"
+    case origins = "origins"
+    case projectRef = "projectRef"
+    case siteRef = "siteRef"
+    case success = "success"
+  }
+}
+
+public struct PagesAssertionAudiencesSetOptions: Codable, Sendable {
+  public var aud: String?
+  public var console: String?
+  public var execute: Bool?
+  public var origin: [String]?
+  public var project: String?
+  public var site: String?
+
+  public init(aud: String? = nil, console: String? = nil, execute: Bool? = nil, origin: [String]? = nil, project: String? = nil, site: String? = nil) {
+    self.aud = aud
+    self.console = console
+    self.execute = execute
+    self.origin = origin
+    self.project = project
+    self.site = site
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case aud = "aud"
+    case console = "console"
+    case execute = "execute"
+    case origin = "origin"
+    case project = "project"
+    case site = "site"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.aud {
+      body["aud"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.origin {
+      body["origin"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.site {
+      body["site"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PagesAssertionAudiencesSetReturn: Codable, Sendable {
+  public var action: String
+  public var aud: String
+  public var audiences: [RaviJSON]
+  public var consoleUrl: String
+  public var jwksUrl: String
+  public var origins: [String]
+  public var projectRef: String
+  public var siteRef: String
+  public var success: Bool
+
+  public init(action: String, aud: String, audiences: [RaviJSON], consoleUrl: String, jwksUrl: String, origins: [String], projectRef: String, siteRef: String, success: Bool) {
+    self.action = action
+    self.aud = aud
+    self.audiences = audiences
+    self.consoleUrl = consoleUrl
+    self.jwksUrl = jwksUrl
+    self.origins = origins
+    self.projectRef = projectRef
+    self.siteRef = siteRef
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case action = "action"
+    case aud = "aud"
+    case audiences = "audiences"
+    case consoleUrl = "consoleUrl"
+    case jwksUrl = "jwksUrl"
+    case origins = "origins"
+    case projectRef = "projectRef"
+    case siteRef = "siteRef"
+    case success = "success"
+  }
+}
+
+public struct PagesChatSetOptions: Codable, Sendable {
+  public var clearInstructions: Bool?
+  public var clearName: Bool?
+  public var clearRaviAgent: Bool?
+  public var clearTextModel: Bool?
+  public var console: String?
+  public var enabled: String?
+  public var execute: Bool?
+  public var instructions: String?
+  public var language: String?
+  public var name: String?
+  public var project: String?
+  public var raviAgent: String?
+  public var replyPolicy: String?
+  public var text: String?
+  public var textModel: String?
+  public var voice: String?
+
+  public init(clearInstructions: Bool? = nil, clearName: Bool? = nil, clearRaviAgent: Bool? = nil, clearTextModel: Bool? = nil, console: String? = nil, enabled: String? = nil, execute: Bool? = nil, instructions: String? = nil, language: String? = nil, name: String? = nil, project: String? = nil, raviAgent: String? = nil, replyPolicy: String? = nil, text: String? = nil, textModel: String? = nil, voice: String? = nil) {
+    self.clearInstructions = clearInstructions
+    self.clearName = clearName
+    self.clearRaviAgent = clearRaviAgent
+    self.clearTextModel = clearTextModel
+    self.console = console
+    self.enabled = enabled
+    self.execute = execute
+    self.instructions = instructions
+    self.language = language
+    self.name = name
+    self.project = project
+    self.raviAgent = raviAgent
+    self.replyPolicy = replyPolicy
+    self.text = text
+    self.textModel = textModel
+    self.voice = voice
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case clearInstructions = "clearInstructions"
+    case clearName = "clearName"
+    case clearRaviAgent = "clearRaviAgent"
+    case clearTextModel = "clearTextModel"
+    case console = "console"
+    case enabled = "enabled"
+    case execute = "execute"
+    case instructions = "instructions"
+    case language = "language"
+    case name = "name"
+    case project = "project"
+    case raviAgent = "raviAgent"
+    case replyPolicy = "replyPolicy"
+    case text = "text"
+    case textModel = "textModel"
+    case voice = "voice"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.clearInstructions {
+      body["clearInstructions"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.clearName {
+      body["clearName"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.clearRaviAgent {
+      body["clearRaviAgent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.clearTextModel {
+      body["clearTextModel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.enabled {
+      body["enabled"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.instructions {
+      body["instructions"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.language {
+      body["language"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.raviAgent {
+      body["raviAgent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.replyPolicy {
+      body["replyPolicy"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.text {
+      body["text"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.textModel {
+      body["textModel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.voice {
+      body["voice"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PagesChatSetReturn: Codable, Sendable {
+  public var changed: [String]
+  public var consoleUrl: String
+  public var featureEnabled: Bool
+  public var host: RaviJSON
+  public var projectRef: String
+  public var settings: RaviJSON
+  public var siteId: RaviJSON
+  public var siteRef: String
+  public var success: Bool
+  public var voices: [String]
+
+  public init(changed: [String], consoleUrl: String, featureEnabled: Bool, host: RaviJSON, projectRef: String, settings: RaviJSON, siteId: RaviJSON, siteRef: String, success: Bool, voices: [String]) {
+    self.changed = changed
+    self.consoleUrl = consoleUrl
+    self.featureEnabled = featureEnabled
+    self.host = host
+    self.projectRef = projectRef
+    self.settings = settings
+    self.siteId = siteId
+    self.siteRef = siteRef
+    self.success = success
+    self.voices = voices
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case consoleUrl = "consoleUrl"
+    case featureEnabled = "featureEnabled"
+    case host = "host"
+    case projectRef = "projectRef"
+    case settings = "settings"
+    case siteId = "siteId"
+    case siteRef = "siteRef"
+    case success = "success"
+    case voices = "voices"
+  }
+}
+
+public struct PagesChatShowOptions: Codable, Sendable {
+  public var console: String?
+  public var project: String?
+
+  public init(console: String? = nil, project: String? = nil) {
+    self.console = console
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PagesChatShowReturn: Codable, Sendable {
+  public var consoleUrl: String
+  public var featureEnabled: Bool
+  public var host: RaviJSON
+  public var projectRef: String
+  public var settings: RaviJSON
+  public var siteId: RaviJSON
+  public var siteRef: String
+  public var success: Bool
+  public var voices: [String]
+
+  public init(consoleUrl: String, featureEnabled: Bool, host: RaviJSON, projectRef: String, settings: RaviJSON, siteId: RaviJSON, siteRef: String, success: Bool, voices: [String]) {
+    self.consoleUrl = consoleUrl
+    self.featureEnabled = featureEnabled
+    self.host = host
+    self.projectRef = projectRef
+    self.settings = settings
+    self.siteId = siteId
+    self.siteRef = siteRef
+    self.success = success
+    self.voices = voices
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case consoleUrl = "consoleUrl"
+    case featureEnabled = "featureEnabled"
+    case host = "host"
+    case projectRef = "projectRef"
+    case settings = "settings"
+    case siteId = "siteId"
+    case siteRef = "siteRef"
+    case success = "success"
+    case voices = "voices"
+  }
+}
+
 public struct PagesCreateOptions: Codable, Sendable {
   public var console: String?
   public var defaultSite: Bool?
@@ -14887,6 +25262,54 @@ public struct PagesListReturn: Codable, Sendable {
     case pagination = "pagination"
     case projectRef = "projectRef"
     case sites = "sites"
+    case success = "success"
+    case total = "total"
+  }
+}
+
+public struct PagesOutdatedOptions: Codable, Sendable {
+  public var console: String?
+  public var project: String?
+
+  public init(console: String? = nil, project: String? = nil) {
+    self.console = console
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PagesOutdatedReturn: Codable, Sendable {
+  public var consoleUrl: String
+  public var items: [RaviJSON]
+  public var projectRef: String
+  public var success: Bool
+  public var total: Double
+
+  public init(consoleUrl: String, items: [RaviJSON], projectRef: String, success: Bool, total: Double) {
+    self.consoleUrl = consoleUrl
+    self.items = items
+    self.projectRef = projectRef
+    self.success = success
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case consoleUrl = "consoleUrl"
+    case items = "items"
+    case projectRef = "projectRef"
     case success = "success"
     case total = "total"
   }
@@ -15189,13 +25612,14 @@ public struct PagesPublishReturn: Codable, Sendable {
   public var publish: RaviJSON
   public var release: RaviJSON
   public var routes: [[String: RaviJSON]]
+  public var scope: RaviJSON
   public var site: RaviJSON
   public var success: Bool
   public var upload: RaviJSON
   public var uploadSession: RaviJSON
   public var url: RaviJSON
 
-  public init(artifact: RaviJSON, artifactVersion: RaviJSON, authenticated: Bool, consoleUrl: String, localSync: RaviJSON, publish: RaviJSON, release: RaviJSON, routes: [[String: RaviJSON]], site: RaviJSON, success: Bool, upload: RaviJSON, uploadSession: RaviJSON, url: RaviJSON) {
+  public init(artifact: RaviJSON, artifactVersion: RaviJSON, authenticated: Bool, consoleUrl: String, localSync: RaviJSON, publish: RaviJSON, release: RaviJSON, routes: [[String: RaviJSON]], scope: RaviJSON, site: RaviJSON, success: Bool, upload: RaviJSON, uploadSession: RaviJSON, url: RaviJSON) {
     self.artifact = artifact
     self.artifactVersion = artifactVersion
     self.authenticated = authenticated
@@ -15204,6 +25628,7 @@ public struct PagesPublishReturn: Codable, Sendable {
     self.publish = publish
     self.release = release
     self.routes = routes
+    self.scope = scope
     self.site = site
     self.success = success
     self.upload = upload
@@ -15220,6 +25645,7 @@ public struct PagesPublishReturn: Codable, Sendable {
     case publish = "publish"
     case release = "release"
     case routes = "routes"
+    case scope = "scope"
     case site = "site"
     case success = "success"
     case upload = "upload"
@@ -15294,6 +25720,168 @@ public struct PagesPublishedReturn: Codable, Sendable {
   }
 }
 
+public struct PagesReadOptions: Codable, Sendable {
+  public var console: String?
+  public var cursor: String?
+  public var customDomain: Bool?
+  public var format: String?
+  public var maxChars: String?
+  public var out: String?
+
+  public init(console: String? = nil, cursor: String? = nil, customDomain: Bool? = nil, format: String? = nil, maxChars: String? = nil, out: String? = nil) {
+    self.console = console
+    self.cursor = cursor
+    self.customDomain = customDomain
+    self.format = format
+    self.maxChars = maxChars
+    self.out = out
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case cursor = "cursor"
+    case customDomain = "customDomain"
+    case format = "format"
+    case maxChars = "maxChars"
+    case out = "out"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cursor {
+      body["cursor"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.customDomain {
+      body["customDomain"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.format {
+      body["format"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxChars {
+      body["maxChars"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.out {
+      body["out"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PagesReadReturn: Codable, Sendable {
+  public var consoleUrl: String
+  public var content: RaviJSON
+  public var contentTrust: String
+  public var download: RaviJSON?
+  public var links: [RaviJSON]
+  public var page: RaviJSON
+  public var publicOnly: Bool
+  public var routes: [RaviJSON]
+  public var signals: RaviJSON
+  public var success: Bool
+
+  public init(consoleUrl: String, content: RaviJSON, contentTrust: String, download: RaviJSON? = nil, links: [RaviJSON], page: RaviJSON, publicOnly: Bool, routes: [RaviJSON], signals: RaviJSON, success: Bool) {
+    self.consoleUrl = consoleUrl
+    self.content = content
+    self.contentTrust = contentTrust
+    self.download = download
+    self.links = links
+    self.page = page
+    self.publicOnly = publicOnly
+    self.routes = routes
+    self.signals = signals
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case consoleUrl = "consoleUrl"
+    case content = "content"
+    case contentTrust = "contentTrust"
+    case download = "download"
+    case links = "links"
+    case page = "page"
+    case publicOnly = "publicOnly"
+    case routes = "routes"
+    case signals = "signals"
+    case success = "success"
+  }
+}
+
+public struct PagesShareOptions: Codable, Sendable {
+  public var console: String?
+  public var execute: Bool?
+  public var expires: String?
+  public var reason: String?
+  public var site: Bool?
+  public var with: String?
+
+  public init(console: String? = nil, execute: Bool? = nil, expires: String? = nil, reason: String? = nil, site: Bool? = nil, with: String? = nil) {
+    self.console = console
+    self.execute = execute
+    self.expires = expires
+    self.reason = reason
+    self.site = site
+    self.with = with
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case execute = "execute"
+    case expires = "expires"
+    case reason = "reason"
+    case site = "site"
+    case with = "with"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.expires {
+      body["expires"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.site {
+      body["site"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.with {
+      body["with"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PagesShareReturn: Codable, Sendable {
+  public var actedBy: RaviJSON
+  public var consoleUrl: String
+  public var created: Bool
+  public var grant: RaviJSON
+  public var success: Bool
+  public var userCreated: Bool
+
+  public init(actedBy: RaviJSON, consoleUrl: String, created: Bool, grant: RaviJSON, success: Bool, userCreated: Bool) {
+    self.actedBy = actedBy
+    self.consoleUrl = consoleUrl
+    self.created = created
+    self.grant = grant
+    self.success = success
+    self.userCreated = userCreated
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case actedBy = "actedBy"
+    case consoleUrl = "consoleUrl"
+    case created = "created"
+    case grant = "grant"
+    case success = "success"
+    case userCreated = "userCreated"
+  }
+}
+
 public struct PagesShipOptions: Codable, Sendable {
   public var body: String?
   public var console: String?
@@ -15301,21 +25889,27 @@ public struct PagesShipOptions: Codable, Sendable {
   public var entrypoint: String?
   public var execute: Bool?
   public var html: String?
+  public var membersBestEffort: Bool?
   public var project: String?
   public var route: String?
+  public var theme: String?
   public var title: String?
+  public var uses: [String]?
   public var visibility: String?
 
-  public init(body: String? = nil, console: String? = nil, dir: String? = nil, entrypoint: String? = nil, execute: Bool? = nil, html: String? = nil, project: String? = nil, route: String? = nil, title: String? = nil, visibility: String? = nil) {
+  public init(body: String? = nil, console: String? = nil, dir: String? = nil, entrypoint: String? = nil, execute: Bool? = nil, html: String? = nil, membersBestEffort: Bool? = nil, project: String? = nil, route: String? = nil, theme: String? = nil, title: String? = nil, uses: [String]? = nil, visibility: String? = nil) {
     self.body = body
     self.console = console
     self.dir = dir
     self.entrypoint = entrypoint
     self.execute = execute
     self.html = html
+    self.membersBestEffort = membersBestEffort
     self.project = project
     self.route = route
+    self.theme = theme
     self.title = title
+    self.uses = uses
     self.visibility = visibility
   }
 
@@ -15326,9 +25920,12 @@ public struct PagesShipOptions: Codable, Sendable {
     case entrypoint = "entrypoint"
     case execute = "execute"
     case html = "html"
+    case membersBestEffort = "membersBestEffort"
     case project = "project"
     case route = "route"
+    case theme = "theme"
     case title = "title"
+    case uses = "uses"
     case visibility = "visibility"
   }
 
@@ -15351,14 +25948,23 @@ public struct PagesShipOptions: Codable, Sendable {
     if let value = self.html {
       body["html"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.membersBestEffort {
+      body["membersBestEffort"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.project {
       body["project"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.route {
       body["route"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.theme {
+      body["theme"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.title {
       body["title"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.uses {
+      body["uses"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.visibility {
       body["visibility"] = try RaviJSON.fromEncodable(value)
@@ -15368,31 +25974,103 @@ public struct PagesShipOptions: Codable, Sendable {
 
 public struct PagesShipReturn: Codable, Sendable {
   public var artifactId: RaviJSON
+  public var commentFollow: RaviJSON
+  public var kit: RaviJSON
+  public var presentation: RaviJSON
   public var route: String
   public var site: [String: RaviJSON]
   public var slug: String
   public var success: Bool
   public var url: RaviJSON
+  public var uses: [String]?
   public var visibility: String
+  public var warnings: [String]?
 
-  public init(artifactId: RaviJSON, route: String, site: [String: RaviJSON], slug: String, success: Bool, url: RaviJSON, visibility: String) {
+  public init(artifactId: RaviJSON, commentFollow: RaviJSON, kit: RaviJSON, presentation: RaviJSON, route: String, site: [String: RaviJSON], slug: String, success: Bool, url: RaviJSON, uses: [String]? = nil, visibility: String, warnings: [String]? = nil) {
     self.artifactId = artifactId
+    self.commentFollow = commentFollow
+    self.kit = kit
+    self.presentation = presentation
     self.route = route
     self.site = site
     self.slug = slug
     self.success = success
     self.url = url
+    self.uses = uses
     self.visibility = visibility
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
     case artifactId = "artifactId"
+    case commentFollow = "commentFollow"
+    case kit = "kit"
+    case presentation = "presentation"
     case route = "route"
     case site = "site"
     case slug = "slug"
     case success = "success"
     case url = "url"
+    case uses = "uses"
     case visibility = "visibility"
+    case warnings = "warnings"
+  }
+}
+
+public struct PagesUnshareOptions: Codable, Sendable {
+  public var console: String?
+  public var grant: String?
+  public var site: Bool?
+  public var with: String?
+
+  public init(console: String? = nil, grant: String? = nil, site: Bool? = nil, with: String? = nil) {
+    self.console = console
+    self.grant = grant
+    self.site = site
+    self.with = with
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case console = "console"
+    case grant = "grant"
+    case site = "site"
+    case with = "with"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.grant {
+      body["grant"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.site {
+      body["site"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.with {
+      body["with"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PagesUnshareReturn: Codable, Sendable {
+  public var actedBy: RaviJSON
+  public var consoleUrl: String
+  public var revoked: Bool
+  public var success: Bool
+
+  public init(actedBy: RaviJSON, consoleUrl: String, revoked: Bool, success: Bool) {
+    self.actedBy = actedBy
+    self.consoleUrl = consoleUrl
+    self.revoked = revoked
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case actedBy = "actedBy"
+    case consoleUrl = "consoleUrl"
+    case revoked = "revoked"
+    case success = "success"
   }
 }
 
@@ -15562,15 +26240,21 @@ public struct PermissionsAllowOptions: Codable, Sendable {
   public var agent: String?
   public var apply: Bool?
   public var capabilities: String?
+  public var chat: String?
+  public var chatTag: String?
   public var description: String?
+  public var force: Bool?
   public var label: String?
   public var to: String?
 
-  public init(agent: String? = nil, apply: Bool? = nil, capabilities: String? = nil, description: String? = nil, label: String? = nil, to: String? = nil) {
+  public init(agent: String? = nil, apply: Bool? = nil, capabilities: String? = nil, chat: String? = nil, chatTag: String? = nil, description: String? = nil, force: Bool? = nil, label: String? = nil, to: String? = nil) {
     self.agent = agent
     self.apply = apply
     self.capabilities = capabilities
+    self.chat = chat
+    self.chatTag = chatTag
     self.description = description
+    self.force = force
     self.label = label
     self.to = to
   }
@@ -15579,7 +26263,10 @@ public struct PermissionsAllowOptions: Codable, Sendable {
     case agent = "agent"
     case apply = "apply"
     case capabilities = "capabilities"
+    case chat = "chat"
+    case chatTag = "chatTag"
     case description = "description"
+    case force = "force"
     case label = "label"
     case to = "to"
   }
@@ -15594,8 +26281,17 @@ public struct PermissionsAllowOptions: Codable, Sendable {
     if let value = self.capabilities {
       body["capabilities"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.chat {
+      body["chat"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.chatTag {
+      body["chatTag"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.description {
       body["description"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.force {
+      body["force"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.label {
       body["label"] = try RaviJSON.fromEncodable(value)
@@ -15610,25 +26306,33 @@ public struct PermissionsAllowReturn: Codable, Sendable {
   public var agentCeilings: [String]
   public var capabilities: [RaviJSON]
   public var changedCount: Double
+  public var confirmation: RaviJSON
   public var description: String?
   public var dryRun: Bool
+  public var force: Bool
+  public var hints: [String]
   public var label: String
   public var nextCommand: String?
   public var operations: [RaviJSON]
   public var profile: String
+  public var scopes: [RaviJSON]
   public var tagSlug: String
   public var targets: [RaviJSON]
 
-  public init(agentCeilings: [String], capabilities: [RaviJSON], changedCount: Double, description: String? = nil, dryRun: Bool, label: String, nextCommand: String? = nil, operations: [RaviJSON], profile: String, tagSlug: String, targets: [RaviJSON]) {
+  public init(agentCeilings: [String], capabilities: [RaviJSON], changedCount: Double, confirmation: RaviJSON, description: String? = nil, dryRun: Bool, force: Bool, hints: [String], label: String, nextCommand: String? = nil, operations: [RaviJSON], profile: String, scopes: [RaviJSON], tagSlug: String, targets: [RaviJSON]) {
     self.agentCeilings = agentCeilings
     self.capabilities = capabilities
     self.changedCount = changedCount
+    self.confirmation = confirmation
     self.description = description
     self.dryRun = dryRun
+    self.force = force
+    self.hints = hints
     self.label = label
     self.nextCommand = nextCommand
     self.operations = operations
     self.profile = profile
+    self.scopes = scopes
     self.tagSlug = tagSlug
     self.targets = targets
   }
@@ -15637,12 +26341,16 @@ public struct PermissionsAllowReturn: Codable, Sendable {
     case agentCeilings = "agentCeilings"
     case capabilities = "capabilities"
     case changedCount = "changedCount"
+    case confirmation = "confirmation"
     case description = "description"
     case dryRun = "dryRun"
+    case force = "force"
+    case hints = "hints"
     case label = "label"
     case nextCommand = "nextCommand"
     case operations = "operations"
     case profile = "profile"
+    case scopes = "scopes"
     case tagSlug = "tagSlug"
     case targets = "targets"
   }
@@ -15705,6 +26413,297 @@ public struct PermissionsCheckReturn: Codable, Sendable {
   }
 }
 
+public struct PermissionsDenyOptions: Codable, Sendable {
+  public var apply: Bool?
+  public var chat: String?
+  public var chatTag: String?
+  public var force: Bool?
+  public var to: String?
+
+  public init(apply: Bool? = nil, chat: String? = nil, chatTag: String? = nil, force: Bool? = nil, to: String? = nil) {
+    self.apply = apply
+    self.chat = chat
+    self.chatTag = chatTag
+    self.force = force
+    self.to = to
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case apply = "apply"
+    case chat = "chat"
+    case chatTag = "chatTag"
+    case force = "force"
+    case to = "to"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.apply {
+      body["apply"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.chat {
+      body["chat"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.chatTag {
+      body["chatTag"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.force {
+      body["force"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.to {
+      body["to"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PermissionsDenyReturn: Codable, Sendable {
+  public var capabilities: [RaviJSON]
+  public var changedCount: Double
+  public var confirmation: RaviJSON
+  public var dryRun: Bool
+  public var force: Bool
+  public var hints: [String]
+  public var nextCommand: String?
+  public var operations: [RaviJSON]
+  public var profile: String
+  public var scopes: [RaviJSON]
+  public var tagSlug: String
+  public var targets: [RaviJSON]
+
+  public init(capabilities: [RaviJSON], changedCount: Double, confirmation: RaviJSON, dryRun: Bool, force: Bool, hints: [String], nextCommand: String? = nil, operations: [RaviJSON], profile: String, scopes: [RaviJSON], tagSlug: String, targets: [RaviJSON]) {
+    self.capabilities = capabilities
+    self.changedCount = changedCount
+    self.confirmation = confirmation
+    self.dryRun = dryRun
+    self.force = force
+    self.hints = hints
+    self.nextCommand = nextCommand
+    self.operations = operations
+    self.profile = profile
+    self.scopes = scopes
+    self.tagSlug = tagSlug
+    self.targets = targets
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case capabilities = "capabilities"
+    case changedCount = "changedCount"
+    case confirmation = "confirmation"
+    case dryRun = "dryRun"
+    case force = "force"
+    case hints = "hints"
+    case nextCommand = "nextCommand"
+    case operations = "operations"
+    case profile = "profile"
+    case scopes = "scopes"
+    case tagSlug = "tagSlug"
+    case targets = "targets"
+  }
+}
+
+public struct PermissionsDiffOptions: Codable, Sendable {
+  public var days: String?
+  public var replay: Bool?
+
+  public init(days: String? = nil, replay: Bool? = nil) {
+    self.days = days
+    self.replay = replay
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case days = "days"
+    case replay = "replay"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.days {
+      body["days"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.replay {
+      body["replay"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PermissionsDiffReturn: Codable, Sendable {
+  public var compared: Double
+  public var coveredDays: Double
+  public var days: Double
+  public var different: [RaviJSON]
+  public var excludedTaskSelf: Double
+  public var missingDecision: [RaviJSON]
+  public var readyToMove: Bool
+  public var recordingStartedAt: RaviJSON
+  public var same: Double
+  public var sinceMs: Double
+  public var truncated: Bool
+  public var unavailable: [RaviJSON]
+  public var windowCovered: Bool
+
+  public init(compared: Double, coveredDays: Double, days: Double, different: [RaviJSON], excludedTaskSelf: Double, missingDecision: [RaviJSON], readyToMove: Bool, recordingStartedAt: RaviJSON, same: Double, sinceMs: Double, truncated: Bool, unavailable: [RaviJSON], windowCovered: Bool) {
+    self.compared = compared
+    self.coveredDays = coveredDays
+    self.days = days
+    self.different = different
+    self.excludedTaskSelf = excludedTaskSelf
+    self.missingDecision = missingDecision
+    self.readyToMove = readyToMove
+    self.recordingStartedAt = recordingStartedAt
+    self.same = same
+    self.sinceMs = sinceMs
+    self.truncated = truncated
+    self.unavailable = unavailable
+    self.windowCovered = windowCovered
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case compared = "compared"
+    case coveredDays = "coveredDays"
+    case days = "days"
+    case different = "different"
+    case excludedTaskSelf = "excludedTaskSelf"
+    case missingDecision = "missingDecision"
+    case readyToMove = "readyToMove"
+    case recordingStartedAt = "recordingStartedAt"
+    case same = "same"
+    case sinceMs = "sinceMs"
+    case truncated = "truncated"
+    case unavailable = "unavailable"
+    case windowCovered = "windowCovered"
+  }
+}
+
+public struct PermissionsInventoryOptions: Codable, Sendable {
+  public var code: Bool?
+  public var root: String?
+
+  public init(code: Bool? = nil, root: String? = nil) {
+    self.code = code
+    self.root = root
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case code = "code"
+    case root = "root"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.code {
+      body["code"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.root {
+      body["root"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PermissionsInventoryReturn: Codable, Sendable {
+  public var code: RaviJSON
+  public var data: RaviJSON
+
+  public init(code: RaviJSON, data: RaviJSON) {
+    self.code = code
+    self.data = data
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case code = "code"
+    case data = "data"
+  }
+}
+
+public struct PermissionsListOptions: Codable, Sendable {
+  public var chat: String?
+  public var chatTag: String?
+  public var force: Bool?
+  public var limit: String?
+  public var offset: String?
+  public var profile: String?
+  public var to: String?
+
+  public init(chat: String? = nil, chatTag: String? = nil, force: Bool? = nil, limit: String? = nil, offset: String? = nil, profile: String? = nil, to: String? = nil) {
+    self.chat = chat
+    self.chatTag = chatTag
+    self.force = force
+    self.limit = limit
+    self.offset = offset
+    self.profile = profile
+    self.to = to
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case chat = "chat"
+    case chatTag = "chatTag"
+    case force = "force"
+    case limit = "limit"
+    case offset = "offset"
+    case profile = "profile"
+    case to = "to"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.chat {
+      body["chat"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.chatTag {
+      body["chatTag"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.force {
+      body["force"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.profile {
+      body["profile"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.to {
+      body["to"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PermissionsListReturn: Codable, Sendable {
+  public var confirmation: RaviJSON
+  public var everyScope: Bool?
+  public var force: Bool
+  public var grants: [RaviJSON]
+  public var hints: [String]
+  public var overlays: [RaviJSON]
+  public var pagination: RaviJSON
+  public var scopes: [RaviJSON]
+  public var targets: [RaviJSON]
+  public var total: Double
+
+  public init(confirmation: RaviJSON, everyScope: Bool? = nil, force: Bool, grants: [RaviJSON], hints: [String], overlays: [RaviJSON], pagination: RaviJSON, scopes: [RaviJSON], targets: [RaviJSON], total: Double) {
+    self.confirmation = confirmation
+    self.everyScope = everyScope
+    self.force = force
+    self.grants = grants
+    self.hints = hints
+    self.overlays = overlays
+    self.pagination = pagination
+    self.scopes = scopes
+    self.targets = targets
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case confirmation = "confirmation"
+    case everyScope = "everyScope"
+    case force = "force"
+    case grants = "grants"
+    case hints = "hints"
+    case overlays = "overlays"
+    case pagination = "pagination"
+    case scopes = "scopes"
+    case targets = "targets"
+    case total = "total"
+  }
+}
+
 public struct PermissionsMaterializeOptions: Codable, Sendable {
   public var subjectId: String?
   public var subjectType: String?
@@ -15731,12 +26730,14 @@ public struct PermissionsMaterializeOptions: Codable, Sendable {
 
 public struct PermissionsMaterializeReturn: Codable, Sendable {
   public var capabilities: [RaviJSON]
+  public var chatGrants: [RaviJSON]?
   public var guidance: RaviJSON
   public var profile: String?
   public var subject: RaviJSON
 
-  public init(capabilities: [RaviJSON], guidance: RaviJSON, profile: String? = nil, subject: RaviJSON) {
+  public init(capabilities: [RaviJSON], chatGrants: [RaviJSON]? = nil, guidance: RaviJSON, profile: String? = nil, subject: RaviJSON) {
     self.capabilities = capabilities
+    self.chatGrants = chatGrants
     self.guidance = guidance
     self.profile = profile
     self.subject = subject
@@ -15744,26 +26745,171 @@ public struct PermissionsMaterializeReturn: Codable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case capabilities = "capabilities"
+    case chatGrants = "chatGrants"
     case guidance = "guidance"
     case profile = "profile"
     case subject = "subject"
   }
 }
 
+public struct PermissionsRequestOptions: Codable, Sendable {
+  public var agent: String?
+  public var chat: String?
+  public var execute: Bool?
+  public var to: String?
+
+  public init(agent: String? = nil, chat: String? = nil, execute: Bool? = nil, to: String? = nil) {
+    self.agent = agent
+    self.chat = chat
+    self.execute = execute
+    self.to = to
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case chat = "chat"
+    case execute = "execute"
+    case to = "to"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.chat {
+      body["chat"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.to {
+      body["to"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PermissionsRequestReturn: Codable, Sendable {
+  public var agent: String
+  public var chatId: String?
+  public var contactId: String?
+  public var deliveries: [RaviJSON]
+  public var expiresAt: Double
+  public var hints: [String]
+  public var profile: String
+  public var raiseExecutorCeiling: Bool?
+  public var requestId: String
+  public var reused: Bool
+  public var status: String
+
+  public init(agent: String, chatId: String? = nil, contactId: String? = nil, deliveries: [RaviJSON], expiresAt: Double, hints: [String], profile: String, raiseExecutorCeiling: Bool? = nil, requestId: String, reused: Bool, status: String) {
+    self.agent = agent
+    self.chatId = chatId
+    self.contactId = contactId
+    self.deliveries = deliveries
+    self.expiresAt = expiresAt
+    self.hints = hints
+    self.profile = profile
+    self.raiseExecutorCeiling = raiseExecutorCeiling
+    self.requestId = requestId
+    self.reused = reused
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case chatId = "chatId"
+    case contactId = "contactId"
+    case deliveries = "deliveries"
+    case expiresAt = "expiresAt"
+    case hints = "hints"
+    case profile = "profile"
+    case raiseExecutorCeiling = "raiseExecutorCeiling"
+    case requestId = "requestId"
+    case reused = "reused"
+    case status = "status"
+  }
+}
+
+public struct PermissionsRequestStatusReturn: Codable, Sendable {
+  public var agent: String
+  public var app: String?
+  public var applied: Bool
+  public var chatId: String?
+  public var command: String?
+  public var contactId: String?
+  public var decidedByContactId: RaviJSON
+  public var decidedVia: RaviJSON
+  public var deliveries: [RaviJSON]
+  public var expiresAt: Double
+  public var profile: String
+  public var raiseExecutorCeiling: Bool?
+  public var reason: RaviJSON?
+  public var requestId: String
+  public var status: String
+  public var target: String?
+
+  public init(agent: String, app: String? = nil, applied: Bool, chatId: String? = nil, command: String? = nil, contactId: String? = nil, decidedByContactId: RaviJSON, decidedVia: RaviJSON, deliveries: [RaviJSON], expiresAt: Double, profile: String, raiseExecutorCeiling: Bool? = nil, reason: RaviJSON? = nil, requestId: String, status: String, target: String? = nil) {
+    self.agent = agent
+    self.app = app
+    self.applied = applied
+    self.chatId = chatId
+    self.command = command
+    self.contactId = contactId
+    self.decidedByContactId = decidedByContactId
+    self.decidedVia = decidedVia
+    self.deliveries = deliveries
+    self.expiresAt = expiresAt
+    self.profile = profile
+    self.raiseExecutorCeiling = raiseExecutorCeiling
+    self.reason = reason
+    self.requestId = requestId
+    self.status = status
+    self.target = target
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case app = "app"
+    case applied = "applied"
+    case chatId = "chatId"
+    case command = "command"
+    case contactId = "contactId"
+    case decidedByContactId = "decidedByContactId"
+    case decidedVia = "decidedVia"
+    case deliveries = "deliveries"
+    case expiresAt = "expiresAt"
+    case profile = "profile"
+    case raiseExecutorCeiling = "raiseExecutorCeiling"
+    case reason = "reason"
+    case requestId = "requestId"
+    case status = "status"
+    case target = "target"
+  }
+}
+
 public struct PermissionsResolveOptions: Codable, Sendable {
   public var apply: Bool?
   public var capabilities: String?
+  public var chat: String?
+  public var chatTag: String?
+  public var force: Bool?
   public var profile: String?
 
-  public init(apply: Bool? = nil, capabilities: String? = nil, profile: String? = nil) {
+  public init(apply: Bool? = nil, capabilities: String? = nil, chat: String? = nil, chatTag: String? = nil, force: Bool? = nil, profile: String? = nil) {
     self.apply = apply
     self.capabilities = capabilities
+    self.chat = chat
+    self.chatTag = chatTag
+    self.force = force
     self.profile = profile
   }
 
   enum CodingKeys: String, CodingKey {
     case apply = "apply"
     case capabilities = "capabilities"
+    case chat = "chat"
+    case chatTag = "chatTag"
+    case force = "force"
     case profile = "profile"
   }
 
@@ -15773,6 +26919,15 @@ public struct PermissionsResolveOptions: Codable, Sendable {
     }
     if let value = self.capabilities {
       body["capabilities"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.chat {
+      body["chat"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.chatTag {
+      body["chatTag"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.force {
+      body["force"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.profile {
       body["profile"] = try RaviJSON.fromEncodable(value)
@@ -15784,29 +26939,37 @@ public struct PermissionsResolveReturn: Codable, Sendable {
   public var agentCeilings: [String]
   public var capabilities: [RaviJSON]
   public var changedCount: Double
+  public var confirmation: RaviJSON
   public var denial: RaviJSON
   public var description: String?
   public var dryRun: Bool
+  public var force: Bool
   public var guidance: RaviJSON?
+  public var hints: [String]
   public var label: String
   public var nextCommand: String?
   public var operations: [RaviJSON]
   public var profile: String
+  public var scopes: [RaviJSON]
   public var tagSlug: String
   public var targets: [RaviJSON]
 
-  public init(agentCeilings: [String], capabilities: [RaviJSON], changedCount: Double, denial: RaviJSON, description: String? = nil, dryRun: Bool, guidance: RaviJSON? = nil, label: String, nextCommand: String? = nil, operations: [RaviJSON], profile: String, tagSlug: String, targets: [RaviJSON]) {
+  public init(agentCeilings: [String], capabilities: [RaviJSON], changedCount: Double, confirmation: RaviJSON, denial: RaviJSON, description: String? = nil, dryRun: Bool, force: Bool, guidance: RaviJSON? = nil, hints: [String], label: String, nextCommand: String? = nil, operations: [RaviJSON], profile: String, scopes: [RaviJSON], tagSlug: String, targets: [RaviJSON]) {
     self.agentCeilings = agentCeilings
     self.capabilities = capabilities
     self.changedCount = changedCount
+    self.confirmation = confirmation
     self.denial = denial
     self.description = description
     self.dryRun = dryRun
+    self.force = force
     self.guidance = guidance
+    self.hints = hints
     self.label = label
     self.nextCommand = nextCommand
     self.operations = operations
     self.profile = profile
+    self.scopes = scopes
     self.tagSlug = tagSlug
     self.targets = targets
   }
@@ -15815,16 +26978,92 @@ public struct PermissionsResolveReturn: Codable, Sendable {
     case agentCeilings = "agentCeilings"
     case capabilities = "capabilities"
     case changedCount = "changedCount"
+    case confirmation = "confirmation"
     case denial = "denial"
     case description = "description"
     case dryRun = "dryRun"
+    case force = "force"
     case guidance = "guidance"
+    case hints = "hints"
     case label = "label"
     case nextCommand = "nextCommand"
     case operations = "operations"
     case profile = "profile"
+    case scopes = "scopes"
     case tagSlug = "tagSlug"
     case targets = "targets"
+  }
+}
+
+public struct PermissionsShowOptions: Codable, Sendable {
+  public var agent: String?
+  public var chat: String?
+
+  public init(agent: String? = nil, chat: String? = nil) {
+    self.agent = agent
+    self.chat = chat
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case chat = "chat"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.chat {
+      body["chat"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct PermissionsShowReturn: Codable, Sendable {
+  public var agentId: String
+  public var breakGlass: String
+  public var capabilityCount: Double
+  public var ceilingCount: Double
+  public var chatId: String
+  public var chatLabel: String
+  public var contactId: String
+  public var contactName: RaviJSON
+  public var denied: [String]
+  public var hash: String
+  public var sentence: String
+  public var source: String
+  public var sources: [String]
+
+  public init(agentId: String, breakGlass: String, capabilityCount: Double, ceilingCount: Double, chatId: String, chatLabel: String, contactId: String, contactName: RaviJSON, denied: [String], hash: String, sentence: String, source: String, sources: [String]) {
+    self.agentId = agentId
+    self.breakGlass = breakGlass
+    self.capabilityCount = capabilityCount
+    self.ceilingCount = ceilingCount
+    self.chatId = chatId
+    self.chatLabel = chatLabel
+    self.contactId = contactId
+    self.contactName = contactName
+    self.denied = denied
+    self.hash = hash
+    self.sentence = sentence
+    self.source = source
+    self.sources = sources
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agentId = "agentId"
+    case breakGlass = "breakGlass"
+    case capabilityCount = "capabilityCount"
+    case ceilingCount = "ceilingCount"
+    case chatId = "chatId"
+    case chatLabel = "chatLabel"
+    case contactId = "contactId"
+    case contactName = "contactName"
+    case denied = "denied"
+    case hash = "hash"
+    case sentence = "sentence"
+    case source = "source"
+    case sources = "sources"
   }
 }
 
@@ -15852,262 +27091,201 @@ public struct PermissionsStatusReturn: Codable, Sendable {
   }
 }
 
-public struct ProjectsCreateOptions: Codable, Sendable {
-  public var hypothesis: String?
-  public var lastSignalAt: String?
-  public var nextStep: String?
-  public var ownerAgent: String?
-  public var session: String?
-  public var slug: String?
-  public var status: String?
-  public var summary: String?
-
-  public init(hypothesis: String? = nil, lastSignalAt: String? = nil, nextStep: String? = nil, ownerAgent: String? = nil, session: String? = nil, slug: String? = nil, status: String? = nil, summary: String? = nil) {
-    self.hypothesis = hypothesis
-    self.lastSignalAt = lastSignalAt
-    self.nextStep = nextStep
-    self.ownerAgent = ownerAgent
-    self.session = session
-    self.slug = slug
-    self.status = status
-    self.summary = summary
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case hypothesis = "hypothesis"
-    case lastSignalAt = "lastSignalAt"
-    case nextStep = "nextStep"
-    case ownerAgent = "ownerAgent"
-    case session = "session"
-    case slug = "slug"
-    case status = "status"
-    case summary = "summary"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.hypothesis {
-      body["hypothesis"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.lastSignalAt {
-      body["lastSignalAt"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.nextStep {
-      body["nextStep"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.ownerAgent {
-      body["ownerAgent"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.session {
-      body["session"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.slug {
-      body["slug"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.status {
-      body["status"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.summary {
-      body["summary"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public typealias ProjectsCreateReturn = [String: RaviJSON]
-
-public struct ProjectsFixturesSeedOptions: Codable, Sendable {
+public struct PrPublishOptions: Codable, Sendable {
+  public var base: String?
+  public var bodyFile: String?
+  public var dryRun: Bool?
   public var execute: Bool?
-  public var ownerAgent: String?
+  public var expectSha: String?
+  public var replySession: String?
+  public var repo: String?
+  public var title: String?
 
-  public init(execute: Bool? = nil, ownerAgent: String? = nil) {
+  public init(base: String? = nil, bodyFile: String? = nil, dryRun: Bool? = nil, execute: Bool? = nil, expectSha: String? = nil, replySession: String? = nil, repo: String? = nil, title: String? = nil) {
+    self.base = base
+    self.bodyFile = bodyFile
+    self.dryRun = dryRun
     self.execute = execute
-    self.ownerAgent = ownerAgent
+    self.expectSha = expectSha
+    self.replySession = replySession
+    self.repo = repo
+    self.title = title
   }
 
   enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case bodyFile = "bodyFile"
+    case dryRun = "dryRun"
     case execute = "execute"
-    case ownerAgent = "ownerAgent"
+    case expectSha = "expectSha"
+    case replySession = "replySession"
+    case repo = "repo"
+    case title = "title"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.base {
+      body["base"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.bodyFile {
+      body["bodyFile"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dryRun {
+      body["dryRun"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.execute {
       body["execute"] = try RaviJSON.fromEncodable(value)
     }
-    if let value = self.ownerAgent {
-      body["ownerAgent"] = try RaviJSON.fromEncodable(value)
+    if let value = self.expectSha {
+      body["expectSha"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.replySession {
+      body["replySession"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.repo {
+      body["repo"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.title {
+      body["title"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
 
-public struct ProjectsFixturesSeedReturn: Codable, Sendable {
-  public var fixtures: [[String: RaviJSON]]
-  public var total: Double
+public struct PrPublishReturn: Codable, Sendable {
+  public var attemptId: String
+  public var base: String
+  public var checks: RaviJSON
+  public var follow: RaviJSON
+  public var head: String
+  public var localSha: String
+  public var pr: RaviJSON
+  public var publicationId: String
+  public var remoteSha: String
+  public var repo: String
+  public var treeSha: String
 
-  public init(fixtures: [[String: RaviJSON]], total: Double) {
-    self.fixtures = fixtures
-    self.total = total
+  public init(attemptId: String, base: String, checks: RaviJSON, follow: RaviJSON, head: String, localSha: String, pr: RaviJSON, publicationId: String, remoteSha: String, repo: String, treeSha: String) {
+    self.attemptId = attemptId
+    self.base = base
+    self.checks = checks
+    self.follow = follow
+    self.head = head
+    self.localSha = localSha
+    self.pr = pr
+    self.publicationId = publicationId
+    self.remoteSha = remoteSha
+    self.repo = repo
+    self.treeSha = treeSha
   }
 
   enum CodingKeys: String, CodingKey {
-    case fixtures = "fixtures"
-    case total = "total"
+    case attemptId = "attemptId"
+    case base = "base"
+    case checks = "checks"
+    case follow = "follow"
+    case head = "head"
+    case localSha = "localSha"
+    case pr = "pr"
+    case publicationId = "publicationId"
+    case remoteSha = "remoteSha"
+    case repo = "repo"
+    case treeSha = "treeSha"
   }
 }
 
-public struct ProjectsInitOptions: Codable, Sendable {
-  public var hypothesis: String?
-  public var lastSignalAt: String?
-  public var nextStep: String?
-  public var ownerAgent: String?
-  public var resource: [String]?
-  public var session: String?
-  public var slug: String?
-  public var status: String?
-  public var summary: String?
-  public var workflowRun: [String]?
-  public var workflowTemplate: [String]?
+public struct ProjectsCreateOptions: Codable, Sendable {
+  public var console: String?
+  public var defaultPageSite: RaviJSON?
+  public var description: String?
+  public var execute: Bool?
+  public var name: String?
+  public var visibility: String?
 
-  public init(hypothesis: String? = nil, lastSignalAt: String? = nil, nextStep: String? = nil, ownerAgent: String? = nil, resource: [String]? = nil, session: String? = nil, slug: String? = nil, status: String? = nil, summary: String? = nil, workflowRun: [String]? = nil, workflowTemplate: [String]? = nil) {
-    self.hypothesis = hypothesis
-    self.lastSignalAt = lastSignalAt
-    self.nextStep = nextStep
-    self.ownerAgent = ownerAgent
-    self.resource = resource
-    self.session = session
-    self.slug = slug
-    self.status = status
-    self.summary = summary
-    self.workflowRun = workflowRun
-    self.workflowTemplate = workflowTemplate
+  public init(console: String? = nil, defaultPageSite: RaviJSON? = nil, description: String? = nil, execute: Bool? = nil, name: String? = nil, visibility: String? = nil) {
+    self.console = console
+    self.defaultPageSite = defaultPageSite
+    self.description = description
+    self.execute = execute
+    self.name = name
+    self.visibility = visibility
   }
 
   enum CodingKeys: String, CodingKey {
-    case hypothesis = "hypothesis"
-    case lastSignalAt = "lastSignalAt"
-    case nextStep = "nextStep"
-    case ownerAgent = "ownerAgent"
-    case resource = "resource"
-    case session = "session"
-    case slug = "slug"
-    case status = "status"
-    case summary = "summary"
-    case workflowRun = "workflowRun"
-    case workflowTemplate = "workflowTemplate"
+    case console = "console"
+    case defaultPageSite = "defaultPageSite"
+    case description = "description"
+    case execute = "execute"
+    case name = "name"
+    case visibility = "visibility"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.hypothesis {
-      body["hypothesis"] = try RaviJSON.fromEncodable(value)
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
     }
-    if let value = self.lastSignalAt {
-      body["lastSignalAt"] = try RaviJSON.fromEncodable(value)
+    if let value = self.defaultPageSite {
+      body["defaultPageSite"] = try RaviJSON.fromEncodable(value)
     }
-    if let value = self.nextStep {
-      body["nextStep"] = try RaviJSON.fromEncodable(value)
+    if let value = self.description {
+      body["description"] = try RaviJSON.fromEncodable(value)
     }
-    if let value = self.ownerAgent {
-      body["ownerAgent"] = try RaviJSON.fromEncodable(value)
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
     }
-    if let value = self.resource {
-      body["resource"] = try RaviJSON.fromEncodable(value)
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
     }
-    if let value = self.session {
-      body["session"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.slug {
-      body["slug"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.status {
-      body["status"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.summary {
-      body["summary"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.workflowRun {
-      body["workflowRun"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.workflowTemplate {
-      body["workflowTemplate"] = try RaviJSON.fromEncodable(value)
+    if let value = self.visibility {
+      body["visibility"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
 
-public struct ProjectsInitReturn: Codable, Sendable {
-  public var details: [String: RaviJSON]
-  public var workflows: [[String: RaviJSON]]
+public struct ProjectsCreateReturn: Codable, Sendable {
+  public var consoleUrl: String
+  public var project: [String: RaviJSON]
+  public var redirectTo: RaviJSON
+  public var success: Bool
 
-  public init(details: [String: RaviJSON], workflows: [[String: RaviJSON]]) {
-    self.details = details
-    self.workflows = workflows
+  public init(consoleUrl: String, project: [String: RaviJSON], redirectTo: RaviJSON, success: Bool) {
+    self.consoleUrl = consoleUrl
+    self.project = project
+    self.redirectTo = redirectTo
+    self.success = success
   }
 
   enum CodingKeys: String, CodingKey {
-    case details = "details"
-    case workflows = "workflows"
+    case consoleUrl = "consoleUrl"
+    case project = "project"
+    case redirectTo = "redirectTo"
+    case success = "success"
   }
 }
-
-public struct ProjectsLinkOptions: Codable, Sendable {
-  public var label: String?
-  public var meta: String?
-  public var resourceType: String?
-  public var role: String?
-
-  public init(label: String? = nil, meta: String? = nil, resourceType: String? = nil, role: String? = nil) {
-    self.label = label
-    self.meta = meta
-    self.resourceType = resourceType
-    self.role = role
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case label = "label"
-    case meta = "meta"
-    case resourceType = "resourceType"
-    case role = "role"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.label {
-      body["label"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.meta {
-      body["meta"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.resourceType {
-      body["resourceType"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.role {
-      body["role"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public typealias ProjectsLinkReturn = [String: RaviJSON]
 
 public struct ProjectsListOptions: Codable, Sendable {
+  public var console: String?
   public var fields: String?
   public var limit: String?
   public var offset: String?
-  public var status: String?
-  public var tag: String?
 
-  public init(fields: String? = nil, limit: String? = nil, offset: String? = nil, status: String? = nil, tag: String? = nil) {
+  public init(console: String? = nil, fields: String? = nil, limit: String? = nil, offset: String? = nil) {
+    self.console = console
     self.fields = fields
     self.limit = limit
     self.offset = offset
-    self.status = status
-    self.tag = tag
   }
 
   enum CodingKeys: String, CodingKey {
+    case console = "console"
     case fields = "fields"
     case limit = "limit"
     case offset = "offset"
-    case status = "status"
-    case tag = "tag"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.console {
+      body["console"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.fields {
       body["fields"] = try RaviJSON.fromEncodable(value)
     }
@@ -16116,569 +27294,34 @@ public struct ProjectsListOptions: Codable, Sendable {
     }
     if let value = self.offset {
       body["offset"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.status {
-      body["status"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.tag {
-      body["tag"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
 
 public struct ProjectsListReturn: Codable, Sendable {
-  public var filters: [String: RaviJSON]
+  public var consoleUrl: String
   public var items: [[String: RaviJSON]]
   public var pagination: RaviJSON
   public var projects: [[String: RaviJSON]]
+  public var success: Bool
   public var total: Double
 
-  public init(filters: [String: RaviJSON], items: [[String: RaviJSON]], pagination: RaviJSON, projects: [[String: RaviJSON]], total: Double) {
-    self.filters = filters
+  public init(consoleUrl: String, items: [[String: RaviJSON]], pagination: RaviJSON, projects: [[String: RaviJSON]], success: Bool, total: Double) {
+    self.consoleUrl = consoleUrl
     self.items = items
     self.pagination = pagination
     self.projects = projects
+    self.success = success
     self.total = total
   }
 
   enum CodingKeys: String, CodingKey {
-    case filters = "filters"
+    case consoleUrl = "consoleUrl"
     case items = "items"
     case pagination = "pagination"
     case projects = "projects"
+    case success = "success"
     case total = "total"
-  }
-}
-
-public struct ProjectsNextOptions: Codable, Sendable {
-  public var fields: String?
-  public var status: String?
-  public var tag: String?
-
-  public init(fields: String? = nil, status: String? = nil, tag: String? = nil) {
-    self.fields = fields
-    self.status = status
-    self.tag = tag
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case fields = "fields"
-    case status = "status"
-    case tag = "tag"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.fields {
-      body["fields"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.status {
-      body["status"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.tag {
-      body["tag"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public struct ProjectsNextReturn: Codable, Sendable {
-  public var filters: [String: RaviJSON]
-  public var projects: [[String: RaviJSON]]
-  public var total: Double
-
-  public init(filters: [String: RaviJSON], projects: [[String: RaviJSON]], total: Double) {
-    self.filters = filters
-    self.projects = projects
-    self.total = total
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case filters = "filters"
-    case projects = "projects"
-    case total = "total"
-  }
-}
-
-public struct ProjectsResourcesAddOptions: Codable, Sendable {
-  public var label: String?
-  public var meta: String?
-  public var role: String?
-  public var type: String?
-
-  public init(label: String? = nil, meta: String? = nil, role: String? = nil, type: String? = nil) {
-    self.label = label
-    self.meta = meta
-    self.role = role
-    self.type = type
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case label = "label"
-    case meta = "meta"
-    case role = "role"
-    case type = "type"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.label {
-      body["label"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.meta {
-      body["meta"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.role {
-      body["role"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.type {
-      body["type"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public typealias ProjectsResourcesAddReturn = [String: RaviJSON]
-
-public struct ProjectsResourcesImportOptions: Codable, Sendable {
-  public var group: [String]?
-  public var meta: String?
-  public var repo: [String]?
-  public var role: String?
-  public var url: [String]?
-  public var worktree: [String]?
-
-  public init(group: [String]? = nil, meta: String? = nil, repo: [String]? = nil, role: String? = nil, url: [String]? = nil, worktree: [String]? = nil) {
-    self.group = group
-    self.meta = meta
-    self.repo = repo
-    self.role = role
-    self.url = url
-    self.worktree = worktree
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case group = "group"
-    case meta = "meta"
-    case repo = "repo"
-    case role = "role"
-    case url = "url"
-    case worktree = "worktree"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.group {
-      body["group"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.meta {
-      body["meta"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.repo {
-      body["repo"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.role {
-      body["role"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.url {
-      body["url"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.worktree {
-      body["worktree"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public struct ProjectsResourcesImportReturn: Codable, Sendable {
-  public var resources: [[String: RaviJSON]]
-  public var total: Double
-
-  public init(resources: [[String: RaviJSON]], total: Double) {
-    self.resources = resources
-    self.total = total
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case resources = "resources"
-    case total = "total"
-  }
-}
-
-public struct ProjectsResourcesListOptions: Codable, Sendable {
-  public var fields: String?
-  public var limit: String?
-  public var offset: String?
-  public var type: String?
-
-  public init(fields: String? = nil, limit: String? = nil, offset: String? = nil, type: String? = nil) {
-    self.fields = fields
-    self.limit = limit
-    self.offset = offset
-    self.type = type
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case fields = "fields"
-    case limit = "limit"
-    case offset = "offset"
-    case type = "type"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.fields {
-      body["fields"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.limit {
-      body["limit"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.offset {
-      body["offset"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.type {
-      body["type"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public struct ProjectsResourcesListReturn: Codable, Sendable {
-  public var items: [[String: RaviJSON]]
-  public var pagination: RaviJSON
-  public var resources: [[String: RaviJSON]]
-  public var total: Double
-
-  public init(items: [[String: RaviJSON]], pagination: RaviJSON, resources: [[String: RaviJSON]], total: Double) {
-    self.items = items
-    self.pagination = pagination
-    self.resources = resources
-    self.total = total
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case items = "items"
-    case pagination = "pagination"
-    case resources = "resources"
-    case total = "total"
-  }
-}
-
-public typealias ProjectsResourcesShowReturn = [String: RaviJSON]
-
-public typealias ProjectsShowReturn = [String: RaviJSON]
-
-public typealias ProjectsStatusReturn = [String: RaviJSON]
-
-public struct ProjectsTasksAttachOptions: Codable, Sendable {
-  public var agent: String?
-  public var dispatch: Bool?
-  public var session: String?
-  public var workflow: String?
-
-  public init(agent: String? = nil, dispatch: Bool? = nil, session: String? = nil, workflow: String? = nil) {
-    self.agent = agent
-    self.dispatch = dispatch
-    self.session = session
-    self.workflow = workflow
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case agent = "agent"
-    case dispatch = "dispatch"
-    case session = "session"
-    case workflow = "workflow"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.agent {
-      body["agent"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.dispatch {
-      body["dispatch"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.session {
-      body["session"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.workflow {
-      body["workflow"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public struct ProjectsTasksAttachReturn: Codable, Sendable {
-  public var defaults: [String: RaviJSON]
-  public var details: [String: RaviJSON]
-  public var workflow: [String: RaviJSON]
-
-  public init(defaults: [String: RaviJSON], details: [String: RaviJSON], workflow: [String: RaviJSON]) {
-    self.defaults = defaults
-    self.details = details
-    self.workflow = workflow
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case defaults = "defaults"
-    case details = "details"
-    case workflow = "workflow"
-  }
-}
-
-public struct ProjectsTasksCreateOptions: Codable, Sendable {
-  public var agent: String?
-  public var dispatch: Bool?
-  public var instructions: String?
-  public var priority: String?
-  public var profile: String?
-  public var session: String?
-  public var workflow: String?
-
-  public init(agent: String? = nil, dispatch: Bool? = nil, instructions: String? = nil, priority: String? = nil, profile: String? = nil, session: String? = nil, workflow: String? = nil) {
-    self.agent = agent
-    self.dispatch = dispatch
-    self.instructions = instructions
-    self.priority = priority
-    self.profile = profile
-    self.session = session
-    self.workflow = workflow
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case agent = "agent"
-    case dispatch = "dispatch"
-    case instructions = "instructions"
-    case priority = "priority"
-    case profile = "profile"
-    case session = "session"
-    case workflow = "workflow"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.agent {
-      body["agent"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.dispatch {
-      body["dispatch"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.instructions {
-      body["instructions"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.priority {
-      body["priority"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.profile {
-      body["profile"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.session {
-      body["session"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.workflow {
-      body["workflow"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public struct ProjectsTasksCreateReturn: Codable, Sendable {
-  public var defaults: [String: RaviJSON]
-  public var details: [String: RaviJSON]
-  public var workflow: [String: RaviJSON]
-
-  public init(defaults: [String: RaviJSON], details: [String: RaviJSON], workflow: [String: RaviJSON]) {
-    self.defaults = defaults
-    self.details = details
-    self.workflow = workflow
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case defaults = "defaults"
-    case details = "details"
-    case workflow = "workflow"
-  }
-}
-
-public struct ProjectsTasksDispatchOptions: Codable, Sendable {
-  public var agent: String?
-  public var execute: Bool?
-  public var session: String?
-
-  public init(agent: String? = nil, execute: Bool? = nil, session: String? = nil) {
-    self.agent = agent
-    self.execute = execute
-    self.session = session
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case agent = "agent"
-    case execute = "execute"
-    case session = "session"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.agent {
-      body["agent"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.execute {
-      body["execute"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.session {
-      body["session"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public struct ProjectsTasksDispatchReturn: Codable, Sendable {
-  public var defaults: [String: RaviJSON]
-  public var details: [String: RaviJSON]
-  public var workflow: [String: RaviJSON]
-
-  public init(defaults: [String: RaviJSON], details: [String: RaviJSON], workflow: [String: RaviJSON]) {
-    self.defaults = defaults
-    self.details = details
-    self.workflow = workflow
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case defaults = "defaults"
-    case details = "details"
-    case workflow = "workflow"
-  }
-}
-
-public struct ProjectsUpdateOptions: Codable, Sendable {
-  public var hypothesis: String?
-  public var lastSignalAt: String?
-  public var nextStep: String?
-  public var ownerAgent: String?
-  public var session: String?
-  public var status: String?
-  public var summary: String?
-  public var title: String?
-  public var touchSignal: Bool?
-
-  public init(hypothesis: String? = nil, lastSignalAt: String? = nil, nextStep: String? = nil, ownerAgent: String? = nil, session: String? = nil, status: String? = nil, summary: String? = nil, title: String? = nil, touchSignal: Bool? = nil) {
-    self.hypothesis = hypothesis
-    self.lastSignalAt = lastSignalAt
-    self.nextStep = nextStep
-    self.ownerAgent = ownerAgent
-    self.session = session
-    self.status = status
-    self.summary = summary
-    self.title = title
-    self.touchSignal = touchSignal
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case hypothesis = "hypothesis"
-    case lastSignalAt = "lastSignalAt"
-    case nextStep = "nextStep"
-    case ownerAgent = "ownerAgent"
-    case session = "session"
-    case status = "status"
-    case summary = "summary"
-    case title = "title"
-    case touchSignal = "touchSignal"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.hypothesis {
-      body["hypothesis"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.lastSignalAt {
-      body["lastSignalAt"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.nextStep {
-      body["nextStep"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.ownerAgent {
-      body["ownerAgent"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.session {
-      body["session"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.status {
-      body["status"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.summary {
-      body["summary"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.title {
-      body["title"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.touchSignal {
-      body["touchSignal"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public typealias ProjectsUpdateReturn = [String: RaviJSON]
-
-public struct ProjectsWorkflowsAttachOptions: Codable, Sendable {
-  public var role: String?
-
-  public init(role: String? = nil) {
-    self.role = role
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case role = "role"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.role {
-      body["role"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public struct ProjectsWorkflowsAttachReturn: Codable, Sendable {
-  public var details: [String: RaviJSON]
-  public var workflow: [String: RaviJSON]
-
-  public init(details: [String: RaviJSON], workflow: [String: RaviJSON]) {
-    self.details = details
-    self.workflow = workflow
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case details = "details"
-    case workflow = "workflow"
-  }
-}
-
-public struct ProjectsWorkflowsStartOptions: Codable, Sendable {
-  public var execute: Bool?
-  public var role: String?
-  public var runId: String?
-
-  public init(execute: Bool? = nil, role: String? = nil, runId: String? = nil) {
-    self.execute = execute
-    self.role = role
-    self.runId = runId
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case execute = "execute"
-    case role = "role"
-    case runId = "runId"
-  }
-
-  func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.execute {
-      body["execute"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.role {
-      body["role"] = try RaviJSON.fromEncodable(value)
-    }
-    if let value = self.runId {
-      body["runId"] = try RaviJSON.fromEncodable(value)
-    }
-  }
-}
-
-public struct ProjectsWorkflowsStartReturn: Codable, Sendable {
-  public var details: [String: RaviJSON]
-  public var workflow: [String: RaviJSON]
-
-  public init(details: [String: RaviJSON], workflow: [String: RaviJSON]) {
-    self.details = details
-    self.workflow = workflow
-  }
-
-  enum CodingKeys: String, CodingKey {
-    case details = "details"
-    case workflow = "workflow"
   }
 }
 
@@ -18211,6 +28854,45 @@ public struct RuntimeCredentialsRefreshReturn: Codable, Sendable {
   }
 }
 
+public struct RuntimeCredentialsRenameOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct RuntimeCredentialsRenameReturn: Codable, Sendable {
+  public var credential: RaviJSON
+  public var executed: Bool
+  public var notices: [String]
+  public var rename: RaviJSON
+
+  public init(credential: RaviJSON, executed: Bool, notices: [String], rename: RaviJSON) {
+    self.credential = credential
+    self.executed = executed
+    self.notices = notices
+    self.rename = rename
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case credential = "credential"
+    case executed = "executed"
+    case notices = "notices"
+    case rename = "rename"
+  }
+}
+
 public struct RuntimeCredentialsResetHealthReturn: Codable, Sendable {
   public var credential: [String: RaviJSON]
   public var health: RaviJSON
@@ -18287,32 +28969,66 @@ public struct RuntimeCredentialsSelectReturn: Codable, Sendable {
 }
 
 public struct RuntimeCredentialsStatusReturn: Codable, Sendable {
-  public var credential: [String: RaviJSON]
-  public var health: RaviJSON
+  public var credential: [String: RaviJSON]?
+  public var credentials: [[String: RaviJSON]]?
+  public var health: RaviJSON?
+  public var pagination: RaviJSON?
+  public var providerHealth: [[String: RaviJSON]]?
+  public var total: Double?
 
-  public init(credential: [String: RaviJSON], health: RaviJSON) {
+  public init(credential: [String: RaviJSON]? = nil, credentials: [[String: RaviJSON]]? = nil, health: RaviJSON? = nil, pagination: RaviJSON? = nil, providerHealth: [[String: RaviJSON]]? = nil, total: Double? = nil) {
     self.credential = credential
+    self.credentials = credentials
     self.health = health
+    self.pagination = pagination
+    self.providerHealth = providerHealth
+    self.total = total
   }
 
   enum CodingKeys: String, CodingKey {
     case credential = "credential"
+    case credentials = "credentials"
     case health = "health"
+    case pagination = "pagination"
+    case providerHealth = "providerHealth"
+    case total = "total"
+  }
+}
+
+public struct RuntimeCredentialsUsageReturn: Codable, Sendable {
+  public var total: Double
+  public var truncated: Bool
+  public var usage: [RaviJSON]
+
+  public init(total: Double, truncated: Bool, usage: [RaviJSON]) {
+    self.total = total
+    self.truncated = truncated
+    self.usage = usage
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case total = "total"
+    case truncated = "truncated"
+    case usage = "usage"
   }
 }
 
 public struct RuntimeEnvGetReturn: Codable, Sendable {
   public var key: String
+  public var origin: String
   public var path: String
   public var present: Bool
+  public var processPresent: Bool
   public var redacted: Bool
   public var secret: Bool
   public var value: RaviJSON
 
-  public init(key: String, path: String, present: Bool, redacted: Bool, secret: Bool, value: RaviJSON) {
+  public init(key: String, origin: String, path: String, present: Bool, processPresent: Bool, redacted: Bool, secret: Bool, value: RaviJSON) {
     self.key = key
+    self.origin = origin
     self.path = path
     self.present = present
+    self.processPresent = processPresent
     self.redacted = redacted
     self.secret = secret
     self.value = value
@@ -18320,8 +29036,10 @@ public struct RuntimeEnvGetReturn: Codable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case key = "key"
+    case origin = "origin"
     case path = "path"
     case present = "present"
+    case processPresent = "processPresent"
     case redacted = "redacted"
     case secret = "secret"
     case value = "value"
@@ -18356,32 +29074,41 @@ public struct RuntimeEnvSetReturn: Codable, Sendable {
   public var action: String
   public var daemonReloadRequired: Bool
   public var key: String
+  public var origin: String
   public var path: String
   public var present: Bool
+  public var processPresent: Bool
   public var redacted: Bool
   public var secret: Bool
   public var value: RaviJSON
+  public var warnings: [String]?
 
-  public init(action: String, daemonReloadRequired: Bool, key: String, path: String, present: Bool, redacted: Bool, secret: Bool, value: RaviJSON) {
+  public init(action: String, daemonReloadRequired: Bool, key: String, origin: String, path: String, present: Bool, processPresent: Bool, redacted: Bool, secret: Bool, value: RaviJSON, warnings: [String]? = nil) {
     self.action = action
     self.daemonReloadRequired = daemonReloadRequired
     self.key = key
+    self.origin = origin
     self.path = path
     self.present = present
+    self.processPresent = processPresent
     self.redacted = redacted
     self.secret = secret
     self.value = value
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
     case action = "action"
     case daemonReloadRequired = "daemonReloadRequired"
     case key = "key"
+    case origin = "origin"
     case path = "path"
     case present = "present"
+    case processPresent = "processPresent"
     case redacted = "redacted"
     case secret = "secret"
     case value = "value"
+    case warnings = "warnings"
   }
 }
 
@@ -18389,32 +29116,41 @@ public struct RuntimeEnvUnsetReturn: Codable, Sendable {
   public var action: String
   public var daemonReloadRequired: Bool
   public var key: String
+  public var origin: String
   public var path: String
   public var present: Bool
+  public var processPresent: Bool
   public var redacted: Bool
   public var secret: Bool
   public var value: RaviJSON
+  public var warnings: [String]?
 
-  public init(action: String, daemonReloadRequired: Bool, key: String, path: String, present: Bool, redacted: Bool, secret: Bool, value: RaviJSON) {
+  public init(action: String, daemonReloadRequired: Bool, key: String, origin: String, path: String, present: Bool, processPresent: Bool, redacted: Bool, secret: Bool, value: RaviJSON, warnings: [String]? = nil) {
     self.action = action
     self.daemonReloadRequired = daemonReloadRequired
     self.key = key
+    self.origin = origin
     self.path = path
     self.present = present
+    self.processPresent = processPresent
     self.redacted = redacted
     self.secret = secret
     self.value = value
+    self.warnings = warnings
   }
 
   enum CodingKeys: String, CodingKey {
     case action = "action"
     case daemonReloadRequired = "daemonReloadRequired"
     case key = "key"
+    case origin = "origin"
     case path = "path"
     case present = "present"
+    case processPresent = "processPresent"
     case redacted = "redacted"
     case secret = "secret"
     case value = "value"
+    case warnings = "warnings"
   }
 }
 
@@ -19065,21 +29801,27 @@ public struct SdkClientCheckReturn: Codable, Sendable {
 
 public struct SdkClientGenerateOptions: Codable, Sendable {
   public var out: String?
+  public var stamp: Bool?
   public var version: String?
 
-  public init(out: String? = nil, version: String? = nil) {
+  public init(out: String? = nil, stamp: Bool? = nil, version: String? = nil) {
     self.out = out
+    self.stamp = stamp
     self.version = version
   }
 
   enum CodingKeys: String, CodingKey {
     case out = "out"
+    case stamp = "stamp"
     case version = "version"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.out {
       body["out"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.stamp {
+      body["stamp"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.version {
       body["version"] = try RaviJSON.fromEncodable(value)
@@ -19149,21 +29891,27 @@ public struct SdkDartCheckReturn: Codable, Sendable {
 
 public struct SdkDartGenerateOptions: Codable, Sendable {
   public var out: String?
+  public var stamp: Bool?
   public var version: String?
 
-  public init(out: String? = nil, version: String? = nil) {
+  public init(out: String? = nil, stamp: Bool? = nil, version: String? = nil) {
     self.out = out
+    self.stamp = stamp
     self.version = version
   }
 
   enum CodingKeys: String, CodingKey {
     case out = "out"
+    case stamp = "stamp"
     case version = "version"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.out {
       body["out"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.stamp {
+      body["stamp"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.version {
       body["version"] = try RaviJSON.fromEncodable(value)
@@ -19298,21 +30046,27 @@ public struct SdkSwiftCheckReturn: Codable, Sendable {
 
 public struct SdkSwiftGenerateOptions: Codable, Sendable {
   public var out: String?
+  public var stamp: Bool?
   public var version: String?
 
-  public init(out: String? = nil, version: String? = nil) {
+  public init(out: String? = nil, stamp: Bool? = nil, version: String? = nil) {
     self.out = out
+    self.stamp = stamp
     self.version = version
   }
 
   enum CodingKeys: String, CodingKey {
     case out = "out"
+    case stamp = "stamp"
     case version = "version"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.out {
       body["out"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.stamp {
+      body["stamp"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.version {
       body["version"] = try RaviJSON.fromEncodable(value)
@@ -19335,6 +30089,33 @@ public struct SdkSwiftGenerateReturn: Codable, Sendable {
     case dir = "dir"
     case files = "files"
     case status = "status"
+  }
+}
+
+public struct SecurityAuditReturn: Codable, Sendable {
+  public var checks: [RaviJSON]
+  public var findings: [RaviJSON]
+  public var generatedAt: String
+  public var ok: Bool
+  public var stateDir: String
+  public var summary: RaviJSON
+
+  public init(checks: [RaviJSON], findings: [RaviJSON], generatedAt: String, ok: Bool, stateDir: String, summary: RaviJSON) {
+    self.checks = checks
+    self.findings = findings
+    self.generatedAt = generatedAt
+    self.ok = ok
+    self.stateDir = stateDir
+    self.summary = summary
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case checks = "checks"
+    case findings = "findings"
+    case generatedAt = "generatedAt"
+    case ok = "ok"
+    case stateDir = "stateDir"
+    case summary = "summary"
   }
 }
 
@@ -19724,6 +30505,69 @@ public struct SessionsAttachOptions: Codable, Sendable {
 
 public typealias SessionsAttachReturn = [String: RaviJSON]
 
+public struct SessionsCloneOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var invite: String?
+  public var messages: String?
+  public var session: String?
+
+  public init(execute: Bool? = nil, invite: String? = nil, messages: String? = nil, session: String? = nil) {
+    self.execute = execute
+    self.invite = invite
+    self.messages = messages
+    self.session = session
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case invite = "invite"
+    case messages = "messages"
+    case session = "session"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.invite {
+      body["invite"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.messages {
+      body["messages"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SessionsCloneReturn: Codable, Sendable {
+  public var agentId: String
+  public var clone: RaviJSON
+  public var name: String
+  public var origin: RaviJSON
+  public var seed: RaviJSON
+  public var status: String
+
+  public init(agentId: String, clone: RaviJSON, name: String, origin: RaviJSON, seed: RaviJSON, status: String) {
+    self.agentId = agentId
+    self.clone = clone
+    self.name = name
+    self.origin = origin
+    self.seed = seed
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agentId = "agentId"
+    case clone = "clone"
+    case name = "name"
+    case origin = "origin"
+    case seed = "seed"
+    case status = "status"
+  }
+}
+
 public struct SessionsCloseThreadOptions: Codable, Sendable {
   public var return_: String?
   public var session: String?
@@ -19748,65 +30592,253 @@ public struct SessionsCloseThreadOptions: Codable, Sendable {
   }
 }
 
-public struct SessionsCloseThreadReturn: Codable, Sendable {
-  public var actionId: String
-  public var changed: Bool
-  public var childSession: RaviJSON
-  public var closeSequence: Int
-  public var closed: Bool
-  public var parentReturn: RaviJSON
-  public var parentSession: RaviJSON
-  public var requestId: String
-  public var slack: RaviJSON
-  public var status: String
+public typealias SessionsCloseThreadReturn = RaviJSON
 
-  public init(actionId: String, changed: Bool, childSession: RaviJSON, closeSequence: Int, closed: Bool, parentReturn: RaviJSON, parentSession: RaviJSON, requestId: String, slack: RaviJSON, status: String) {
-    self.actionId = actionId
-    self.changed = changed
-    self.childSession = childSession
-    self.closeSequence = closeSequence
-    self.closed = closed
-    self.parentReturn = parentReturn
-    self.parentSession = parentSession
-    self.requestId = requestId
-    self.slack = slack
+public typealias SessionsConversationsAgentsReturn = [RaviJSON]
+
+public struct SessionsConversationsCancelReturn: Codable, Sendable {
+  public var cancelRequested: Bool
+  public var conversationId: String
+  public var status: String
+  public var turnId: String
+
+  public init(cancelRequested: Bool, conversationId: String, status: String, turnId: String) {
+    self.cancelRequested = cancelRequested
+    self.conversationId = conversationId
     self.status = status
+    self.turnId = turnId
   }
 
   enum CodingKeys: String, CodingKey {
-    case actionId = "actionId"
-    case changed = "changed"
-    case childSession = "childSession"
-    case closeSequence = "closeSequence"
-    case closed = "closed"
-    case parentReturn = "parentReturn"
-    case parentSession = "parentSession"
-    case requestId = "requestId"
-    case slack = "slack"
+    case cancelRequested = "cancelRequested"
+    case conversationId = "conversationId"
     case status = "status"
+    case turnId = "turnId"
+  }
+}
+
+public struct SessionsConversationsCreateReturn: Codable, Sendable {
+  public var conversation: RaviJSON
+  public var conversationId: String
+
+  public init(conversation: RaviJSON, conversationId: String) {
+    self.conversation = conversation
+    self.conversationId = conversationId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case conversation = "conversation"
+    case conversationId = "conversationId"
+  }
+}
+
+public struct SessionsConversationsDecideReturn: Codable, Sendable {
+  public var approvalId: String
+  public var conversationId: String
+  public var state: String
+  public var version: Double
+
+  public init(approvalId: String, conversationId: String, state: String, version: Double) {
+    self.approvalId = approvalId
+    self.conversationId = conversationId
+    self.state = state
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case approvalId = "approvalId"
+    case conversationId = "conversationId"
+    case state = "state"
+    case version = "version"
+  }
+}
+
+public struct SessionsConversationsEventsReturn: Codable, Sendable {
+  public var cursor: String
+  public var events: [RaviJSON]
+
+  public init(cursor: String, events: [RaviJSON]) {
+    self.cursor = cursor
+    self.events = events
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case cursor = "cursor"
+    case events = "events"
+  }
+}
+
+public struct SessionsConversationsHistoryReturn: Codable, Sendable {
+  public var hasOlder: Bool
+  public var messages: [RaviJSON]
+
+  public init(hasOlder: Bool, messages: [RaviJSON]) {
+    self.hasOlder = hasOlder
+    self.messages = messages
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case hasOlder = "hasOlder"
+    case messages = "messages"
+  }
+}
+
+public struct SessionsConversationsListOptions: Codable, Sendable {
+  public var limit: Int?
+  public var offset: Int?
+
+  public init(limit: Int? = nil, offset: Int? = nil) {
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias SessionsConversationsListReturn = [RaviJSON]
+
+public struct SessionsConversationsOpenReturn: Codable, Sendable {
+  public var approvals: [RaviJSON]
+  public var conversation: RaviJSON
+  public var cursor: String
+  public var hasOlder: Bool
+  public var messages: [RaviJSON]
+  public var turn: RaviJSON
+
+  public init(approvals: [RaviJSON], conversation: RaviJSON, cursor: String, hasOlder: Bool, messages: [RaviJSON], turn: RaviJSON) {
+    self.approvals = approvals
+    self.conversation = conversation
+    self.cursor = cursor
+    self.hasOlder = hasOlder
+    self.messages = messages
+    self.turn = turn
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case approvals = "approvals"
+    case conversation = "conversation"
+    case cursor = "cursor"
+    case hasOlder = "hasOlder"
+    case messages = "messages"
+    case turn = "turn"
+  }
+}
+
+public typealias SessionsConversationsReceiptReturn = RaviJSON
+
+public struct SessionsConversationsRenewReturn: Codable, Sendable {
+  public var conversationId: String
+  public var renewed: Bool
+
+  public init(conversationId: String, renewed: Bool) {
+    self.conversationId = conversationId
+    self.renewed = renewed
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case conversationId = "conversationId"
+    case renewed = "renewed"
+  }
+}
+
+public struct SessionsConversationsSendReturn: Codable, Sendable {
+  public var accepted: Bool
+  public var conversationId: String
+  public var messageId: String
+  public var turnId: String
+  public var version: Double
+
+  public init(accepted: Bool, conversationId: String, messageId: String, turnId: String, version: Double) {
+    self.accepted = accepted
+    self.conversationId = conversationId
+    self.messageId = messageId
+    self.turnId = turnId
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case accepted = "accepted"
+    case conversationId = "conversationId"
+    case messageId = "messageId"
+    case turnId = "turnId"
+    case version = "version"
   }
 }
 
 public struct SessionsCreateThreadOptions: Codable, Sendable {
+  public var agent: String?
+  public var cleanContext: Bool?
+  public var effort: String?
+  public var from: String?
+  public var idempotencyKey: String?
   public var model: String?
+  public var provider: String?
   public var session: String?
+  public var thinking: String?
 
-  public init(model: String? = nil, session: String? = nil) {
+  public init(agent: String? = nil, cleanContext: Bool? = nil, effort: String? = nil, from: String? = nil, idempotencyKey: String? = nil, model: String? = nil, provider: String? = nil, session: String? = nil, thinking: String? = nil) {
+    self.agent = agent
+    self.cleanContext = cleanContext
+    self.effort = effort
+    self.from = from
+    self.idempotencyKey = idempotencyKey
     self.model = model
+    self.provider = provider
     self.session = session
+    self.thinking = thinking
   }
 
   enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case cleanContext = "cleanContext"
+    case effort = "effort"
+    case from = "from"
+    case idempotencyKey = "idempotencyKey"
     case model = "model"
+    case provider = "provider"
     case session = "session"
+    case thinking = "thinking"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cleanContext {
+      body["cleanContext"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.effort {
+      body["effort"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.from {
+      body["from"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.model {
       body["model"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.provider {
+      body["provider"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.session {
       body["session"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.thinking {
+      body["thinking"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
@@ -19818,28 +30850,34 @@ public struct SessionsCreateThreadReturn: Codable, Sendable {
   public var idempotencyKey: String
   public var initiatorSession: RaviJSON
   public var nextAttemptAt: Double?
+  public var origin: RaviJSON
   public var parentSession: RaviJSON
   public var publishPending: Bool
   public var publishedNow: Bool
   public var queued: Bool
+  public var replayed: Bool?
   public var requestId: String
   public var slack: RaviJSON
   public var status: String
+  public var title: RaviJSON
 
-  public init(actionId: String, child: RaviJSON, executionMode: String, idempotencyKey: String, initiatorSession: RaviJSON, nextAttemptAt: Double? = nil, parentSession: RaviJSON, publishPending: Bool, publishedNow: Bool, queued: Bool, requestId: String, slack: RaviJSON, status: String) {
+  public init(actionId: String, child: RaviJSON, executionMode: String, idempotencyKey: String, initiatorSession: RaviJSON, nextAttemptAt: Double? = nil, origin: RaviJSON, parentSession: RaviJSON, publishPending: Bool, publishedNow: Bool, queued: Bool, replayed: Bool? = nil, requestId: String, slack: RaviJSON, status: String, title: RaviJSON) {
     self.actionId = actionId
     self.child = child
     self.executionMode = executionMode
     self.idempotencyKey = idempotencyKey
     self.initiatorSession = initiatorSession
     self.nextAttemptAt = nextAttemptAt
+    self.origin = origin
     self.parentSession = parentSession
     self.publishPending = publishPending
     self.publishedNow = publishedNow
     self.queued = queued
+    self.replayed = replayed
     self.requestId = requestId
     self.slack = slack
     self.status = status
+    self.title = title
   }
 
   enum CodingKeys: String, CodingKey {
@@ -19849,13 +30887,16 @@ public struct SessionsCreateThreadReturn: Codable, Sendable {
     case idempotencyKey = "idempotencyKey"
     case initiatorSession = "initiatorSession"
     case nextAttemptAt = "nextAttemptAt"
+    case origin = "origin"
     case parentSession = "parentSession"
     case publishPending = "publishPending"
     case publishedNow = "publishedNow"
     case queued = "queued"
+    case replayed = "replayed"
     case requestId = "requestId"
     case slack = "slack"
     case status = "status"
+    case title = "title"
   }
 }
 
@@ -20386,6 +31427,87 @@ public struct SessionsGoalReturn: Codable, Sendable {
   }
 }
 
+public struct SessionsHandoffAckOptions: Codable, Sendable {
+  public var reason: String?
+
+  public init(reason: String? = nil) {
+    self.reason = reason
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case reason = "reason"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SessionsHandoffAckReturn: Codable, Sendable {
+  public var changed: Bool
+  public var id: String
+  public var status: String
+
+  public init(changed: Bool, id: String, status: String) {
+    self.changed = changed
+    self.id = id
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case id = "id"
+    case status = "status"
+  }
+}
+
+public struct SessionsHandoffsOptions: Codable, Sendable {
+  public var all: Bool?
+  public var audit: Bool?
+  public var session: String?
+
+  public init(all: Bool? = nil, audit: Bool? = nil, session: String? = nil) {
+    self.all = all
+    self.audit = audit
+    self.session = session
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case all = "all"
+    case audit = "audit"
+    case session = "session"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.all {
+      body["all"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.audit {
+      body["audit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SessionsHandoffsReturn: Codable, Sendable {
+  public var audit: RaviJSON?
+  public var handoffs: [RaviJSON]
+
+  public init(audit: RaviJSON? = nil, handoffs: [RaviJSON]) {
+    self.audit = audit
+    self.handoffs = handoffs
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case audit = "audit"
+    case handoffs = "handoffs"
+  }
+}
+
 public typealias SessionsInfoReturn = [String: RaviJSON]
 
 public struct SessionsInformOptions: Codable, Sendable {
@@ -20506,6 +31628,69 @@ public struct SessionsListReturn: Codable, Sendable {
   }
 }
 
+public struct SessionsObserveOptions: Codable, Sendable {
+  public var follow: Bool?
+  public var to: String?
+  public var when: String?
+
+  public init(follow: Bool? = nil, to: String? = nil, when: String? = nil) {
+    self.follow = follow
+    self.to = to
+    self.when = when
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case follow = "follow"
+    case to = "to"
+    case when = "when"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.follow {
+      body["follow"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.to {
+      body["to"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.when {
+      body["when"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SessionsObserveReturn: Codable, Sendable {
+  public var observing: RaviJSON
+  public var success: Bool
+
+  public init(observing: RaviJSON, success: Bool) {
+    self.observing = observing
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case observing = "observing"
+    case success = "success"
+  }
+}
+
+public struct SessionsObservingReturn: Codable, Sendable {
+  public var observing: [RaviJSON]
+  public var success: Bool
+  public var total: Int
+
+  public init(observing: [RaviJSON], success: Bool, total: Int) {
+    self.observing = observing
+    self.success = success
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case observing = "observing"
+    case success = "success"
+    case total = "total"
+  }
+}
+
 public struct SessionsPruneOptions: Codable, Sendable {
   public var agent: String?
   public var ephemeral: Bool?
@@ -20549,6 +31734,39 @@ public struct SessionsPruneOptions: Codable, Sendable {
 }
 
 public typealias SessionsPruneReturn = [String: RaviJSON]
+
+public struct SessionsQueueReturn: Codable, Sendable {
+  public var coverage: RaviJSON
+  public var focus: RaviJSON
+  public var hiddenSessions: Double
+  public var live: RaviJSON
+  public var observedAt: RaviJSON
+  public var readAt: Double
+  public var retained: RaviJSON
+  public var sessions: [RaviJSON]
+
+  public init(coverage: RaviJSON, focus: RaviJSON, hiddenSessions: Double, live: RaviJSON, observedAt: RaviJSON, readAt: Double, retained: RaviJSON, sessions: [RaviJSON]) {
+    self.coverage = coverage
+    self.focus = focus
+    self.hiddenSessions = hiddenSessions
+    self.live = live
+    self.observedAt = observedAt
+    self.readAt = readAt
+    self.retained = retained
+    self.sessions = sessions
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case coverage = "coverage"
+    case focus = "focus"
+    case hiddenSessions = "hiddenSessions"
+    case live = "live"
+    case observedAt = "observedAt"
+    case readAt = "readAt"
+    case retained = "retained"
+    case sessions = "sessions"
+  }
+}
 
 public struct SessionsReadOptions: Codable, Sendable {
   public var count: String?
@@ -20650,6 +31868,68 @@ public struct SessionsRecapReturn: Codable, Sendable {
 
 public typealias SessionsRenameReturn = [String: RaviJSON]
 
+public struct SessionsReportOptions: Codable, Sendable {
+  public var ask: String?
+  public var awaiting: String?
+  public var choiceJson: String?
+  public var options: String?
+  public var pr: String?
+  public var recommend: String?
+  public var ref: String?
+  public var session: String?
+
+  public init(ask: String? = nil, awaiting: String? = nil, choiceJson: String? = nil, options: String? = nil, pr: String? = nil, recommend: String? = nil, ref: String? = nil, session: String? = nil) {
+    self.ask = ask
+    self.awaiting = awaiting
+    self.choiceJson = choiceJson
+    self.options = options
+    self.pr = pr
+    self.recommend = recommend
+    self.ref = ref
+    self.session = session
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case ask = "ask"
+    case awaiting = "awaiting"
+    case choiceJson = "choiceJson"
+    case options = "options"
+    case pr = "pr"
+    case recommend = "recommend"
+    case ref = "ref"
+    case session = "session"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.ask {
+      body["ask"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.awaiting {
+      body["awaiting"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.choiceJson {
+      body["choiceJson"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.options {
+      body["options"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.pr {
+      body["pr"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.recommend {
+      body["recommend"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.ref {
+      body["ref"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias SessionsReportReturn = RaviJSON
+
 public struct SessionsResetOptions: Codable, Sendable {
   public var execute: Bool?
 
@@ -20669,6 +31949,96 @@ public struct SessionsResetOptions: Codable, Sendable {
 }
 
 public typealias SessionsResetReturn = [String: RaviJSON]
+
+public struct SessionsRetainedListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+
+  public init(limit: String? = nil, offset: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SessionsRetainedListReturn: Codable, Sendable {
+  public var items: [RaviJSON]
+  public var pagination: RaviJSON
+  public var total: Double
+  public var ttlMinutes: Double
+
+  public init(items: [RaviJSON], pagination: RaviJSON, total: Double, ttlMinutes: Double) {
+    self.items = items
+    self.pagination = pagination
+    self.total = total
+    self.ttlMinutes = ttlMinutes
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case items = "items"
+    case pagination = "pagination"
+    case total = "total"
+    case ttlMinutes = "ttlMinutes"
+  }
+}
+
+public struct SessionsRetainedResumeOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var force: Bool?
+
+  public init(execute: Bool? = nil, force: Bool? = nil) {
+    self.execute = execute
+    self.force = force
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case force = "force"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.force {
+      body["force"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SessionsRetainedResumeReturn: Codable, Sendable {
+  public var itemId: String
+  public var ok: Bool
+  public var requeuedAt: String
+  public var sessionName: String
+
+  public init(itemId: String, ok: Bool, requeuedAt: String, sessionName: String) {
+    self.itemId = itemId
+    self.ok = ok
+    self.requeuedAt = requeuedAt
+    self.sessionName = sessionName
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case itemId = "itemId"
+    case ok = "ok"
+    case requeuedAt = "requeuedAt"
+    case sessionName = "sessionName"
+  }
+}
 
 public struct SessionsRuntimeFollowUpOptions: Codable, Sendable {
   public var execute: Bool?
@@ -21279,17 +32649,23 @@ public struct SessionsSetModelReturn: Codable, Sendable {
 }
 
 public struct SessionsSetProviderOptions: Codable, Sendable {
+  public var model: String?
   public var propagate: Bool?
 
-  public init(propagate: Bool? = nil) {
+  public init(model: String? = nil, propagate: Bool? = nil) {
+    self.model = model
     self.propagate = propagate
   }
 
   enum CodingKeys: String, CodingKey {
+    case model = "model"
     case propagate = "propagate"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.model {
+      body["model"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.propagate {
       body["propagate"] = try RaviJSON.fromEncodable(value)
     }
@@ -21361,6 +32737,249 @@ public typealias SessionsSetThinkingReturn = [String: RaviJSON]
 public typealias SessionsSetTtlReturn = [String: RaviJSON]
 
 public typealias SessionsSubscriptionsReturn = [String: RaviJSON]
+
+public struct SessionsThreadConfigureOptions: Codable, Sendable {
+  public var effort: String?
+  public var model: String?
+  public var provider: String?
+  public var session: String?
+  public var thinking: String?
+
+  public init(effort: String? = nil, model: String? = nil, provider: String? = nil, session: String? = nil, thinking: String? = nil) {
+    self.effort = effort
+    self.model = model
+    self.provider = provider
+    self.session = session
+    self.thinking = thinking
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case effort = "effort"
+    case model = "model"
+    case provider = "provider"
+    case session = "session"
+    case thinking = "thinking"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.effort {
+      body["effort"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.model {
+      body["model"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.provider {
+      body["provider"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.thinking {
+      body["thinking"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SessionsThreadConfigureReturn: Codable, Sendable {
+  public var actionId: String
+  public var after: RaviJSON
+  public var appliesOn: String
+  public var before: RaviJSON
+  public var changed: Bool
+  public var status: String
+  public var thread: RaviJSON
+
+  public init(actionId: String, after: RaviJSON, appliesOn: String, before: RaviJSON, changed: Bool, status: String, thread: RaviJSON) {
+    self.actionId = actionId
+    self.after = after
+    self.appliesOn = appliesOn
+    self.before = before
+    self.changed = changed
+    self.status = status
+    self.thread = thread
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case actionId = "actionId"
+    case after = "after"
+    case appliesOn = "appliesOn"
+    case before = "before"
+    case changed = "changed"
+    case status = "status"
+    case thread = "thread"
+  }
+}
+
+public struct SessionsThreadSendOptions: Codable, Sendable {
+  public var barrier: String?
+  public var continue_: Bool?
+  public var idempotencyKey: String?
+  public var immediate: Bool?
+  public var session: String?
+  public var steer: Bool?
+
+  public init(barrier: String? = nil, continue_: Bool? = nil, idempotencyKey: String? = nil, immediate: Bool? = nil, session: String? = nil, steer: Bool? = nil) {
+    self.barrier = barrier
+    self.continue_ = continue_
+    self.idempotencyKey = idempotencyKey
+    self.immediate = immediate
+    self.session = session
+    self.steer = steer
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case barrier = "barrier"
+    case continue_ = "continue"
+    case idempotencyKey = "idempotencyKey"
+    case immediate = "immediate"
+    case session = "session"
+    case steer = "steer"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.barrier {
+      body["barrier"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.continue_ {
+      body["continue"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.immediate {
+      body["immediate"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.steer {
+      body["steer"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SessionsThreadSendReturn: Codable, Sendable {
+  public var actionId: String
+  public var continued: Bool?
+  public var delivery: RaviJSON?
+  public var messageId: String
+  public var openDecisionWaits: [RaviJSON]?
+  public var receipt: RaviJSON?
+  public var reopened: Bool
+  public var requestId: String
+  public var status: String
+  public var thread: RaviJSON
+
+  public init(actionId: String, continued: Bool? = nil, delivery: RaviJSON? = nil, messageId: String, openDecisionWaits: [RaviJSON]? = nil, receipt: RaviJSON? = nil, reopened: Bool, requestId: String, status: String, thread: RaviJSON) {
+    self.actionId = actionId
+    self.continued = continued
+    self.delivery = delivery
+    self.messageId = messageId
+    self.openDecisionWaits = openDecisionWaits
+    self.receipt = receipt
+    self.reopened = reopened
+    self.requestId = requestId
+    self.status = status
+    self.thread = thread
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case actionId = "actionId"
+    case continued = "continued"
+    case delivery = "delivery"
+    case messageId = "messageId"
+    case openDecisionWaits = "openDecisionWaits"
+    case receipt = "receipt"
+    case reopened = "reopened"
+    case requestId = "requestId"
+    case status = "status"
+    case thread = "thread"
+  }
+}
+
+public struct SessionsThreadsOptions: Codable, Sendable {
+  public var all: Bool?
+  public var audit: Bool?
+  public var limit: String?
+  public var offset: String?
+  public var session: String?
+  public var state: String?
+
+  public init(all: Bool? = nil, audit: Bool? = nil, limit: String? = nil, offset: String? = nil, session: String? = nil, state: String? = nil) {
+    self.all = all
+    self.audit = audit
+    self.limit = limit
+    self.offset = offset
+    self.session = session
+    self.state = state
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case all = "all"
+    case audit = "audit"
+    case limit = "limit"
+    case offset = "offset"
+    case session = "session"
+    case state = "state"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.all {
+      body["all"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.audit {
+      body["audit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.state {
+      body["state"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SessionsThreadsReturn: Codable, Sendable {
+  public var audit: RaviJSON?
+  public var includeClosed: Bool
+  public var limit: Double
+  public var offset: Double
+  public var openTotal: Double
+  public var parentSession: RaviJSON
+  public var state: String
+  public var threads: [RaviJSON]
+  public var total: Double
+
+  public init(audit: RaviJSON? = nil, includeClosed: Bool, limit: Double, offset: Double, openTotal: Double, parentSession: RaviJSON, state: String, threads: [RaviJSON], total: Double) {
+    self.audit = audit
+    self.includeClosed = includeClosed
+    self.limit = limit
+    self.offset = offset
+    self.openTotal = openTotal
+    self.parentSession = parentSession
+    self.state = state
+    self.threads = threads
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case audit = "audit"
+    case includeClosed = "includeClosed"
+    case limit = "limit"
+    case offset = "offset"
+    case openTotal = "openTotal"
+    case parentSession = "parentSession"
+    case state = "state"
+    case threads = "threads"
+    case total = "total"
+  }
+}
 
 public struct SessionsTraceOptions: Codable, Sendable {
   public var correlation: String?
@@ -21453,6 +33072,144 @@ public struct SessionsTraceOptions: Codable, Sendable {
 }
 
 public typealias SessionsTraceReturn = [String: RaviJSON]
+
+public struct SessionsUnobserveOptions: Codable, Sendable {
+  public var to: String?
+
+  public init(to: String? = nil) {
+    self.to = to
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case to = "to"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.to {
+      body["to"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SessionsUnobserveReturn: Codable, Sendable {
+  public var removed: Bool
+  public var ruleId: String
+  public var source: String
+  public var success: Bool
+  public var to: String
+
+  public init(removed: Bool, ruleId: String, source: String, success: Bool, to: String) {
+    self.removed = removed
+    self.ruleId = ruleId
+    self.source = source
+    self.success = success
+    self.to = to
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case removed = "removed"
+    case ruleId = "ruleId"
+    case source = "source"
+    case success = "success"
+    case to = "to"
+  }
+}
+
+public struct SessionsUpdateOptions: Codable, Sendable {
+  public var effort: String?
+  public var model: String?
+  public var probeTimeout: String?
+  public var provider: String?
+  public var skipProbe: Bool?
+  public var thinking: String?
+
+  public init(effort: String? = nil, model: String? = nil, probeTimeout: String? = nil, provider: String? = nil, skipProbe: Bool? = nil, thinking: String? = nil) {
+    self.effort = effort
+    self.model = model
+    self.probeTimeout = probeTimeout
+    self.provider = provider
+    self.skipProbe = skipProbe
+    self.thinking = thinking
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case effort = "effort"
+    case model = "model"
+    case probeTimeout = "probeTimeout"
+    case provider = "provider"
+    case skipProbe = "skipProbe"
+    case thinking = "thinking"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.effort {
+      body["effort"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.model {
+      body["model"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.probeTimeout {
+      body["probeTimeout"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.provider {
+      body["provider"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.skipProbe {
+      body["skipProbe"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.thinking {
+      body["thinking"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SessionsUpdateReturn: Codable, Sendable {
+  public var action: String
+  public var after: RaviJSON
+  public var appliesOn: String
+  public var before: RaviJSON
+  public var changed: RaviJSON
+  public var clearedProviderSession: Bool
+  public var effective: RaviJSON
+  public var notification: RaviJSON?
+  public var probe: RaviJSON
+  public var rematerializedToAgentRuntime: Bool
+  public var rolledBack: Bool
+  public var session: RaviJSON
+  public var superseded: Bool
+
+  public init(action: String, after: RaviJSON, appliesOn: String, before: RaviJSON, changed: RaviJSON, clearedProviderSession: Bool, effective: RaviJSON, notification: RaviJSON? = nil, probe: RaviJSON, rematerializedToAgentRuntime: Bool, rolledBack: Bool, session: RaviJSON, superseded: Bool) {
+    self.action = action
+    self.after = after
+    self.appliesOn = appliesOn
+    self.before = before
+    self.changed = changed
+    self.clearedProviderSession = clearedProviderSession
+    self.effective = effective
+    self.notification = notification
+    self.probe = probe
+    self.rematerializedToAgentRuntime = rematerializedToAgentRuntime
+    self.rolledBack = rolledBack
+    self.session = session
+    self.superseded = superseded
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case action = "action"
+    case after = "after"
+    case appliesOn = "appliesOn"
+    case before = "before"
+    case changed = "changed"
+    case clearedProviderSession = "clearedProviderSession"
+    case effective = "effective"
+    case notification = "notification"
+    case probe = "probe"
+    case rematerializedToAgentRuntime = "rematerializedToAgentRuntime"
+    case rolledBack = "rolledBack"
+    case session = "session"
+    case superseded = "superseded"
+  }
+}
 
 public typealias SessionsVisibilityReturn = [String: RaviJSON]
 
@@ -21591,6 +33348,711 @@ public struct SettingsSetReturn: Codable, Sendable {
     case setting = "setting"
     case status = "status"
     case target = "target"
+  }
+}
+
+public struct SignalsAckOptions: Codable, Sendable {
+  public var by: String?
+  public var note: String?
+
+  public init(by: String? = nil, note: String? = nil) {
+    self.by = by
+    self.note = note
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case by = "by"
+    case note = "note"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.by {
+      body["by"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SignalsAckReturn: Codable, Sendable {
+  public var changed: Bool?
+  public var created: Bool?
+  public var reopened: Bool?
+  public var signal: RaviJSON
+  public var status: String
+  public var suppressed: String?
+  public var updated: Bool?
+
+  public init(changed: Bool? = nil, created: Bool? = nil, reopened: Bool? = nil, signal: RaviJSON, status: String, suppressed: String? = nil, updated: Bool? = nil) {
+    self.changed = changed
+    self.created = created
+    self.reopened = reopened
+    self.signal = signal
+    self.status = status
+    self.suppressed = suppressed
+    self.updated = updated
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case created = "created"
+    case reopened = "reopened"
+    case signal = "signal"
+    case status = "status"
+    case suppressed = "suppressed"
+    case updated = "updated"
+  }
+}
+
+public struct SignalsBudgetReturn: Codable, Sendable {
+  public var budget: RaviJSON
+
+  public init(budget: RaviJSON) {
+    self.budget = budget
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case budget = "budget"
+  }
+}
+
+public struct SignalsExplainReturn: Codable, Sendable {
+  public var budget: RaviJSON
+  public var clearRule: String
+  public var effectiveSeverity: String
+  public var events: [RaviJSON]
+  public var keyMute: RaviJSON
+  public var lastEvaluation: RaviJSON
+  public var lastOobAt: RaviJSON
+  public var lastSurfaceAt: RaviJSON
+  public var ledgerToday: RaviJSON
+  public var nextSurfaceAt: RaviJSON
+  public var signal: RaviJSON
+  public var targetSessions: [String]
+  public var tick: RaviJSON
+
+  public init(budget: RaviJSON, clearRule: String, effectiveSeverity: String, events: [RaviJSON], keyMute: RaviJSON, lastEvaluation: RaviJSON, lastOobAt: RaviJSON, lastSurfaceAt: RaviJSON, ledgerToday: RaviJSON, nextSurfaceAt: RaviJSON, signal: RaviJSON, targetSessions: [String], tick: RaviJSON) {
+    self.budget = budget
+    self.clearRule = clearRule
+    self.effectiveSeverity = effectiveSeverity
+    self.events = events
+    self.keyMute = keyMute
+    self.lastEvaluation = lastEvaluation
+    self.lastOobAt = lastOobAt
+    self.lastSurfaceAt = lastSurfaceAt
+    self.ledgerToday = ledgerToday
+    self.nextSurfaceAt = nextSurfaceAt
+    self.signal = signal
+    self.targetSessions = targetSessions
+    self.tick = tick
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case budget = "budget"
+    case clearRule = "clearRule"
+    case effectiveSeverity = "effectiveSeverity"
+    case events = "events"
+    case keyMute = "keyMute"
+    case lastEvaluation = "lastEvaluation"
+    case lastOobAt = "lastOobAt"
+    case lastSurfaceAt = "lastSurfaceAt"
+    case ledgerToday = "ledgerToday"
+    case nextSurfaceAt = "nextSurfaceAt"
+    case signal = "signal"
+    case targetSessions = "targetSessions"
+    case tick = "tick"
+  }
+}
+
+public struct SignalsListOptions: Codable, Sendable {
+  public var key: String?
+  public var limit: String?
+  public var offset: String?
+  public var scope: String?
+  public var state: String?
+
+  public init(key: String? = nil, limit: String? = nil, offset: String? = nil, scope: String? = nil, state: String? = nil) {
+    self.key = key
+    self.limit = limit
+    self.offset = offset
+    self.scope = scope
+    self.state = state
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case key = "key"
+    case limit = "limit"
+    case offset = "offset"
+    case scope = "scope"
+    case state = "state"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.key {
+      body["key"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.state {
+      body["state"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SignalsListReturn: Codable, Sendable {
+  public var items: [RaviJSON]
+  public var total: Double
+
+  public init(items: [RaviJSON], total: Double) {
+    self.items = items
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case items = "items"
+    case total = "total"
+  }
+}
+
+public struct SignalsMuteOptions: Codable, Sendable {
+  public var by: String?
+  public var for_: String?
+  public var reason: String?
+
+  public init(by: String? = nil, for_: String? = nil, reason: String? = nil) {
+    self.by = by
+    self.for_ = for_
+    self.reason = reason
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case by = "by"
+    case for_ = "for"
+    case reason = "reason"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.by {
+      body["by"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.for_ {
+      body["for"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SignalsMuteReturn: Codable, Sendable {
+  public var changed: Bool?
+  public var created: Bool?
+  public var reopened: Bool?
+  public var signal: RaviJSON
+  public var status: String
+  public var suppressed: String?
+  public var updated: Bool?
+
+  public init(changed: Bool? = nil, created: Bool? = nil, reopened: Bool? = nil, signal: RaviJSON, status: String, suppressed: String? = nil, updated: Bool? = nil) {
+    self.changed = changed
+    self.created = created
+    self.reopened = reopened
+    self.signal = signal
+    self.status = status
+    self.suppressed = suppressed
+    self.updated = updated
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case created = "created"
+    case reopened = "reopened"
+    case signal = "signal"
+    case status = "status"
+    case suppressed = "suppressed"
+    case updated = "updated"
+  }
+}
+
+public struct SignalsMuteKeyOptions: Codable, Sendable {
+  public var for_: String?
+  public var reason: String?
+
+  public init(for_: String? = nil, reason: String? = nil) {
+    self.for_ = for_
+    self.reason = reason
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case for_ = "for"
+    case reason = "reason"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.for_ {
+      body["for"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SignalsMuteKeyReturn: Codable, Sendable {
+  public var key: String
+  public var mutedUntil: Double
+  public var reason: String?
+  public var status: String
+
+  public init(key: String, mutedUntil: Double, reason: String? = nil, status: String) {
+    self.key = key
+    self.mutedUntil = mutedUntil
+    self.reason = reason
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case key = "key"
+    case mutedUntil = "mutedUntil"
+    case reason = "reason"
+    case status = "status"
+  }
+}
+
+public struct SignalsRaiseOptions: Codable, Sendable {
+  public var clearDecay: String?
+  public var clearExpr: String?
+  public var clearManual: Bool?
+  public var clearMetric: String?
+  public var clearProbe: String?
+  public var clearProducerResolve: Bool?
+  public var cooldown: String?
+  public var dedupeKey: String?
+  public var detail: String?
+  public var escalateAfter: String?
+  public var evidence: String?
+  public var grace: String?
+  public var kind: String?
+  public var maxSurfaces: String?
+  public var recheck: String?
+  public var renotifyAfter: String?
+  public var reopenAfter: String?
+  public var scope: String?
+  public var severity: String?
+  public var source: String?
+  public var subject: String?
+  public var targetSession: String?
+  public var title: String?
+  public var ttl: String?
+
+  public init(clearDecay: String? = nil, clearExpr: String? = nil, clearManual: Bool? = nil, clearMetric: String? = nil, clearProbe: String? = nil, clearProducerResolve: Bool? = nil, cooldown: String? = nil, dedupeKey: String? = nil, detail: String? = nil, escalateAfter: String? = nil, evidence: String? = nil, grace: String? = nil, kind: String? = nil, maxSurfaces: String? = nil, recheck: String? = nil, renotifyAfter: String? = nil, reopenAfter: String? = nil, scope: String? = nil, severity: String? = nil, source: String? = nil, subject: String? = nil, targetSession: String? = nil, title: String? = nil, ttl: String? = nil) {
+    self.clearDecay = clearDecay
+    self.clearExpr = clearExpr
+    self.clearManual = clearManual
+    self.clearMetric = clearMetric
+    self.clearProbe = clearProbe
+    self.clearProducerResolve = clearProducerResolve
+    self.cooldown = cooldown
+    self.dedupeKey = dedupeKey
+    self.detail = detail
+    self.escalateAfter = escalateAfter
+    self.evidence = evidence
+    self.grace = grace
+    self.kind = kind
+    self.maxSurfaces = maxSurfaces
+    self.recheck = recheck
+    self.renotifyAfter = renotifyAfter
+    self.reopenAfter = reopenAfter
+    self.scope = scope
+    self.severity = severity
+    self.source = source
+    self.subject = subject
+    self.targetSession = targetSession
+    self.title = title
+    self.ttl = ttl
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case clearDecay = "clearDecay"
+    case clearExpr = "clearExpr"
+    case clearManual = "clearManual"
+    case clearMetric = "clearMetric"
+    case clearProbe = "clearProbe"
+    case clearProducerResolve = "clearProducerResolve"
+    case cooldown = "cooldown"
+    case dedupeKey = "dedupeKey"
+    case detail = "detail"
+    case escalateAfter = "escalateAfter"
+    case evidence = "evidence"
+    case grace = "grace"
+    case kind = "kind"
+    case maxSurfaces = "maxSurfaces"
+    case recheck = "recheck"
+    case renotifyAfter = "renotifyAfter"
+    case reopenAfter = "reopenAfter"
+    case scope = "scope"
+    case severity = "severity"
+    case source = "source"
+    case subject = "subject"
+    case targetSession = "targetSession"
+    case title = "title"
+    case ttl = "ttl"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.clearDecay {
+      body["clearDecay"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.clearExpr {
+      body["clearExpr"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.clearManual {
+      body["clearManual"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.clearMetric {
+      body["clearMetric"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.clearProbe {
+      body["clearProbe"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.clearProducerResolve {
+      body["clearProducerResolve"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cooldown {
+      body["cooldown"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.dedupeKey {
+      body["dedupeKey"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.detail {
+      body["detail"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.escalateAfter {
+      body["escalateAfter"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.evidence {
+      body["evidence"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.grace {
+      body["grace"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.kind {
+      body["kind"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxSurfaces {
+      body["maxSurfaces"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.recheck {
+      body["recheck"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.renotifyAfter {
+      body["renotifyAfter"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.reopenAfter {
+      body["reopenAfter"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.severity {
+      body["severity"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.source {
+      body["source"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.subject {
+      body["subject"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.targetSession {
+      body["targetSession"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.title {
+      body["title"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.ttl {
+      body["ttl"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SignalsRaiseReturn: Codable, Sendable {
+  public var changed: Bool?
+  public var created: Bool?
+  public var reopened: Bool?
+  public var signal: RaviJSON
+  public var status: String
+  public var suppressed: String?
+  public var updated: Bool?
+
+  public init(changed: Bool? = nil, created: Bool? = nil, reopened: Bool? = nil, signal: RaviJSON, status: String, suppressed: String? = nil, updated: Bool? = nil) {
+    self.changed = changed
+    self.created = created
+    self.reopened = reopened
+    self.signal = signal
+    self.status = status
+    self.suppressed = suppressed
+    self.updated = updated
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case created = "created"
+    case reopened = "reopened"
+    case signal = "signal"
+    case status = "status"
+    case suppressed = "suppressed"
+    case updated = "updated"
+  }
+}
+
+public struct SignalsResolveOptions: Codable, Sendable {
+  public var by: String?
+  public var reason: String?
+
+  public init(by: String? = nil, reason: String? = nil) {
+    self.by = by
+    self.reason = reason
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case by = "by"
+    case reason = "reason"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.by {
+      body["by"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.reason {
+      body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SignalsResolveReturn: Codable, Sendable {
+  public var changed: Bool?
+  public var created: Bool?
+  public var reopened: Bool?
+  public var signal: RaviJSON
+  public var status: String
+  public var suppressed: String?
+  public var updated: Bool?
+
+  public init(changed: Bool? = nil, created: Bool? = nil, reopened: Bool? = nil, signal: RaviJSON, status: String, suppressed: String? = nil, updated: Bool? = nil) {
+    self.changed = changed
+    self.created = created
+    self.reopened = reopened
+    self.signal = signal
+    self.status = status
+    self.suppressed = suppressed
+    self.updated = updated
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case created = "created"
+    case reopened = "reopened"
+    case signal = "signal"
+    case status = "status"
+    case suppressed = "suppressed"
+    case updated = "updated"
+  }
+}
+
+public struct SignalsShowReturn: Codable, Sendable {
+  public var signal: RaviJSON
+
+  public init(signal: RaviJSON) {
+    self.signal = signal
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case signal = "signal"
+  }
+}
+
+public struct SignalsTickOptions: Codable, Sendable {
+  public var execute: Bool?
+
+  public init(execute: Bool? = nil) {
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SignalsTickReturn: Codable, Sendable {
+  public var candidates: [RaviJSON]
+  public var errors: [RaviJSON]
+  public var escalated: Double
+  public var evaluated: Double
+  public var executed: Bool
+  public var expired: Double
+  public var outbox: RaviJSON
+  public var resolved: Double
+  public var skipped: [RaviJSON]
+  public var tickState: RaviJSON
+  public var watchers: [RaviJSON]
+
+  public init(candidates: [RaviJSON], errors: [RaviJSON], escalated: Double, evaluated: Double, executed: Bool, expired: Double, outbox: RaviJSON, resolved: Double, skipped: [RaviJSON], tickState: RaviJSON, watchers: [RaviJSON]) {
+    self.candidates = candidates
+    self.errors = errors
+    self.escalated = escalated
+    self.evaluated = evaluated
+    self.executed = executed
+    self.expired = expired
+    self.outbox = outbox
+    self.resolved = resolved
+    self.skipped = skipped
+    self.tickState = tickState
+    self.watchers = watchers
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case candidates = "candidates"
+    case errors = "errors"
+    case escalated = "escalated"
+    case evaluated = "evaluated"
+    case executed = "executed"
+    case expired = "expired"
+    case outbox = "outbox"
+    case resolved = "resolved"
+    case skipped = "skipped"
+    case tickState = "tickState"
+    case watchers = "watchers"
+  }
+}
+
+public struct SignalsUnmuteReturn: Codable, Sendable {
+  public var changed: Bool?
+  public var created: Bool?
+  public var reopened: Bool?
+  public var signal: RaviJSON
+  public var status: String
+  public var suppressed: String?
+  public var updated: Bool?
+
+  public init(changed: Bool? = nil, created: Bool? = nil, reopened: Bool? = nil, signal: RaviJSON, status: String, suppressed: String? = nil, updated: Bool? = nil) {
+    self.changed = changed
+    self.created = created
+    self.reopened = reopened
+    self.signal = signal
+    self.status = status
+    self.suppressed = suppressed
+    self.updated = updated
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case created = "created"
+    case reopened = "reopened"
+    case signal = "signal"
+    case status = "status"
+    case suppressed = "suppressed"
+    case updated = "updated"
+  }
+}
+
+public struct SignalsUnmuteKeyReturn: Codable, Sendable {
+  public var key: String
+  public var status: String
+
+  public init(key: String, status: String) {
+    self.key = key
+    self.status = status
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case key = "key"
+    case status = "status"
+  }
+}
+
+public struct SignalsUpdateOptions: Codable, Sendable {
+  public var by: String?
+  public var detail: String?
+  public var evidence: String?
+  public var severity: String?
+  public var title: String?
+
+  public init(by: String? = nil, detail: String? = nil, evidence: String? = nil, severity: String? = nil, title: String? = nil) {
+    self.by = by
+    self.detail = detail
+    self.evidence = evidence
+    self.severity = severity
+    self.title = title
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case by = "by"
+    case detail = "detail"
+    case evidence = "evidence"
+    case severity = "severity"
+    case title = "title"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.by {
+      body["by"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.detail {
+      body["detail"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.evidence {
+      body["evidence"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.severity {
+      body["severity"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.title {
+      body["title"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SignalsUpdateReturn: Codable, Sendable {
+  public var changed: Bool?
+  public var created: Bool?
+  public var reopened: Bool?
+  public var signal: RaviJSON
+  public var status: String
+  public var suppressed: String?
+  public var updated: Bool?
+
+  public init(changed: Bool? = nil, created: Bool? = nil, reopened: Bool? = nil, signal: RaviJSON, status: String, suppressed: String? = nil, updated: Bool? = nil) {
+    self.changed = changed
+    self.created = created
+    self.reopened = reopened
+    self.signal = signal
+    self.status = status
+    self.suppressed = suppressed
+    self.updated = updated
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case changed = "changed"
+    case created = "created"
+    case reopened = "reopened"
+    case signal = "signal"
+    case status = "status"
+    case suppressed = "suppressed"
+    case updated = "updated"
   }
 }
 
@@ -21973,12 +34435,14 @@ public struct SkillsInspectReturn: Codable, Sendable {
   public var agentId: String
   public var allowlist: [String]
   public var hasConfiguration: Bool
+  public var libraryGrants: [String]
   public var provenance: RaviJSON
 
-  public init(agentId: String, allowlist: [String], hasConfiguration: Bool, provenance: RaviJSON) {
+  public init(agentId: String, allowlist: [String], hasConfiguration: Bool, libraryGrants: [String], provenance: RaviJSON) {
     self.agentId = agentId
     self.allowlist = allowlist
     self.hasConfiguration = hasConfiguration
+    self.libraryGrants = libraryGrants
     self.provenance = provenance
   }
 
@@ -21986,6 +34450,7 @@ public struct SkillsInspectReturn: Codable, Sendable {
     case agentId = "agentId"
     case allowlist = "allowlist"
     case hasConfiguration = "hasConfiguration"
+    case libraryGrants = "libraryGrants"
     case provenance = "provenance"
   }
 }
@@ -22143,6 +34608,353 @@ public struct SkillsListReturn: Codable, Sendable {
   }
 }
 
+public struct SkillsPinOptions: Codable, Sendable {
+  public var agent: String?
+  public var execute: Bool?
+
+  public init(agent: String? = nil, execute: Bool? = nil) {
+    self.agent = agent
+    self.execute = execute
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case execute = "execute"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SkillsPinReturn: Codable, Sendable {
+  public var agent: String
+  public var created: Bool
+  public var local: RaviJSON
+  public var pin: RaviJSON
+  public var ref: String
+  public var success: Bool
+
+  public init(agent: String, created: Bool, local: RaviJSON, pin: RaviJSON, ref: String, success: Bool) {
+    self.agent = agent
+    self.created = created
+    self.local = local
+    self.pin = pin
+    self.ref = ref
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case created = "created"
+    case local = "local"
+    case pin = "pin"
+    case ref = "ref"
+    case success = "success"
+  }
+}
+
+public struct SkillsPinsOptions: Codable, Sendable {
+  public var agent: String?
+
+  public init(agent: String? = nil) {
+    self.agent = agent
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public typealias SkillsPinsReturn = RaviJSON
+
+public struct SkillsProposalReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var comments: [RaviJSON]
+  public var contentsVisible: Bool
+  public var files: [RaviJSON]
+  public var item: RaviJSON
+  public var number: Double
+  public var proposal: RaviJSON
+  public var ref: String
+
+  public init(base: RaviJSON, comments: [RaviJSON], contentsVisible: Bool, files: [RaviJSON], item: RaviJSON, number: Double, proposal: RaviJSON, ref: String) {
+    self.base = base
+    self.comments = comments
+    self.contentsVisible = contentsVisible
+    self.files = files
+    self.item = item
+    self.number = number
+    self.proposal = proposal
+    self.ref = ref
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case comments = "comments"
+    case contentsVisible = "contentsVisible"
+    case files = "files"
+    case item = "item"
+    case number = "number"
+    case proposal = "proposal"
+    case ref = "ref"
+  }
+}
+
+public struct SkillsProposalsOptions: Codable, Sendable {
+  public var mine: Bool?
+  public var project: String?
+  public var state: String?
+
+  public init(mine: Bool? = nil, project: String? = nil, state: String? = nil) {
+    self.mine = mine
+    self.project = project
+    self.state = state
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case mine = "mine"
+    case project = "project"
+    case state = "state"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.mine {
+      body["mine"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.state {
+      body["state"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SkillsProposalsReturn: Codable, Sendable {
+  public var item: RaviJSON
+  public var mine: Bool
+  public var project: RaviJSON
+  public var proposals: [RaviJSON]
+  public var ref: RaviJSON
+  public var state: String
+  public var total: Double
+
+  public init(item: RaviJSON, mine: Bool, project: RaviJSON, proposals: [RaviJSON], ref: RaviJSON, state: String, total: Double) {
+    self.item = item
+    self.mine = mine
+    self.project = project
+    self.proposals = proposals
+    self.ref = ref
+    self.state = state
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case item = "item"
+    case mine = "mine"
+    case project = "project"
+    case proposals = "proposals"
+    case ref = "ref"
+    case state = "state"
+    case total = "total"
+  }
+}
+
+public struct SkillsProposeOptions: Codable, Sendable {
+  public var draft: Bool?
+  public var execute: Bool?
+  public var external: Bool?
+  public var name: String?
+  public var note: String?
+  public var rebase: Bool?
+  public var scope: String?
+  public var slug: String?
+  public var update: String?
+
+  public init(draft: Bool? = nil, execute: Bool? = nil, external: Bool? = nil, name: String? = nil, note: String? = nil, rebase: Bool? = nil, scope: String? = nil, slug: String? = nil, update: String? = nil) {
+    self.draft = draft
+    self.execute = execute
+    self.external = external
+    self.name = name
+    self.note = note
+    self.rebase = rebase
+    self.scope = scope
+    self.slug = slug
+    self.update = update
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case draft = "draft"
+    case execute = "execute"
+    case external = "external"
+    case name = "name"
+    case note = "note"
+    case rebase = "rebase"
+    case scope = "scope"
+    case slug = "slug"
+    case update = "update"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.draft {
+      body["draft"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.external {
+      body["external"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.rebase {
+      body["rebase"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.slug {
+      body["slug"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.update {
+      body["update"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SkillsProposeReturn: Codable, Sendable {
+  public var baseVersion: Double
+  public var created: Bool
+  public var currentVersion: Double
+  public var next: String
+  public var number: Double
+  public var proposal: RaviJSON
+  public var ref: String
+  public var round: Double
+  public var stale: Bool
+  public var status: String
+  public var success: Bool
+
+  public init(baseVersion: Double, created: Bool, currentVersion: Double, next: String, number: Double, proposal: RaviJSON, ref: String, round: Double, stale: Bool, status: String, success: Bool) {
+    self.baseVersion = baseVersion
+    self.created = created
+    self.currentVersion = currentVersion
+    self.next = next
+    self.number = number
+    self.proposal = proposal
+    self.ref = ref
+    self.round = round
+    self.stale = stale
+    self.status = status
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseVersion = "baseVersion"
+    case created = "created"
+    case currentVersion = "currentVersion"
+    case next = "next"
+    case number = "number"
+    case proposal = "proposal"
+    case ref = "ref"
+    case round = "round"
+    case stale = "stale"
+    case status = "status"
+    case success = "success"
+  }
+}
+
+public struct SkillsPublishOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var external: Bool?
+  public var name: String?
+  public var note: String?
+  public var scope: String?
+  public var slug: String?
+
+  public init(execute: Bool? = nil, external: Bool? = nil, name: String? = nil, note: String? = nil, scope: String? = nil, slug: String? = nil) {
+    self.execute = execute
+    self.external = external
+    self.name = name
+    self.note = note
+    self.scope = scope
+    self.slug = slug
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case external = "external"
+    case name = "name"
+    case note = "note"
+    case scope = "scope"
+    case slug = "slug"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.external {
+      body["external"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.slug {
+      body["slug"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SkillsPublishReturn: Codable, Sendable {
+  public var contentHash: String
+  public var item: RaviJSON
+  public var ref: String
+  public var success: Bool
+  public var unchanged: Bool
+  public var version: Double
+
+  public init(contentHash: String, item: RaviJSON, ref: String, success: Bool, unchanged: Bool, version: Double) {
+    self.contentHash = contentHash
+    self.item = item
+    self.ref = ref
+    self.success = success
+    self.unchanged = unchanged
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case contentHash = "contentHash"
+    case item = "item"
+    case ref = "ref"
+    case success = "success"
+    case unchanged = "unchanged"
+    case version = "version"
+  }
+}
+
 public struct SkillsRevokeReturn: Codable, Sendable {
   public var agentId: String
   public var grant: RaviJSON?
@@ -22242,23 +35054,95 @@ public struct SkillsRevokeBatchReturn: Codable, Sendable {
   }
 }
 
+public struct SkillsSearchOptions: Codable, Sendable {
+  public var limit: String?
+  public var local: Bool?
+  public var project: String?
+
+  public init(limit: String? = nil, local: Bool? = nil, project: String? = nil) {
+    self.limit = limit
+    self.local = local
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case local = "local"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.local {
+      body["local"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SkillsSearchReturn: Codable, Sendable {
+  public var items: [RaviJSON]
+  public var library: RaviJSON
+  public var query: String
+  public var stale: Bool
+  public var total: Double
+
+  public init(items: [RaviJSON], library: RaviJSON, query: String, stale: Bool, total: Double) {
+    self.items = items
+    self.library = library
+    self.query = query
+    self.stale = stale
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case items = "items"
+    case library = "library"
+    case query = "query"
+    case stale = "stale"
+    case total = "total"
+  }
+}
+
 public struct SkillsShowOptions: Codable, Sendable {
+  public var file: String?
   public var installed: Bool?
+  public var project: String?
+  public var raw: Bool?
   public var source: String?
 
-  public init(installed: Bool? = nil, source: String? = nil) {
+  public init(file: String? = nil, installed: Bool? = nil, project: String? = nil, raw: Bool? = nil, source: String? = nil) {
+    self.file = file
     self.installed = installed
+    self.project = project
+    self.raw = raw
     self.source = source
   }
 
   enum CodingKeys: String, CodingKey {
+    case file = "file"
     case installed = "installed"
+    case project = "project"
+    case raw = "raw"
     case source = "source"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.file {
+      body["file"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.installed {
       body["installed"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.raw {
+      body["raw"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.source {
       body["source"] = try RaviJSON.fromEncodable(value)
@@ -22267,13 +35151,19 @@ public struct SkillsShowOptions: Codable, Sendable {
 }
 
 public struct SkillsShowReturn: Codable, Sendable {
+  public var file: RaviJSON?
+  public var files: [String]
   public var skill: RaviJSON
 
-  public init(skill: RaviJSON) {
+  public init(file: RaviJSON? = nil, files: [String], skill: RaviJSON) {
+    self.file = file
+    self.files = files
     self.skill = skill
   }
 
   enum CodingKeys: String, CodingKey {
+    case file = "file"
+    case files = "files"
     case skill = "skill"
   }
 }
@@ -22293,6 +35183,48 @@ public struct SkillsSyncReturn: Codable, Sendable {
     case codexSynced = "codexSynced"
     case success = "success"
     case total = "total"
+  }
+}
+
+public struct SkillsUnpinOptions: Codable, Sendable {
+  public var agent: String?
+
+  public init(agent: String? = nil) {
+    self.agent = agent
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SkillsUnpinReturn: Codable, Sendable {
+  public var agent: String
+  public var local: RaviJSON
+  public var ref: String
+  public var removed: Bool
+  public var success: Bool
+
+  public init(agent: String, local: RaviJSON, ref: String, removed: Bool, success: Bool) {
+    self.agent = agent
+    self.local = local
+    self.ref = ref
+    self.removed = removed
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case local = "local"
+    case ref = "ref"
+    case removed = "removed"
+    case success = "success"
   }
 }
 
@@ -23374,28 +36306,64 @@ public struct SlackCanvasShowcaseReturn: Codable, Sendable {
 }
 
 public struct SlackChannelsCreateOptions: Codable, Sendable {
+  public var agent: String?
+  public var agentCwd: String?
+  public var agentModel: String?
+  public var agentProvider: String?
   public var channel: String?
+  public var createAgent: Bool?
   public var execute: Bool?
+  public var invite: String?
   public var private_: Bool?
 
-  public init(channel: String? = nil, execute: Bool? = nil, private_: Bool? = nil) {
+  public init(agent: String? = nil, agentCwd: String? = nil, agentModel: String? = nil, agentProvider: String? = nil, channel: String? = nil, createAgent: Bool? = nil, execute: Bool? = nil, invite: String? = nil, private_: Bool? = nil) {
+    self.agent = agent
+    self.agentCwd = agentCwd
+    self.agentModel = agentModel
+    self.agentProvider = agentProvider
     self.channel = channel
+    self.createAgent = createAgent
     self.execute = execute
+    self.invite = invite
     self.private_ = private_
   }
 
   enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case agentCwd = "agentCwd"
+    case agentModel = "agentModel"
+    case agentProvider = "agentProvider"
     case channel = "channel"
+    case createAgent = "createAgent"
     case execute = "execute"
+    case invite = "invite"
     case private_ = "private"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.agentCwd {
+      body["agentCwd"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.agentModel {
+      body["agentModel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.agentProvider {
+      body["agentProvider"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.channel {
       body["channel"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.createAgent {
+      body["createAgent"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.execute {
       body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.invite {
+      body["invite"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.private_ {
       body["private"] = try RaviJSON.fromEncodable(value)
@@ -23810,6 +36778,54 @@ public struct SlackFilesListReturn: Codable, Sendable {
     case pagination = "pagination"
     case provider = "provider"
     case raw = "raw"
+    case source = "source"
+  }
+}
+
+public struct SlackFilesReadOptions: Codable, Sendable {
+  public var channel: String?
+  public var maxBytes: String?
+
+  public init(channel: String? = nil, maxBytes: String? = nil) {
+    self.channel = channel
+    self.maxBytes = maxBytes
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case channel = "channel"
+    case maxBytes = "maxBytes"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.channel {
+      body["channel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxBytes {
+      body["maxBytes"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct SlackFilesReadReturn: Codable, Sendable {
+  public var connection: String
+  public var item: RaviJSON
+  public var ok: Bool
+  public var provider: String
+  public var source: String
+
+  public init(connection: String, item: RaviJSON, ok: Bool, provider: String, source: String) {
+    self.connection = connection
+    self.item = item
+    self.ok = ok
+    self.provider = provider
+    self.source = source
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case connection = "connection"
+    case item = "item"
+    case ok = "ok"
+    case provider = "provider"
     case source = "source"
   }
 }
@@ -24366,16 +37382,18 @@ public struct SlackTopologyReturn: Codable, Sendable {
   public var channels: [RaviJSON]
   public var connection: String
   public var ok: Bool
+  public var pagination: RaviJSON
   public var provider: String
   public var source: String
   public var ungroupedChannelIds: [String]
 
-  public init(accountId: String, capabilities: [String: RaviJSON], channels: [RaviJSON], connection: String, ok: Bool, provider: String, source: String, ungroupedChannelIds: [String]) {
+  public init(accountId: String, capabilities: [String: RaviJSON], channels: [RaviJSON], connection: String, ok: Bool, pagination: RaviJSON, provider: String, source: String, ungroupedChannelIds: [String]) {
     self.accountId = accountId
     self.capabilities = capabilities
     self.channels = channels
     self.connection = connection
     self.ok = ok
+    self.pagination = pagination
     self.provider = provider
     self.source = source
     self.ungroupedChannelIds = ungroupedChannelIds
@@ -24387,6 +37405,7 @@ public struct SlackTopologyReturn: Codable, Sendable {
     case channels = "channels"
     case connection = "connection"
     case ok = "ok"
+    case pagination = "pagination"
     case provider = "provider"
     case source = "source"
     case ungroupedChannelIds = "ungroupedChannelIds"
@@ -24997,13 +38016,15 @@ public struct StickersSendOptions: Codable, Sendable {
 }
 
 public struct StickersSendReturn: Codable, Sendable {
+  public var delivery: [String: RaviJSON]?
   public var event: [String: RaviJSON]
   public var sticker: RaviJSON
   public var success: Bool
   public var target: RaviJSON
   public var topic: String
 
-  public init(event: [String: RaviJSON], sticker: RaviJSON, success: Bool, target: RaviJSON, topic: String) {
+  public init(delivery: [String: RaviJSON]? = nil, event: [String: RaviJSON], sticker: RaviJSON, success: Bool, target: RaviJSON, topic: String) {
+    self.delivery = delivery
     self.event = event
     self.sticker = sticker
     self.success = success
@@ -25012,6 +38033,7 @@ public struct StickersSendReturn: Codable, Sendable {
   }
 
   enum CodingKeys: String, CodingKey {
+    case delivery = "delivery"
     case event = "event"
     case sticker = "sticker"
     case success = "success"
@@ -26006,6 +39028,72 @@ public struct TagsDetachReturn: Codable, Sendable {
   }
 }
 
+public struct TagsDoctorOptions: Codable, Sendable {
+  public var limit: String?
+
+  public init(limit: String? = nil) {
+    self.limit = limit
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct TagsDoctorReturn: Codable, Sendable {
+  public var bindingsByAssetType: [RaviJSON]
+  public var chatGrantPower: [RaviJSON]?
+  public var consumers: [RaviJSON]
+  public var generatedAt: Double
+  public var legacyMirrors: [RaviJSON]
+  public var limit: Double
+  public var orphanBindings: RaviJSON
+  public var power: String?
+  public var powerTags: [RaviJSON]
+  public var summary: RaviJSON
+  public var tagRuleErrors: [RaviJSON]
+  public var tagsWithoutConsumer: [RaviJSON]
+  public var unboundDefinitions: [RaviJSON]
+
+  public init(bindingsByAssetType: [RaviJSON], chatGrantPower: [RaviJSON]? = nil, consumers: [RaviJSON], generatedAt: Double, legacyMirrors: [RaviJSON], limit: Double, orphanBindings: RaviJSON, power: String? = nil, powerTags: [RaviJSON], summary: RaviJSON, tagRuleErrors: [RaviJSON], tagsWithoutConsumer: [RaviJSON], unboundDefinitions: [RaviJSON]) {
+    self.bindingsByAssetType = bindingsByAssetType
+    self.chatGrantPower = chatGrantPower
+    self.consumers = consumers
+    self.generatedAt = generatedAt
+    self.legacyMirrors = legacyMirrors
+    self.limit = limit
+    self.orphanBindings = orphanBindings
+    self.power = power
+    self.powerTags = powerTags
+    self.summary = summary
+    self.tagRuleErrors = tagRuleErrors
+    self.tagsWithoutConsumer = tagsWithoutConsumer
+    self.unboundDefinitions = unboundDefinitions
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case bindingsByAssetType = "bindingsByAssetType"
+    case chatGrantPower = "chatGrantPower"
+    case consumers = "consumers"
+    case generatedAt = "generatedAt"
+    case legacyMirrors = "legacyMirrors"
+    case limit = "limit"
+    case orphanBindings = "orphanBindings"
+    case power = "power"
+    case powerTags = "powerTags"
+    case summary = "summary"
+    case tagRuleErrors = "tagRuleErrors"
+    case tagsWithoutConsumer = "tagsWithoutConsumer"
+    case unboundDefinitions = "unboundDefinitions"
+  }
+}
+
 public struct TagsListOptions: Codable, Sendable {
   public var cursor: String?
   public var fields: String?
@@ -26417,6 +39505,66 @@ public struct TasksArchiveReturn: Codable, Sendable {
   }
 }
 
+public struct TasksAttentionOptions: Codable, Sendable {
+  public var agent: String?
+  public var owner: String?
+  public var task: String?
+
+  public init(agent: String? = nil, owner: String? = nil, task: String? = nil) {
+    self.agent = agent
+    self.owner = owner
+    self.task = task
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case agent = "agent"
+    case owner = "owner"
+    case task = "task"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.agent {
+      body["agent"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.owner {
+      body["owner"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.task {
+      body["task"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct TasksAttentionReturn: Codable, Sendable {
+  public var decisionCount: Double
+  public var entries: [RaviJSON]
+  public var filters: RaviJSON
+  public var generatedAt: Double
+  public var kind: String
+  public var parkedCount: Double
+  public var total: Double
+
+  public init(decisionCount: Double, entries: [RaviJSON], filters: RaviJSON, generatedAt: Double, kind: String, parkedCount: Double, total: Double) {
+    self.decisionCount = decisionCount
+    self.entries = entries
+    self.filters = filters
+    self.generatedAt = generatedAt
+    self.kind = kind
+    self.parkedCount = parkedCount
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case decisionCount = "decisionCount"
+    case entries = "entries"
+    case filters = "filters"
+    case generatedAt = "generatedAt"
+    case kind = "kind"
+    case parkedCount = "parkedCount"
+    case total = "total"
+  }
+}
+
 public struct TasksAutomationsAddOptions: Codable, Sendable {
   public var agent: String?
   public var checkpoint: String?
@@ -26709,17 +39857,23 @@ public struct TasksAutomationsShowReturn: Codable, Sendable {
 }
 
 public struct TasksBlockOptions: Codable, Sendable {
+  public var idempotencyKey: String?
   public var reason: String?
 
-  public init(reason: String? = nil) {
+  public init(idempotencyKey: String? = nil, reason: String? = nil) {
+    self.idempotencyKey = idempotencyKey
     self.reason = reason
   }
 
   enum CodingKeys: String, CodingKey {
+    case idempotencyKey = "idempotencyKey"
     case reason = "reason"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.reason {
       body["reason"] = try RaviJSON.fromEncodable(value)
     }
@@ -26738,6 +39892,24 @@ public struct TasksBlockReturn: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case event = "event"
     case task = "task"
+  }
+}
+
+public struct TasksCommentOptions: Codable, Sendable {
+  public var idempotencyKey: String?
+
+  public init(idempotencyKey: String? = nil) {
+    self.idempotencyKey = idempotencyKey
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case idempotencyKey = "idempotencyKey"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
   }
 }
 
@@ -26765,6 +39937,7 @@ public struct TasksCreateOptions: Codable, Sendable {
   public var checkpoint: String?
   public var dependsOn: [String]?
   public var effort: String?
+  public var idempotencyKey: String?
   public var input: [String]?
   public var instructions: String?
   public var model: String?
@@ -26780,12 +39953,13 @@ public struct TasksCreateOptions: Codable, Sendable {
   public var worktreeMode: String?
   public var worktreePath: String?
 
-  public init(agent: String? = nil, assignee: String? = nil, checkpoint: String? = nil, dependsOn: [String]? = nil, effort: String? = nil, input: [String]? = nil, instructions: String? = nil, model: String? = nil, parent: String? = nil, priority: String? = nil, profile: String? = nil, reportEvents: String? = nil, reportTo: String? = nil, session: String? = nil, tag: [String]? = nil, thinking: String? = nil, worktreeBranch: String? = nil, worktreeMode: String? = nil, worktreePath: String? = nil) {
+  public init(agent: String? = nil, assignee: String? = nil, checkpoint: String? = nil, dependsOn: [String]? = nil, effort: String? = nil, idempotencyKey: String? = nil, input: [String]? = nil, instructions: String? = nil, model: String? = nil, parent: String? = nil, priority: String? = nil, profile: String? = nil, reportEvents: String? = nil, reportTo: String? = nil, session: String? = nil, tag: [String]? = nil, thinking: String? = nil, worktreeBranch: String? = nil, worktreeMode: String? = nil, worktreePath: String? = nil) {
     self.agent = agent
     self.assignee = assignee
     self.checkpoint = checkpoint
     self.dependsOn = dependsOn
     self.effort = effort
+    self.idempotencyKey = idempotencyKey
     self.input = input
     self.instructions = instructions
     self.model = model
@@ -26808,6 +39982,7 @@ public struct TasksCreateOptions: Codable, Sendable {
     case checkpoint = "checkpoint"
     case dependsOn = "dependsOn"
     case effort = "effort"
+    case idempotencyKey = "idempotencyKey"
     case input = "input"
     case instructions = "instructions"
     case model = "model"
@@ -26839,6 +40014,9 @@ public struct TasksCreateOptions: Codable, Sendable {
     }
     if let value = self.effort {
       body["effort"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.input {
       body["input"] = try RaviJSON.fromEncodable(value)
@@ -27029,22 +40207,28 @@ public struct TasksDepsRmReturn: Codable, Sendable {
 public struct TasksDispatchOptions: Codable, Sendable {
   public var actorSession: String?
   public var agent: String?
+  public var budget: String?
   public var checkpoint: String?
+  public var cloud: Bool?
   public var effort: String?
   public var execute: Bool?
   public var model: String?
+  public var project: String?
   public var reportEvents: String?
   public var reportTo: String?
   public var session: String?
   public var thinking: String?
 
-  public init(actorSession: String? = nil, agent: String? = nil, checkpoint: String? = nil, effort: String? = nil, execute: Bool? = nil, model: String? = nil, reportEvents: String? = nil, reportTo: String? = nil, session: String? = nil, thinking: String? = nil) {
+  public init(actorSession: String? = nil, agent: String? = nil, budget: String? = nil, checkpoint: String? = nil, cloud: Bool? = nil, effort: String? = nil, execute: Bool? = nil, model: String? = nil, project: String? = nil, reportEvents: String? = nil, reportTo: String? = nil, session: String? = nil, thinking: String? = nil) {
     self.actorSession = actorSession
     self.agent = agent
+    self.budget = budget
     self.checkpoint = checkpoint
+    self.cloud = cloud
     self.effort = effort
     self.execute = execute
     self.model = model
+    self.project = project
     self.reportEvents = reportEvents
     self.reportTo = reportTo
     self.session = session
@@ -27054,10 +40238,13 @@ public struct TasksDispatchOptions: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case actorSession = "actorSession"
     case agent = "agent"
+    case budget = "budget"
     case checkpoint = "checkpoint"
+    case cloud = "cloud"
     case effort = "effort"
     case execute = "execute"
     case model = "model"
+    case project = "project"
     case reportEvents = "reportEvents"
     case reportTo = "reportTo"
     case session = "session"
@@ -27071,8 +40258,14 @@ public struct TasksDispatchOptions: Codable, Sendable {
     if let value = self.agent {
       body["agent"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.budget {
+      body["budget"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.checkpoint {
       body["checkpoint"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.cloud {
+      body["cloud"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.effort {
       body["effort"] = try RaviJSON.fromEncodable(value)
@@ -27082,6 +40275,9 @@ public struct TasksDispatchOptions: Codable, Sendable {
     }
     if let value = self.model {
       body["model"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.reportEvents {
       body["reportEvents"] = try RaviJSON.fromEncodable(value)
@@ -27120,17 +40316,23 @@ public struct TasksDispatchReturn: Codable, Sendable {
 }
 
 public struct TasksDoneOptions: Codable, Sendable {
+  public var idempotencyKey: String?
   public var summary: String?
 
-  public init(summary: String? = nil) {
+  public init(idempotencyKey: String? = nil, summary: String? = nil) {
+    self.idempotencyKey = idempotencyKey
     self.summary = summary
   }
 
   enum CodingKeys: String, CodingKey {
+    case idempotencyKey = "idempotencyKey"
     case summary = "summary"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.summary {
       body["summary"] = try RaviJSON.fromEncodable(value)
     }
@@ -27153,17 +40355,23 @@ public struct TasksDoneReturn: Codable, Sendable {
 }
 
 public struct TasksFailOptions: Codable, Sendable {
+  public var idempotencyKey: String?
   public var reason: String?
 
-  public init(reason: String? = nil) {
+  public init(idempotencyKey: String? = nil, reason: String? = nil) {
+    self.idempotencyKey = idempotencyKey
     self.reason = reason
   }
 
   enum CodingKeys: String, CodingKey {
+    case idempotencyKey = "idempotencyKey"
     case reason = "reason"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.reason {
       body["reason"] = try RaviJSON.fromEncodable(value)
     }
@@ -27533,20 +40741,32 @@ public struct TasksProfilesValidateReturn: Codable, Sendable {
 }
 
 public struct TasksReportOptions: Codable, Sendable {
+  public var checklist: String?
+  public var idempotencyKey: String?
   public var message: String?
   public var progress: String?
 
-  public init(message: String? = nil, progress: String? = nil) {
+  public init(checklist: String? = nil, idempotencyKey: String? = nil, message: String? = nil, progress: String? = nil) {
+    self.checklist = checklist
+    self.idempotencyKey = idempotencyKey
     self.message = message
     self.progress = progress
   }
 
   enum CodingKeys: String, CodingKey {
+    case checklist = "checklist"
+    case idempotencyKey = "idempotencyKey"
     case message = "message"
     case progress = "progress"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.checklist {
+      body["checklist"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.idempotencyKey {
+      body["idempotencyKey"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.message {
       body["message"] = try RaviJSON.fromEncodable(value)
     }
@@ -27634,6 +40854,540 @@ public struct TasksUnarchiveReturn: Codable, Sendable {
   enum CodingKeys: String, CodingKey {
     case event = "event"
     case task = "task"
+  }
+}
+
+public struct ThemesActiveOptions: Codable, Sendable {
+  public var project: String?
+
+  public init(project: String? = nil) {
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ThemesActiveReturn: Codable, Sendable {
+  public var effective: RaviJSON
+  public var org: RaviJSON
+  public var project: RaviJSON
+  public var projectRef: RaviJSON
+  public var warnings: [String]
+
+  public init(effective: RaviJSON, org: RaviJSON, project: RaviJSON, projectRef: RaviJSON, warnings: [String]) {
+    self.effective = effective
+    self.org = org
+    self.project = project
+    self.projectRef = projectRef
+    self.warnings = warnings
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case effective = "effective"
+    case org = "org"
+    case project = "project"
+    case projectRef = "projectRef"
+    case warnings = "warnings"
+  }
+}
+
+public struct ThemesCheckReturn: Codable, Sendable {
+  public var contrast: RaviJSON
+  public var css: RaviJSON
+  public var diagnostics: [RaviJSON]
+  public var files: [RaviJSON]
+  public var kind: String
+  public var ok: Bool
+
+  public init(contrast: RaviJSON, css: RaviJSON, diagnostics: [RaviJSON], files: [RaviJSON], kind: String, ok: Bool) {
+    self.contrast = contrast
+    self.css = css
+    self.diagnostics = diagnostics
+    self.files = files
+    self.kind = kind
+    self.ok = ok
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case contrast = "contrast"
+    case css = "css"
+    case diagnostics = "diagnostics"
+    case files = "files"
+    case kind = "kind"
+    case ok = "ok"
+  }
+}
+
+public struct ThemesInitOptions: Codable, Sendable {
+  public var force: Bool?
+
+  public init(force: Bool? = nil) {
+    self.force = force
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case force = "force"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.force {
+      body["force"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ThemesInitReturn: Codable, Sendable {
+  public var diagnostics: [RaviJSON]
+  public var dir: String
+  public var files: [RaviJSON]
+  public var kind: String
+  public var next: String
+  public var slug: RaviJSON
+  public var success: Bool
+
+  public init(diagnostics: [RaviJSON], dir: String, files: [RaviJSON], kind: String, next: String, slug: RaviJSON, success: Bool) {
+    self.diagnostics = diagnostics
+    self.dir = dir
+    self.files = files
+    self.kind = kind
+    self.next = next
+    self.slug = slug
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case diagnostics = "diagnostics"
+    case dir = "dir"
+    case files = "files"
+    case kind = "kind"
+    case next = "next"
+    case slug = "slug"
+    case success = "success"
+  }
+}
+
+public struct ThemesProposalReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var comments: [RaviJSON]
+  public var contentsVisible: Bool
+  public var files: [RaviJSON]
+  public var item: RaviJSON
+  public var number: Double
+  public var proposal: RaviJSON
+  public var ref: String
+
+  public init(base: RaviJSON, comments: [RaviJSON], contentsVisible: Bool, files: [RaviJSON], item: RaviJSON, number: Double, proposal: RaviJSON, ref: String) {
+    self.base = base
+    self.comments = comments
+    self.contentsVisible = contentsVisible
+    self.files = files
+    self.item = item
+    self.number = number
+    self.proposal = proposal
+    self.ref = ref
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case comments = "comments"
+    case contentsVisible = "contentsVisible"
+    case files = "files"
+    case item = "item"
+    case number = "number"
+    case proposal = "proposal"
+    case ref = "ref"
+  }
+}
+
+public struct ThemesProposalsOptions: Codable, Sendable {
+  public var mine: Bool?
+  public var project: String?
+  public var state: String?
+
+  public init(mine: Bool? = nil, project: String? = nil, state: String? = nil) {
+    self.mine = mine
+    self.project = project
+    self.state = state
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case mine = "mine"
+    case project = "project"
+    case state = "state"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.mine {
+      body["mine"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.state {
+      body["state"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ThemesProposalsReturn: Codable, Sendable {
+  public var item: RaviJSON
+  public var mine: Bool
+  public var project: RaviJSON
+  public var proposals: [RaviJSON]
+  public var ref: RaviJSON
+  public var state: String
+  public var total: Double
+
+  public init(item: RaviJSON, mine: Bool, project: RaviJSON, proposals: [RaviJSON], ref: RaviJSON, state: String, total: Double) {
+    self.item = item
+    self.mine = mine
+    self.project = project
+    self.proposals = proposals
+    self.ref = ref
+    self.state = state
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case item = "item"
+    case mine = "mine"
+    case project = "project"
+    case proposals = "proposals"
+    case ref = "ref"
+    case state = "state"
+    case total = "total"
+  }
+}
+
+public struct ThemesProposeOptions: Codable, Sendable {
+  public var draft: Bool?
+  public var execute: Bool?
+  public var name: String?
+  public var note: String?
+  public var rebase: Bool?
+  public var scope: String?
+  public var slug: String?
+  public var update: String?
+
+  public init(draft: Bool? = nil, execute: Bool? = nil, name: String? = nil, note: String? = nil, rebase: Bool? = nil, scope: String? = nil, slug: String? = nil, update: String? = nil) {
+    self.draft = draft
+    self.execute = execute
+    self.name = name
+    self.note = note
+    self.rebase = rebase
+    self.scope = scope
+    self.slug = slug
+    self.update = update
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case draft = "draft"
+    case execute = "execute"
+    case name = "name"
+    case note = "note"
+    case rebase = "rebase"
+    case scope = "scope"
+    case slug = "slug"
+    case update = "update"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.draft {
+      body["draft"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.rebase {
+      body["rebase"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.slug {
+      body["slug"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.update {
+      body["update"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ThemesProposeReturn: Codable, Sendable {
+  public var baseVersion: Double
+  public var created: Bool
+  public var currentVersion: Double
+  public var diagnostics: [RaviJSON]
+  public var next: String
+  public var number: Double
+  public var proposal: RaviJSON
+  public var ref: String
+  public var round: Double
+  public var stale: Bool
+  public var status: String
+  public var success: Bool
+
+  public init(baseVersion: Double, created: Bool, currentVersion: Double, diagnostics: [RaviJSON], next: String, number: Double, proposal: RaviJSON, ref: String, round: Double, stale: Bool, status: String, success: Bool) {
+    self.baseVersion = baseVersion
+    self.created = created
+    self.currentVersion = currentVersion
+    self.diagnostics = diagnostics
+    self.next = next
+    self.number = number
+    self.proposal = proposal
+    self.ref = ref
+    self.round = round
+    self.stale = stale
+    self.status = status
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseVersion = "baseVersion"
+    case created = "created"
+    case currentVersion = "currentVersion"
+    case diagnostics = "diagnostics"
+    case next = "next"
+    case number = "number"
+    case proposal = "proposal"
+    case ref = "ref"
+    case round = "round"
+    case stale = "stale"
+    case status = "status"
+    case success = "success"
+  }
+}
+
+public struct ThemesPublishOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var name: String?
+  public var note: String?
+  public var scope: String?
+  public var slug: String?
+
+  public init(execute: Bool? = nil, name: String? = nil, note: String? = nil, scope: String? = nil, slug: String? = nil) {
+    self.execute = execute
+    self.name = name
+    self.note = note
+    self.scope = scope
+    self.slug = slug
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case name = "name"
+    case note = "note"
+    case scope = "scope"
+    case slug = "slug"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.slug {
+      body["slug"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ThemesPublishReturn: Codable, Sendable {
+  public var contentHash: String
+  public var diagnostics: [RaviJSON]
+  public var item: RaviJSON
+  public var ref: String
+  public var success: Bool
+  public var unchanged: Bool
+  public var version: Double
+
+  public init(contentHash: String, diagnostics: [RaviJSON], item: RaviJSON, ref: String, success: Bool, unchanged: Bool, version: Double) {
+    self.contentHash = contentHash
+    self.diagnostics = diagnostics
+    self.item = item
+    self.ref = ref
+    self.success = success
+    self.unchanged = unchanged
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case contentHash = "contentHash"
+    case diagnostics = "diagnostics"
+    case item = "item"
+    case ref = "ref"
+    case success = "success"
+    case unchanged = "unchanged"
+    case version = "version"
+  }
+}
+
+public struct ThemesSearchOptions: Codable, Sendable {
+  public var limit: String?
+  public var project: String?
+
+  public init(limit: String? = nil, project: String? = nil) {
+    self.limit = limit
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ThemesSearchReturn: Codable, Sendable {
+  public var items: [RaviJSON]
+  public var project: RaviJSON
+  public var query: String
+  public var total: Double
+
+  public init(items: [RaviJSON], project: RaviJSON, query: String, total: Double) {
+    self.items = items
+    self.project = project
+    self.query = query
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case items = "items"
+    case project = "project"
+    case query = "query"
+    case total = "total"
+  }
+}
+
+public struct ThemesShowOptions: Codable, Sendable {
+  public var project: String?
+  public var version: String?
+
+  public init(project: String? = nil, version: String? = nil) {
+    self.project = project
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case project = "project"
+    case version = "version"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.version {
+      body["version"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ThemesShowReturn: Codable, Sendable {
+  public var contentHash: String
+  public var files: [RaviJSON]
+  public var item: RaviJSON
+  public var kind: String
+  public var note: RaviJSON
+  public var publishedAt: RaviJSON
+  public var ref: String
+  public var version: Double
+
+  public init(contentHash: String, files: [RaviJSON], item: RaviJSON, kind: String, note: RaviJSON, publishedAt: RaviJSON, ref: String, version: Double) {
+    self.contentHash = contentHash
+    self.files = files
+    self.item = item
+    self.kind = kind
+    self.note = note
+    self.publishedAt = publishedAt
+    self.ref = ref
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case contentHash = "contentHash"
+    case files = "files"
+    case item = "item"
+    case kind = "kind"
+    case note = "note"
+    case publishedAt = "publishedAt"
+    case ref = "ref"
+    case version = "version"
+  }
+}
+
+public struct ThemesUseOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var project: String?
+
+  public init(execute: Bool? = nil, project: String? = nil) {
+    self.execute = execute
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct ThemesUseReturn: Codable, Sendable {
+  public var applied: Bool
+  public var plan: RaviJSON
+  public var success: Bool
+  public var unchanged: Bool
+
+  public init(applied: Bool, plan: RaviJSON, success: Bool, unchanged: Bool) {
+    self.applied = applied
+    self.plan = plan
+    self.success = success
+    self.unchanged = unchanged
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case applied = "applied"
+    case plan = "plan"
+    case success = "success"
+    case unchanged = "unchanged"
   }
 }
 
@@ -28304,47 +42058,59 @@ public struct TriggersAddOptions: Codable, Sendable {
   public var account: String?
   public var agent: String?
   public var cooldown: String?
+  public var debounce: String?
   public var envFile: String?
   public var exec: String?
   public var filter: String?
   public var message: String?
   public var onError: String?
   public var replySession: String?
+  public var reportTo: String?
   public var session: String?
   public var shell: String?
+  public var thread: Bool?
   public var timeout: String?
   public var topic: String?
+  public var visible: Bool?
 
-  public init(account: String? = nil, agent: String? = nil, cooldown: String? = nil, envFile: String? = nil, exec: String? = nil, filter: String? = nil, message: String? = nil, onError: String? = nil, replySession: String? = nil, session: String? = nil, shell: String? = nil, timeout: String? = nil, topic: String? = nil) {
+  public init(account: String? = nil, agent: String? = nil, cooldown: String? = nil, debounce: String? = nil, envFile: String? = nil, exec: String? = nil, filter: String? = nil, message: String? = nil, onError: String? = nil, replySession: String? = nil, reportTo: String? = nil, session: String? = nil, shell: String? = nil, thread: Bool? = nil, timeout: String? = nil, topic: String? = nil, visible: Bool? = nil) {
     self.account = account
     self.agent = agent
     self.cooldown = cooldown
+    self.debounce = debounce
     self.envFile = envFile
     self.exec = exec
     self.filter = filter
     self.message = message
     self.onError = onError
     self.replySession = replySession
+    self.reportTo = reportTo
     self.session = session
     self.shell = shell
+    self.thread = thread
     self.timeout = timeout
     self.topic = topic
+    self.visible = visible
   }
 
   enum CodingKeys: String, CodingKey {
     case account = "account"
     case agent = "agent"
     case cooldown = "cooldown"
+    case debounce = "debounce"
     case envFile = "envFile"
     case exec = "exec"
     case filter = "filter"
     case message = "message"
     case onError = "onError"
     case replySession = "replySession"
+    case reportTo = "reportTo"
     case session = "session"
     case shell = "shell"
+    case thread = "thread"
     case timeout = "timeout"
     case topic = "topic"
+    case visible = "visible"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
@@ -28356,6 +42122,9 @@ public struct TriggersAddOptions: Codable, Sendable {
     }
     if let value = self.cooldown {
       body["cooldown"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.debounce {
+      body["debounce"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.envFile {
       body["envFile"] = try RaviJSON.fromEncodable(value)
@@ -28375,17 +42144,26 @@ public struct TriggersAddOptions: Codable, Sendable {
     if let value = self.replySession {
       body["replySession"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.reportTo {
+      body["reportTo"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.session {
       body["session"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.shell {
       body["shell"] = try RaviJSON.fromEncodable(value)
     }
+    if let value = self.thread {
+      body["thread"] = try RaviJSON.fromEncodable(value)
+    }
     if let value = self.timeout {
       body["timeout"] = try RaviJSON.fromEncodable(value)
     }
     if let value = self.topic {
       body["topic"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.visible {
+      body["visible"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
@@ -28687,6 +42465,1191 @@ public struct VideoAnalyzeReturn: Codable, Sendable {
     case options = "options"
     case success = "success"
     case video = "video"
+  }
+}
+
+public struct VoiceCallsActivityReturn: Codable, Sendable {
+  public var callId: String
+  public var speaking: Bool
+
+  public init(callId: String, speaking: Bool) {
+    self.callId = callId
+    self.speaking = speaking
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case callId = "callId"
+    case speaking = "speaking"
+  }
+}
+
+public struct VoiceCallsApproveOptions: Codable, Sendable {
+  public var digest: String?
+  public var execute: Bool?
+  public var version: String?
+
+  public init(digest: String? = nil, execute: Bool? = nil, version: String? = nil) {
+    self.digest = digest
+    self.execute = execute
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case digest = "digest"
+    case execute = "execute"
+    case version = "version"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.digest {
+      body["digest"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.version {
+      body["version"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceCallsApproveReturn: Codable, Sendable {
+  public var approvalId: String
+  public var callId: String
+  public var decision: String
+
+  public init(approvalId: String, callId: String, decision: String) {
+    self.approvalId = approvalId
+    self.callId = callId
+    self.decision = decision
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case approvalId = "approvalId"
+    case callId = "callId"
+    case decision = "decision"
+  }
+}
+
+public struct VoiceCallsAudioOptions: Codable, Sendable {
+  public var out: String?
+
+  public init(out: String? = nil) {
+    self.out = out
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case out = "out"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.out {
+      body["out"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceCallsAudioReturn: Codable, Sendable {
+  public var audioBase64: String?
+  public var bytes: Double
+  public var callId: String
+  public var item: String
+  public var mime: String
+  public var path: String?
+
+  public init(audioBase64: String? = nil, bytes: Double, callId: String, item: String, mime: String, path: String? = nil) {
+    self.audioBase64 = audioBase64
+    self.bytes = bytes
+    self.callId = callId
+    self.item = item
+    self.mime = mime
+    self.path = path
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case audioBase64 = "audioBase64"
+    case bytes = "bytes"
+    case callId = "callId"
+    case item = "item"
+    case mime = "mime"
+    case path = "path"
+  }
+}
+
+public struct VoiceCallsCancelTurnOptions: Codable, Sendable {
+  public var turn: String?
+
+  public init(turn: String? = nil) {
+    self.turn = turn
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case turn = "turn"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.turn {
+      body["turn"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceCallsCancelTurnReturn: Codable, Sendable {
+  public var callId: String
+  public var cancelRequested: Bool
+  public var turnId: String
+
+  public init(callId: String, cancelRequested: Bool, turnId: String) {
+    self.callId = callId
+    self.cancelRequested = cancelRequested
+    self.turnId = turnId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case callId = "callId"
+    case cancelRequested = "cancelRequested"
+    case turnId = "turnId"
+  }
+}
+
+public struct VoiceCallsConnectOptions: Codable, Sendable {
+  public var offer: String?
+
+  public init(offer: String? = nil) {
+    self.offer = offer
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case offer = "offer"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.offer {
+      body["offer"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceCallsConnectReturn: Codable, Sendable {
+  public var callId: String
+  public var connectionKind: String
+  public var lastSeq: Double
+  public var roomToken: RaviJSON
+  public var roomUrl: RaviJSON
+  public var sdpAnswer: RaviJSON
+
+  public init(callId: String, connectionKind: String, lastSeq: Double, roomToken: RaviJSON, roomUrl: RaviJSON, sdpAnswer: RaviJSON) {
+    self.callId = callId
+    self.connectionKind = connectionKind
+    self.lastSeq = lastSeq
+    self.roomToken = roomToken
+    self.roomUrl = roomUrl
+    self.sdpAnswer = sdpAnswer
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case callId = "callId"
+    case connectionKind = "connectionKind"
+    case lastSeq = "lastSeq"
+    case roomToken = "roomToken"
+    case roomUrl = "roomUrl"
+    case sdpAnswer = "sdpAnswer"
+  }
+}
+
+public struct VoiceCallsDenyReturn: Codable, Sendable {
+  public var approvalId: String
+  public var callId: String
+  public var decision: String
+
+  public init(approvalId: String, callId: String, decision: String) {
+    self.approvalId = approvalId
+    self.callId = callId
+    self.decision = decision
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case approvalId = "approvalId"
+    case callId = "callId"
+    case decision = "decision"
+  }
+}
+
+public struct VoiceCallsEndReturn: Codable, Sendable {
+  public var callId: String
+  public var ended: Bool
+
+  public init(callId: String, ended: Bool) {
+    self.callId = callId
+    self.ended = ended
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case callId = "callId"
+    case ended = "ended"
+  }
+}
+
+public struct VoiceCallsEventsOptions: Codable, Sendable {
+  public var after: String?
+  public var limit: String?
+
+  public init(after: String? = nil, limit: String? = nil) {
+    self.after = after
+    self.limit = limit
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case after = "after"
+    case limit = "limit"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.after {
+      body["after"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceCallsEventsReturn: Codable, Sendable {
+  public var callId: String
+  public var events: [RaviJSON]
+  public var lastSeq: Double
+
+  public init(callId: String, events: [RaviJSON], lastSeq: Double) {
+    self.callId = callId
+    self.events = events
+    self.lastSeq = lastSeq
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case callId = "callId"
+    case events = "events"
+    case lastSeq = "lastSeq"
+  }
+}
+
+public struct VoiceCallsListOptions: Codable, Sendable {
+  public var active: Bool?
+  public var limit: String?
+  public var offset: String?
+
+  public init(active: Bool? = nil, limit: String? = nil, offset: String? = nil) {
+    self.active = active
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case active = "active"
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.active {
+      body["active"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceCallsListReturn: Codable, Sendable {
+  public var calls: [RaviJSON]
+  public var pagination: RaviJSON
+  public var total: Double
+
+  public init(calls: [RaviJSON], pagination: RaviJSON, total: Double) {
+    self.calls = calls
+    self.pagination = pagination
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case calls = "calls"
+    case pagination = "pagination"
+    case total = "total"
+  }
+}
+
+public struct VoiceCallsPushOptions: Codable, Sendable {
+  public var audio: String?
+  public var audioData: String?
+  public var mime: String?
+
+  public init(audio: String? = nil, audioData: String? = nil, mime: String? = nil) {
+    self.audio = audio
+    self.audioData = audioData
+    self.mime = mime
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case audio = "audio"
+    case audioData = "audioData"
+    case mime = "mime"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.audio {
+      body["audio"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.audioData {
+      body["audioData"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.mime {
+      body["mime"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceCallsPushReturn: Codable, Sendable {
+  public var callId: String
+  public var text: String
+  public var turnId: RaviJSON
+
+  public init(callId: String, text: String, turnId: RaviJSON) {
+    self.callId = callId
+    self.text = text
+    self.turnId = turnId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case callId = "callId"
+    case text = "text"
+    case turnId = "turnId"
+  }
+}
+
+public struct VoiceCallsSendOptions: Codable, Sendable {
+  public var guest: String?
+
+  public init(guest: String? = nil) {
+    self.guest = guest
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case guest = "guest"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.guest {
+      body["guest"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceCallsSendReturn: Codable, Sendable {
+  public var callId: String
+  public var text: String
+  public var turnId: String
+
+  public init(callId: String, text: String, turnId: String) {
+    self.callId = callId
+    self.text = text
+    self.turnId = turnId
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case callId = "callId"
+    case text = "text"
+    case turnId = "turnId"
+  }
+}
+
+public struct VoiceCallsShowReturn: Codable, Sendable {
+  public var call: RaviJSON
+  public var engine: RaviJSON
+  public var lastSeq: Double
+  public var openApprovals: [RaviJSON]
+  public var turns: [RaviJSON]
+
+  public init(call: RaviJSON, engine: RaviJSON, lastSeq: Double, openApprovals: [RaviJSON], turns: [RaviJSON]) {
+    self.call = call
+    self.engine = engine
+    self.lastSeq = lastSeq
+    self.openApprovals = openApprovals
+    self.turns = turns
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case call = "call"
+    case engine = "engine"
+    case lastSeq = "lastSeq"
+    case openApprovals = "openApprovals"
+    case turns = "turns"
+  }
+}
+
+public struct VoiceCallsSilenceReturn: Codable, Sendable {
+  public var callId: String
+  public var silenced: Bool
+
+  public init(callId: String, silenced: Bool) {
+    self.callId = callId
+    self.silenced = silenced
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case callId = "callId"
+    case silenced = "silenced"
+  }
+}
+
+public struct VoiceCallsStartOptions: Codable, Sendable {
+  public var language: String?
+  public var liveVoice: String?
+  public var mode: String?
+  public var offer: String?
+  public var profile: String?
+  public var ttsModel: String?
+  public var voice: String?
+
+  public init(language: String? = nil, liveVoice: String? = nil, mode: String? = nil, offer: String? = nil, profile: String? = nil, ttsModel: String? = nil, voice: String? = nil) {
+    self.language = language
+    self.liveVoice = liveVoice
+    self.mode = mode
+    self.offer = offer
+    self.profile = profile
+    self.ttsModel = ttsModel
+    self.voice = voice
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case language = "language"
+    case liveVoice = "liveVoice"
+    case mode = "mode"
+    case offer = "offer"
+    case profile = "profile"
+    case ttsModel = "ttsModel"
+    case voice = "voice"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.language {
+      body["language"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.liveVoice {
+      body["liveVoice"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.mode {
+      body["mode"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offer {
+      body["offer"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.profile {
+      body["profile"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.ttsModel {
+      body["ttsModel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.voice {
+      body["voice"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceCallsStartReturn: Codable, Sendable {
+  public var callId: String
+  public var capabilities: RaviJSON
+  public var connectionKind: String
+  public var lastSeq: Double
+  public var mode: String
+  public var overrides: RaviJSON?
+  public var profileId: String
+  public var roomToken: RaviJSON
+  public var roomUrl: RaviJSON
+  public var sdpAnswer: RaviJSON
+  public var sessionName: String
+  public var state: String
+
+  public init(callId: String, capabilities: RaviJSON, connectionKind: String, lastSeq: Double, mode: String, overrides: RaviJSON? = nil, profileId: String, roomToken: RaviJSON, roomUrl: RaviJSON, sdpAnswer: RaviJSON, sessionName: String, state: String) {
+    self.callId = callId
+    self.capabilities = capabilities
+    self.connectionKind = connectionKind
+    self.lastSeq = lastSeq
+    self.mode = mode
+    self.overrides = overrides
+    self.profileId = profileId
+    self.roomToken = roomToken
+    self.roomUrl = roomUrl
+    self.sdpAnswer = sdpAnswer
+    self.sessionName = sessionName
+    self.state = state
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case callId = "callId"
+    case capabilities = "capabilities"
+    case connectionKind = "connectionKind"
+    case lastSeq = "lastSeq"
+    case mode = "mode"
+    case overrides = "overrides"
+    case profileId = "profileId"
+    case roomToken = "roomToken"
+    case roomUrl = "roomUrl"
+    case sdpAnswer = "sdpAnswer"
+    case sessionName = "sessionName"
+    case state = "state"
+  }
+}
+
+public struct VoiceCallsTranscriptReturn: Codable, Sendable {
+  public var callId: String
+  public var lines: [RaviJSON]
+
+  public init(callId: String, lines: [RaviJSON]) {
+    self.callId = callId
+    self.lines = lines
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case callId = "callId"
+    case lines = "lines"
+  }
+}
+
+public struct VoiceDevicesListOptions: Codable, Sendable {
+  public var all: Bool?
+  public var limit: String?
+  public var offset: String?
+
+  public init(all: Bool? = nil, limit: String? = nil, offset: String? = nil) {
+    self.all = all
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case all = "all"
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.all {
+      body["all"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceDevicesListReturn: Codable, Sendable {
+  public var devices: [RaviJSON]
+  public var pagination: RaviJSON
+  public var total: Double
+
+  public init(devices: [RaviJSON], pagination: RaviJSON, total: Double) {
+    self.devices = devices
+    self.pagination = pagination
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case devices = "devices"
+    case pagination = "pagination"
+    case total = "total"
+  }
+}
+
+public struct VoiceDevicesPairOptions: Codable, Sendable {
+  public var contact: String?
+  public var execute: Bool?
+  public var label: String?
+  public var profiles: String?
+  public var session: String?
+  public var worker: Bool?
+
+  public init(contact: String? = nil, execute: Bool? = nil, label: String? = nil, profiles: String? = nil, session: String? = nil, worker: Bool? = nil) {
+    self.contact = contact
+    self.execute = execute
+    self.label = label
+    self.profiles = profiles
+    self.session = session
+    self.worker = worker
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case contact = "contact"
+    case execute = "execute"
+    case label = "label"
+    case profiles = "profiles"
+    case session = "session"
+    case worker = "worker"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.contact {
+      body["contact"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.label {
+      body["label"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.profiles {
+      body["profiles"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.session {
+      body["session"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.worker {
+      body["worker"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceDevicesPairReturn: Codable, Sendable {
+  public var contextKey: String
+  public var device: RaviJSON
+  public var shownOnce: Bool
+
+  public init(contextKey: String, device: RaviJSON, shownOnce: Bool) {
+    self.contextKey = contextKey
+    self.device = device
+    self.shownOnce = shownOnce
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case contextKey = "contextKey"
+    case device = "device"
+    case shownOnce = "shownOnce"
+  }
+}
+
+public struct VoiceDevicesRevokeReturn: Codable, Sendable {
+  public var device: RaviJSON
+  public var endDeferred: [String]
+  public var endRequested: [String]
+
+  public init(device: RaviJSON, endDeferred: [String], endRequested: [String]) {
+    self.device = device
+    self.endDeferred = endDeferred
+    self.endRequested = endRequested
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case device = "device"
+    case endDeferred = "endDeferred"
+    case endRequested = "endRequested"
+  }
+}
+
+public struct VoiceEnginesCheckReturn: Codable, Sendable {
+  public var checks: [RaviJSON]
+
+  public init(checks: [RaviJSON]) {
+    self.checks = checks
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case checks = "checks"
+  }
+}
+
+public struct VoiceEnginesListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+
+  public init(limit: String? = nil, offset: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceEnginesListReturn: Codable, Sendable {
+  public var engines: [RaviJSON]
+  public var pagination: RaviJSON
+  public var total: Double
+
+  public init(engines: [RaviJSON], pagination: RaviJSON, total: Double) {
+    self.engines = engines
+    self.pagination = pagination
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case engines = "engines"
+    case pagination = "pagination"
+    case total = "total"
+  }
+}
+
+public struct VoiceProfilesBindReturn: Codable, Sendable {
+  public var profileId: String
+  public var sessionKey: String
+  public var sessionName: String
+
+  public init(profileId: String, sessionKey: String, sessionName: String) {
+    self.profileId = profileId
+    self.sessionKey = sessionKey
+    self.sessionName = sessionName
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case profileId = "profileId"
+    case sessionKey = "sessionKey"
+    case sessionName = "sessionName"
+  }
+}
+
+public struct VoiceProfilesCreateOptions: Codable, Sendable {
+  public var allowGuests: Bool?
+  public var allowedVoices: String?
+  public var delivery: String?
+  public var label: String?
+  public var language: String?
+  public var liveModel: String?
+  public var liveVoice: String?
+  public var maxCallCost: String?
+  public var maxCallMinutes: String?
+  public var maxDailyCost: String?
+  public var mode: String?
+  public var overridable: String?
+  public var sttLanguage: String?
+  public var sttModel: String?
+  public var sttProvider: String?
+  public var ttsModel: String?
+  public var voice: String?
+
+  public init(allowGuests: Bool? = nil, allowedVoices: String? = nil, delivery: String? = nil, label: String? = nil, language: String? = nil, liveModel: String? = nil, liveVoice: String? = nil, maxCallCost: String? = nil, maxCallMinutes: String? = nil, maxDailyCost: String? = nil, mode: String? = nil, overridable: String? = nil, sttLanguage: String? = nil, sttModel: String? = nil, sttProvider: String? = nil, ttsModel: String? = nil, voice: String? = nil) {
+    self.allowGuests = allowGuests
+    self.allowedVoices = allowedVoices
+    self.delivery = delivery
+    self.label = label
+    self.language = language
+    self.liveModel = liveModel
+    self.liveVoice = liveVoice
+    self.maxCallCost = maxCallCost
+    self.maxCallMinutes = maxCallMinutes
+    self.maxDailyCost = maxDailyCost
+    self.mode = mode
+    self.overridable = overridable
+    self.sttLanguage = sttLanguage
+    self.sttModel = sttModel
+    self.sttProvider = sttProvider
+    self.ttsModel = ttsModel
+    self.voice = voice
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case allowGuests = "allowGuests"
+    case allowedVoices = "allowedVoices"
+    case delivery = "delivery"
+    case label = "label"
+    case language = "language"
+    case liveModel = "liveModel"
+    case liveVoice = "liveVoice"
+    case maxCallCost = "maxCallCost"
+    case maxCallMinutes = "maxCallMinutes"
+    case maxDailyCost = "maxDailyCost"
+    case mode = "mode"
+    case overridable = "overridable"
+    case sttLanguage = "sttLanguage"
+    case sttModel = "sttModel"
+    case sttProvider = "sttProvider"
+    case ttsModel = "ttsModel"
+    case voice = "voice"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.allowGuests {
+      body["allowGuests"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.allowedVoices {
+      body["allowedVoices"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.delivery {
+      body["delivery"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.label {
+      body["label"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.language {
+      body["language"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.liveModel {
+      body["liveModel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.liveVoice {
+      body["liveVoice"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxCallCost {
+      body["maxCallCost"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxCallMinutes {
+      body["maxCallMinutes"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxDailyCost {
+      body["maxDailyCost"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.mode {
+      body["mode"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.overridable {
+      body["overridable"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sttLanguage {
+      body["sttLanguage"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sttModel {
+      body["sttModel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sttProvider {
+      body["sttProvider"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.ttsModel {
+      body["ttsModel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.voice {
+      body["voice"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceProfilesCreateReturn: Codable, Sendable {
+  public var profile: RaviJSON
+
+  public init(profile: RaviJSON) {
+    self.profile = profile
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case profile = "profile"
+  }
+}
+
+public struct VoiceProfilesDeleteReturn: Codable, Sendable {
+  public var deleted: Bool
+  public var id: String
+
+  public init(deleted: Bool, id: String) {
+    self.deleted = deleted
+    self.id = id
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case deleted = "deleted"
+    case id = "id"
+  }
+}
+
+public struct VoiceProfilesListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+
+  public init(limit: String? = nil, offset: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceProfilesListReturn: Codable, Sendable {
+  public var pagination: RaviJSON
+  public var profiles: [RaviJSON]
+  public var total: Double
+
+  public init(pagination: RaviJSON, profiles: [RaviJSON], total: Double) {
+    self.pagination = pagination
+    self.profiles = profiles
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case pagination = "pagination"
+    case profiles = "profiles"
+    case total = "total"
+  }
+}
+
+public struct VoiceProfilesShowReturn: Codable, Sendable {
+  public var profile: RaviJSON
+
+  public init(profile: RaviJSON) {
+    self.profile = profile
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case profile = "profile"
+  }
+}
+
+public struct VoiceProfilesUnbindReturn: Codable, Sendable {
+  public var sessionKey: String
+  public var unbound: Bool
+
+  public init(sessionKey: String, unbound: Bool) {
+    self.sessionKey = sessionKey
+    self.unbound = unbound
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case sessionKey = "sessionKey"
+    case unbound = "unbound"
+  }
+}
+
+public struct VoiceProfilesUpdateOptions: Codable, Sendable {
+  public var allowGuests: Bool?
+  public var allowedVoices: String?
+  public var delivery: String?
+  public var label: String?
+  public var language: String?
+  public var liveModel: String?
+  public var liveVoice: String?
+  public var maxCallCost: String?
+  public var maxCallMinutes: String?
+  public var maxDailyCost: String?
+  public var mode: String?
+  public var noGuests: Bool?
+  public var overridable: String?
+  public var sttLanguage: String?
+  public var sttModel: String?
+  public var sttProvider: String?
+  public var ttsModel: String?
+  public var voice: String?
+
+  public init(allowGuests: Bool? = nil, allowedVoices: String? = nil, delivery: String? = nil, label: String? = nil, language: String? = nil, liveModel: String? = nil, liveVoice: String? = nil, maxCallCost: String? = nil, maxCallMinutes: String? = nil, maxDailyCost: String? = nil, mode: String? = nil, noGuests: Bool? = nil, overridable: String? = nil, sttLanguage: String? = nil, sttModel: String? = nil, sttProvider: String? = nil, ttsModel: String? = nil, voice: String? = nil) {
+    self.allowGuests = allowGuests
+    self.allowedVoices = allowedVoices
+    self.delivery = delivery
+    self.label = label
+    self.language = language
+    self.liveModel = liveModel
+    self.liveVoice = liveVoice
+    self.maxCallCost = maxCallCost
+    self.maxCallMinutes = maxCallMinutes
+    self.maxDailyCost = maxDailyCost
+    self.mode = mode
+    self.noGuests = noGuests
+    self.overridable = overridable
+    self.sttLanguage = sttLanguage
+    self.sttModel = sttModel
+    self.sttProvider = sttProvider
+    self.ttsModel = ttsModel
+    self.voice = voice
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case allowGuests = "allowGuests"
+    case allowedVoices = "allowedVoices"
+    case delivery = "delivery"
+    case label = "label"
+    case language = "language"
+    case liveModel = "liveModel"
+    case liveVoice = "liveVoice"
+    case maxCallCost = "maxCallCost"
+    case maxCallMinutes = "maxCallMinutes"
+    case maxDailyCost = "maxDailyCost"
+    case mode = "mode"
+    case noGuests = "noGuests"
+    case overridable = "overridable"
+    case sttLanguage = "sttLanguage"
+    case sttModel = "sttModel"
+    case sttProvider = "sttProvider"
+    case ttsModel = "ttsModel"
+    case voice = "voice"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.allowGuests {
+      body["allowGuests"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.allowedVoices {
+      body["allowedVoices"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.delivery {
+      body["delivery"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.label {
+      body["label"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.language {
+      body["language"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.liveModel {
+      body["liveModel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.liveVoice {
+      body["liveVoice"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxCallCost {
+      body["maxCallCost"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxCallMinutes {
+      body["maxCallMinutes"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.maxDailyCost {
+      body["maxDailyCost"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.mode {
+      body["mode"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.noGuests {
+      body["noGuests"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.overridable {
+      body["overridable"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sttLanguage {
+      body["sttLanguage"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sttModel {
+      body["sttModel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.sttProvider {
+      body["sttProvider"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.ttsModel {
+      body["ttsModel"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.voice {
+      body["voice"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceProfilesUpdateReturn: Codable, Sendable {
+  public var profile: RaviJSON
+
+  public init(profile: RaviJSON) {
+    self.profile = profile
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case profile = "profile"
+  }
+}
+
+public struct VoiceTargetsListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+
+  public init(limit: String? = nil, offset: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceTargetsListReturn: Codable, Sendable {
+  public var pagination: RaviJSON
+  public var targets: [RaviJSON]
+  public var total: Double
+
+  public init(pagination: RaviJSON, targets: [RaviJSON], total: Double) {
+    self.pagination = pagination
+    self.targets = targets
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case pagination = "pagination"
+    case targets = "targets"
+    case total = "total"
+  }
+}
+
+public struct VoiceVoicesListOptions: Codable, Sendable {
+  public var limit: String?
+  public var offset: String?
+  public var search: String?
+
+  public init(limit: String? = nil, offset: String? = nil, search: String? = nil) {
+    self.limit = limit
+    self.offset = offset
+    self.search = search
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case offset = "offset"
+    case search = "search"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.offset {
+      body["offset"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.search {
+      body["search"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct VoiceVoicesListReturn: Codable, Sendable {
+  public var pagination: RaviJSON
+  public var total: Double
+  public var voices: [RaviJSON]
+
+  public init(pagination: RaviJSON, total: Double, voices: [RaviJSON]) {
+    self.pagination = pagination
+    self.total = total
+    self.voices = voices
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case pagination = "pagination"
+    case total = "total"
+    case voices = "voices"
   }
 }
 
@@ -29550,6 +44513,600 @@ public struct WhatsappGroupSettingsOptions: Codable, Sendable {
 }
 
 public typealias WhatsappGroupSettingsReturn = [String: RaviJSON]
+
+public struct WhatsappLinkOptions: Codable, Sendable {
+  public var phone: String?
+
+  public init(phone: String? = nil) {
+    self.phone = phone
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case phone = "phone"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.phone {
+      body["phone"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct WhatsappLinkReturn: Codable, Sendable {
+  public var account: String
+  public var deliveredBy: String
+  public var expiresInSeconds: Double
+  public var mode: String
+  public var session: String
+  public var state: String
+
+  public init(account: String, deliveredBy: String, expiresInSeconds: Double, mode: String, session: String, state: String) {
+    self.account = account
+    self.deliveredBy = deliveredBy
+    self.expiresInSeconds = expiresInSeconds
+    self.mode = mode
+    self.session = session
+    self.state = state
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case account = "account"
+    case deliveredBy = "deliveredBy"
+    case expiresInSeconds = "expiresInSeconds"
+    case mode = "mode"
+    case session = "session"
+    case state = "state"
+  }
+}
+
+public struct WidgetsCatalogOptions: Codable, Sendable {
+  public var project: String?
+
+  public init(project: String? = nil) {
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct WidgetsCatalogReturn: Codable, Sendable {
+  public var project: RaviJSON
+  public var text: String
+  public var widgets: [RaviJSON]
+
+  public init(project: RaviJSON, text: String, widgets: [RaviJSON]) {
+    self.project = project
+    self.text = text
+    self.widgets = widgets
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case project = "project"
+    case text = "text"
+    case widgets = "widgets"
+  }
+}
+
+public struct WidgetsCheckReturn: Codable, Sendable {
+  public var diagnostics: [RaviJSON]
+  public var files: [RaviJSON]
+  public var kind: String
+  public var ok: Bool
+  public var widget: RaviJSON
+
+  public init(diagnostics: [RaviJSON], files: [RaviJSON], kind: String, ok: Bool, widget: RaviJSON) {
+    self.diagnostics = diagnostics
+    self.files = files
+    self.kind = kind
+    self.ok = ok
+    self.widget = widget
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case diagnostics = "diagnostics"
+    case files = "files"
+    case kind = "kind"
+    case ok = "ok"
+    case widget = "widget"
+  }
+}
+
+public struct WidgetsInitOptions: Codable, Sendable {
+  public var force: Bool?
+  public var fromView: String?
+  public var project: String?
+  public var slug: String?
+
+  public init(force: Bool? = nil, fromView: String? = nil, project: String? = nil, slug: String? = nil) {
+    self.force = force
+    self.fromView = fromView
+    self.project = project
+    self.slug = slug
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case force = "force"
+    case fromView = "fromView"
+    case project = "project"
+    case slug = "slug"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.force {
+      body["force"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.fromView {
+      body["fromView"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.slug {
+      body["slug"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct WidgetsInitReturn: Codable, Sendable {
+  public var diagnostics: [RaviJSON]
+  public var dir: String
+  public var files: [RaviJSON]
+  public var kind: String
+  public var next: String
+  public var slug: RaviJSON
+  public var success: Bool
+
+  public init(diagnostics: [RaviJSON], dir: String, files: [RaviJSON], kind: String, next: String, slug: RaviJSON, success: Bool) {
+    self.diagnostics = diagnostics
+    self.dir = dir
+    self.files = files
+    self.kind = kind
+    self.next = next
+    self.slug = slug
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case diagnostics = "diagnostics"
+    case dir = "dir"
+    case files = "files"
+    case kind = "kind"
+    case next = "next"
+    case slug = "slug"
+    case success = "success"
+  }
+}
+
+public struct WidgetsPreviewOptions: Codable, Sendable {
+  public var data: String?
+  public var out: String?
+  public var theme: String?
+
+  public init(data: String? = nil, out: String? = nil, theme: String? = nil) {
+    self.data = data
+    self.out = out
+    self.theme = theme
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case data = "data"
+    case out = "out"
+    case theme = "theme"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.data {
+      body["data"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.out {
+      body["out"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.theme {
+      body["theme"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct WidgetsPreviewReturn: Codable, Sendable {
+  public var bytes: Double
+  public var diagnostics: [RaviJSON]
+  public var out: String
+  public var success: Bool
+
+  public init(bytes: Double, diagnostics: [RaviJSON], out: String, success: Bool) {
+    self.bytes = bytes
+    self.diagnostics = diagnostics
+    self.out = out
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case bytes = "bytes"
+    case diagnostics = "diagnostics"
+    case out = "out"
+    case success = "success"
+  }
+}
+
+public struct WidgetsProposalReturn: Codable, Sendable {
+  public var base: RaviJSON
+  public var comments: [RaviJSON]
+  public var contentsVisible: Bool
+  public var files: [RaviJSON]
+  public var item: RaviJSON
+  public var number: Double
+  public var proposal: RaviJSON
+  public var ref: String
+
+  public init(base: RaviJSON, comments: [RaviJSON], contentsVisible: Bool, files: [RaviJSON], item: RaviJSON, number: Double, proposal: RaviJSON, ref: String) {
+    self.base = base
+    self.comments = comments
+    self.contentsVisible = contentsVisible
+    self.files = files
+    self.item = item
+    self.number = number
+    self.proposal = proposal
+    self.ref = ref
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case base = "base"
+    case comments = "comments"
+    case contentsVisible = "contentsVisible"
+    case files = "files"
+    case item = "item"
+    case number = "number"
+    case proposal = "proposal"
+    case ref = "ref"
+  }
+}
+
+public struct WidgetsProposalsOptions: Codable, Sendable {
+  public var mine: Bool?
+  public var project: String?
+  public var state: String?
+
+  public init(mine: Bool? = nil, project: String? = nil, state: String? = nil) {
+    self.mine = mine
+    self.project = project
+    self.state = state
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case mine = "mine"
+    case project = "project"
+    case state = "state"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.mine {
+      body["mine"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.state {
+      body["state"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct WidgetsProposalsReturn: Codable, Sendable {
+  public var item: RaviJSON
+  public var mine: Bool
+  public var project: RaviJSON
+  public var proposals: [RaviJSON]
+  public var ref: RaviJSON
+  public var state: String
+  public var total: Double
+
+  public init(item: RaviJSON, mine: Bool, project: RaviJSON, proposals: [RaviJSON], ref: RaviJSON, state: String, total: Double) {
+    self.item = item
+    self.mine = mine
+    self.project = project
+    self.proposals = proposals
+    self.ref = ref
+    self.state = state
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case item = "item"
+    case mine = "mine"
+    case project = "project"
+    case proposals = "proposals"
+    case ref = "ref"
+    case state = "state"
+    case total = "total"
+  }
+}
+
+public struct WidgetsProposeOptions: Codable, Sendable {
+  public var draft: Bool?
+  public var execute: Bool?
+  public var name: String?
+  public var note: String?
+  public var rebase: Bool?
+  public var scope: String?
+  public var slug: String?
+  public var update: String?
+
+  public init(draft: Bool? = nil, execute: Bool? = nil, name: String? = nil, note: String? = nil, rebase: Bool? = nil, scope: String? = nil, slug: String? = nil, update: String? = nil) {
+    self.draft = draft
+    self.execute = execute
+    self.name = name
+    self.note = note
+    self.rebase = rebase
+    self.scope = scope
+    self.slug = slug
+    self.update = update
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case draft = "draft"
+    case execute = "execute"
+    case name = "name"
+    case note = "note"
+    case rebase = "rebase"
+    case scope = "scope"
+    case slug = "slug"
+    case update = "update"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.draft {
+      body["draft"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.rebase {
+      body["rebase"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.slug {
+      body["slug"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.update {
+      body["update"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct WidgetsProposeReturn: Codable, Sendable {
+  public var baseVersion: Double
+  public var created: Bool
+  public var currentVersion: Double
+  public var diagnostics: [RaviJSON]
+  public var next: String
+  public var number: Double
+  public var proposal: RaviJSON
+  public var ref: String
+  public var round: Double
+  public var stale: Bool
+  public var status: String
+  public var success: Bool
+
+  public init(baseVersion: Double, created: Bool, currentVersion: Double, diagnostics: [RaviJSON], next: String, number: Double, proposal: RaviJSON, ref: String, round: Double, stale: Bool, status: String, success: Bool) {
+    self.baseVersion = baseVersion
+    self.created = created
+    self.currentVersion = currentVersion
+    self.diagnostics = diagnostics
+    self.next = next
+    self.number = number
+    self.proposal = proposal
+    self.ref = ref
+    self.round = round
+    self.stale = stale
+    self.status = status
+    self.success = success
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case baseVersion = "baseVersion"
+    case created = "created"
+    case currentVersion = "currentVersion"
+    case diagnostics = "diagnostics"
+    case next = "next"
+    case number = "number"
+    case proposal = "proposal"
+    case ref = "ref"
+    case round = "round"
+    case stale = "stale"
+    case status = "status"
+    case success = "success"
+  }
+}
+
+public struct WidgetsPublishOptions: Codable, Sendable {
+  public var execute: Bool?
+  public var name: String?
+  public var note: String?
+  public var scope: String?
+  public var slug: String?
+
+  public init(execute: Bool? = nil, name: String? = nil, note: String? = nil, scope: String? = nil, slug: String? = nil) {
+    self.execute = execute
+    self.name = name
+    self.note = note
+    self.scope = scope
+    self.slug = slug
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case execute = "execute"
+    case name = "name"
+    case note = "note"
+    case scope = "scope"
+    case slug = "slug"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.execute {
+      body["execute"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.name {
+      body["name"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.note {
+      body["note"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.scope {
+      body["scope"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.slug {
+      body["slug"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct WidgetsPublishReturn: Codable, Sendable {
+  public var contentHash: String
+  public var diagnostics: [RaviJSON]
+  public var item: RaviJSON
+  public var ref: String
+  public var success: Bool
+  public var unchanged: Bool
+  public var version: Double
+
+  public init(contentHash: String, diagnostics: [RaviJSON], item: RaviJSON, ref: String, success: Bool, unchanged: Bool, version: Double) {
+    self.contentHash = contentHash
+    self.diagnostics = diagnostics
+    self.item = item
+    self.ref = ref
+    self.success = success
+    self.unchanged = unchanged
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case contentHash = "contentHash"
+    case diagnostics = "diagnostics"
+    case item = "item"
+    case ref = "ref"
+    case success = "success"
+    case unchanged = "unchanged"
+    case version = "version"
+  }
+}
+
+public struct WidgetsSearchOptions: Codable, Sendable {
+  public var limit: String?
+  public var project: String?
+
+  public init(limit: String? = nil, project: String? = nil) {
+    self.limit = limit
+    self.project = project
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case limit = "limit"
+    case project = "project"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.limit {
+      body["limit"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct WidgetsSearchReturn: Codable, Sendable {
+  public var items: [RaviJSON]
+  public var project: RaviJSON
+  public var query: String
+  public var total: Double
+
+  public init(items: [RaviJSON], project: RaviJSON, query: String, total: Double) {
+    self.items = items
+    self.project = project
+    self.query = query
+    self.total = total
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case items = "items"
+    case project = "project"
+    case query = "query"
+    case total = "total"
+  }
+}
+
+public struct WidgetsShowOptions: Codable, Sendable {
+  public var project: String?
+  public var version: String?
+
+  public init(project: String? = nil, version: String? = nil) {
+    self.project = project
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case project = "project"
+    case version = "version"
+  }
+
+  func encodeBody(into body: inout [String: RaviJSON]) throws {
+    if let value = self.project {
+      body["project"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.version {
+      body["version"] = try RaviJSON.fromEncodable(value)
+    }
+  }
+}
+
+public struct WidgetsShowReturn: Codable, Sendable {
+  public var contentHash: String
+  public var files: [RaviJSON]
+  public var item: RaviJSON
+  public var kind: String
+  public var note: RaviJSON
+  public var publishedAt: RaviJSON
+  public var ref: String
+  public var version: Double
+
+  public init(contentHash: String, files: [RaviJSON], item: RaviJSON, kind: String, note: RaviJSON, publishedAt: RaviJSON, ref: String, version: Double) {
+    self.contentHash = contentHash
+    self.files = files
+    self.item = item
+    self.kind = kind
+    self.note = note
+    self.publishedAt = publishedAt
+    self.ref = ref
+    self.version = version
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case contentHash = "contentHash"
+    case files = "files"
+    case item = "item"
+    case kind = "kind"
+    case note = "note"
+    case publishedAt = "publishedAt"
+    case ref = "ref"
+    case version = "version"
+  }
+}
 
 public struct WorkObjectsActionOptions: Codable, Sendable {
   public var execute: Bool?

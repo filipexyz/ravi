@@ -27,6 +27,15 @@ Simulate provider events and verify derived event types:
 
 ## Local Polling Checks
 
+- A local test child waits for a timer on the daemon event loop. A second
+  tick skips the active poll. Stopping the runner, removing or replacing a
+  watch during a read prevents committing the in-flight result.
+- A finite direct child observes stdin EOF and handles SIGTERM. Stop and
+  timeout wait for exit, reject late success and prevent overlapping children.
+- Removal during a read skips further calls for that watch. Interruption
+  during a send stops the batch and skips delivery marking. Restart does
+  not replay the sent prefix (`src/watch/local-runner.test.ts`).
+
 - Polling stores per-endpoint cursors and ETags.
 - `304 Not Modified` emits no event.
 - Overlapping endpoint windows dedupe before NATS publish.
@@ -37,6 +46,10 @@ Simulate provider events and verify derived event types:
 - A release-only watch polls releases but not pulls/issues/actions/checks.
 - Multiple local watches for the same repo coalesce identical endpoint requests.
 - Poll fidelity is declared for every mapped event type.
+
+- A Console watch on the same repo silences the local poller only for the
+  event types it delivered within the proof window; a silent, stale or disabled
+  Console watch does not (`src/watch/local-runner.test.ts`).
 
 ## Payload Safety Checks
 

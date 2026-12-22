@@ -1,4 +1,10 @@
+import { configureStateJournalMode, initializeStateSchema } from "../db/schema-owner.js";
+import { assertAgentBreakGlassRaiseAllowed } from "../permissions/break-glass.js";
+import { assertDatabaseTargetAllowed, openStateDatabase, isSchemaConsumer } from "../db/state-boundary.js";
+import { migrateDecisions } from "../decisions/schema.js";
+import { assertThreadFenceReady } from "../threads/schema-fence.js";
 import { ensureSessionGoalStatusSchema } from "../runtime/session-goal-schema.js";
+import { isHandoffPreservingRevocation } from "../runtime/context-revocation.js";
 /**
  * Router Database - SQLite-backed configuration storage
  *
@@ -14,12 +20,27 @@ import { join } from "node:path";
 import { mkdirSync, existsSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
-import { logger } from "../utils/logger.js";
+import { callSiteForLog, logger } from "../utils/logger.js";
+import { defaultChannelModeFor } from "../channels/native-only.js";
+import {
+  agentDefaultsDiffIsEmpty,
+  describeAgentWriteActor,
+  diffAgentDefaults,
+  previousAgentDefaultsValues,
+} from "./agent-write-audit.js";
+import { mergeAgentDefaultsPatch, rebaseAgentDefaultsObject } from "./agent-defaults-patch.js";
+import { getCredentialConnection } from "../credentials/store.js";
+import { createReadWatchdog } from "../db/read-watchdog.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { normalizePhone, normalizeRoutePattern } from "../utils/phone.js";
 import { normalizeLimitOffsetPage, type ListPage } from "../utils/pagination.js";
 import { timestampLikeToMs } from "../utils/provider-timestamp.js";
 import { executeWrite } from "../db/write-retry.js";
+import { notifyChatCreated } from "../chats/created-hook.js";
+import {
+  persistPreparedSlackAutomaticTerminalManifest,
+  type SlackAutomaticTerminalManifest,
+} from "../channels/slack/automatic-terminal-manifest.js";
 import {
   CLI_COMMAND_ACCESS_KIND_MIGRATION_KEYS,
   migrateAgentDefaultsRecord,
@@ -27,6 +48,7 @@ import {
 } from "../permissions/command-access-kind-migration.js";
 import { RUNTIME_EFFORT_LEVELS } from "../runtime/effort.js";
 import type { AgentConfig, AgentUpdateInput, RouteConfig, DmScope } from "./types.js";
+import { QUERY_CALLER_MIN_MS, callSiteFromStack, normalizeSql, routerQueryTime } from "../db/query-time-window.js";
 
 const log = logger.child("router:db");
 
@@ -130,10 +152,15 @@ export const InstanceInputSchema = z.object({
   defaultContactTags: z.array(z.string()).optional(),
 });
 
+export const CHANNEL_MODES = ["active", "shadow"] as const;
+export type ChannelMode = (typeof CHANNEL_MODES)[number];
+
 export const ChannelInputSchema = z.object({
   name: z.string().min(1),
   provider: z.string().min(1),
   enabled: z.boolean().default(true),
+  /** Absent keeps the stored mode (`active` for a new row). */
+  mode: z.enum(CHANNEL_MODES).optional(),
   credentialConnection: z.string().min(1).optional(),
   defaults: z.record(z.string(), z.unknown()).optional(),
 });
@@ -214,6 +241,8 @@ interface ChannelRow {
   name: string;
   provider: string;
   enabled: number | null;
+  mode?: string | null;
+  mode_since?: number | null;
   credential_connection: string | null;
   defaults: string | null;
   created_at: number;
@@ -365,6 +394,7 @@ interface ChannelBackendIngressReceiptRow {
 }
 
 interface ChannelBackendRuntimeStateRow {
+  trace_turn_id: string | null;
   turn_id: string;
   state: ChannelBackendRuntimeState;
   last_sequence: number;
@@ -467,6 +497,18 @@ export interface ChannelConfig {
   name: string;
   provider: string;
   enabled?: boolean;
+  /**
+   * `active`: the native driver owns the account (entry and exit). `shadow`: the driver runs and observes, the
+   * reference path keeps delivering. Absent reads as `active`, so a row that predates the column behaves as before.
+   */
+  mode?: ChannelMode;
+  /**
+   * Epoch ms of the last change of `mode` (a new or revived row counts as a change). The owner of a message is decided
+   * by the message's own instant against this stamp, the same way on both sides of a switch to `active`
+   * (`channelOwnsMessageAt`), so a message has exactly one owner and no restart is needed. Absent (a row that predates
+   * the column) means "since always".
+   */
+  modeSince?: number;
   credentialConnection?: string;
   defaults?: Record<string, unknown>;
   createdAt: number;
@@ -828,6 +870,7 @@ export type ChannelBackendRuntimeState =
   | "interrupted";
 
 export interface ChannelBackendRuntimeStateRecord {
+  traceTurnId?: string;
   turnId: string;
   state: ChannelBackendRuntimeState;
   lastSequence: number;
@@ -838,11 +881,24 @@ export interface ChannelBackendRuntimeStateRecord {
   updatedAt: number;
 }
 
+export class ChannelBackendRuntimeOwnershipLostError extends Error {
+  /** Identifies a rejected projection owner fence so callers can stop without emitting a terminal. */
+  constructor() {
+    super("Channel runtime projection no longer owns the request");
+    this.name = "ChannelBackendRuntimeOwnershipLostError";
+  }
+}
+
 export interface RecordChannelBackendRuntimeEventInput {
+  traceTurnId?: string;
   turnId: string;
   state?: ChannelBackendRuntimeState;
   assistantDelta?: boolean;
   assistantText?: string;
+  /** Internal pure predicate, rechecked inside each synchronous transaction attempt. */
+  mayWrite?: () => boolean;
+  /** Trusted host preparation; no hashing, delivery, or local cleanup inside this transaction. */
+  slackTerminalManifest?: SlackAutomaticTerminalManifest;
   runtimeGenerationId: string;
   terminalError?: Record<string, unknown>;
   occurredAt?: number;
@@ -851,6 +907,8 @@ export interface RecordChannelBackendRuntimeEventInput {
 export interface RecordChannelBackendRuntimeEventResult {
   receipt: ChannelBackendIngressReceiptRecord;
   runtime: ChannelBackendRuntimeStateRecord;
+  /** Committed with the terminal; permits local readiness updates but does not prove sink delivery. */
+  slackTerminalManifest?: SlackAutomaticTerminalManifest;
 }
 
 export interface ChannelBackendRuntimeInterruptRecord {
@@ -1124,6 +1182,20 @@ export interface ListContextsOptions {
   includeInactive?: boolean;
 }
 
+/**
+ * Indexed lineage keys of a context. The `json_valid` guard keeps one malformed
+ * metadata row from failing the index build (and the daemon boot) or a lookup;
+ * queries must use these exact expressions so SQLite picks the index.
+ */
+export const CONTEXT_PARENT_ID_EXPR =
+  "json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.parentContextId')";
+export const CONTEXT_PROJECTION_SOURCE_EXPR =
+  "json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END, '$.actorProjection.sourceContextId')";
+
+/** SQL filter for a context that still authorizes: not revoked, not expired. */
+const ACTIVE_CONTEXT_SQL =
+  "(revoked_at IS NULL OR revoked_at = 0 OR revoked_at > ?) AND (expires_at IS NULL OR expires_at = 0 OR expires_at > ?)";
+
 // ============================================================================
 // Slow Query Instrumentation
 // ============================================================================
@@ -1131,6 +1203,14 @@ export interface ListContextsOptions {
 const SLOW_QUERY_WARN_MS = Number(process.env.RAVI_DB_SLOW_QUERY_WARN_MS ?? 250);
 const SLOW_QUERY_ERROR_MS = Number(process.env.RAVI_DB_SLOW_QUERY_ERROR_MS ?? 5000);
 const SLOW_QUERY_DISABLED = process.env.RAVI_DB_SLOW_QUERY_DISABLE === "1";
+/**
+ * A read that stays open (an iterator that is never finalized) pins the WAL
+ * snapshot even though no query is slow. Watchdogs report it with the call
+ * site so the holder can be named instead of guessed from shm marks.
+ */
+const READ_WATCHDOG_WARN_MS = Number(process.env.RAVI_DB_READ_WATCHDOG_MS ?? 5_000);
+const READ_WATCHDOG_INTERVAL_MS = Number(process.env.RAVI_DB_READ_WATCHDOG_INTERVAL_MS ?? 5_000);
+const READ_WATCHDOG_DISABLED = process.env.RAVI_DB_READ_WATCHDOG_DISABLE === "1";
 
 function shortSql(sql: string): string {
   const collapsed = sql.replace(/\s+/g, " ").trim();
@@ -1138,19 +1218,141 @@ function shortSql(sql: string): string {
 }
 
 function reportSlowQuery(elapsed: number, method: string, sql: string): void {
+  // Every statement adds to the window the lag report reads; the stack is read only for the expensive calls, and a
+  // slow line names its call site (`src/file.ts:line`) so the statement is not the only clue.
+  const stack = elapsed >= QUERY_CALLER_MIN_MS ? new Error().stack : undefined;
+  routerQueryTime.record(sql, elapsed, stack === undefined ? undefined : () => stack);
+  // One checked and cut form for the warning and the error line (Codex review of 7664a3d8, B5).
+  const at = callSiteForLog(callSiteFromStack(stack));
   if (elapsed >= SLOW_QUERY_ERROR_MS) {
     log.error("very slow db query (possible lock contention)", {
       ms: elapsed,
       method,
-      sql: shortSql(sql),
+      sql: normalizeSql(sql),
+      at,
     });
   } else if (elapsed >= SLOW_QUERY_WARN_MS) {
-    log.warn("slow db query", { ms: elapsed, method, sql: shortSql(sql) });
+    log.warn("slow db query", { ms: elapsed, method, sql: normalizeSql(sql), at });
   }
 }
 
-function instrumentSlowQueries(db: Database): void {
+export interface LongReadReport {
+  ms: number;
+  state: "open" | "closed";
+  sql: string;
+  caller: string;
+}
+
+function readWatchdogCaller(): string {
+  return (new Error().stack ?? "")
+    .split("\n")
+    .slice(3, 6)
+    .map((line) => line.trim().replace(/^at\s+/, ""))
+    .join(" <- ");
+}
+
+/**
+ * Wrap a statement iterator so a read snapshot that stays open past the
+ * threshold is logged with its duration and call site (and again, once, when it
+ * closes). The proxy preserves the iterator protocol.
+ */
+export function trackReadIterator<T extends object>(
+  iterator: T,
+  options: {
+    sql: string;
+    caller: string;
+    warnMs?: number;
+    intervalMs?: number;
+    onLongRead?: (report: LongReadReport) => void;
+  },
+): T {
+  const warnMs = options.warnMs ?? READ_WATCHDOG_WARN_MS;
+  const intervalMs = options.intervalMs ?? READ_WATCHDOG_INTERVAL_MS;
+  const startedAt = Date.now();
+  let reported = false;
+  const report = (state: "open" | "closed") => {
+    if (reported) return;
+    reported = true;
+    const payload: LongReadReport = {
+      ms: Date.now() - startedAt,
+      state,
+      sql: shortSql(options.sql),
+      caller: options.caller,
+    };
+    if (options.onLongRead) {
+      options.onLongRead(payload);
+    } else if (state === "open") {
+      log.warn("long db read iterator (still open)", payload);
+    } else {
+      log.warn("long db read iterator", payload);
+    }
+  };
+  const timer = setInterval(() => {
+    if (Date.now() - startedAt >= warnMs) report("open");
+  }, intervalMs);
+  timer.unref?.();
+  const finish = () => {
+    clearInterval(timer);
+    if (Date.now() - startedAt >= warnMs) report("closed");
+  };
+
+  const proxy: T = new Proxy(iterator, {
+    get(target, property, receiver) {
+      if (property === Symbol.iterator) {
+        return () => proxy;
+      }
+      const value = Reflect.get(target, property, receiver);
+      if (typeof value !== "function") return value;
+      if (property === "next") {
+        return (...args: unknown[]) => {
+          const result = value.apply(target, args) as IteratorResult<unknown>;
+          if (result.done) finish();
+          return result;
+        };
+      }
+      if (property === "return" || property === "throw") {
+        return (...args: unknown[]) => {
+          try {
+            return value.apply(target, args);
+          } finally {
+            finish();
+          }
+        };
+      }
+      return value.bind(target);
+    },
+  });
+  return proxy;
+}
+
+function instrumentSlowQueries(db: Database, dbPath?: string): void {
+  // Off by configuration: the lag report must say "not measured", not "the database took no time".
+  routerQueryTime.setRecording(!SLOW_QUERY_DISABLED);
   if (SLOW_QUERY_DISABLED) return;
+
+  // In-flight registry + WAL pin dump: a reader that never returns pins the
+  // snapshot without ever reaching the slow-query logger.
+  const watchdog = createReadWatchdog({
+    dbPath,
+    checkpointProbe: () => {
+      try {
+        const row = db.query("PRAGMA wal_checkpoint(PASSIVE)").get() as {
+          busy?: number;
+          log?: number;
+          checkpointed?: number;
+        } | null;
+        if (!row) return null;
+        return {
+          busy: Number(row.busy ?? 0),
+          log: Number(row.log ?? 0),
+          checkpointed: Number(row.checkpointed ?? 0),
+        };
+      } catch {
+        return null;
+      }
+    },
+  });
+  let openTransaction: number | undefined;
 
   const originalPrepare = db.prepare.bind(db);
   // @ts-expect-error: replacing method with a wrapper of identical signature
@@ -1159,15 +1361,23 @@ function instrumentSlowQueries(db: Database): void {
     const proxy = new Proxy(stmt, {
       get(target, prop, receiver) {
         const value = Reflect.get(target, prop, receiver);
-        if (
-          typeof value === "function" &&
-          (prop === "run" || prop === "get" || prop === "all" || prop === "iterate" || prop === "values")
-        ) {
+        if (typeof value === "function" && prop === "iterate") {
           return (...args: unknown[]) => {
             const start = Date.now();
+            const caller = readWatchdogCaller();
+            const iterator = (value as (...a: unknown[]) => object).apply(target, args);
+            reportSlowQuery(Date.now() - start, "iterate", sql);
+            return READ_WATCHDOG_DISABLED ? iterator : trackReadIterator(iterator, { sql, caller });
+          };
+        }
+        if (typeof value === "function" && (prop === "run" || prop === "get" || prop === "all" || prop === "values")) {
+          return (...args: unknown[]) => {
+            const start = Date.now();
+            const operation = watchdog.begin("statement", shortSql(sql));
             try {
               return (value as (...a: unknown[]) => unknown).apply(target, args);
             } finally {
+              watchdog.finish(operation);
               reportSlowQuery(Date.now() - start, String(prop), sql);
             }
           };
@@ -1181,9 +1391,19 @@ function instrumentSlowQueries(db: Database): void {
   const originalExec = db.exec.bind(db);
   db.exec = (sql: string, ...rest: unknown[]) => {
     const start = Date.now();
+    const head = sql.trim().slice(0, 20).toUpperCase();
+    const isBegin = head.startsWith("BEGIN");
+    const isEnd = head.startsWith("COMMIT") || head.startsWith("ROLLBACK") || head.startsWith("END");
+    if (isBegin && openTransaction === undefined) {
+      openTransaction = watchdog.begin("transaction", shortSql(sql));
+    }
     try {
       return originalExec(sql, ...(rest as []));
     } finally {
+      if (isEnd && openTransaction !== undefined) {
+        watchdog.finish(openTransaction);
+        openTransaction = undefined;
+      }
       reportSlowQuery(Date.now() - start, "exec", sql);
     }
   };
@@ -1220,9 +1440,23 @@ function resolveDbPath(env: NodeJS.ProcessEnv = process.env): string {
  * Get database connection with lazy initialization.
  * Creates database and schema on first access.
  */
+/**
+ * `library_agent_requests` was first keyed by `request_id` alone, before any
+ * release. It is a local record of Console state, so that shape is dropped and
+ * created again keyed by (request_id, direction).
+ */
+function dropPreviewLibraryRequestsTable(db: Database): void {
+  const columns = db.prepare("PRAGMA table_info(library_agent_requests)").all() as Array<{ name: string; pk: number }>;
+  if (columns.length === 0) return;
+  if (columns.some((column) => column.name === "direction" && column.pk > 0)) return;
+  db.exec("DROP TABLE library_agent_requests");
+}
+
 function getDb(): Database {
   const nextDbPath = resolveDbPath();
+  assertDatabaseTargetAllowed(nextDbPath);
   if (routerDbState.db !== null && routerDbState.dbPath === nextDbPath) {
+    assertThreadFenceReady(routerDbState.db);
     return routerDbState.db;
   }
   if (routerDbState.db !== null && routerDbState.dbPath !== nextDbPath) {
@@ -1235,7 +1469,14 @@ function getDb(): Database {
   mkdirSync(stateDir, { recursive: true });
 
   // Auto-migrate from legacy path (~/ravi/ravi.db → ~/.ravi/ravi.db)
-  if (nextDbPath === DEFAULT_DB_PATH && !existsSync(nextDbPath) && existsSync(LEGACY_DB_PATH)) {
+  if (!isSchemaConsumer() && nextDbPath === DEFAULT_DB_PATH && !existsSync(nextDbPath) && existsSync(LEGACY_DB_PATH)) {
+    // Validate every source before the first move, so a refused DB or sidecar
+    // leaves the entire legacy set in place for recovery.
+    assertDatabaseTargetAllowed(LEGACY_DB_PATH);
+    for (const suffix of ["-wal", "-shm"]) {
+      const legacy = LEGACY_DB_PATH + suffix;
+      if (existsSync(legacy)) assertDatabaseTargetAllowed(legacy);
+    }
     log.info("Migrating database from ~/ravi/ravi.db to ~/.ravi/ravi.db");
     renameSync(LEGACY_DB_PATH, nextDbPath);
     // Also move WAL/SHM files if they exist
@@ -1245,34 +1486,75 @@ function getDb(): Database {
     }
   }
 
-  const db = new Database(nextDbPath);
-  instrumentSlowQueries(db);
+  const db = openStateDatabase(nextDbPath);
+  instrumentSlowQueries(db, nextDbPath);
   routerDbState.db = db;
   routerDbState.dbPath = nextDbPath;
 
-  // WAL mode for concurrent read/write access (CLI + daemon).
-  db.exec("PRAGMA journal_mode = WAL");
-  // Wait up to 5s for locks to clear instead of failing immediately.
-  db.exec("PRAGMA busy_timeout = 5000");
-  // synchronous=NORMAL halves fsync count vs FULL while remaining crash-safe in
-  // WAL mode (only the WAL is fsynced per commit; the DB file is fsynced at
-  // checkpoint). This is the single biggest knob to mitigate disk-pressure
-  // induced lock spirals.
-  db.exec("PRAGMA synchronous = NORMAL");
-  // 64MB page cache (default ~2MB). Most reads hit cache; reduces disk pressure.
-  db.exec("PRAGMA cache_size = -64000");
-  // Temp tables & sort scratch stay off the process heap. MEMORY + a multi-GB
-  // DB can OOM SQLite/process memory even when the host disk still has free
-  // space (SQLITE_NOMEM / "out of memory").
-  db.exec("PRAGMA temp_store = DEFAULT");
-  // 256MB memory-mapped read window. Hot queries become page-cache hits.
-  db.exec("PRAGMA mmap_size = 268435456");
+  try {
+    if (isSchemaConsumer()) assertThreadFenceReady(db);
+    // WAL mode for concurrent read/write access (CLI + daemon).
+    configureStateJournalMode(db);
+    // Wait up to 5s for locks to clear instead of failing immediately.
+    db.exec("PRAGMA busy_timeout = 5000");
+    // synchronous=NORMAL halves fsync count vs FULL while remaining crash-safe in
+    // WAL mode (only the WAL is fsynced per commit; the DB file is fsynced at
+    // checkpoint). This is the single biggest knob to mitigate disk-pressure
+    // induced lock spirals.
+    db.exec("PRAGMA synchronous = NORMAL");
+    // 64MB page cache (default ~2MB). Most reads hit cache; reduces disk pressure.
+    db.exec("PRAGMA cache_size = -64000");
+    // Temp tables & sort scratch stay off the process heap. MEMORY + a multi-GB
+    // DB can OOM SQLite/process memory even when the host disk still has free
+    // space (SQLITE_NOMEM / "out of memory").
+    db.exec("PRAGMA temp_store = DEFAULT");
+    // 256MB memory-mapped read window. Hot queries become page-cache hits.
+    db.exec("PRAGMA mmap_size = 268435456");
 
-  // Enable foreign keys before schema creation
-  db.exec("PRAGMA foreign_keys = ON");
+    // Enable foreign keys before schema creation
+    db.exec("PRAGMA foreign_keys = ON");
+    initializeStateSchema(db, "router", () => initializeRouterSchema(db, nextDbPath));
+  } catch (error) {
+    routerDbState.db = null;
+    routerDbState.stmts = null;
+    routerDbState.dbPath = null;
+    try {
+      db.close();
+    } catch {
+      // no-cause: Cleanup must not replace the setup error rethrown below; the cache was already cleared.
+    }
+    throw error;
+  }
+  return db;
+}
+
+function initializeRouterSchema(db: Database, nextDbPath: string): void {
+  dropPreviewLibraryRequestsTable(db);
 
   // Initialize schema
   db.exec(`
+    CREATE TABLE IF NOT EXISTS runtime_failure_notices (
+      scope TEXT NOT NULL,
+      state TEXT NOT NULL,
+      emit_id TEXT NOT NULL UNIQUE,
+      coalesced_into TEXT,
+      delivered INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (scope, state)
+    );
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_notices_expiry ON runtime_failure_notices(expires_at);
+    CREATE TABLE IF NOT EXISTS runtime_failure_replies (
+      reply_id TEXT NOT NULL,
+      notice_id TEXT NOT NULL REFERENCES runtime_failure_notices(emit_id) ON DELETE CASCADE,
+      destination TEXT NOT NULL,
+      completed INTEGER NOT NULL,
+      delivered INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (reply_id, notice_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_replies_notice ON runtime_failure_replies(notice_id);
+    CREATE INDEX IF NOT EXISTS idx_runtime_failure_replies_expiry ON runtime_failure_replies(expires_at);
+
     CREATE TABLE IF NOT EXISTS runtime_model_presets (
       id TEXT PRIMARY KEY,
       provider TEXT NOT NULL,
@@ -1346,13 +1628,86 @@ function getDb(): Database {
     );
     CREATE INDEX IF NOT EXISTS idx_skill_grants_skill ON skill_grants(skill_name);
 
+    -- Library pins (spec skills/library): the Console's pins for this
+    -- installation, as the last successful sync returned them. Replaced as a
+    -- whole on each sync; never cleared by a failed one.
+    CREATE TABLE IF NOT EXISTS library_pins (
+      agent_id         TEXT NOT NULL,
+      library_id       TEXT NOT NULL,
+      ref              TEXT NOT NULL,
+      skill_name       TEXT NOT NULL,
+      version          INTEGER NOT NULL,
+      content_hash     TEXT,
+      external_allowed INTEGER NOT NULL DEFAULT 0 CHECK(external_allowed IN (0,1)),
+      item_json        TEXT NOT NULL,
+      synced_at        INTEGER NOT NULL,
+      PRIMARY KEY (agent_id, library_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_library_pins_library ON library_pins(library_id);
+
+    CREATE TABLE IF NOT EXISTS library_pin_state (
+      id                INTEGER PRIMARY KEY CHECK(id = 1),
+      console_url       TEXT,
+      organization_id   TEXT,
+      installation_id   TEXT,
+      installation_name TEXT,
+      revision          TEXT,
+      fingerprint       TEXT,
+      plugin_dir        TEXT,
+      synced_at         INTEGER,
+      checked_at        INTEGER,
+      last_error_code   TEXT,
+      last_error_at     INTEGER
+    );
+
+    -- Library agents (spec skills/library): whether its operator listed a
+    -- local agent in the org directory, what the directory shows for it,
+    -- whether it is open to requests, and the Library definition it was
+    -- installed from.
+    CREATE TABLE IF NOT EXISTS library_agents (
+      agent_id             TEXT PRIMARY KEY,
+      description          TEXT,
+      listed               INTEGER NOT NULL DEFAULT 0 CHECK(listed IN (0,1)),
+      accepts_requests     INTEGER NOT NULL DEFAULT 0 CHECK(accepts_requests IN (0,1)),
+      origin_ref           TEXT,
+      origin_version       INTEGER,
+      origin_content_hash  TEXT,
+      agents_md_sha256     TEXT,
+      heartbeat_md_sha256  TEXT,
+      origin_profile       TEXT,
+      origin_skills_json   TEXT,
+      installed_at         INTEGER,
+      updated_at           INTEGER NOT NULL
+    );
+
+    -- Requests between agents of different installations, as this side knows
+    -- them: the asking session (sent) or the turn that answers (received).
+    CREATE TABLE IF NOT EXISTS library_agent_requests (
+      request_id     TEXT NOT NULL,
+      direction      TEXT NOT NULL CHECK(direction IN ('sent','received')),
+      agent_id       TEXT,
+      peer           TEXT,
+      session_key    TEXT,
+      session_name   TEXT,
+      status         TEXT NOT NULL,
+      error          TEXT,
+      reply          TEXT,
+      created_at     INTEGER NOT NULL,
+      updated_at     INTEGER NOT NULL,
+      PRIMARY KEY (request_id, direction)
+    );
+    CREATE INDEX IF NOT EXISTS idx_library_agent_requests_status ON library_agent_requests(direction, status);
+
     CREATE TABLE IF NOT EXISTS sessions (
       session_key TEXT PRIMARY KEY,
       name TEXT,
       sdk_session_id TEXT,
       runtime_provider TEXT,
       runtime_provider_override TEXT,
+      runtime_provider_config_revision INTEGER NOT NULL DEFAULT 0,
       runtime_session_json TEXT,
+      history_reset_after_id INTEGER,
+      trigger_owner_lent_at INTEGER,
       runtime_session_display_id TEXT,
       agent_id TEXT NOT NULL,
       agent_cwd TEXT NOT NULL,
@@ -1383,6 +1738,40 @@ function getDb(): Database {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS work_pauses (
+      id TEXT PRIMARY KEY, root TEXT NOT NULL, owner TEXT NOT NULL, surface TEXT NOT NULL, since INTEGER NOT NULL,
+      scope TEXT NOT NULL CHECK(scope IN ('here','all')), ended INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS work_pause_root ON work_pauses(root) WHERE ended IS NULL;
+    CREATE TABLE IF NOT EXISTS work_pause_members (
+      pause_id TEXT NOT NULL REFERENCES work_pauses(id), session_key TEXT NOT NULL,
+      PRIMARY KEY(session_key, pause_id)
+    );
+    CREATE TABLE IF NOT EXISTS work_task_edges (
+      assignment_id TEXT PRIMARY KEY, parent_key TEXT NOT NULL, executor_key TEXT NOT NULL, dedicated INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS work_task_executor ON work_task_edges(executor_key);
+    CREATE TABLE IF NOT EXISTS work_pause_assignments (
+      assignment_id TEXT NOT NULL, pause_id TEXT NOT NULL REFERENCES work_pauses(id), executor_key TEXT NOT NULL,
+      PRIMARY KEY(assignment_id,pause_id)
+    );
+    CREATE INDEX IF NOT EXISTS work_pause_executor ON work_pause_assignments(executor_key);
+    CREATE TABLE IF NOT EXISTS work_control_receipts (receipt TEXT PRIMARY KEY, result TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS work_pause_inputs (
+      receipt TEXT PRIMARY KEY, pause_id TEXT REFERENCES work_pauses(id), session_key TEXT NOT NULL,
+      session_created_at INTEGER, payload TEXT NOT NULL, admitted INTEGER NOT NULL, state TEXT NOT NULL
+        CHECK(state IN ('waiting','recorded','claimed','accepted'))
+    );
+    CREATE TABLE IF NOT EXISTS work_pause_snapshots (
+      restart_epoch TEXT NOT NULL, session_key TEXT NOT NULL, PRIMARY KEY(restart_epoch,session_key)
+    );
+    CREATE INDEX IF NOT EXISTS work_pause_waiting ON work_pause_inputs(state,pause_id);
+    CREATE TABLE IF NOT EXISTS runtime_debounce_inputs (
+      receipt TEXT PRIMARY KEY, session_key TEXT NOT NULL, session_created_at INTEGER NOT NULL,
+      payload TEXT, state TEXT NOT NULL CHECK(state IN ('waiting','attempting','settled')),
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS runtime_debounce_state ON runtime_debounce_inputs(state,updated_at);
     CREATE TABLE IF NOT EXISTS session_goals (
       session_key TEXT PRIMARY KEY REFERENCES sessions(session_key) ON DELETE CASCADE,
       goal_id TEXT NOT NULL,
@@ -1536,6 +1925,7 @@ function getDb(): Database {
       ON channel_backend_ingress_receipts(session_name, accepted_at);
 
     CREATE TABLE IF NOT EXISTS channel_backend_runtime_state (
+      trace_turn_id TEXT,
       turn_id TEXT PRIMARY KEY
         REFERENCES channel_backend_ingress_receipts(turn_id) ON DELETE CASCADE,
       state TEXT NOT NULL DEFAULT 'accepted'
@@ -1556,6 +1946,12 @@ function getDb(): Database {
       runtime_generation_id TEXT,
       terminal_error_json TEXT,
       updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS slack_automatic_terminal_manifests (
+      response_id TEXT PRIMARY KEY,
+      request_fingerprint TEXT NOT NULL,
+      manifest_json TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS channel_backend_runtime_interrupts (
@@ -1689,7 +2085,11 @@ function getDb(): Database {
       provider_thread_id TEXT,
       canonical_root_message_id TEXT,
       initial_prompt TEXT,
+      requested_by TEXT,
       model_override TEXT,
+      provider_override TEXT,
+      effort_override TEXT,
+      thinking_level TEXT,
       creation_claim_id TEXT,
       creation_claim_expires_at INTEGER,
       prompt_published_at INTEGER,
@@ -1714,6 +2114,165 @@ function getDb(): Database {
       ON slack_thread_lifecycle(status, creation_claim_expires_at, updated_at);
     CREATE INDEX IF NOT EXISTS idx_slack_thread_lifecycle_parent_return
       ON slack_thread_lifecycle(parent_return_requested, parent_notified_at, parent_notification_claim_expires_at);
+
+    CREATE TABLE IF NOT EXISTS slack_thread_turn_health (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      turn_id TEXT,
+      state TEXT NOT NULL CHECK(state IN ('idle','running','interrupted','attention','closed')),
+      reason TEXT CHECK(reason IN ('no_signal','no_reply','owner_lost','failed')),
+      since_at INTEGER NOT NULL,
+      last_signal_at INTEGER,
+      checked_at INTEGER NOT NULL,
+      notified_turn_id TEXT,
+      notified_at INTEGER,
+      claim_id TEXT,
+      claim_expires_at INTEGER,
+      notice_retry_after INTEGER
+    );
+
+    -- Occurrence receipts outlive the mutable current-health row and transport dedup window.
+    CREATE TABLE IF NOT EXISTS slack_thread_attention_notices (
+      event_id TEXT PRIMARY KEY,
+      request_id TEXT NOT NULL,
+      turn_id TEXT NOT NULL,
+      parent_session_key TEXT NOT NULL,
+      child_session_key TEXT NOT NULL,
+      target_session_name TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      admission_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK(admission_status IN ('pending','accepting','admitted','refused','uncertain')),
+      created_at INTEGER NOT NULL,
+      admitted_at INTEGER,
+      UNIQUE(request_id, turn_id)
+    );
+
+    -- Open asks: 'ravi sessions ask' records that one session asked another, so the asked
+    -- session may send 'ravi sessions answer' back to the asker without general access to it.
+    -- Channel-free: keyed by session keys. Written only by this release (src/sessions/ask-grants.ts).
+    CREATE TABLE IF NOT EXISTS session_asks (
+      id TEXT PRIMARY KEY,
+      origin_session_key TEXT NOT NULL,
+      target_session_key TEXT NOT NULL,
+      sender TEXT,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      -- The incarnation of each session: a session recreated under the same key does not inherit the grant.
+      origin_session_created_at INTEGER NOT NULL,
+      target_session_created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_session_asks_pair ON session_asks(target_session_key, origin_session_key, expires_at);
+
+    -- Handoffs: a child session (a thread) declares it waits for its parent session to act
+    -- (review, decision, merge, dispatch, instruction). Channel-free: keyed by session keys.
+    -- Written only by this release (src/handoffs); no legacy writer, so it is outside the fence.
+    CREATE TABLE IF NOT EXISTS session_handoffs (
+      id TEXT PRIMARY KEY,
+      child_session_key TEXT NOT NULL,
+      parent_session_key TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('review','decision','merge','dispatch','instruction')),
+      ref TEXT,
+      note TEXT,
+      caller_context_id TEXT,
+      status TEXT NOT NULL CHECK(status IN ('open','acknowledged','superseded')),
+      created_at INTEGER NOT NULL,
+      parent_nudged_at INTEGER,
+      owner_escalated_at INTEGER,
+      acknowledged_at INTEGER,
+      ack_reason TEXT,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_session_handoffs_open ON session_handoffs(status, parent_session_key);
+    CREATE INDEX IF NOT EXISTS idx_session_handoffs_child ON session_handoffs(child_session_key, status);
+
+    -- One row per Ravi-opened thread root: the latest card revision, the projection it shows and
+    -- when it is due again (thread-card-store.ts). Only a successful chat.update clears retry_at.
+    CREATE TABLE IF NOT EXISTS slack_thread_card_updates (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      revision TEXT NOT NULL,
+      state_key TEXT NOT NULL,
+      phase_key TEXT NOT NULL,
+      claimed_at INTEGER NOT NULL,
+      retry_at INTEGER,
+      attempts INTEGER NOT NULL,
+      card_state TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_slack_thread_card_retry ON slack_thread_card_updates(retry_at)
+      WHERE retry_at IS NOT NULL;
+
+    -- Slack Retry-After per account and method, so a restarted runner does not call before it.
+    CREATE TABLE IF NOT EXISTS slack_rate_limits (
+      scope TEXT PRIMARY KEY,
+      retry_until INTEGER NOT NULL
+    );
+
+    -- One row per thread: the last return it sent its parent, and the single follow-up
+    -- (nudge, then Inform) owed for the last turn that ended without one. Written only by
+    -- this release (thread-parent-return.ts); no legacy writer, so it is outside the fence.
+    CREATE TABLE IF NOT EXISTS slack_thread_return_watch (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      last_return_at INTEGER,
+      turn_id TEXT,
+      turn_started_at INTEGER,
+      stage TEXT CHECK(stage IN ('nudged','returned','informed','skipped')),
+      nudge_event_id TEXT,
+      nudged_at INTEGER,
+      followup_turn_id TEXT,
+      resolved_at INTEGER,
+      updated_at INTEGER NOT NULL
+    );
+
+    -- The completion of a thread asked for from a chat outside Slack, one row per close
+    -- (thread-completion-delivery.ts): the text frozen before the outbox hand-off and a state that only moves forward
+    -- (pending, held, then delivered or refused). The notice each destination already shows, and the Slack notice's
+    -- message id, live on the row: the outbox and its receipts are pruned after 14 days, the proof of a notice is not.
+    -- Written only by this release; no legacy writer.
+    CREATE TABLE IF NOT EXISTS slack_thread_completion_delivery (
+      request_id      TEXT NOT NULL REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      close_sequence  INTEGER NOT NULL,
+      idempotency_key TEXT NOT NULL,
+      text            TEXT NOT NULL,
+      state           TEXT NOT NULL CHECK(state IN ('pending','held','delivered','refused')),
+      cause           TEXT,
+      created_at      INTEGER NOT NULL,
+      handed_off_at   INTEGER,
+      held_at         INTEGER,
+      settled_at      INTEGER,
+      slack_shown     TEXT CHECK(slack_shown IN ('held','refused','delivered')),
+      slack_message_id TEXT,
+      inbox_shown     TEXT CHECK(inbox_shown IN ('held','refused','delivered')),
+      updated_at      INTEGER NOT NULL,
+      PRIMARY KEY (request_id, close_sequence)
+    );
+    CREATE INDEX IF NOT EXISTS idx_slack_thread_completion_delivery_open
+      ON slack_thread_completion_delivery(state, updated_at);
+
+    CREATE TABLE IF NOT EXISTS slack_thread_stall_watch (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      turn_id TEXT NOT NULL,
+      stage TEXT NOT NULL CHECK(stage IN ('nudged','settled','informed')),
+      nudged_at INTEGER NOT NULL,
+      followup_turn_id TEXT,
+      resolved_at INTEGER,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS slack_thread_wait_watch (
+      request_id TEXT PRIMARY KEY REFERENCES slack_thread_lifecycle(request_id) ON DELETE CASCADE,
+      wait_key TEXT,
+      rechecks INTEGER NOT NULL DEFAULT 0 CHECK(rechecks >= 0),
+      last_recheck_at INTEGER,
+      informed_at INTEGER,
+      card_wait_key TEXT,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS runtime_turn_progress (
+      attempt_id TEXT PRIMARY KEY,
+      turn_id TEXT NOT NULL,
+      session_key TEXT NOT NULL,
+      boot_epoch TEXT NOT NULL,
+      last_signal_at INTEGER NOT NULL
+    );
 
     CREATE TABLE IF NOT EXISTS session_participants (
       id TEXT PRIMARY KEY,
@@ -1882,6 +2441,19 @@ function getDb(): Database {
     CREATE INDEX IF NOT EXISTS idx_permission_denials_session
       ON permission_denials(session_key, session_name, created_at DESC);
 
+    -- Provider ids of the messages Ravi itself sent, written by the send paths only (never by an inbound).
+    -- Proof that a message which reaches another of Ravi's accounts came from Ravi, not from a person
+    -- whose number an agent account also uses. Self-pruned on write (7 days).
+    -- Keyed by the provider id alone: the sending platform generates it, and the Omni sender does not know the channel.
+    CREATE TABLE IF NOT EXISTS channel_sent_messages (
+      provider_message_id TEXT PRIMARY KEY,
+      channel TEXT NOT NULL,
+      instance_id TEXT NOT NULL,
+      agent_id TEXT,
+      sent_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_channel_sent_messages_sent_at ON channel_sent_messages(sent_at);
+
     -- Message metadata (transcriptions, media paths — for reply reinjection)
     CREATE TABLE IF NOT EXISTS message_metadata (
       message_id TEXT PRIMARY KEY,
@@ -1995,8 +2567,6 @@ function getDb(): Database {
       created_at INTEGER NOT NULL
     );
 
-    CREATE INDEX IF NOT EXISTS idx_session_events_key_time
-      ON session_events(session_key, timestamp);
     CREATE INDEX IF NOT EXISTS idx_session_events_key_time_seq_id
       ON session_events(session_key, timestamp, seq, id);
     CREATE INDEX IF NOT EXISTS idx_session_events_visible_key_time_seq_id
@@ -2008,8 +2578,24 @@ function getDb(): Database {
           OR event_type LIKE '%.delta'
           OR event_type LIKE '%provider_event%'
         );
-    CREATE INDEX IF NOT EXISTS idx_session_events_name_time
-      ON session_events(session_name, timestamp);
+    -- Legacy trace fallback: session-trace/query.ts builds
+    -- (session_key IN (?) OR session_name IN (?)) with ORDER BY timestamp DESC
+    -- when the caller passes a name that has no sessions row. The OR cannot use
+    -- any of the key-leading indexes, so SQLite walked idx_session_events_timestamp
+    -- and fetched the whole row for every candidate: a client polling a stale
+    -- session name produced 8-25s reads and ~1GB RSS (2026-10-25). A covering
+    -- partial index ordered by timestamp lets that scan read session_key and
+    -- session_name from the index instead of the table (8.6s -> 0.25s measured
+    -- on the same 1.5M-row database).
+    CREATE INDEX IF NOT EXISTS idx_session_events_visible_order_cover
+      ON session_events(timestamp DESC, session_key, session_name)
+      WHERE event_group != 'stream'
+        AND NOT (
+          event_type = 'adapter.raw'
+          OR event_type LIKE '%.stream%'
+          OR event_type LIKE '%.delta'
+          OR event_type LIKE '%provider_event%'
+        );
     CREATE INDEX IF NOT EXISTS idx_session_events_run_seq
       ON session_events(run_id, seq);
     -- Hot path: SELECT COALESCE(MAX(seq), 0) + 1 FROM session_events WHERE session_key = ?
@@ -2024,21 +2610,20 @@ function getDb(): Database {
       ON session_events(timestamp);
     CREATE INDEX IF NOT EXISTS idx_session_events_turn_seq
       ON session_events(turn_id, seq);
-    CREATE INDEX IF NOT EXISTS idx_session_events_type_time
-      ON session_events(event_type, timestamp);
-    CREATE INDEX IF NOT EXISTS idx_session_events_rollup_turns
-      ON session_events(timestamp, agent_id, model, event_type)
-      WHERE event_type IN ('turn.complete', 'turn.failed', 'turn.interrupted');
     CREATE INDEX IF NOT EXISTS idx_session_events_rollup_turns_cover
       ON session_events(timestamp, agent_id, model, event_type, duration_ms)
       WHERE event_type IN ('turn.complete', 'turn.failed', 'turn.interrupted');
     CREATE INDEX IF NOT EXISTS idx_session_events_rollup_tools
       ON session_events(timestamp, agent_id, event_type, status)
       WHERE event_type IN ('tool.start', 'tool.end');
-    CREATE INDEX IF NOT EXISTS idx_session_events_chat_time
-      ON session_events(source_chat_id, timestamp);
     CREATE INDEX IF NOT EXISTS idx_session_events_contact_time
       ON session_events(contact_id, timestamp);
+    -- Permission parity replay (permissions diff --replay): reads the decision and request events of a window. Without
+    -- this the scan walked idx_session_events_timestamp and fetched every wide row of the window to test event_type
+    -- (6.5 s over 30 days on a 348k-row database). Not partial: SQLite does not prove that an equality on event_type implies a
+    -- partial IN list, so a partial index would be unusable.
+    CREATE INDEX IF NOT EXISTS idx_session_events_permission_replay
+      ON session_events(event_type, timestamp);
 
     -- Omni group metadata cache: local snapshot used by prompt context.
     CREATE TABLE IF NOT EXISTS omni_group_metadata (
@@ -2090,6 +2675,7 @@ function getDb(): Database {
       cost_usd REAL DEFAULT 0,
       error TEXT,
       abort_reason TEXT,
+      output_state TEXT,
       started_at INTEGER NOT NULL,
       completed_at INTEGER,
       updated_at INTEGER NOT NULL
@@ -2459,6 +3045,59 @@ function getDb(): Database {
     CREATE INDEX IF NOT EXISTS idx_console_inbox_poll_locks_expiry
       ON console_inbox_poll_locks(expires_at);
 
+    -- ravi link: Console link requests this install is waiting on, with where
+    -- to confirm. IDs and chat coordinates only; the approval token is never stored.
+    CREATE TABLE IF NOT EXISTS cloud_link_requests (
+      id                TEXT PRIMARY KEY,
+      console_url       TEXT NOT NULL,
+      installation_id   TEXT NOT NULL,
+      contact_id        TEXT NOT NULL,
+      display_name      TEXT,
+      origin_channel    TEXT,
+      origin_account_id TEXT,
+      origin_chat_id    TEXT,
+      origin_thread_id  TEXT,
+      origin_message_id TEXT,
+      dm_channel        TEXT NOT NULL,
+      dm_account_id     TEXT NOT NULL,
+      dm_chat_id        TEXT NOT NULL,
+      status            TEXT NOT NULL DEFAULT 'pending'
+                        CHECK(status IN ('pending','approved','denied','expired','cancelled','failed')),
+      expires_at        INTEGER NOT NULL,
+      created_at        INTEGER NOT NULL,
+      updated_at        INTEGER NOT NULL,
+      completed_at      INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_cloud_link_requests_status
+      ON cloud_link_requests(status, expires_at);
+    CREATE INDEX IF NOT EXISTS idx_cloud_link_requests_contact
+      ON cloud_link_requests(contact_id, status);
+
+    -- People who must link their Console account before Ravi writes for them
+    -- (ravi link). On WhatsApp the person starts the private chat, so a group
+    -- refusal waits here for their DM ('awaiting_dm'); the daemon then sends
+    -- the approval link in that DM ('link_sent'). One row per contact.
+    CREATE TABLE IF NOT EXISTS contact_link_states (
+      contact_id          TEXT PRIMARY KEY,
+      status              TEXT NOT NULL CHECK(status IN ('awaiting_dm','link_sent')),
+      channel             TEXT NOT NULL,
+      account_id          TEXT NOT NULL,
+      agent_id            TEXT,
+      display_name        TEXT,
+      origin_channel      TEXT,
+      origin_account_id   TEXT,
+      origin_chat_id      TEXT,
+      origin_thread_id    TEXT,
+      origin_message_id   TEXT,
+      dm_chat_id          TEXT,
+      route_pattern       TEXT,
+      request_id          TEXT,
+      request_expires_at  INTEGER,
+      created_at          INTEGER NOT NULL,
+      updated_at          INTEGER NOT NULL,
+      expires_at          INTEGER NOT NULL
+    );
+
     -- Local-first sync: optional, best-effort replication ledger.
     -- SQLite remains the local source of truth; these tables are durable queues
     -- for remote bridge delivery and cursor-based remote intake.
@@ -2560,12 +3199,49 @@ function getDb(): Database {
       name         TEXT PRIMARY KEY,
       provider     TEXT NOT NULL,
       enabled      INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
+      mode         TEXT NOT NULL DEFAULT 'active' CHECK(mode IN ('active','shadow')),
+      mode_since   INTEGER,
       credential_connection TEXT,
       defaults     TEXT,
       created_at   INTEGER NOT NULL,
       updated_at   INTEGER NOT NULL,
       deleted_at   INTEGER
     );
+
+    -- Shadow comparison of a native channel against its reference path (A3). Additive; kept 7 days.
+    CREATE TABLE IF NOT EXISTS channel_shadow_observations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account TEXT NOT NULL,
+      source TEXT NOT NULL CHECK(source IN ('native','reference')),
+      message_key TEXT NOT NULL,
+      fingerprint_json TEXT NOT NULL,
+      observed_at INTEGER NOT NULL,
+      UNIQUE(account, source, message_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_channel_shadow_observations_account_time
+      ON channel_shadow_observations(account, observed_at);
+
+    CREATE TABLE IF NOT EXISTS channel_shadow_verdicts (
+      account TEXT PRIMARY KEY,
+      passed INTEGER NOT NULL CHECK(passed IN (0,1)),
+      report_json TEXT NOT NULL,
+      generated_at INTEGER NOT NULL
+    );
+
+    -- Messages a channel line holds (answered retry) and has not accepted since (WA-6). Additive; pruned by age and
+    -- capped per line. Holds an opaque reference (a hash of the provider's redelivery key) and a stable reason, never the
+    -- chat, the sender or the text.
+    CREATE TABLE IF NOT EXISTS channel_held_messages (
+      channel_instance TEXT NOT NULL,
+      message_ref TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      first_held_at INTEGER NOT NULL,
+      last_held_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY (channel_instance, message_ref)
+    );
+    CREATE INDEX IF NOT EXISTS idx_channel_held_messages_instance_last
+      ON channel_held_messages(channel_instance, last_held_at);
 
     CREATE TABLE IF NOT EXISTS contexts (
       context_id TEXT PRIMARY KEY,
@@ -2721,6 +3397,27 @@ function getDb(): Database {
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_agents_model_preset ON agents(model_preset_id)");
 
+  const threadHealthColumns = db.prepare("PRAGMA table_info(slack_thread_turn_health)").all() as Array<{
+    name: string;
+  }>;
+  if (!threadHealthColumns.some((c) => c.name === "notice_retry_after")) {
+    try {
+      db.exec("ALTER TABLE slack_thread_turn_health ADD COLUMN notice_retry_after INTEGER");
+    } catch (error) {
+      if (!isDuplicateColumnError(error)) throw error;
+    }
+  }
+
+  // Migration: turn-output marker (`final` | `incomplete`) on session_turns.
+  const sessionTurnColumns = db.prepare("PRAGMA table_info(session_turns)").all() as Array<{ name: string }>;
+  if (!sessionTurnColumns.some((c) => c.name === "output_state")) {
+    try {
+      db.exec("ALTER TABLE session_turns ADD COLUMN output_state TEXT");
+    } catch (error) {
+      if (!isDuplicateColumnError(error)) throw error;
+    }
+  }
+
   // Migration: add heartbeat columns to sessions if not exists
   const sessionColumns = db.prepare("PRAGMA table_info(sessions)").all() as Array<{ name: string }>;
   if (!sessionColumns.some((c) => c.name === "effort_override")) {
@@ -2770,9 +3467,23 @@ function getDb(): Database {
     db.exec("ALTER TABLE sessions ADD COLUMN runtime_provider_override TEXT");
     log.info("Added runtime_provider_override column to sessions table");
   }
+  if (
+    addSessionColumnIfMissing(
+      "runtime_provider_config_revision",
+      "ALTER TABLE sessions ADD COLUMN runtime_provider_config_revision INTEGER NOT NULL DEFAULT 0",
+    )
+  ) {
+    log.info("Added runtime_provider_config_revision column to sessions table");
+  }
   if (!sessionColumns.some((c) => c.name === "runtime_session_json")) {
     db.exec("ALTER TABLE sessions ADD COLUMN runtime_session_json TEXT");
     log.info("Added runtime_session_json column to sessions table");
+  }
+  if (!sessionColumns.some((c) => c.name === "history_reset_after_id")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN history_reset_after_id INTEGER");
+  }
+  if (!sessionColumns.some((c) => c.name === "trigger_owner_lent_at")) {
+    db.exec("ALTER TABLE sessions ADD COLUMN trigger_owner_lent_at INTEGER");
   }
   if (!sessionColumns.some((c) => c.name === "runtime_session_display_id")) {
     db.exec("ALTER TABLE sessions ADD COLUMN runtime_session_display_id TEXT");
@@ -2929,6 +3640,7 @@ function getDb(): Database {
       shell_timeout_ms INTEGER,
       shell_env_file TEXT,
       on_error TEXT,
+      owner_principal TEXT,
 
       -- State
       next_run_at INTEGER,
@@ -2944,6 +3656,25 @@ function getDb(): Database {
 
     CREATE INDEX IF NOT EXISTS idx_cron_jobs_enabled ON cron_jobs(enabled);
     CREATE INDEX IF NOT EXISTS idx_cron_jobs_next_run ON cron_jobs(next_run_at);
+
+    -- Run identity and admitted notification owner survive job edits/deletion.
+    CREATE TABLE IF NOT EXISTS cron_runs (
+      id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL,
+      session_name TEXT NOT NULL,
+      admitted_at INTEGER NOT NULL,
+      notification_json TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('pending', 'ok', 'error')),
+      finished_at INTEGER,
+      error TEXT,
+      reported INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_cron_runs_job ON cron_runs(job_id);
+
+    -- One automation run in a child session of its own ("thread mode"), parented to the session it reports to.
+    ${automationChildRunsTableSql("automation_child_runs", true)}
+    CREATE INDEX IF NOT EXISTS idx_automation_child_runs_origin ON automation_child_runs(origin_kind, origin_id);
+    CREATE INDEX IF NOT EXISTS idx_automation_child_runs_open ON automation_child_runs(status) WHERE status = 'open';
 
     -- Durable idempotency ledger for reactions whose target may later be deleted.
     CREATE TABLE IF NOT EXISTS reaction_actions (
@@ -2966,8 +3697,8 @@ function getDb(): Database {
   // Migration: add reply_session to cron_jobs
   try {
     db.exec("ALTER TABLE cron_jobs ADD COLUMN reply_session TEXT");
-  } catch {
-    /* column already exists */
+  } catch (error) {
+    if (!isDuplicateColumnError(error)) throw error;
   }
 
   db.exec(`
@@ -2978,7 +3709,7 @@ function getDb(): Database {
       agent_id TEXT,
       topic TEXT NOT NULL,
       message TEXT NOT NULL,
-      session TEXT DEFAULT 'isolated' CHECK(session IN ('main','isolated')),
+      session TEXT DEFAULT 'isolated',
       enabled INTEGER DEFAULT 1,
       cooldown_ms INTEGER DEFAULT 5000,
       last_fired_at INTEGER,
@@ -2990,6 +3721,175 @@ function getDb(): Database {
     CREATE INDEX IF NOT EXISTS idx_triggers_enabled ON triggers(enabled);
     CREATE INDEX IF NOT EXISTS idx_triggers_topic ON triggers(topic);
   `);
+
+  db.exec(`
+    -- Registered MCP servers (spec mcp). Secrets, including the full URL,
+    -- live in the credentials store; url_display is the display form only.
+    CREATE TABLE IF NOT EXISTS mcp_servers (
+      name TEXT PRIMARY KEY,
+      transport TEXT NOT NULL CHECK(transport IN ('http', 'stdio')),
+      url_display TEXT,
+      -- 1 when the full URL carries a secret (a token segment, user info, a
+      -- query or a fragment): the URL itself is the operator's credential.
+      url_secret INTEGER NOT NULL DEFAULT 0 CHECK(url_secret IN (0, 1)),
+      command TEXT,
+      args_json TEXT NOT NULL DEFAULT '[]',
+      env_keys_json TEXT NOT NULL DEFAULT '[]',
+      auth_kind TEXT NOT NULL DEFAULT 'none' CHECK(auth_kind IN ('none', 'bearer', 'oauth')),
+      credential_rev INTEGER NOT NULL DEFAULT 0,
+      protocol TEXT NOT NULL DEFAULT 'auto' CHECK(protocol IN ('auto', '2026-07-28', 'legacy')),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      origin TEXT NOT NULL DEFAULT 'manual',
+      status TEXT NOT NULL DEFAULT 'unknown' CHECK(status IN ('unknown', 'ok', 'needs_login', 'error')),
+      status_detail TEXT,
+      era TEXT CHECK(era IS NULL OR era IN ('modern', 'legacy')),
+      discover_json TEXT,
+      extensions_json TEXT,
+      catalog_json TEXT,
+      catalog_fingerprint TEXT,
+      checked_at INTEGER,
+      created_by TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      CHECK((transport = 'http' AND url_display IS NOT NULL AND command IS NULL)
+        OR (transport = 'stdio' AND command IS NOT NULL AND url_display IS NULL))
+    );
+
+    -- Which agent may reach which registered server. No row: no agent reaches it.
+    CREATE TABLE IF NOT EXISTS mcp_agent_servers (
+      agent_id TEXT NOT NULL,
+      server TEXT NOT NULL REFERENCES mcp_servers(name) ON DELETE CASCADE,
+      audience TEXT NOT NULL DEFAULT 'operator' CHECK(audience IN ('operator', 'any')),
+      uploads INTEGER NOT NULL DEFAULT 0 CHECK(uploads IN (0, 1)),
+      created_by TEXT,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (agent_id, server)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mcp_agent_servers_server ON mcp_agent_servers(server);
+
+    -- One pending MCP elicitation on its private Slack surface (spec mcp,
+    -- Elicitation). request_json holds what the person is asked (the server's
+    -- message and the planned field definitions, or the URL); an answer, its
+    -- values and any secret are never stored here.
+    CREATE TABLE IF NOT EXISTS mcp_elicitation_requests (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL,
+      instance_id TEXT,
+      chat_id TEXT NOT NULL,
+      thread_ts TEXT,
+      -- The one Slack user that may open and submit the modal.
+      user_id TEXT NOT NULL,
+      contact_id TEXT NOT NULL,
+      agent_id TEXT,
+      session_name TEXT,
+      approval_id TEXT,
+      server TEXT NOT NULL,
+      tool TEXT NOT NULL,
+      mode TEXT NOT NULL CHECK(mode IN ('form', 'url')),
+      request_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open'
+        CHECK(status IN ('open', 'opened', 'answered', 'declined', 'expired', 'cancelled')),
+      team_id TEXT,
+      view_id TEXT,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      settled_at INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mcp_elicitation_requests_expires
+      ON mcp_elicitation_requests(expires_at);
+
+    -- MCP calls that left their turn (spec mcp, Background Calls And Tasks):
+    -- a task the server runs in the background, or a call past its inline
+    -- budget. Arguments are never stored; result_json holds the capped text
+    -- to deliver and is cleared once delivered. No foreign key to
+    -- mcp_servers: removing a server must leave the row, so its session is
+    -- told the result was discarded.
+    CREATE TABLE IF NOT EXISTS mcp_calls (
+      id TEXT PRIMARY KEY,
+      server TEXT NOT NULL,
+      -- The registration the call went to (mcp_servers.created_at when it
+      -- detached): a server removed and registered again under the same name
+      -- is another server, and gets nothing of this call.
+      server_created_at INTEGER,
+      tool TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      session_name TEXT NOT NULL,
+      session_key TEXT,
+      origin_json TEXT NOT NULL DEFAULT '{}',
+      surface TEXT NOT NULL,
+      era TEXT CHECK(era IS NULL OR era IN ('modern', 'legacy')),
+      detach_reason TEXT NOT NULL CHECK(detach_reason IN ('task', 'budget')),
+      state TEXT NOT NULL CHECK(state IN ('running', 'task', 'delivering', 'delivered', 'failed')),
+      outcome TEXT CHECK(outcome IS NULL
+        OR outcome IN ('ok', 'tool_error', 'error', 'cancelled', 'expired', 'lost', 'discarded')),
+      remote_task_id TEXT,
+      task_status TEXT,
+      poll_interval_ms INTEGER,
+      next_poll_at INTEGER,
+      expires_at INTEGER NOT NULL,
+      cancel_requested_at INTEGER,
+      cancel_sent_at INTEGER,
+      result_json TEXT,
+      input_rounds INTEGER NOT NULL DEFAULT 0,
+      poll_failures INTEGER NOT NULL DEFAULT 0,
+      delivery_attempts INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      rate_limited_at INTEGER,
+      rate_limited_until INTEGER,
+      owner TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      delivered_at INTEGER
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mcp_calls_state_next ON mcp_calls(state, next_poll_at);
+    CREATE INDEX IF NOT EXISTS idx_mcp_calls_agent ON mcp_calls(agent_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_mcp_calls_server ON mcp_calls(server, state);
+
+    -- The last HTTP 429 a server answered (inline call or background poll), for ravi mcp show.
+    CREATE TABLE IF NOT EXISTS mcp_server_rate_limits (
+      server TEXT PRIMARY KEY,
+      limited_at INTEGER NOT NULL,
+      limited_until INTEGER NOT NULL,
+      method TEXT NOT NULL
+    );
+
+    -- Remote skills of MCP servers pinned to an agent (spec mcp, Remote
+    -- Skills). Apart from library_pins, which a Console sync replaces
+    -- wholesale. The pin binds to the manifest the operator approved
+    -- (manifest_json, manifest_digest); no skill file is stored here. No
+    -- foreign key: detach and remove drop the pins and rebuild the plugin.
+    CREATE TABLE IF NOT EXISTS mcp_skill_pins (
+      agent_id TEXT NOT NULL,
+      server TEXT NOT NULL,
+      skill_uri TEXT NOT NULL,
+      skill_id TEXT NOT NULL,
+      skill_name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      manifest_json TEXT NOT NULL,
+      manifest_digest TEXT NOT NULL,
+      library_ref TEXT,
+      external_allowed INTEGER NOT NULL DEFAULT 0 CHECK(external_allowed IN (0, 1)),
+      state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active', 'stale')),
+      stale_reason TEXT,
+      approved_by TEXT,
+      approved_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (agent_id, server, skill_uri)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mcp_skill_pins_server ON mcp_skill_pins(server);
+    CREATE INDEX IF NOT EXISTS idx_mcp_skill_pins_name ON mcp_skill_pins(skill_name);
+  `);
+
+  // mcp_calls rows written before the registration column existed carry none (no identity check).
+  const mcpCallColumns = db.prepare("PRAGMA table_info(mcp_calls)").all() as Array<{ name: string }>;
+  if (!mcpCallColumns.some((c) => c.name === "server_created_at")) {
+    db.exec("ALTER TABLE mcp_calls ADD COLUMN server_created_at INTEGER");
+  }
+  migrateMcpFileColumns(db);
 
   // Migrations for triggers
   const triggerColumns = db.prepare("PRAGMA table_info(triggers)").all() as Array<{ name: string }>;
@@ -3037,6 +3937,50 @@ function getDb(): Database {
     db.exec("ALTER TABLE triggers ADD COLUMN on_error TEXT");
     log.info("Added on_error column to triggers table");
   }
+  // Preserve each notice identity for recovery even when one text represents multiple notices.
+  ensureColumn(db, "runtime_failure_notices", "coalesced_into", "TEXT");
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_runtime_failure_notices_delivery ON runtime_failure_notices(COALESCE(coalesced_into, emit_id))",
+  );
+  migrateDecisions(db);
+  // Additive and nullable: the PR fingerprint a wait notice told the parent, and when that PR was last read,
+  // so a wait already told is told again when its PR changes (conflict, new head) instead of never.
+  ensureColumn(db, "slack_thread_wait_watch", "informed_state", "TEXT");
+  ensureColumn(db, "slack_thread_wait_watch", "state_checked_at", "INTEGER");
+  // Unchanged re-informs since the PR last changed; capped so a stuck wait is not told forever.
+  ensureColumn(db, "slack_thread_wait_watch", "reinforms", "INTEGER NOT NULL DEFAULT 0");
+  // One claim per automatic review root, independent of transport retries and the close transaction.
+  ensureColumn(db, "slack_thread_lifecycle", "review_start_claim", "TEXT");
+  ensureColumn(db, "slack_thread_lifecycle", "requested_by", "TEXT");
+  ensureColumn(db, "slack_thread_lifecycle", "provider_override", "TEXT");
+  ensureColumn(db, "slack_thread_lifecycle", "effort_override", "TEXT");
+  ensureColumn(db, "slack_thread_lifecycle", "thinking_level", "TEXT");
+  ensureColumn(db, "slack_thread_lifecycle", "initiator_context_id", "TEXT");
+  ensureColumn(db, "slack_thread_lifecycle", "close_context_id", "TEXT");
+  // Additive and nullable: the reopen generation. updated_at also moves on messages and parent returns, so the
+  // root card anchors the current turn here (a writer without it falls back to updated_at).
+  ensureColumn(db, "slack_thread_lifecycle", "reopened_at", "INTEGER");
+  // Additive and nullable: a protocol-1 writer (3.261117.4) names its columns and keeps writing rows without it.
+  ensureColumn(db, "slack_thread_lifecycle", "origin_json", "TEXT");
+  // Additive and nullable: `skip` marks a thread asked for with `create-thread --clean-context`.
+  ensureColumn(db, "slack_thread_lifecycle", "workspace_instructions", "TEXT");
+  // Inert since `--workspace-from` was replaced by `--agent`: nothing reads or writes it. Kept so a rollback to a
+  // release that still writes it does not fail its INSERT.
+  ensureColumn(db, "slack_thread_lifecycle", "workspace_agent_id", "TEXT");
+  // Additive and nullable: the agent a `create-thread --agent` child runs as (its workspace, skills and permissions).
+  ensureColumn(db, "slack_thread_lifecycle", "child_agent_id", "TEXT");
+  // Additive and nullable: the chosen agent's grants approved with the request (JSON), the most a delayed child holds.
+  ensureColumn(db, "slack_thread_lifecycle", "child_agent_ceiling", "TEXT");
+  // Additive and nullable: the parent name a root job was staged under, frozen at accept (a rename never touches it).
+  ensureColumn(db, "slack_thread_lifecycle", "root_session_name", "TEXT");
+  ensureColumn(db, "triggers", "filter_reject_count", "INTEGER DEFAULT 0");
+  migrateTriggerDebounce(db);
+  ensureColumn(db, "triggers", "last_filter_reject_at", "INTEGER");
+  migrateTriggerSessionCheck(db);
+  migrateTriggerOwner(db);
+  ensureColumn(db, "triggers", "thread_visible", "INTEGER NOT NULL DEFAULT 0");
+  // Additive and nullable: a decision wait points at the decision that holds its question and answer.
+  ensureColumn(db, "session_handoffs", "decision_id", "TEXT");
 
   // Migration: add account_id column to cron_jobs
   const cronColumns = db.prepare("PRAGMA table_info(cron_jobs)").all() as Array<{ name: string }>;
@@ -3068,6 +4012,17 @@ function getDb(): Database {
     db.exec("ALTER TABLE cron_jobs ADD COLUMN last_exit_code INTEGER");
     log.info("Added last_exit_code column to cron_jobs table");
   }
+  // Who a job runs as for personal connectors: `operator`, or the actor
+  // principal of the turn that created it. NULL (rows created before this
+  // column) runs as nobody; enabled legacy rows were made explicit once
+  // (ensureCronOwnerExplicitMigration).
+  if (!cronColumns.some((c) => c.name === "owner_principal")) {
+    db.exec("ALTER TABLE cron_jobs ADD COLUMN owner_principal TEXT");
+    log.info("Added owner_principal column to cron_jobs table");
+  }
+  ensureColumn(db, "cron_jobs", "creator_chat", "TEXT");
+  // A `--thread` job's runs show where the session they report to answers only when asked (`--visible`).
+  ensureColumn(db, "cron_jobs", "thread_visible", "INTEGER NOT NULL DEFAULT 0");
 
   // Migration: add heartbeat_account_id column to agents
   if (addAgentColumnIfMissing("heartbeat_account_id", "ALTER TABLE agents ADD COLUMN heartbeat_account_id TEXT")) {
@@ -3143,6 +4098,8 @@ function getDb(): Database {
   ensureColumn(db, "instances", "defaults", "TEXT");
   ensureColumn(db, "instances", "default_contact_tags", "TEXT");
   ensureColumn(db, "channels", "enabled", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(db, "channels", "mode", "TEXT NOT NULL DEFAULT 'active' CHECK(mode IN ('active','shadow'))");
+  ensureColumn(db, "channels", "mode_since", "INTEGER");
   ensureColumn(db, "channels", "credential_connection", "TEXT");
   ensureColumn(db, "channels", "defaults", "TEXT");
   ensureColumn(db, "channels", "deleted_at", "INTEGER");
@@ -3221,8 +4178,10 @@ function getDb(): Database {
     db.exec("ALTER TABLE contexts ADD COLUMN revoked_at INTEGER");
   }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_contexts_key ON contexts(context_key)");
+  hashStoredContextKeys(db);
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_agent ON contexts(agent_id)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session ON contexts(session_key)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session_expiry ON contexts(session_key, expires_at, revoked_at)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_agent_kind ON contexts(agent_id, kind, created_at DESC)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_session_kind ON contexts(session_key, kind, created_at DESC)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_created ON contexts(created_at DESC)");
@@ -3230,6 +4189,15 @@ function getDb(): Database {
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_expires ON contexts(expires_at)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_expires_created ON contexts(expires_at, created_at)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_contexts_revoked_created ON contexts(revoked_at, created_at)");
+  // Revoking a context walks its lineage and its actor projections. Without these
+  // indexes each revocation loaded the whole table into the event loop (04/12:
+  // 48k rows, 2-6 s per turn end, every session stalled). See CONTEXT_PARENT_ID_EXPR.
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_contexts_parent ON contexts(${CONTEXT_PARENT_ID_EXPR}) WHERE ${CONTEXT_PARENT_ID_EXPR} IS NOT NULL`,
+  );
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_contexts_projection_source ON contexts(${CONTEXT_PROJECTION_SOURCE_EXPR}) WHERE ${CONTEXT_PROJECTION_SOURCE_EXPR} IS NOT NULL`,
+  );
   db.exec(`
     CREATE TABLE IF NOT EXISTS audit_log (
       id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3251,6 +4219,7 @@ function getDb(): Database {
   `);
 
   ensureCostEventMigrations(db);
+  ensureCronOwnerExplicitMigration(db);
   ensureColumn(
     db,
     "channel_backend_runtime_state",
@@ -3258,12 +4227,16 @@ function getDb(): Database {
     "INTEGER NOT NULL DEFAULT 0 CHECK(last_delta_sequence >= 0)",
   );
   ensureColumn(db, "channel_backend_runtime_state", "runtime_generation_id", "TEXT");
+  ensureColumn(db, "channel_backend_runtime_state", "trace_turn_id", "TEXT");
   ensureColumn(db, "channel_backend_runtime_state", "terminal_error_json", "TEXT");
   ensureColumn(db, "channel_backend_ingress_receipts", "prompt_json", "TEXT");
   ensureColumn(db, "daemon_restart_resume_deliveries", "delivery_kind", "TEXT NOT NULL DEFAULT 'resume'");
   ensureColumn(db, "daemon_restart_resume_deliveries", "decision_reason", "TEXT");
   ensureIdentityChatMigrations(db);
+  dropRedundantSessionEventIndexes(db);
   ensureAgentVisibilityMigration(db);
+  ensureLibraryAgentListedMigration(db);
+  ensureAutomationChildRunSurfaceMigration(db);
   ensureCliCommandAccessKindGrantMigration(db);
   backfillChatModelOnce(db);
   ensureSessionGoalBlockedMigration(db);
@@ -3299,7 +4272,6 @@ function getDb(): Database {
   }
 
   log.debug("Database initialized", { path: nextDbPath });
-  return db;
 }
 
 /**
@@ -3352,6 +4324,9 @@ const CHANNEL_OUTBOUND_RECEIPT_COLUMNS = [
   "persisted_at",
   "trace_recorded_at",
   "completed_at",
+  "suppression_reason",
+  "resend_prohibited",
+  "retain_identity",
   "last_error_phase",
   "last_error_message",
   "last_error_at",
@@ -3361,6 +4336,10 @@ const CHANNEL_OUTBOUND_RECEIPT_COLUMNS = [
 
 type ChannelOutboundReceiptTable = "channel_outbound_receipts" | "channel_outbound_receipts_next";
 
+/**
+ * Creates the receipt table within the caller's schema transaction. Suppression
+ * and identity-retention fields describe local resend policy, not remote delivery.
+ */
 function createChannelOutboundReceiptTable(database: Database, table: ChannelOutboundReceiptTable): void {
   database.exec(`
     CREATE TABLE IF NOT EXISTS ${table} (
@@ -3369,7 +4348,7 @@ function createChannelOutboundReceiptTable(database: Database, table: ChannelOut
       job_id                TEXT NOT NULL,
       request_id            TEXT NOT NULL,
       session_name          TEXT NOT NULL,
-      state                 TEXT NOT NULL CHECK(state IN ('claimed','sent','persisted','complete')),
+      state                 TEXT NOT NULL CHECK(state IN ('claimed','sent','persisted','complete','suppressed')),
       provider              TEXT NOT NULL,
       delivery_message_id   TEXT,
       platform_message_id   TEXT,
@@ -3381,6 +4360,9 @@ function createChannelOutboundReceiptTable(database: Database, table: ChannelOut
       persisted_at          INTEGER,
       trace_recorded_at     INTEGER,
       completed_at          INTEGER,
+      suppression_reason    TEXT,
+      resend_prohibited     INTEGER NOT NULL DEFAULT 0 CHECK(resend_prohibited IN (0,1)),
+      retain_identity       INTEGER NOT NULL DEFAULT 0 CHECK(retain_identity IN (0,1)),
       last_error_phase      TEXT,
       last_error_message    TEXT,
       last_error_at         INTEGER,
@@ -3390,6 +4372,11 @@ function createChannelOutboundReceiptTable(database: Database, table: ChannelOut
   `);
 }
 
+/**
+ * Locks before inspecting the receipt schema so concurrent initializers cannot
+ * migrate from stale metadata. Table reconciliation and indexes commit together;
+ * any failure rolls back rather than publishing a partially migrated schema.
+ */
 function ensureChannelOutboundReceiptSchema(database: Database): void {
   // Acquire the write lock before inspecting the schema. A daemon and CLI can
   // initialize the same database concurrently; reading metadata before this
@@ -3412,8 +4399,9 @@ function ensureChannelOutboundReceiptSchema(database: Database): void {
       const missingColumns = CHANNEL_OUTBOUND_RECEIPT_COLUMNS.filter((column) => !columns.has(column));
       const legacyColumns = ["provider_raw_json", "telemetry_emitted_at"].filter((column) => columns.has(column));
       const acceptsClaimedState = tableRow.sql?.includes("'claimed'") === true;
+      const acceptsSuppressedState = tableRow.sql?.includes("'suppressed'") === true;
 
-      if (missingColumns.length > 0 || legacyColumns.length > 0 || !acceptsClaimedState) {
+      if (missingColumns.length > 0 || legacyColumns.length > 0 || !acceptsClaimedState || !acceptsSuppressedState) {
         migrateChannelOutboundReceiptSchema(database, columns, missingColumns, legacyColumns);
       }
     }
@@ -3430,6 +4418,17 @@ function ensureChannelOutboundReceiptSchema(database: Database): void {
       CREATE INDEX IF NOT EXISTS idx_channel_outbound_receipts_job
         ON channel_outbound_receipts(job_id)
     `);
+    // The send the channel refused for good (a non-retryable error: the job is acknowledged and never sent again).
+    // Apart from the receipt, whose claim keeps the retryable shape, so a reader can tell "refused" from "retrying".
+    database.exec(`
+      CREATE TABLE IF NOT EXISTS channel_outbound_final_failures (
+        idempotency_key TEXT PRIMARY KEY,
+        error           TEXT NOT NULL,
+        failed_at       INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_channel_outbound_final_failures_failed
+        ON channel_outbound_final_failures(failed_at)
+    `);
     database.exec("COMMIT");
   } catch (error) {
     try {
@@ -3442,6 +4441,11 @@ function ensureChannelOutboundReceiptSchema(database: Database): void {
   }
 }
 
+/**
+ * Rebuilds receipts inside the caller's transaction, preserving available keys,
+ * recognized states and retention flags, with defaults for legacy columns.
+ * A missing idempotency_key column is rejected; this helper owns no transaction.
+ */
 function migrateChannelOutboundReceiptSchema(
   database: Database,
   columns: ReadonlySet<string>,
@@ -3463,7 +4467,7 @@ function migrateChannelOutboundReceiptSchema(
   const idempotencyKey = "CAST(idempotency_key AS TEXT)";
   const legacyFingerprint = `'legacy:' || ${idempotencyKey}`;
   const state = columns.has("state")
-    ? "CASE WHEN state IN ('claimed','sent','persisted','complete') THEN state ELSE 'sent' END"
+    ? "CASE WHEN state IN ('claimed','sent','persisted','complete','suppressed') THEN state ELSE 'sent' END"
     : "'sent'";
   const createdAt = coalesce(["created_at", "sent_at", "updated_at"], String(now));
   const updatedAt = coalesce(["updated_at", "created_at", "sent_at"], String(now));
@@ -3476,7 +4480,7 @@ function migrateChannelOutboundReceiptSchema(
            idempotency_key, request_fingerprint, job_id, request_id, session_name,
            state, provider, delivery_message_id, platform_message_id, provider_timestamp,
            canonical_message_id, claim_owner, claim_expires_at, sent_at, persisted_at,
-           trace_recorded_at, completed_at, last_error_phase, last_error_message,
+           trace_recorded_at, completed_at, suppression_reason, resend_prohibited, retain_identity, last_error_phase, last_error_message,
            last_error_at, created_at, updated_at
          )
          SELECT
@@ -3497,6 +4501,9 @@ function migrateChannelOutboundReceiptSchema(
            ${nullable("persisted_at")},
            ${nullable("trace_recorded_at")},
            ${nullable("completed_at")},
+           ${nullable("suppression_reason")},
+           ${coalesce(["resend_prohibited"], "0")},
+           ${coalesce(["retain_identity"], "0")},
            ${nullable("last_error_phase")},
            ${nullable("last_error_message")},
            ${nullable("last_error_at")},
@@ -3513,6 +4520,92 @@ function migrateChannelOutboundReceiptSchema(
     missingColumns,
     removedLegacyColumns: legacyColumns,
   });
+}
+
+/**
+ * The directory used to report every local agent; now an agent is reported
+ * only once its operator lists it (`ravi agents listing <id> on`). An agent
+ * already open to requests was opened on purpose, so it stays listed.
+ */
+function ensureLibraryAgentListedMigration(database: Database): void {
+  if (tableHasColumn(database, "library_agents", "listed")) return;
+  // One write transaction: a crash between the column and the backfill rolls
+  // both back, and a second process sees the column only once it is filled.
+  database
+    .transaction(() => {
+      if (tableHasColumn(database, "library_agents", "listed")) return;
+      database.exec("ALTER TABLE library_agents ADD COLUMN listed INTEGER NOT NULL DEFAULT 0 CHECK(listed IN (0,1))");
+      database.exec("UPDATE library_agents SET listed = 1 WHERE accepts_requests = 1");
+      log.info("Added schema column", { table: "library_agents", column: "listed" });
+    })
+    .immediate();
+}
+
+/**
+ * The automation run table. `surface` is where a run shows (`headless`: no chat; `slack-thread`: a
+ * Slack thread under its parent's chat), `surface_ref` the surface's own id for it (the Slack
+ * thread request), and `launch_json` the run's prompt with its authority envelope, published once
+ * the surface has made the run's session.
+ */
+function automationChildRunsTableSql(table: string, ifNotExists: boolean): string {
+  return `CREATE TABLE ${ifNotExists ? "IF NOT EXISTS " : ""}${table} (
+      id TEXT PRIMARY KEY,
+      origin_kind TEXT NOT NULL CHECK(origin_kind IN ('cron', 'trigger')),
+      origin_id TEXT NOT NULL,
+      origin_name TEXT NOT NULL,
+      agent_id TEXT NOT NULL,
+      parent_session_key TEXT NOT NULL,
+      parent_session_name TEXT NOT NULL,
+      child_session_key TEXT NOT NULL UNIQUE,
+      child_session_name TEXT NOT NULL,
+      surface TEXT NOT NULL CHECK(surface IN ('headless', 'slack-thread')),
+      surface_ref TEXT,
+      launch_json TEXT,
+      status TEXT NOT NULL CHECK(status IN ('open', 'closed')),
+      return_state TEXT NOT NULL CHECK(return_state IN ('none', 'pending', 'returned', 'silent', 'error')),
+      return_kind TEXT CHECK(return_kind IS NULL OR return_kind IN ('result', 'auto', 'error')),
+      return_text TEXT,
+      closed_at INTEGER,
+      parent_notified_at INTEGER,
+      surface_closed_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );`;
+}
+
+/**
+ * The first automation run table (#951) knew one surface only, in a CHECK that SQLite cannot
+ * alter: rebuild it once, rows kept, so a run can show as a Slack thread.
+ */
+function ensureAutomationChildRunSurfaceMigration(database: Database): void {
+  if (!tableHasColumn(database, "automation_child_runs", "surface_ref")) {
+    database
+      .transaction(() => {
+        if (tableHasColumn(database, "automation_child_runs", "surface_ref")) return;
+        const columns =
+          "id, origin_kind, origin_id, origin_name, agent_id, parent_session_key, parent_session_name, child_session_key, child_session_name, surface, status, return_state, return_kind, return_text, closed_at, parent_notified_at, created_at, updated_at";
+        database.exec("DROP TABLE IF EXISTS automation_child_runs_next");
+        database.exec(automationChildRunsTableSql("automation_child_runs_next", false));
+        const rows = database
+          .prepare(`INSERT INTO automation_child_runs_next (${columns}) SELECT ${columns} FROM automation_child_runs`)
+          .run().changes;
+        database.exec("DROP TABLE automation_child_runs");
+        database.exec("ALTER TABLE automation_child_runs_next RENAME TO automation_child_runs");
+        database.exec(
+          "CREATE INDEX IF NOT EXISTS idx_automation_child_runs_origin ON automation_child_runs(origin_kind, origin_id)",
+        );
+        database.exec(
+          "CREATE INDEX IF NOT EXISTS idx_automation_child_runs_open ON automation_child_runs(status) WHERE status = 'open'",
+        );
+        log.info("Migrated automation child run schema", { rows });
+      })
+      .immediate();
+  }
+  // When a closed run's surface closed too: a refused close (a decision still open in the thread) is retried.
+  ensureColumn(database, "automation_child_runs", "surface_closed_at", "INTEGER");
+  database.exec(
+    "CREATE INDEX IF NOT EXISTS idx_automation_child_runs_surface_ref ON automation_child_runs(surface_ref) WHERE surface_ref IS NOT NULL",
+  );
 }
 
 function ensureColumn(database: Database, table: string, column: string, definition: string): void {
@@ -3560,22 +4653,56 @@ function backfillLegacySlackInstancesToChannels(database: Database): void {
      VALUES (?, 'slack', ?, ?, NULL, ?, ?, NULL)`,
   );
 
-  let migrated = 0;
+  const inserted: Array<{ name: string; credentialConnection: string; enabled: boolean }> = [];
   database.transaction(() => {
     for (const instance of legacyInstances) {
-      migrated += insertChannel.run(
+      const credentialConnection = legacySlackCredentialConnection(instance.name, instance.defaults);
+      const enabled = instance.enabled !== 0;
+      const changes = insertChannel.run(
         instance.name,
-        instance.enabled === 0 ? 0 : 1,
-        legacySlackCredentialConnection(instance.name, instance.defaults),
+        enabled ? 1 : 0,
+        credentialConnection,
         instance.created_at,
         instance.updated_at,
       ).changes;
+      if (changes > 0) inserted.push({ name: instance.name, credentialConnection, enabled });
     }
   })();
 
-  if (migrated > 0) {
-    log.info("Backfilled Slack channel configs from legacy instances", { count: migrated });
+  if (inserted.length > 0) {
+    log.info("Backfilled Slack channel configs from legacy instances", { count: inserted.length });
+    warnBackfilledSlackChannelsWithoutConnection(inserted);
   }
+}
+
+/**
+ * The backfill names a broker connection after the instance without checking
+ * it exists. Say so when it does not: `ravi-channels` cannot start that Slack
+ * adapter, so its replies stay queued until `ravi credentials add` adds one.
+ */
+export function warnBackfilledSlackChannelsWithoutConnection(
+  channels: ReadonlyArray<{ name: string; credentialConnection: string; enabled: boolean }>,
+  lookup: (provider: string, connection: string) => { status: string } | null = getCredentialConnection,
+): string[] {
+  const missing: string[] = [];
+  for (const channel of channels) {
+    if (!channel.enabled) continue;
+    let found: { status: string } | null;
+    try {
+      found = lookup("slack", channel.credentialConnection);
+    } catch {
+      found = null;
+    }
+    if (found?.status === "active") continue;
+    missing.push(channel.name);
+    log.warn("Backfilled Slack channel has no active broker connection; its replies cannot be delivered", {
+      channel: channel.name,
+      credentialConnection: channel.credentialConnection,
+      connectionStatus: found?.status ?? "not_found",
+      hint: "add it with `ravi credentials add`, then restart `ravi-channels`; `ravi doctor --domain channels` lists it",
+    });
+  }
+  return missing;
 }
 
 function legacySlackCredentialConnection(instanceName: string, defaultsJson: string | null): string {
@@ -3704,6 +4831,39 @@ function ensureCliCommandAccessKindGrantMigration(database: Database): void {
     .run(CLI_COMMAND_ACCESS_KIND_MIGRATION_KEYS.router, "done", Date.now());
 }
 
+/** router_meta key of the one-time migration that made legacy cron owners explicit. */
+export const CRON_OWNER_EXPLICIT_MIGRATION_KEY = "migration:cron-owner-explicit-operator";
+
+/**
+ * Legacy cron rows have no owner (`owner_principal` NULL), which used to mean
+ * the operator. Once, and in one transaction: every *enabled* legacy row gets
+ * the explicit owner `operator` (what it ran as until now), and NULL stops
+ * meaning anyone. Disabled rows keep NULL, so re-enabling one later never
+ * revives operator authority. Nothing is deleted or disabled.
+ */
+export function ensureCronOwnerExplicitMigration(database: Database = getDb()): void {
+  const done = database.prepare("SELECT value FROM router_meta WHERE key = ?").get(CRON_OWNER_EXPLICIT_MIGRATION_KEY);
+  if (done) return;
+  database
+    .transaction(() => {
+      const rows = database
+        .prepare("SELECT id FROM cron_jobs WHERE owner_principal IS NULL AND enabled = 1 ORDER BY id")
+        .all() as Array<{ id: string }>;
+      const now = Date.now();
+      // `updated_at` stays: this corrects who the row already ran as, it is not an edit.
+      database
+        .prepare("UPDATE cron_jobs SET owner_principal = 'operator' WHERE owner_principal IS NULL AND enabled = 1")
+        .run();
+      database
+        .prepare("INSERT OR REPLACE INTO router_meta (key, value, updated_at) VALUES (?, ?, ?)")
+        .run(CRON_OWNER_EXPLICIT_MIGRATION_KEY, JSON.stringify({ jobIds: rows.map((row) => row.id) }), now);
+      if (rows.length > 0) {
+        log.info("Made legacy cron owners explicit", { count: rows.length, jobIds: rows.map((row) => row.id) });
+      }
+    })
+    .immediate();
+}
+
 function getDefaultAgentIdFromDatabase(database: Database): string {
   const row = database.prepare("SELECT value FROM settings WHERE key = 'defaultAgent'").get() as
     | { value: string }
@@ -3711,7 +4871,8 @@ function getDefaultAgentIdFromDatabase(database: Database): string {
   return row?.value?.trim() || "main";
 }
 
-function ensureAgentDefaultsCapability(
+/** Exported for the break-glass sink test only; the boot visibility migration is its caller. */
+export function ensureAgentDefaultsCapability(
   database: Database,
   agentId: string,
   capability: { permission: string; objectType: string; objectId: string },
@@ -3728,9 +4889,17 @@ function ensureAgentDefaultsCapability(
     return false;
   }
 
+  const beforeRuntimePermissions = runtimePermissionsForBreakGlass(defaults.runtimePermissions);
   capabilities.push({ ...capability });
   runtimePermissions.capabilities = capabilities;
   defaults.runtimePermissions = runtimePermissions;
+  // Sink guard (review N9): this writes agents.defaults by SQL, outside dbUpdateAgent.
+  assertAgentBreakGlassRaiseAllowed(
+    `agent defaults of ${agentId}`,
+    agentId,
+    beforeRuntimePermissions,
+    runtimePermissionsForBreakGlass(runtimePermissions),
+  );
   database
     .prepare("UPDATE agents SET defaults = ?, updated_at = ? WHERE id = ?")
     .run(JSON.stringify(defaults), Date.now(), agentId);
@@ -3746,6 +4915,24 @@ function parseAgentDefaultsRecord(value: string | null): Record<string, unknown>
   } catch {
     return {};
   }
+}
+
+/** runtimePermissions in either stored form (a profile string or an object), for the break-glass sink. */
+function runtimePermissionsForBreakGlass(value: unknown): {
+  profile?: string;
+  capabilities?: Array<string | Record<string, string>>;
+  contactSandbox?: unknown;
+} {
+  if (typeof value === "string") return { profile: value };
+  const record = parseAgentRuntimePermissionsRecord(value);
+  return {
+    ...(typeof record.profile === "string" ? { profile: record.profile } : {}),
+    ...(Array.isArray(record.capabilities)
+      ? { capabilities: record.capabilities as Array<string | Record<string, string>> }
+      : {}),
+    // Raw, any type: the guard reads it with the runtime's rule, so an unknown value counts as restricted.
+    ...(record.contactSandbox !== undefined ? { contactSandbox: record.contactSandbox } : {}),
+  };
 }
 
 function parseAgentRuntimePermissionsRecord(value: unknown): Record<string, unknown> {
@@ -3794,6 +4981,42 @@ function normalizeAgentDefaultsCapability(value: unknown): {
   };
 }
 
+/**
+ * Drop session_events indexes that stopped paying for themselves.
+ *
+ * Every index on this table is maintained on each event INSERT, and this is the
+ * hottest write path in the daemon, so a redundant index costs twice: disk and
+ * a B-tree write per event. These six were an exact prefix of a wider index, a
+ * subset of a wider partial index, or only served a one-time backfill:
+ *
+ * - idx_session_events_key_time: exact prefix of idx_session_events_key_time_seq_id.
+ * - idx_session_events_name_time: nothing filters session_name on this table
+ *   except the legacy OR fallback in session-trace/query.ts.
+ * - idx_session_events_type_time: every event_type query also carries
+ *   session_key, which idx_session_events_key_type_id already covers.
+ * - idx_session_events_chat_time: only served backfillChatModel, which is
+ *   guarded by a router_meta marker and never re-runs.
+ * - idx_session_events_rollup_turns: same WHERE as ..._cover, which also carries
+ *   duration_ms; the rollup queries use ..._cover by name.
+ * - idx_session_events_canonical_chat: only served the rare chat-merge UPDATE.
+ *
+ * Together they were ~360MB of the 1.3GB index footprint (audit 2026-10-20).
+ * Dropping is idempotent and safe to repeat on every boot.
+ */
+export function dropRedundantSessionEventIndexes(database: Database): void {
+  const redundant = [
+    "idx_session_events_key_time",
+    "idx_session_events_name_time",
+    "idx_session_events_type_time",
+    "idx_session_events_chat_time",
+    "idx_session_events_rollup_turns",
+    "idx_session_events_canonical_chat",
+  ];
+  for (const name of redundant) {
+    database.exec(`DROP INDEX IF EXISTS ${name}`);
+  }
+}
+
 function ensureIdentityChatMigrations(database: Database): void {
   ensureColumn(database, "message_metadata", "canonical_chat_id", "TEXT");
   ensureColumn(database, "message_metadata", "actor_type", "TEXT");
@@ -3827,7 +5050,6 @@ function ensureIdentityChatMigrations(database: Database): void {
   database.exec(
     "CREATE INDEX IF NOT EXISTS idx_message_metadata_canonical_chat ON message_metadata(canonical_chat_id)",
   );
-  database.exec("CREATE INDEX IF NOT EXISTS idx_session_events_canonical_chat ON session_events(canonical_chat_id)");
   database.exec(
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_chats_actor_agent ON chats(actor_id, agent_id) WHERE actor_id IS NOT NULL AND agent_id IS NOT NULL",
   );
@@ -4238,6 +5460,7 @@ function rowToChannelBackendIngressReceipt(row: ChannelBackendIngressReceiptRow)
 function rowToChannelBackendRuntimeState(row: ChannelBackendRuntimeStateRow): ChannelBackendRuntimeStateRecord {
   const terminalError = parseJsonRecord(row.terminal_error_json);
   return {
+    ...(row.trace_turn_id ? { traceTurnId: row.trace_turn_id } : {}),
     turnId: row.turn_id,
     state: row.state,
     lastSequence: row.last_sequence,
@@ -4379,7 +5602,7 @@ function upsertChat(database: Database, input: UpsertChatInput): ChatRecord {
     normalizeChatIdentity(channel, input.platformChatId, chatType);
   const id = semanticId("chat", [channel, instanceId, normalizedChatId]);
 
-  database
+  const inserted = database
     .prepare(
       `
       INSERT INTO chats (
@@ -4388,15 +5611,7 @@ function upsertChat(database: Database, input: UpsertChatInput): ChatRecord {
         first_seen_at, last_seen_at, created_at, updated_at
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(channel, instance_id, normalized_chat_id) DO UPDATE SET
-        platform_chat_id = excluded.platform_chat_id,
-        chat_type = excluded.chat_type,
-        title = COALESCE(excluded.title, chats.title),
-        avatar_url = COALESCE(excluded.avatar_url, chats.avatar_url),
-        metadata_json = COALESCE(excluded.metadata_json, chats.metadata_json),
-        raw_provenance_json = COALESCE(excluded.raw_provenance_json, chats.raw_provenance_json),
-        last_seen_at = MAX(chats.last_seen_at, excluded.last_seen_at),
-        updated_at = excluded.updated_at
+      ON CONFLICT(channel, instance_id, normalized_chat_id) DO NOTHING
     `,
     )
     .run(
@@ -4415,11 +5630,48 @@ function upsertChat(database: Database, input: UpsertChatInput): ChatRecord {
       now,
       now,
     );
+  // Only the writer whose INSERT took effect created the chat; a concurrent or
+  // repeated upsert falls through to the update below and announces nothing.
+  const created = inserted.changes > 0;
+  if (!created) {
+    database
+      .prepare(
+        `
+        UPDATE chats SET
+          platform_chat_id = ?,
+          chat_type = ?,
+          title = COALESCE(?, title),
+          avatar_url = COALESCE(?, avatar_url),
+          metadata_json = COALESCE(?, metadata_json),
+          raw_provenance_json = COALESCE(?, raw_provenance_json),
+          last_seen_at = MAX(last_seen_at, ?),
+          updated_at = ?
+        WHERE channel = ? AND instance_id = ? AND normalized_chat_id = ?
+      `,
+      )
+      .run(
+        input.platformChatId,
+        chatType,
+        input.title ?? null,
+        input.avatarUrl ?? null,
+        cleanJsonRecord(input.metadata),
+        cleanJsonRecord(input.rawProvenance),
+        now,
+        now,
+        channel,
+        instanceId,
+        normalizedChatId,
+      );
+  }
 
   const row = database
     .prepare("SELECT * FROM chats WHERE channel = ? AND instance_id = ? AND normalized_chat_id = ?")
     .get(channel, instanceId, normalizedChatId) as ChatRow;
-  return rowToChat(row);
+  const chat = rowToChat(row);
+  if (created) {
+    notifyChatCreated(chat, () => Boolean(database.prepare("SELECT 1 FROM chats WHERE id = ?").get(chat.id)));
+  }
+  return chat;
 }
 
 const OPAQUE_CANONICAL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}$/;
@@ -5305,6 +6557,12 @@ function selectChannelBackendIngressReceipt(
 }
 
 function channelBackendMessageWithSortKey(database: Database, messageId: string): ChatMessageWithSortKey {
+  const message = channelBackendMessageWithSortKeyOrNull(database, messageId);
+  if (!message) throw new Error(`Channel backend ingress message not found: ${messageId}`);
+  return message;
+}
+
+function channelBackendMessageWithSortKeyOrNull(database: Database, messageId: string): ChatMessageWithSortKey | null {
   const row = database
     .prepare(
       `
@@ -5315,8 +6573,7 @@ function channelBackendMessageWithSortKey(database: Database, messageId: string)
     `,
     )
     .get(messageId) as ChatMessageWithSortKeyRow | undefined;
-  if (!row) throw new Error(`Channel backend ingress message not found: ${messageId}`);
-  return rowToChatMessageWithSortKey(row);
+  return row ? rowToChatMessageWithSortKey(row) : null;
 }
 
 function normalizeChannelBackendSessionKey(value: string): string {
@@ -5368,7 +6625,17 @@ function acceptChannelBackendIngress(
   if (input.canonical) {
     chatId = normalizeCanonicalChatId(input.canonical.chatId);
     const messageId = normalizeOpaqueCanonicalId(input.canonical.messageId, "canonical.messageId");
-    message = channelBackendMessageWithSortKey(database, messageId);
+    const found = channelBackendMessageWithSortKeyOrNull(database, messageId);
+    if (!found) {
+      // Name the key that was not found, never the text or the sender: a provider id passed where a canonical row id
+      // belongs is the usual cause (a native line handed the WhatsApp message id).
+      throw new Error(
+        `Canonical Channel ingress Message not found: messageId=${messageId} chatId=${chatId} ` +
+          `channel=${input.external.channelKind} channelInstanceId=${channelInstanceId} ` +
+          "(canonical.messageId must be the chat_messages row id, not the provider message id)",
+      );
+    }
+    message = found;
     if (message.chatId !== chatId) {
       throw new Error("Canonical Channel ingress Message does not belong to its Chat");
     }
@@ -5843,6 +7110,7 @@ interface PreparedStatements {
   upsertSetting: Statement;
   getSetting: Statement;
   deleteSetting: Statement;
+  deleteSettingIfValue: Statement;
   listSettings: Statement;
   // Skill gate rules
   upsertSkillGateRule: Statement;
@@ -5891,6 +7159,7 @@ interface PreparedStatements {
   // Channels
   upsertChannel: Statement;
   getChannelByName: Statement;
+  getChannelRawByName: Statement;
   listChannels: Statement;
   updateChannel: Statement;
   softDeleteChannel: Statement;
@@ -5898,7 +7167,7 @@ interface PreparedStatements {
   insertContext: Statement;
   getContextById: Statement;
   getContextByKey: Statement;
-  listContexts: Statement;
+  listChildContexts: Statement;
   touchContext: Statement;
   revokeContext: Statement;
   updateContextRuntimeState: Statement;
@@ -5910,11 +7179,10 @@ interface PreparedStatements {
  * Get prepared statements, creating them on first access.
  */
 function getStatements(): PreparedStatements {
+  const database = getDb();
   if (routerDbState.stmts !== null) {
     return routerDbState.stmts;
   }
-
-  const database = getDb();
 
   routerDbState.stmts = {
     // Agents
@@ -5996,6 +7264,7 @@ function getStatements(): PreparedStatements {
     `),
     getSetting: database.prepare("SELECT * FROM settings WHERE key = ?"),
     deleteSetting: database.prepare("DELETE FROM settings WHERE key = ?"),
+    deleteSettingIfValue: database.prepare("DELETE FROM settings WHERE key = ? AND value = ?"),
     listSettings: database.prepare("SELECT * FROM settings ORDER BY key"),
 
     // Skill gate rules
@@ -6151,23 +7420,28 @@ function getStatements(): PreparedStatements {
     // Channels
     upsertChannel: database.prepare(`
       INSERT INTO channels (
-        name, provider, enabled, credential_connection, defaults, created_at, updated_at
+        name, provider, enabled, mode, credential_connection, defaults, created_at, updated_at, mode_since
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET
         provider = excluded.provider,
         enabled = excluded.enabled,
+        mode = CASE WHEN channels.deleted_at IS NOT NULL THEN ? ELSE COALESCE(?, channels.mode) END,
+        mode_since = ?,
         credential_connection = excluded.credential_connection,
         defaults = excluded.defaults,
         updated_at = excluded.updated_at,
         deleted_at = NULL
     `),
     getChannelByName: database.prepare("SELECT * FROM channels WHERE name = ? AND deleted_at IS NULL"),
+    getChannelRawByName: database.prepare("SELECT * FROM channels WHERE name = ?"),
     listChannels: database.prepare("SELECT * FROM channels WHERE deleted_at IS NULL ORDER BY name"),
     updateChannel: database.prepare(`
       UPDATE channels SET
         provider = ?,
         enabled = ?,
+        mode = ?,
+        mode_since = ?,
         credential_connection = ?,
         defaults = ?,
         updated_at = ?
@@ -6184,7 +7458,9 @@ function getStatements(): PreparedStatements {
     `),
     getContextById: database.prepare("SELECT * FROM contexts WHERE context_id = ?"),
     getContextByKey: database.prepare("SELECT * FROM contexts WHERE context_key = ?"),
-    listContexts: database.prepare("SELECT * FROM contexts ORDER BY created_at DESC"),
+    listChildContexts: database.prepare(
+      `SELECT * FROM contexts WHERE ${CONTEXT_PARENT_ID_EXPR} = ? ORDER BY created_at DESC`,
+    ),
     touchContext: database.prepare("UPDATE contexts SET last_used_at = ? WHERE context_id = ?"),
     revokeContext: database.prepare("UPDATE contexts SET revoked_at = ? WHERE context_id = ?"),
     updateContextRuntimeState: database.prepare(`
@@ -6364,9 +7640,12 @@ function rowToChannel(row: ChannelRow): ChannelConfig {
     name: row.name,
     provider: row.provider,
     enabled: row.enabled !== 0,
+    // The CHECK constraint keeps the column to the two values; anything else reads as `active`, the pre-column behavior.
+    mode: row.mode === "shadow" ? "shadow" : "active",
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+  if (typeof row.mode_since === "number") result.modeSince = row.mode_since;
   if (row.credential_connection) result.credentialConnection = row.credential_connection;
   if (row.defaults) {
     try {
@@ -6382,7 +7661,8 @@ function rowToChannel(row: ChannelRow): ChannelConfig {
 function rowToContext(row: ContextRow): ContextRecord {
   const result: ContextRecord = {
     contextId: row.context_id,
-    contextKey: row.context_key,
+    // Rows hold only the hash; a record read by id carries no usable key.
+    contextKey: row.context_key.startsWith(CONTEXT_KEY_HASH_PREFIX) ? "" : row.context_key,
     kind: row.kind,
     capabilities: [],
     createdAt: row.created_at,
@@ -6564,11 +7844,17 @@ export function dbListEligibleDaemonRestartSessionSnapshots(input: {
         AND snapshots.non_idle = 1
         AND snapshots.stopped_at >= ?
         AND (live_sessions.ephemeral = 0 OR live_sessions.expires_at IS NULL OR live_sessions.expires_at > ?)
-        AND NOT EXISTS (
-          SELECT 1
-          FROM daemon_restart_resume_deliveries delivered
-          WHERE delivered.restart_epoch = snapshots.restart_epoch
-            AND delivered.session_key = snapshots.session_key
+        AND (
+          NOT EXISTS (
+            SELECT 1
+            FROM daemon_restart_resume_deliveries delivered
+            WHERE delivered.restart_epoch = snapshots.restart_epoch
+              AND delivered.session_key = snapshots.session_key
+          )
+          OR (
+            json_extract(snapshots.metadata_json, '$.loopNoticePendingFor') = json_extract(snapshots.metadata_json, '$.crashRecoveryAttemptId')
+            AND json_extract(snapshots.metadata_json, '$.loopNoticeDeliveredFor') IS NOT json_extract(snapshots.metadata_json, '$.loopNoticePendingFor')
+          )
         )
       ORDER BY snapshots.stopped_at ASC, snapshots.session_name ASC
     `,
@@ -6594,6 +7880,44 @@ export function dbGetDaemonRestartPendingMessages(restartEpoch: string, sessionK
     )
     .get(restartEpoch, sessionKey) as { pending_messages_json: string | null } | undefined;
   return parseJsonArray(row?.pending_messages_json ?? null);
+}
+
+/** A published wake can be redelivered. A generator pull, expiry or durable pause transfer settles each ID once. */
+type RestartClaim = { epoch: string; key: string; id: string };
+
+export function dbRestartHeldInputClaimed({ epoch, key, id }: RestartClaim): boolean {
+  return !!getDb()
+    .query(`SELECT 1 FROM daemon_restart_session_snapshots
+    WHERE restart_epoch=? AND session_key=? AND EXISTS
+      (SELECT 1 FROM json_each(metadata_json, '$.claimedHeldInputs') WHERE value=?)`)
+    .get(epoch, key, id);
+}
+
+// Call inside the same write transaction as the durable replacement.
+// Only a proven prior claim is a duplicate. A missing snapshot is an error.
+export function dbTryClaimRestartHeldInput({ epoch, key, id }: RestartClaim): boolean {
+  const db = getDb();
+  const claim = db.query(`
+    UPDATE daemon_restart_session_snapshots
+    SET metadata_json = json_insert(
+      json_insert(coalesce(metadata_json, '{}'), '$.claimedHeldInputs', json('[]')),
+      '$.claimedHeldInputs[#]', ?)
+    WHERE restart_epoch = ? AND session_key = ?
+      AND NOT EXISTS (SELECT 1 FROM json_each(metadata_json, '$.claimedHeldInputs') WHERE value = ?)
+  `);
+  if (claim.run(id, epoch, key, id).changes === 1) return true;
+  if (dbRestartHeldInputClaimed({ epoch, key, id })) return false;
+  throw new Error("Restart input no longer available");
+}
+
+export function dbClaimRestartHeldInputs(claims: readonly RestartClaim[]): void {
+  getDb()
+    .transaction(() => {
+      for (const claim of claims) {
+        if (!dbTryClaimRestartHeldInput(claim)) throw new Error("Restart input no longer available");
+      }
+    })
+    .immediate();
 }
 
 export function dbHasDaemonRestartResumeDelivery(restartEpoch: string, sessionKey: string): boolean {
@@ -6628,9 +7952,29 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
   sessionName?: string | null;
   deliveryKind: DaemonRestartDeliveryKind;
   decisionReason?: string | null;
+  separateNoticeAttemptId?: string;
+  pendingNoticeAttemptId?: string;
   deliveredAt?: number;
 }): boolean {
   const deliveredAt = input.deliveredAt ?? Date.now();
+  // Keep the session delivery slot free until its pending queue is published.
+  if (input.separateNoticeAttemptId) {
+    const attemptId = input.separateNoticeAttemptId;
+    return executeWrite(
+      getDb(),
+      (database) =>
+        database
+          .prepare(`
+      UPDATE daemon_restart_session_snapshots
+         SET metadata_json = json_set(json_remove(metadata_json, '$.loopNoticePendingFor'), '$.loopNoticeDeliveredFor', ?), updated_at = ?
+       WHERE restart_epoch = ? AND session_key = ?
+         AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+         AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+    `)
+          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId).changes > 0,
+      { label: "daemon_restart_loop_notice_delivered" },
+    );
+  }
   return executeWrite(
     getDb(),
     (database) => {
@@ -6651,6 +7995,19 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
           input.decisionReason ?? null,
           deliveredAt,
         );
+      // Commit the outstanding notice and the successful queue receipt together.
+      const attemptId = input.pendingNoticeAttemptId;
+      if (result.changes && attemptId && input.deliveryKind === "resume" && input.decisionReason === "pending_only") {
+        database
+          .prepare(`
+          UPDATE daemon_restart_session_snapshots
+             SET metadata_json = json_set(metadata_json, '$.loopNoticePendingFor', ?), updated_at = ?
+           WHERE restart_epoch = ? AND session_key = ?
+             AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+             AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+        `)
+          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId);
+      }
       return result.changes > 0;
     },
     { label: "daemon_restart_resume_delivered" },
@@ -6676,6 +8033,69 @@ export function dbCanonicalizeDmChatForContact(input: CanonicalizeDmChatForConta
 export function dbGetChat(id: string): ChatRecord | null {
   const row = getDb().prepare("SELECT * FROM chats WHERE id = ?").get(id) as ChatRow | undefined;
   return row ? rowToChat(row) : null;
+}
+
+/**
+ * Thread chats are stored as `<parent-normalized-id>#<thread-id>` on the same
+ * channel/instance as their container chat.
+ */
+export function dbGetThreadParentChat(
+  chat: Pick<ChatRecord, "channel" | "instanceId" | "normalizedChatId">,
+): ChatRecord | null {
+  const separator = chat.normalizedChatId.indexOf("#");
+  if (separator <= 0) return null;
+  const row = getDb()
+    .prepare("SELECT * FROM chats WHERE channel = ? AND instance_id = ? AND normalized_chat_id = ?")
+    .get(chat.channel, chat.instanceId, chat.normalizedChatId.slice(0, separator)) as ChatRow | undefined;
+  return row ? rowToChat(row) : null;
+}
+
+/**
+ * The open Slack thread a session runs as, with the turns in it that a
+ * verified human request started (oldest first). Read-only; null when the
+ * session is not an open thread's child session.
+ */
+export function dbGetOpenThreadHumanRequestTurns(childSessionKey: string): {
+  parentSessionKey: string;
+  /** The agent that owns the parent session (null when the session row is gone). */
+  parentAgentId: string | null;
+  humanRequestTurns: ContextRecord[];
+} | null {
+  const key = childSessionKey.trim();
+  if (!key) return null;
+  const db = getDb();
+  const thread = db
+    .prepare(
+      `SELECT l.parent_session_key, s.agent_id AS parent_agent_id
+       FROM slack_thread_lifecycle l LEFT JOIN sessions s ON s.session_key = l.parent_session_key
+       WHERE l.child_session_key = ? AND l.status = 'open' ORDER BY l.updated_at DESC LIMIT 1`,
+    )
+    .get(key) as { parent_session_key: string; parent_agent_id: string | null } | undefined;
+  if (!thread) return null;
+  const rows = db
+    .prepare(
+      "SELECT * FROM contexts WHERE session_key = ? AND kind = 'turn-runtime' AND json_extract(metadata_json, '$.humanRequest') IS NOT NULL ORDER BY created_at ASC LIMIT 8",
+    )
+    .all(key) as ContextRow[];
+  return {
+    parentSessionKey: thread.parent_session_key,
+    parentAgentId: thread.parent_agent_id ?? null,
+    humanRequestTurns: rows.map(rowToContext),
+  };
+}
+
+/**
+ * Whether `childSessionKey` is (or was) a Slack thread's child session under
+ * `parentSessionKey`, whatever its status. Read-only; diagnosis only.
+ */
+export function dbIsSlackThreadChildOf(childSessionKey: string, parentSessionKey: string): boolean {
+  const child = childSessionKey.trim();
+  const parent = parentSessionKey.trim();
+  if (!child || !parent) return false;
+  const row = getDb()
+    .prepare("SELECT 1 FROM slack_thread_lifecycle WHERE child_session_key = ? AND parent_session_key = ? LIMIT 1")
+    .get(child, parent);
+  return Boolean(row);
 }
 
 export function dbFindChat(input: {
@@ -6923,6 +8343,15 @@ export function dbListChatIdsByContactIds(input: {
   return result;
 }
 
+/** Drop a removed platform identity from chat participant rows (they keep the raw sender ids). */
+export function dbDetachChatParticipantIdentity(platformIdentityId: string): number {
+  return getDb()
+    .prepare(
+      "UPDATE chat_participants SET contact_id = NULL, platform_identity_id = NULL, updated_at = ? WHERE platform_identity_id = ?",
+    )
+    .run(Date.now(), platformIdentityId).changes;
+}
+
 export function dbUpsertChatParticipant(input: UpsertChatParticipantInput): ChatParticipantRecord {
   return upsertChatParticipant(getDb(), input);
 }
@@ -7006,12 +8435,26 @@ export function dbGetChannelBackendRuntimeState(turnId: string): ChannelBackendR
   return row ? rowToChannelBackendRuntimeState(row) : null;
 }
 
+/**
+ * Commits sequence/state, optional canonical assistant text and a prepared Slack
+ * manifest on one connection in executeWrite's synchronous retryable transaction.
+ * The manifest must match the accepted ingress and requested terminal kind.
+ * The pure owner fence is rechecked on each attempt and before mutations; a
+ * rejected owner, transition or manifest rolls back every new write in that
+ * attempt. Callers prepare hashes beforehand and defer cleanup, readiness and
+ * external output until this function returns a committed result.
+ */
 export function dbRecordChannelBackendRuntimeEvent(
   input: RecordChannelBackendRuntimeEventInput,
 ): RecordChannelBackendRuntimeEventResult {
   return executeWrite(
     getDb(),
     (database) => {
+      /** Rejects a lost owner inside the current transaction, allowing its writes to roll back. */
+      const assertOwner = () => {
+        if (input.mayWrite && input.mayWrite() !== true) throw new ChannelBackendRuntimeOwnershipLostError();
+      };
+      assertOwner();
       const turnId = normalizeOpaqueCanonicalId(input.turnId, "turnId");
       const runtimeGenerationId = normalizeOpaqueCanonicalId(input.runtimeGenerationId, "runtimeGenerationId");
       const occurredAt = input.occurredAt ?? Date.now();
@@ -7040,6 +8483,26 @@ export function dbRecordChannelBackendRuntimeEvent(
       const nextState = input.state ?? current.state;
       assertChannelBackendRuntimeTransition(current.state, nextState);
 
+      const preparedManifest = input.slackTerminalManifest;
+      if (preparedManifest) {
+        const expectedKind =
+          input.state === "completed"
+            ? "final_answer"
+            : input.state === "failed"
+              ? "safe_error"
+              : input.state === "interrupted"
+                ? "cancelled"
+                : undefined;
+        if (
+          expectedKind === undefined ||
+          preparedManifest.kind !== expectedKind ||
+          preparedManifest.turnId !== turnId ||
+          preparedManifest.sourceId !== receipt.messageId ||
+          preparedManifest.sourceReceivedAt !== receipt.acceptedAt
+        )
+          throw new Error("Slack terminal manifest does not match the channel runtime transition");
+      }
+
       let assistantMessageId = current.assistantMessageId;
       if (input.assistantText !== undefined) {
         if (nextState !== "completed") {
@@ -7049,6 +8512,7 @@ export function dbRecordChannelBackendRuntimeEvent(
         if (!assistantText) {
           throw new Error("assistantText must not be empty");
         }
+        assertOwner();
         const messageResult = upsertChatMessage(database, {
           chatId: receipt.chatId,
           channel: receipt.external.channelKind,
@@ -7077,10 +8541,12 @@ export function dbRecordChannelBackendRuntimeEvent(
       const nextSequence = current.lastSequence + 1;
       const nextDeltaSequence = current.lastDeltaSequence + (input.assistantDelta ? 1 : 0);
       const terminalErrorJson = input.terminalError === undefined ? undefined : JSON.stringify(input.terminalError);
+      assertOwner();
       database
         .prepare(
           `
           INSERT INTO channel_backend_runtime_state (
+            trace_turn_id,
             turn_id,
             state,
             last_sequence,
@@ -7090,8 +8556,9 @@ export function dbRecordChannelBackendRuntimeEvent(
             terminal_error_json,
             updated_at
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(turn_id) DO UPDATE SET
+            trace_turn_id = COALESCE(excluded.trace_turn_id, channel_backend_runtime_state.trace_turn_id),
             state = excluded.state,
             last_sequence = excluded.last_sequence,
             last_delta_sequence = excluded.last_delta_sequence,
@@ -7108,6 +8575,7 @@ export function dbRecordChannelBackendRuntimeEvent(
         `,
         )
         .run(
+          input.traceTurnId ?? null,
           turnId,
           nextState,
           nextSequence,
@@ -7123,7 +8591,12 @@ export function dbRecordChannelBackendRuntimeEvent(
       if (!runtimeRow) {
         throw new Error(`Channel backend runtime state not found after update for turn ${turnId}`);
       }
+      assertOwner();
+      const slackTerminalManifest = preparedManifest
+        ? persistPreparedSlackAutomaticTerminalManifest(database, preparedManifest)
+        : undefined;
       return {
+        ...(slackTerminalManifest ? { slackTerminalManifest } : {}),
         receipt,
         runtime: rowToChannelBackendRuntimeState(runtimeRow),
       };
@@ -7544,6 +9017,40 @@ export function dbGetChatMessage(id: string): ChatMessageRecord | null {
   return row ? rowToChatMessage(row) : null;
 }
 
+/** Every stored message with this provider message id (a provider id is unique only within its chat). */
+/**
+ * Messages carrying a provider id. With `writtenBy`, only that contact's messages at or after `since` (provider
+ * time, read as seconds when below 10^12, else ingestion) in `chatId` or a direct chat: the filter runs before the limit, so an id repeated in other
+ * chats never hides the eligible one.
+ */
+export function dbListChatMessagesByProviderId(
+  providerMessageId: string,
+  writtenBy?: { contactId: string; since: number; chatId: string | null },
+): ChatMessageRecord[] {
+  if (!writtenBy) {
+    const rows = getDb()
+      .prepare("SELECT * FROM chat_messages WHERE provider_message_id = ? LIMIT 20")
+      .all(providerMessageId) as ChatMessageRow[];
+    return rows.map(rowToChatMessage);
+  }
+  const rows = getDb()
+    .prepare(
+      `SELECT m.* FROM chat_messages m JOIN chats c ON c.id = m.chat_id
+       WHERE m.provider_message_id = ? AND m.actor_type = 'contact' AND m.contact_id = ?
+         AND COALESCE(CASE WHEN m.provider_timestamp < 1000000000000 THEN m.provider_timestamp * 1000
+                           ELSE m.provider_timestamp END, m.created_at) >= ?
+         AND (m.chat_id = ? OR c.chat_type = 'dm'
+              OR (c.chat_type = 'thread' AND json_extract(c.metadata_json, '$.parentChatType') = 'dm')
+              OR (c.chat_type = 'thread' AND EXISTS (
+                    SELECT 1 FROM chats p
+                    WHERE p.channel = c.channel AND p.instance_id = c.instance_id AND p.chat_type = 'dm'
+                      AND c.platform_chat_id = p.platform_chat_id || '#' || substr(c.platform_chat_id, length(p.platform_chat_id) + 2))))
+       LIMIT 20`,
+    )
+    .all(providerMessageId, writtenBy.contactId, writtenBy.since, writtenBy.chatId) as ChatMessageRow[];
+  return rows.map(rowToChatMessage);
+}
+
 export function dbGetChatMessageWithSortKey(id: string): ChatMessageWithSortKey | null {
   const row = getDb()
     .prepare(
@@ -7724,6 +9231,30 @@ export function dbMarkChatMessageDeleted(id: string, deletedAt = Date.now()): Ch
   database
     .prepare("UPDATE chat_messages SET deleted_at = ?, updated_at = ? WHERE id = ?")
     .run(deletedAt, deletedAt, messageId);
+  return dbGetChatMessage(messageId);
+}
+
+/**
+ * Records the platform id a delivered turn message got, without changing the
+ * ledger identity. Channel-runtime assistant rows keep a semantic
+ * `providerMessageId` (idempotent re-projection depends on it), so the real
+ * provider id lives in provenance and chat actions read it from there.
+ */
+export function dbRecordChatMessageDeliveredPlatformId(
+  id: string,
+  platformMessageId: string,
+  recordedAt = Date.now(),
+): ChatMessageRecord | null {
+  const messageId = id.trim();
+  const platformId = platformMessageId.trim();
+  if (!messageId || !platformId) return null;
+  const current = dbGetChatMessage(messageId);
+  if (!current) return null;
+  if (current.rawProvenance?.deliveredPlatformMessageId === platformId) return current;
+  const nextProvenance = { ...(current.rawProvenance ?? {}), deliveredPlatformMessageId: platformId };
+  getDb()
+    .prepare("UPDATE chat_messages SET raw_provenance_json = ?, updated_at = ? WHERE id = ?")
+    .run(cleanJsonRecord(nextProvenance), recordedAt, messageId);
   return dbGetChatMessage(messageId);
 }
 
@@ -8519,6 +10050,30 @@ export function dbListSessionParticipants(sessionKey: string): SessionParticipan
   return rows.map(rowToSessionParticipant);
 }
 
+/**
+ * Contacts seen in any session since `sinceMs`, with the session's agent: one row per contact and session, newest
+ * first. Read-only, for the authority parity report (spec cloud/authority).
+ */
+export function dbListActiveContactSessions(
+  sinceMs: number,
+): Array<{ contactId: string; sessionKey: string; agentId: string; lastSeenAt: number }> {
+  const rows = getDb()
+    .prepare(
+      `SELECT p.owner_id AS contact_id, p.session_key, s.agent_id, p.last_seen_at
+         FROM session_participants p
+         JOIN sessions s ON s.session_key = p.session_key
+        WHERE p.owner_type = 'contact' AND p.owner_id IS NOT NULL AND p.last_seen_at >= ?
+        ORDER BY p.last_seen_at DESC, p.session_key, p.owner_id`,
+    )
+    .all(sinceMs) as Array<{ contact_id: string; session_key: string; agent_id: string; last_seen_at: number }>;
+  return rows.map((row) => ({
+    contactId: row.contact_id,
+    sessionKey: row.session_key,
+    agentId: row.agent_id,
+    lastSeenAt: row.last_seen_at,
+  }));
+}
+
 export function dbBackfillChatModel(): void {
   backfillChatModel(getDb());
 }
@@ -8732,6 +10287,28 @@ export function dbFindActiveSubscriptionByChat(chatId: string): SessionChatSubsc
 }
 
 /**
+ * Active subscription chat ids on the given instance ids.
+ * Chats store the Omni instance UUID (and sometimes the account name).
+ */
+export function dbListActiveSubscriptionChatIds(instanceIds: string[]): string[] {
+  const ids = [...new Set(instanceIds.map((id) => id.trim()).filter((id) => id.length > 0))];
+  if (ids.length === 0) return [];
+  const placeholders = ids.map(() => "?").join(", ");
+  const rows = getDb()
+    .prepare(
+      `
+      SELECT s.chat_id AS chat_id
+      FROM session_chat_subscriptions s
+      JOIN chats c ON c.id = s.chat_id
+      WHERE s.detached_at IS NULL
+        AND c.instance_id IN (${placeholders})
+    `,
+    )
+    .all(...ids) as Array<{ chat_id: string }>;
+  return rows.map((row) => row.chat_id);
+}
+
+/**
  * Current output attachment for a session. This is the chat that receives
  * emitted responses from the session until another attach selects a new one
  * or detach clears it.
@@ -8936,6 +10513,7 @@ export function dbPlantLegacySessionChatBindingForTests(input: {
  * Create a new agent
  */
 export function dbCreateAgent(input: z.input<typeof AgentInputSchema>): AgentConfig {
+  assertAgentWorkspaceChangeAllowed(`agent create ${String(input.id ?? "")}`.trim());
   const validated = AgentInputSchema.parse(input);
   const now = Date.now();
   const s = getStatements();
@@ -9021,6 +10599,22 @@ export function dbUpdateAgent(id: string, updates: AgentUpdateInput): AgentConfi
     throw new Error(`Agent not found: ${id}`);
   }
 
+  if (updates.cwd !== undefined && updates.cwd !== row.cwd) {
+    assertAgentWorkspaceChangeAllowed(`agent cwd of ${id}`);
+  }
+
+  if (updates.defaults !== undefined) {
+    // Sink guard (spec permissions/break-glass): every writer of agent runtime
+    // permissions lands here; raising another agent to break-glass from an
+    // agent turn is refused unless an operator approval is running.
+    assertAgentBreakGlassRaiseAllowed(
+      `agent defaults of ${id}`,
+      id,
+      runtimePermissionsForBreakGlass(parseAgentDefaultsRecord(row.defaults ?? null).runtimePermissions),
+      runtimePermissionsForBreakGlass((updates.defaults ?? {}).runtimePermissions),
+    );
+  }
+
   // Validate dmScope if provided
   if (updates.dmScope !== undefined) {
     DmScopeSchema.parse(updates.dmScope);
@@ -9079,8 +10673,97 @@ export function dbUpdateAgent(id: string, updates: AgentUpdateInput): AgentConfi
     id,
   );
 
-  log.info("Updated agent", { id });
+  recordAgentWriteAudit(id, row, updates, now);
   return dbGetAgent(id)!;
+}
+
+/**
+ * Apply a defaults patch (`agents set <id> defaults`) inside one IMMEDIATE
+ * transaction: the read of the current defaults, the per-key merge and the
+ * write happen under the write lock, so a concurrent writer in another
+ * process cannot slip between them and lose an update.
+ */
+export function dbPatchAgentDefaults(id: string, patch: Record<string, unknown>): AgentConfig {
+  const database = getDb();
+  return database
+    .transaction(() => {
+      const row = getStatements().getAgent.get(id) as AgentRow | undefined;
+      if (!row) throw new Error(`Agent not found: ${id}`);
+      const merged = mergeAgentDefaultsPatch(id, parseAgentDefaultsRecord(row.defaults ?? null), patch);
+      return dbUpdateAgent(id, { defaults: merged });
+    })
+    .immediate();
+}
+
+/**
+ * Writers that derive a whole defaults object from a copy they read earlier
+ * (agents permissions, model-broker, Library profile, capability provider)
+ * land only what they changed: inside one IMMEDIATE transaction, the top-level
+ * keys that differ between `base` (what the caller read) and `next` (what it
+ * built) are applied over the row as stored now. A key another writer added
+ * or changed in between survives.
+ */
+export function dbRebaseAgentDefaults(
+  id: string,
+  base: Record<string, unknown> | null | undefined,
+  next: Record<string, unknown> | null | undefined,
+): AgentConfig {
+  const database = getDb();
+  return database
+    .transaction(() => {
+      const row = getStatements().getAgent.get(id) as AgentRow | undefined;
+      if (!row) throw new Error(`Agent not found: ${id}`);
+      const stored = parseAgentDefaultsRecord(row.defaults ?? null);
+      // Deep three-way merge (objects per key, arrays as sets): two writers
+      // touching different entries of the same top-level key both survive.
+      const merged = rebaseAgentDefaultsObject(stored, base, next);
+      // dbUpdateAgent's break-glass sink guard reads the row inside this
+      // transaction, so it judges the state actually being replaced (not the
+      // copy the caller read earlier).
+      return dbUpdateAgent(id, { defaults: merged });
+    })
+    .immediate();
+}
+
+/**
+ * One audit_log row per agent write: who wrote and which fields/defaults keys
+ * changed. A write that drops runtimePermissions is logged as a warning, since
+ * it silently narrows (or widens) every future turn of the agent.
+ */
+function recordAgentWriteAudit(id: string, row: AgentRow, updates: AgentUpdateInput, now: number): void {
+  const fields = Object.keys(updates).filter(
+    (key) => (updates as Record<string, unknown>)[key] !== undefined && key !== "defaults",
+  );
+  const defaultsDiff =
+    updates.defaults !== undefined
+      ? diffAgentDefaults(parseAgentDefaultsRecord(row.defaults ?? null), updates.defaults ?? null)
+      : null;
+  const defaultsChanged = defaultsDiff !== null && !agentDefaultsDiffIsEmpty(defaultsDiff);
+  if (fields.length === 0 && !defaultsChanged) {
+    log.info("Updated agent", { id, changed: "none" });
+    return;
+  }
+  const actor = describeAgentWriteActor();
+  const runtimePermissionsTouched =
+    defaultsDiff !== null &&
+    [...defaultsDiff.added, ...defaultsDiff.removed, ...defaultsDiff.changed].includes("runtimePermissions");
+  const detail = {
+    fields,
+    ...(defaultsChanged ? { defaults: defaultsDiff } : {}),
+    // Only the old value of keys that changed or were removed, never the whole
+    // object: defaults is free-form JSON and a secret-looking key is redacted.
+    ...(defaultsChanged && defaultsDiff
+      ? { previous: previousAgentDefaultsValues(parseAgentDefaultsRecord(row.defaults ?? null), defaultsDiff) }
+      : {}),
+  };
+  try {
+    getStatements().insertAuditLog.run("agent.updated", "agent", id, JSON.stringify(detail), actor, now);
+  } catch (error) {
+    log.warn("Agent write audit failed", { id, error: error instanceof Error ? error.message : String(error) });
+  }
+  const summary = { id, actor, fields, defaults: defaultsChanged ? defaultsDiff : undefined };
+  if (runtimePermissionsTouched) log.warn("Updated agent runtimePermissions", summary);
+  else log.info("Updated agent", summary);
 }
 
 /**
@@ -9105,6 +10788,32 @@ export function dbDeleteAgent(id: string): boolean {
   const s = getStatements();
   // Clean up per-agent skill grants so a same-id recreation does not inherit orphans.
   s.deleteSkillGrantsForAgent.run(id);
+  // Same for its connector modes (`connectors.mode.<id>.<provider>`): a new
+  // agent with this id starts at `owner`, never at a mode set for the old one.
+  // An exact prefix match plus a provider with no dot, so `a` never takes
+  // `a.b`'s keys.
+  const modePrefix = `connectors.mode.${id}.`;
+  const modeKeys = getDb().prepare("SELECT key FROM settings WHERE key LIKE 'connectors.mode.%'").all() as Array<{
+    key: string;
+  }>;
+  for (const { key } of modeKeys) {
+    if (key.startsWith(modePrefix) && !key.slice(modePrefix.length).includes(".")) s.deleteSetting.run(key);
+  }
+  // And its Library listing: a same-id recreation starts unlisted and closed to requests.
+  getDb().prepare("DELETE FROM library_agents WHERE agent_id = ?").run(id);
+  // And its MCP server attachments: a same-id recreation reaches no registered server (spec mcp).
+  getDb().prepare("DELETE FROM mcp_agent_servers WHERE agent_id = ?").run(id);
+  // And its remote skill pins: a same-id recreation loads no skill pinned to the old agent.
+  getDb().prepare("DELETE FROM mcp_skill_pins WHERE agent_id = ?").run(id);
+  // And its open background MCP calls: they end here, discarded, with nothing sent to the server and
+  // nothing delivered, so a same-id recreation never receives the old agent's results (spec mcp).
+  getDb()
+    .prepare(
+      `UPDATE mcp_calls SET state = 'failed', outcome = 'discarded', result_json = NULL, next_poll_at = NULL,
+         last_error = 'The agent was deleted.', updated_at = ?
+       WHERE agent_id = ? AND state IN ('running', 'task', 'delivering')`,
+    )
+    .run(Date.now(), id);
   s.deleteAgent.run(id);
   if (getDbChanges() > 0) {
     log.info("Deleted agent", { id });
@@ -9261,6 +10970,21 @@ export function dbRenameRouteSessionName(oldName: string, newName: string): numb
 }
 
 /**
+ * Rename the forced session name of specific routes (by id) after a session rename.
+ * Routes are selected by the caller; only active routes still carrying `oldName` move.
+ */
+export function dbRenameRouteSessionNameForIds(ids: number[], oldName: string, newName: string): number {
+  if (ids.length === 0) return 0;
+  const placeholders = ids.map(() => "?").join(",");
+  getDb()
+    .prepare(
+      `UPDATE routes SET session_name = ?, updated_at = ? WHERE session_name = ? AND deleted_at IS NULL AND id IN (${placeholders})`,
+    )
+    .run(newName, Date.now(), oldName, ...ids);
+  return getDbChanges();
+}
+
+/**
  * Update an existing route
  */
 export function dbUpdateRoute(
@@ -9410,6 +11134,16 @@ export function dbSetSetting(key: string, value: string): void {
 export function dbDeleteSetting(key: string): boolean {
   const s = getStatements();
   s.deleteSetting.run(key);
+  return getDbChanges() > 0;
+}
+
+/**
+ * Delete a setting only while it still holds `expected`, in one statement. A value another writer
+ * saved in the meantime is left alone: whoever read `expected` earlier must not erase a newer one.
+ */
+export function dbDeleteSettingIfValue(key: string, expected: string): boolean {
+  const s = getStatements();
+  s.deleteSettingIfValue.run(key, expected);
   return getDbChanges() > 0;
 }
 
@@ -9689,14 +11423,31 @@ export function dbUpsertChannel(input: z.input<typeof ChannelInputSchema>): Chan
   const validated = ChannelInputSchema.parse(input);
   const s = getStatements();
   const now = Date.now();
+  const mode = validated.mode ?? defaultChannelModeFor(validated.provider);
+  // `mode_since` moves only when the mode really changes: a new row or a revived (soft-deleted) one starts over
+  // (it does not inherit the stamp it had), a live row upserted without a mode keeps the stored mode and its stamp, and
+  // a legacy row that keeps its mode keeps its absent stamp ("since always").
+  const previous = s.getChannelRawByName.get(validated.name) as ChannelRow | undefined;
+  const previousMode: ChannelMode = previous?.mode === "shadow" ? "shadow" : "active";
+  const startsOver = !previous || previous.deleted_at !== null;
+  const nextMode: ChannelMode = startsOver ? mode : (validated.mode ?? previousMode);
+  const modeChanged = startsOver || nextMode !== previousMode;
+  const modeSince = modeChanged ? now : (previous?.mode_since ?? null);
   s.upsertChannel.run(
     validated.name,
     validated.provider,
     validated.enabled ? 1 : 0,
+    mode,
     validated.credentialConnection ?? null,
     validated.defaults ? JSON.stringify(validated.defaults) : null,
     now,
     now,
+    modeSince ?? now,
+    // Recreating a soft-deleted row starts over (the mode it had when deleted is not inherited); a live row that is
+    // upserted without a mode keeps the stored one.
+    mode,
+    validated.mode ?? null,
+    modeSince,
   );
   log.info("Upserted channel", { name: validated.name, provider: validated.provider });
   return dbGetChannel(validated.name)!;
@@ -9714,6 +11465,224 @@ export function dbListChannels(): ChannelConfig[] {
   return rows.map(rowToChannel);
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Shadow comparison (A3): what the native path and the reference path each saw, and the last verdict per account.
+
+export interface ShadowObservationRecord {
+  account: string;
+  source: "native" | "reference";
+  messageKey: string;
+  fingerprintJson: string;
+  observedAt: number;
+}
+
+export interface ShadowVerdictRecord {
+  account: string;
+  passed: boolean;
+  reportJson: string;
+  generatedAt: number;
+}
+
+/** First observation of an (account, source, message key) wins; a redelivery stores nothing. Returns whether a row was stored. */
+export function dbRecordShadowObservation(input: ShadowObservationRecord): boolean {
+  const db = getDb();
+  db.prepare(
+    `INSERT OR IGNORE INTO channel_shadow_observations (account, source, message_key, fingerprint_json, observed_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(input.account, input.source, input.messageKey, input.fingerprintJson, input.observedAt);
+  return getDbChanges() > 0;
+}
+
+export function dbListShadowObservations(account: string, sinceMs: number): ShadowObservationRecord[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT account, source, message_key, fingerprint_json, observed_at
+         FROM channel_shadow_observations
+        WHERE account = ? AND observed_at >= ?
+        ORDER BY observed_at ASC, id ASC`,
+    )
+    .all(account, sinceMs) as Array<{
+    account: string;
+    source: "native" | "reference";
+    message_key: string;
+    fingerprint_json: string;
+    observed_at: number;
+  }>;
+  return rows.map((row) => ({
+    account: row.account,
+    source: row.source,
+    messageKey: row.message_key,
+    fingerprintJson: row.fingerprint_json,
+    observedAt: row.observed_at,
+  }));
+}
+
+/** Deletes observations older than `beforeMs`; returns how many. */
+export function dbPruneShadowObservations(beforeMs: number): number {
+  getDb().prepare("DELETE FROM channel_shadow_observations WHERE observed_at < ?").run(beforeMs);
+  return getDbChanges();
+}
+
+export interface HeldMessageRecord {
+  channelInstance: string;
+  messageRef: string;
+  reason: string;
+  heldAt: number;
+}
+
+export interface HeldMessageReasonCount {
+  reason: string;
+  count: number;
+}
+
+export interface HeldMessageSummaryRecord {
+  channelInstance: string;
+  count: number;
+  /** When the oldest message still held was first held. */
+  oldestHeldAt: number | null;
+  /** The last time any message of the line was held. */
+  lastHeldAt: number | null;
+  /** The reasons, most frequent first (at most `reasonLimit`). */
+  reasons: HeldMessageReasonCount[];
+}
+
+/** One more hold of a message: the first hold creates the row; a redelivery bumps `attempts` and keeps the first time. */
+export function dbRecordHeldMessage(input: HeldMessageRecord): void {
+  getDb()
+    .prepare(
+      `INSERT INTO channel_held_messages (channel_instance, message_ref, reason, first_held_at, last_held_at, attempts)
+       VALUES (?, ?, ?, ?, ?, 1)
+       ON CONFLICT(channel_instance, message_ref) DO UPDATE SET
+         reason = excluded.reason,
+         last_held_at = MAX(channel_held_messages.last_held_at, excluded.last_held_at),
+         attempts = channel_held_messages.attempts + 1`,
+    )
+    .run(input.channelInstance, input.messageRef, input.reason, input.heldAt, input.heldAt);
+}
+
+/** The message went through (or is gone for good): it is no longer held. Returns whether a row was removed. */
+export function dbClearHeldMessage(channelInstance: string, messageRef: string): boolean {
+  getDb()
+    .prepare("DELETE FROM channel_held_messages WHERE channel_instance = ? AND message_ref = ?")
+    .run(channelInstance, messageRef);
+  return getDbChanges() > 0;
+}
+
+/**
+ * Retention: drops rows last held before `beforeMs`, then keeps only the `maxPerInstance` most recent of the line.
+ * Returns how many rows went.
+ */
+export function dbPruneHeldMessages(channelInstance: string, beforeMs: number, maxPerInstance: number): number {
+  const db = getDb();
+  db.prepare("DELETE FROM channel_held_messages WHERE last_held_at < ?").run(beforeMs);
+  let removed = getDbChanges();
+  db.prepare(
+    `DELETE FROM channel_held_messages
+      WHERE channel_instance = ?
+        AND message_ref NOT IN (
+          SELECT message_ref FROM channel_held_messages
+           WHERE channel_instance = ?
+           ORDER BY last_held_at DESC, message_ref DESC
+           LIMIT ?
+        )`,
+  ).run(channelInstance, channelInstance, Math.max(0, Math.floor(maxPerInstance)));
+  removed += getDbChanges();
+  return removed;
+}
+
+/** What a line holds now, newer than `sinceMs`. */
+export function dbSummarizeHeldMessages(
+  channelInstance: string,
+  sinceMs: number,
+  reasonLimit = 5,
+): HeldMessageSummaryRecord {
+  const db = getDb();
+  const totals = db
+    .prepare(
+      `SELECT COUNT(*) AS count, MIN(first_held_at) AS oldest, MAX(last_held_at) AS last
+         FROM channel_held_messages
+        WHERE channel_instance = ? AND last_held_at >= ?`,
+    )
+    .get(channelInstance, sinceMs) as { count: number | null; oldest: number | null; last: number | null } | undefined;
+  const reasons = db
+    .prepare(
+      `SELECT reason, COUNT(*) AS count
+         FROM channel_held_messages
+        WHERE channel_instance = ? AND last_held_at >= ?
+        GROUP BY reason
+        ORDER BY count DESC, reason ASC
+        LIMIT ?`,
+    )
+    .all(channelInstance, sinceMs, Math.max(1, Math.floor(reasonLimit))) as Array<{ reason: string; count: number }>;
+  return {
+    channelInstance,
+    count: Number(totals?.count ?? 0),
+    oldestHeldAt: totals?.oldest ?? null,
+    lastHeldAt: totals?.last ?? null,
+    reasons: reasons.map((row) => ({ reason: row.reason, count: Number(row.count) })),
+  };
+}
+
+/** Every row a line holds, most recently held first (tests and diagnostics; never message data). */
+export function dbListHeldMessages(channelInstance: string): Array<{
+  messageRef: string;
+  reason: string;
+  firstHeldAt: number;
+  lastHeldAt: number;
+  attempts: number;
+}> {
+  const rows = getDb()
+    .prepare(
+      `SELECT message_ref, reason, first_held_at, last_held_at, attempts
+         FROM channel_held_messages
+        WHERE channel_instance = ?
+        ORDER BY last_held_at DESC, message_ref DESC`,
+    )
+    .all(channelInstance) as Array<{
+    message_ref: string;
+    reason: string;
+    first_held_at: number;
+    last_held_at: number;
+    attempts: number;
+  }>;
+  return rows.map((row) => ({
+    messageRef: row.message_ref,
+    reason: row.reason,
+    firstHeldAt: row.first_held_at,
+    lastHeldAt: row.last_held_at,
+    attempts: row.attempts,
+  }));
+}
+
+/** The lines that hold at least one message newer than `sinceMs`. */
+export function dbListHeldMessageInstances(sinceMs: number): string[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT DISTINCT channel_instance FROM channel_held_messages WHERE last_held_at >= ? ORDER BY channel_instance`,
+    )
+    .all(sinceMs) as Array<{ channel_instance: string }>;
+  return rows.map((row) => row.channel_instance);
+}
+
+export function dbSaveShadowVerdict(input: ShadowVerdictRecord): void {
+  getDb()
+    .prepare(
+      `INSERT INTO channel_shadow_verdicts (account, passed, report_json, generated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(account) DO UPDATE SET passed = excluded.passed, report_json = excluded.report_json,
+         generated_at = excluded.generated_at`,
+    )
+    .run(input.account, input.passed ? 1 : 0, input.reportJson, input.generatedAt);
+}
+
+export function dbGetShadowVerdict(account: string): ShadowVerdictRecord | null {
+  const row = getDb()
+    .prepare("SELECT account, passed, report_json, generated_at FROM channel_shadow_verdicts WHERE account = ?")
+    .get(account) as { account: string; passed: number; report_json: string; generated_at: number } | undefined;
+  return row
+    ? { account: row.account, passed: row.passed === 1, reportJson: row.report_json, generatedAt: row.generated_at }
+    : null;
+}
+
 export function dbUpdateChannel(
   name: string,
   updates: Partial<Omit<ChannelConfig, "name" | "createdAt" | "updatedAt" | "credentialConnection" | "defaults">> & {
@@ -9725,9 +11694,15 @@ export function dbUpdateChannel(
   const row = s.getChannelByName.get(name) as ChannelRow | undefined;
   if (!row) throw new Error(`Channel not found: ${name}`);
   const now = Date.now();
+  const currentMode: ChannelMode = row.mode === "shadow" ? "shadow" : "active";
+  const nextMode: ChannelMode =
+    updates.mode !== undefined ? (ChannelInputSchema.shape.mode.parse(updates.mode) ?? currentMode) : currentMode;
   s.updateChannel.run(
     updates.provider ?? row.provider,
     updates.enabled !== undefined ? (updates.enabled ? 1 : 0) : (row.enabled ?? 1),
+    nextMode,
+    // The instant the mode changed: the owner of each message is decided against it (`channelOwnsMessageAt`).
+    nextMode !== currentMode ? now : (row.mode_since ?? null),
     updates.credentialConnection !== undefined ? (updates.credentialConnection ?? null) : row.credential_connection,
     updates.defaults !== undefined ? (updates.defaults ? JSON.stringify(updates.defaults) : null) : row.defaults,
     now,
@@ -9776,6 +11751,21 @@ export function dbDeleteInstance(name: string): boolean {
 }
 
 /**
+ * True when the instance that carries this provider instance id is
+ * soft-deleted (`instances.instance_id` is unique). An id no instance row
+ * knows returns false: unknown is not proof of retirement (native lines and
+ * other providers keep their own ids).
+ */
+export function dbIsRetiredInstanceId(instanceId: string): boolean {
+  const trimmed = instanceId.trim();
+  if (!trimmed) return false;
+  const row = getDb().prepare("SELECT deleted_at FROM instances WHERE instance_id = ?").get(trimmed) as
+    | { deleted_at: number | null }
+    | undefined;
+  return row?.deleted_at != null;
+}
+
+/**
  * Restore a soft-deleted instance.
  */
 export function dbRestoreInstance(name: string): boolean {
@@ -9798,9 +11788,125 @@ export function dbListDeletedInstances(): InstanceConfig[] {
   return (s.listDeletedInstances.all() as InstanceRow[]).map(rowToInstance);
 }
 
+/**
+ * Replace every clear key still stored in `contexts` with its hash. Live holders
+ * keep working: they present the clear key, which hashes to the stored value.
+ */
+/**
+ * Older releases also copied the bound key into session adapter debug
+ * snapshots. Remove it there (the snapshot keeps the context id).
+ */
+function scrubStoredContextKeyCopies(db: Database): number {
+  const table = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_adapter_debug'")
+    .get();
+  if (!table) return 0;
+  return db
+    .prepare(`UPDATE session_adapter_debug
+    SET snapshot_json = json_remove(snapshot_json, '$.bind.contextKey')
+    WHERE json_valid(snapshot_json) AND json_extract(snapshot_json, '$.bind.contextKey') IS NOT NULL`)
+    .run().changes;
+}
+
+/** Run `work` with SQLite zeroing the bytes it frees, whatever the build's default is. */
+function withSecureDelete<T>(db: Database, work: () => T): T {
+  const previous = (db.prepare("PRAGMA secure_delete").get() as { secure_delete: number }).secure_delete;
+  db.exec("PRAGMA secure_delete = ON");
+  try {
+    return work();
+  } finally {
+    db.exec(`PRAGMA secure_delete = ${previous === 1 ? "ON" : previous === 2 ? "FAST" : "OFF"}`);
+  }
+}
+
+/** Fold the WAL into the main file and truncate it; retried in the background when busy. */
+function truncateWal(db: Database): boolean {
+  const checkpoint = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number } | undefined;
+  if (checkpoint?.busy) scheduleWalTruncateRetry(db);
+  return Boolean(checkpoint?.busy);
+}
+
+/** A busy truncate (another reader) leaves old frames in the WAL: try again shortly, a few times. */
+function scheduleWalTruncateRetry(db: Database, attempt = 1): void {
+  if (attempt > 5) {
+    log.warn("WAL still busy after retries; migrated context keys may remain in the WAL until the next checkpoint");
+    return;
+  }
+  const timer = setTimeout(() => {
+    try {
+      const result = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number } | undefined;
+      if (result?.busy) scheduleWalTruncateRetry(db, attempt + 1);
+    } catch (error) {
+      log.warn("WAL truncate retry failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }, 30_000 * attempt);
+  timer.unref?.();
+}
+
+export function hashStoredContextKeys(db: Database): number {
+  const rows = db
+    .prepare(`SELECT context_id, context_key FROM contexts WHERE context_key NOT LIKE '${"sha256:"}%'`)
+    .all() as Array<{ context_id: string; context_key: string }>;
+  if (rows.length === 0) {
+    // Snapshots written by an older release can hold a key even when every
+    // context is already hashed; wipe them the same way as the rewrite below.
+    if (withSecureDelete(db, () => scrubStoredContextKeyCopies(db)) > 0) truncateWal(db);
+    return 0;
+  }
+  const update = db.prepare("UPDATE contexts SET context_key = ? WHERE context_id = ?");
+  // Zero the bytes the clear keys occupied, then fold the WAL into the main file
+  // and truncate it, so the keys do not survive in free pages or old WAL frames.
+  withSecureDelete(db, () =>
+    db.transaction(() => {
+      for (const row of rows) update.run(hashContextKey(row.context_key), row.context_id);
+      scrubStoredContextKeyCopies(db);
+    })(),
+  );
+  const walCheckpointBusy = truncateWal(db);
+  const now = Date.now();
+  const stillLive = rows.length
+    ? (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM contexts WHERE context_id IN (${rows.map(() => "?").join(",")})
+               AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)`,
+          )
+          .get(...rows.map((row) => row.context_id), now) as { n: number }
+      ).n
+    : 0;
+  // Copies made before this migration (update rollback snapshots, backups) still
+  // hold these keys in the clear. They stay valid so paired devices and the
+  // operator's credentials keep working; rotate them once those copies are gone.
+  log.warn("Hashed stored context keys; earlier copies of the state database still hold them in the clear", {
+    count: rows.length,
+    stillLive,
+    walCheckpointBusy,
+    rotate: "ravi context revoke <contextId>, then issue a new key (see spec runtime/context-keys RUNBOOK)",
+  });
+  return rows.length;
+}
 // ============================================================================
 // Context Registry
 // ============================================================================
+
+/**
+ * Context keys are bearer secrets. The database keeps only a SHA-256 of each key
+ * (`sha256:<hex>` in `context_key`), so reading `ravi.db` never yields a usable
+ * key. The clear key exists only where it was issued (returned once by
+ * `dbCreateContext`) and where a caller presents it.
+ */
+export const CONTEXT_KEY_HASH_PREFIX = "sha256:";
+
+export function hashContextKey(contextKey: string): string {
+  if (contextKey.startsWith(CONTEXT_KEY_HASH_PREFIX)) return contextKey;
+  return `${CONTEXT_KEY_HASH_PREFIX}${createHash("sha256").update(contextKey, "utf8").digest("hex")}`;
+}
+
+/** Presented values that are already stored hashes are not keys: never resolve them. */
+function storedFormForLookup(contextKey: string): string | null {
+  if (!contextKey || contextKey.startsWith(CONTEXT_KEY_HASH_PREFIX)) return null;
+  return hashContextKey(contextKey);
+}
 
 export function dbCreateContext(input: z.input<typeof ContextInputSchema>): ContextRecord {
   const validated = ContextInputSchema.parse(input);
@@ -9814,7 +11920,7 @@ export function dbCreateContext(input: z.input<typeof ContextInputSchema>): Cont
   try {
     s.insertContext.run(
       validated.contextId,
-      validated.contextKey,
+      hashContextKey(validated.contextKey),
       validated.kind,
       validated.agentId ?? null,
       validated.sessionKey ?? null,
@@ -9834,7 +11940,9 @@ export function dbCreateContext(input: z.input<typeof ContextInputSchema>): Cont
     throw err;
   }
 
-  return dbGetContext(validated.contextId)!;
+  const created = dbGetContext(validated.contextId)!;
+  // The only place the clear key leaves the registry: the issuer gets it once.
+  return { ...created, contextKey: validated.contextKey };
 }
 
 export function dbGetContext(contextId: string): ContextRecord | null {
@@ -9845,8 +11953,10 @@ export function dbGetContext(contextId: string): ContextRecord | null {
 
 export function dbGetContextByKey(contextKey: string): ContextRecord | null {
   const s = getStatements();
-  const row = s.getContextByKey.get(contextKey) as ContextRow | undefined;
-  return row ? rowToContext(row) : null;
+  const stored = storedFormForLookup(contextKey);
+  if (!stored) return null;
+  const row = s.getContextByKey.get(stored) as ContextRow | undefined;
+  return row ? { ...rowToContext(row), contextKey } : null;
 }
 
 export function dbGetContextByKeyReadOnly(contextKey: string): ContextRecord | null {
@@ -9856,8 +11966,10 @@ export function dbGetContextByKeyReadOnly(contextKey: string): ContextRecord | n
   const db = new Database(dbPath, { readonly: true, create: false });
   try {
     db.exec("PRAGMA busy_timeout = 1000");
-    const row = db.prepare("SELECT * FROM contexts WHERE context_key = ?").get(contextKey) as ContextRow | undefined;
-    return row ? rowToContext(row) : null;
+    const stored = storedFormForLookup(contextKey);
+    if (!stored) return null;
+    const row = db.prepare("SELECT * FROM contexts WHERE context_key = ?").get(stored) as ContextRow | undefined;
+    return row ? { ...rowToContext(row), contextKey } : null;
   } catch (error) {
     if (error instanceof Error && /no such table: contexts/i.test(error.message)) {
       return null;
@@ -9889,7 +12001,24 @@ export function dbListContexts(options: ListContextsOptions = {}): ContextRecord
   if (!options.includeInactive) {
     where.push("(revoked_at IS NULL OR revoked_at = 0 OR revoked_at > ?)");
     params.push(now);
-    where.push("(expires_at IS NULL OR expires_at = 0 OR expires_at > ?)");
+    if (options.sessionKey) {
+      // Seek three disjoint expiry ranges within this session. A global expiry list
+      // still leaves SQLite visiting every historical row of a long-lived session.
+      const select = `SELECT * FROM contexts INDEXED BY idx_contexts_session_expiry WHERE ${where.join(" AND ")}`;
+      const rows = getDb()
+        .prepare(`${select} AND expires_at IS NULL
+          UNION ALL ${select} AND expires_at = 0
+          UNION ALL ${select} AND expires_at > ?
+          ORDER BY created_at DESC`)
+        .all(...params, ...params, ...params, now) as ContextRow[];
+      return rows.map((row) => rowToContext(row));
+    }
+    // Select expiry candidates first so creation-order sorting cannot scan all historical payloads.
+    where.push(`context_id IN (
+      SELECT context_id FROM contexts WHERE expires_at IS NULL
+      UNION ALL SELECT context_id FROM contexts WHERE expires_at = 0
+      UNION ALL SELECT context_id FROM contexts WHERE expires_at > ?
+    )`);
     params.push(now);
   }
 
@@ -9900,9 +12029,68 @@ export function dbListContexts(options: ListContextsOptions = {}): ContextRecord
   return rows.map((row) => rowToContext(row));
 }
 
+/** Direct children of a context (`metadata.parentContextId`), through idx_contexts_parent. */
+export function dbListChildContexts(
+  parentContextId: string,
+  options: { includeInactive?: boolean } = {},
+): ContextRecord[] {
+  const now = Date.now();
+  const sql = `SELECT * FROM contexts WHERE ${CONTEXT_PARENT_ID_EXPR} = ?${
+    options.includeInactive ? "" : ` AND ${ACTIVE_CONTEXT_SQL}`
+  } ORDER BY created_at DESC`;
+  const params: Array<string | number> = options.includeInactive ? [parentContextId] : [parentContextId, now, now];
+  const rows = getDb()
+    .prepare(sql)
+    .all(...params) as ContextRow[];
+  return rows.map((row) => rowToContext(row));
+}
+
+/**
+ * Live contexts that project the actor of one of `sourceContextIds`
+ * (`metadata.actorProjection.sourceContextId`), through idx_contexts_projection_source.
+ */
+export function dbListActiveActorProjections(sourceContextIds: readonly string[]): ContextRecord[] {
+  if (sourceContextIds.length === 0) return [];
+  const now = Date.now();
+  const out: ContextRecord[] = [];
+  // Chunked to stay under SQLite's bound-parameter limit on a large cascade.
+  for (let i = 0; i < sourceContextIds.length; i += 500) {
+    const chunk = sourceContextIds.slice(i, i + 500);
+    const sql = `SELECT * FROM contexts WHERE ${CONTEXT_PROJECTION_SOURCE_EXPR} IN (${chunk
+      .map(() => "?")
+      .join(", ")}) AND ${ACTIVE_CONTEXT_SQL} ORDER BY created_at DESC`;
+    const rows = getDb()
+      .prepare(sql)
+      .all(...chunk, now, now) as ContextRow[];
+    out.push(...rows.map((row) => rowToContext(row)));
+  }
+  return out;
+}
+
 export function dbTouchContext(contextId: string, lastUsedAt = Date.now()): void {
   const s = getStatements();
   s.touchContext.run(lastUsedAt, contextId);
+}
+
+/** Renew only a still-live host-owned turn lease; never revive a stale credential. */
+export function dbRenewActiveContext(
+  contextId: string,
+  expectedExpiresAt: number | null | undefined,
+  ttlMs: number,
+  now = Date.now(),
+): ContextRecord | null {
+  if (!expectedExpiresAt || expectedExpiresAt <= now) return null;
+  const result = getDb()
+    .prepare(`
+    UPDATE contexts SET expires_at = ?
+    WHERE context_id = ? AND kind = 'turn-runtime' AND expires_at = ? AND expires_at > ?
+      AND (revoked_at IS NULL OR revoked_at = 0 OR revoked_at > ?)
+        AND json_extract(metadata_json, '$.authorityMode') = 'agent-identity'
+        AND json_extract(metadata_json, '$.parentContextId') IS NULL
+        AND json_extract(metadata_json, '$.bridgeTurnId') IS NULL
+  `)
+    .run(now + ttlMs, contextId, expectedExpiresAt, now, now);
+  return result.changes > 0 ? dbGetContext(contextId) : null;
 }
 
 export function dbUpdateContextRuntimeState(
@@ -9928,6 +12116,15 @@ export function dbUpdateContextRuntimeState(
     contextId,
   );
   return dbGetContext(contextId)!;
+}
+
+/** Update authority metadata without changing provenance or last-use timestamps. */
+export function dbUpdateContextMetadata(contextId: string, metadata: Record<string, unknown>): void {
+  const parsed = z.record(z.string(), z.unknown()).parse(metadata);
+  const result = getDb()
+    .prepare("UPDATE contexts SET metadata_json = ? WHERE context_id = ?")
+    .run(JSON.stringify(parsed), contextId);
+  if (result.changes === 0) throw new Error(`Context not found: ${contextId}`);
 }
 
 export interface RevokeContextOptions {
@@ -9962,22 +12159,13 @@ export function dbRevokeContextCascade(contextId: string, options: RevokeContext
 
   const targets: ContextRecord[] = [root];
   if (cascade) {
-    const allRows = s.listContexts.all() as ContextRow[];
-    const all = allRows.map((row) => rowToContext(row));
-    const childrenByParent = new Map<string, ContextRecord[]>();
-    for (const ctx of all) {
-      const parentId = typeof ctx.metadata?.parentContextId === "string" ? ctx.metadata.parentContextId : null;
-      if (!parentId) continue;
-      const list = childrenByParent.get(parentId) ?? [];
-      list.push(ctx);
-      childrenByParent.set(parentId, list);
-    }
-
+    // Walk the lineage one level at a time through idx_contexts_parent: loading
+    // the whole table here stalled the event loop on every turn end (04/12).
     const visited = new Set<string>([root.contextId]);
     const queue: string[] = [root.contextId];
     while (queue.length > 0) {
       const current = queue.shift()!;
-      const children = childrenByParent.get(current) ?? [];
+      const children = (s.listChildContexts.all(current) as ContextRow[]).map((row) => rowToContext(row));
       for (const child of children) {
         if (visited.has(child.contextId)) continue;
         visited.add(child.contextId);
@@ -9988,43 +12176,48 @@ export function dbRevokeContextCascade(contextId: string, options: RevokeContext
   }
 
   const db = getDb();
-  const reasonNote = options.reason?.trim();
+  const reasonNote = options.reason?.trim() || "context_revoked";
   const reasonKey = "revocationReason";
   const cascadeKey = "cascadedFrom";
   const cascadeFlagKey = "revokedViaCascade";
   const cascadeRootKey = "cascadeRootContextId";
 
-  executeWrite(
-    db,
-    (database) => {
-      for (const target of targets) {
-        // Skip if already revoked at the same or earlier timestamp (idempotency).
-        if (target.revokedAt && target.revokedAt <= revokedAt) {
-          // Still update metadata if a reason or cascade flag should be set.
-        }
-        const metadata: Record<string, unknown> = {
-          ...(target.metadata ?? {}),
-        };
-        if (reasonNote) {
-          metadata[reasonKey] = reasonNote;
-        }
-        if (target.contextId !== root.contextId) {
-          metadata[cascadeFlagKey] = true;
-          metadata[cascadeRootKey] = root.contextId;
-          const chain = Array.isArray(metadata[cascadeKey]) ? (metadata[cascadeKey] as unknown[]) : [];
-          if (!chain.includes(root.contextId)) {
-            chain.push(root.contextId);
-          }
-          metadata[cascadeKey] = chain;
-        }
-
-        database
-          .prepare(`UPDATE contexts SET revoked_at = ?, metadata_json = ? WHERE context_id = ?`)
-          .run(revokedAt, JSON.stringify(metadata), target.contextId);
+  const applyRevocation = (database: Database) => {
+    for (const target of targets) {
+      // Skip if already revoked at the same or earlier timestamp (idempotency).
+      if (target.revokedAt && target.revokedAt <= revokedAt) {
+        // Still update metadata if a reason or cascade flag should be set.
       }
-    },
-    { label: "router:revokeContextCascade" },
-  );
+      const metadata: Record<string, unknown> = {
+        ...(target.metadata ?? {}),
+      };
+      // Terminal cleanup must never turn an explicit withdrawal back into a
+      // benign completion and thereby revive already queued human work.
+      if (
+        !target.revokedAt ||
+        isHandoffPreservingRevocation(metadata[reasonKey]) ||
+        !isHandoffPreservingRevocation(reasonNote)
+      ) {
+        metadata[reasonKey] = reasonNote;
+      }
+      if (target.contextId !== root.contextId) {
+        metadata[cascadeFlagKey] = true;
+        metadata[cascadeRootKey] = root.contextId;
+        const chain = Array.isArray(metadata[cascadeKey]) ? (metadata[cascadeKey] as unknown[]) : [];
+        if (!chain.includes(root.contextId)) {
+          chain.push(root.contextId);
+        }
+        metadata[cascadeKey] = chain;
+      }
+
+      database
+        .prepare(`UPDATE contexts SET revoked_at = ?, metadata_json = ? WHERE context_id = ?`)
+        .run(revokedAt, JSON.stringify(metadata), target.contextId);
+    }
+  };
+  // Permission-profile updates compose this cascade with the definition write.
+  if (db.inTransaction) applyRevocation(db);
+  else executeWrite(db, applyRevocation, { label: "router:revokeContextCascade" });
 
   const finalRoot = dbGetContext(contextId)!;
   const cascaded: ContextRecord[] = [];
@@ -10074,10 +12267,13 @@ export function dbPruneContexts(options: { apply?: boolean; olderThanMs?: number
   const db = getDb();
   const now = Date.now();
   const cutoff = options.olderThanMs != null ? now - Math.max(0, options.olderThanMs) : now;
+  // A revoked row stays until it also expires: a running turn may still hold a
+  // cached copy without revokedAt, and the stored row is what tells it apart
+  // (see isRuntimeContextLive).
   const where = `
     created_at <= ?
     AND (
-      (revoked_at IS NOT NULL AND revoked_at != 0 AND revoked_at <= ?)
+      (revoked_at IS NOT NULL AND revoked_at != 0 AND revoked_at <= ? AND (expires_at IS NULL OR expires_at = 0))
       OR (expires_at IS NOT NULL AND expires_at != 0 AND expires_at <= ?)
     )
   `;
@@ -10159,9 +12355,27 @@ export function getAnnounceCompaction(): boolean {
 // Database Management
 // ============================================================================
 
-/**
- * Close the database connection
- */
+/** Fixed membership from persisted ownership, never a session-name prefix. UNION also closes cycles. */
+export function dbListWorkSessionTree(root: string): string[] {
+  return (
+    getDb()
+      .query(`WITH RECURSIVE edges(parent,child) AS (
+      SELECT parent_session_key,child_session_key FROM slack_thread_lifecycle WHERE status IN ('open','starting','root_delivered','queued')
+      UNION ALL SELECT initiator_session_key,child_session_key FROM slack_thread_lifecycle
+        WHERE status IN ('open','starting','root_delivered','queued') AND initiator_session_key IS NOT NULL
+      UNION ALL SELECT parent_session_key,child_session_key FROM automation_child_runs WHERE status='open'
+      UNION ALL SELECT parent_session_key,child_session_key FROM session_handoffs WHERE status='open'
+      UNION ALL SELECT parent_key,executor_key FROM work_task_edges e WHERE dedicated=1
+        AND NOT EXISTS (SELECT 1 FROM work_task_edges x WHERE x.executor_key=e.executor_key
+          AND x.assignment_id<>e.assignment_id)
+    ), tree(k) AS (
+      SELECT ? UNION SELECT child FROM edges JOIN tree ON parent=k WHERE child IS NOT NULL
+    ) SELECT k FROM tree`)
+      .all(root) as { k: string }[]
+  ).map((row) => row.k);
+}
+
+/** Close the database connection. */
 export function closeRouterDb(): void {
   if (routerDbState.db !== null) {
     routerDbState.db.close();
@@ -10459,6 +12673,8 @@ export interface DbPruneResult {
   vacuumed: boolean;
   vacuumedBytesReclaimed?: number;
   walCheckpointed: boolean;
+  /** Set when `maxRows` stopped the deletes before every expired row was gone. */
+  limitReached?: boolean;
 }
 
 export interface DbPruneBatchInfo {
@@ -10482,6 +12698,11 @@ export interface DbPruneOptions {
   yieldBetweenBatches?: boolean | (() => Promise<void> | void);
   /** Called after every DELETE batch, including the final short/empty one. */
   onBatch?: (info: DbPruneBatchInfo) => void;
+  /**
+   * Delete at most this many rows in total, across every table (an approved
+   * prune's ceiling). Unset: no limit.
+   */
+  maxRows?: number;
 }
 
 type TtlPruneResultKey = keyof Pick<
@@ -10568,26 +12789,75 @@ async function deleteExpiredRowsInBatches(
   batchSize: number,
   onBatch: DbPruneOptions["onBatch"],
   yieldBetweenBatches: (() => Promise<void> | void) | null,
+  budget: { remaining: number } = { remaining: Number.POSITIVE_INFINITY },
 ): Promise<number> {
   const stmt = db.prepare(buildTtlPruneDeleteSql(spec.table, spec.whereSql));
   let total = 0;
   let batchIndex = 0;
-  while (true) {
-    const deleted = executeWrite(db, () => Number(stmt.run(spec.threshold, batchSize).changes ?? 0), {
+  while (budget.remaining > 0) {
+    const limit = Math.min(batchSize, budget.remaining);
+    const deleted = executeWrite(db, () => Number(stmt.run(spec.threshold, limit).changes ?? 0), {
       label: `ttl-prune:${spec.table}`,
     });
+    budget.remaining -= deleted;
     total += deleted;
     batchIndex += 1;
     onBatch?.({ table: spec.table, deleted, totalForTable: total });
     if (batchIndex === 1 || batchIndex % 25 === 0) {
       log.debug("TTL prune batch", { table: spec.table, batchIndex, deleted, total });
     }
-    if (deleted < batchSize) break;
+    if (deleted < limit) break;
     if (yieldBetweenBatches) {
       await yieldBetweenBatches();
     }
   }
   return total;
+}
+
+const CHANNEL_SENT_MESSAGE_TTL_MS = MESSAGE_META_TTL_MS;
+
+/**
+ * Records the provider id of a message Ravi sent through a channel account. Only send paths call this: an inbound copy
+ * of the same message (an echo, a sibling account receiving it) never writes here, so the row stays proof of who wrote
+ * it. The first send wins; rows older than 7 days are pruned on the same write.
+ */
+export function dbRecordChannelSentMessage(input: {
+  providerMessageId: string;
+  instanceId: string;
+  /** Unknown to the Omni sender; informational only, the proof is the provider id. */
+  channel?: string | null;
+  agentId?: string | null;
+  sentAt?: number;
+}): void {
+  const providerMessageId = input.providerMessageId.trim();
+  if (!providerMessageId) return;
+  const sentAt = input.sentAt ?? Date.now();
+  const database = getDb();
+  database
+    .prepare(
+      `INSERT INTO channel_sent_messages (provider_message_id, channel, instance_id, agent_id, sent_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(provider_message_id) DO NOTHING`,
+    )
+    .run(
+      providerMessageId,
+      normalizeChannelId(input.channel),
+      input.instanceId.trim(),
+      input.agentId?.trim() || null,
+      sentAt,
+    );
+  database.prepare("DELETE FROM channel_sent_messages WHERE sent_at < ?").run(sentAt - CHANNEL_SENT_MESSAGE_TTL_MS);
+}
+
+/** True when Ravi itself sent a message with this provider id, through any of its accounts (see the record above). */
+export function dbWasMessageSentByRavi(providerMessageId: string): boolean {
+  const id = providerMessageId.trim();
+  if (!id) return false;
+  const row = getDb()
+    .prepare("SELECT 1 AS found FROM channel_sent_messages WHERE provider_message_id = ? LIMIT 1")
+    .get(id) as { found: number } | null;
+  // bun:sqlite answers a missing row with null, not undefined.
+  return row !== null && row !== undefined;
 }
 
 /**
@@ -10652,6 +12922,7 @@ export async function dbPruneStaleRows(options: DbPruneOptions = {}): Promise<Db
 
   const batchSize = resolveTtlPruneBatchSize(options.batchSize);
   const yieldBetweenBatches = resolveTtlPruneYield(options.yieldBetweenBatches);
+  const budget = { remaining: options.maxRows ?? Number.POSITIVE_INFINITY };
   for (const spec of specs) {
     result[spec.resultKey] = await deleteExpiredRowsInBatches(
       db,
@@ -10659,8 +12930,10 @@ export async function dbPruneStaleRows(options: DbPruneOptions = {}): Promise<Db
       batchSize,
       options.onBatch,
       yieldBetweenBatches,
+      budget,
     );
   }
+  if (options.maxRows !== undefined && budget.remaining <= 0) result.limitReached = true;
 
   if (options.walCheckpoint) {
     db.exec("PRAGMA wal_checkpoint(PASSIVE)");
@@ -11050,7 +13323,9 @@ export function dbUpdateCostEventPricing(update: CostEventPricingUpdate): void {
 export function dbListAuditLog(entity?: string, limit = 100): AuditEntry[] {
   const db = getDb();
   const rows = entity
-    ? (db.prepare("SELECT * FROM audit_log WHERE entity = ? ORDER BY ts DESC LIMIT ?").all(entity, limit) as Array<{
+    ? (db
+        .prepare("SELECT * FROM audit_log WHERE entity = ? ORDER BY ts DESC, id DESC LIMIT ?")
+        .all(entity, limit) as Array<{
         id: number;
         action: string;
         entity: string;
@@ -11059,7 +13334,7 @@ export function dbListAuditLog(entity?: string, limit = 100): AuditEntry[] {
         actor: string;
         ts: number;
       }>)
-    : (db.prepare("SELECT * FROM audit_log ORDER BY ts DESC LIMIT ?").all(limit) as Array<{
+    : (db.prepare("SELECT * FROM audit_log ORDER BY ts DESC, id DESC LIMIT ?").all(limit) as Array<{
         id: number;
         action: string;
         entity: string;
@@ -11077,4 +13352,96 @@ export function dbListAuditLog(entity?: string, limit = 100): AuditEntry[] {
     actor: r.actor,
     ts: r.ts,
   }));
+}
+
+/**
+ * Debounce window per trigger (ms; 0 = fire per event). Existing triggers get 0,
+ * so they keep firing exactly as before.
+ */
+/**
+ * The MCP file upload columns (spec mcp, File Uploads): `mcp_calls.files_upload`
+ * is 1 when the call declared the files extension, so its task polls declare it
+ * too; `mcp_servers.files_catalog_json` is the catalog listed with the files
+ * extension declared, what an attachment with uploads on sees;
+ * `mcp_servers.catalog_expires_at` is when the listed catalog stops being
+ * fresh (the server's `tools/list` ttlMs).
+ */
+export function migrateMcpFileColumns(database: Database): void {
+  ensureColumn(database, "mcp_calls", "files_upload", "INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(database, "mcp_servers", "files_catalog_json", "TEXT");
+  // When the cached tool list stops being fresh (the server's tools/list ttlMs).
+  ensureColumn(database, "mcp_servers", "catalog_expires_at", "INTEGER");
+}
+
+export function migrateTriggerDebounce(database: Database): void {
+  ensureColumn(database, "triggers", "debounce_ms", "INTEGER DEFAULT 0");
+}
+
+const LEGACY_TRIGGER_SESSION_CHECK = /\s*CHECK\s*\(\s*session\s+IN\s*\(\s*'main'\s*,\s*'isolated'\s*\)\s*\)/;
+
+/**
+ * `triggers.owner_principal`: who a trigger's agent turns act as in Bases.
+ * No backfill: a trigger written before owners were recorded stays without
+ * one and keeps acting as nobody.
+ */
+export function migrateTriggerOwner(database: Database): void {
+  ensureColumn(database, "triggers", "owner_principal", "TEXT");
+}
+
+/**
+ * Older databases constrain `triggers.session` to main|isolated, but a trigger
+ * session is now any session name (or name template). SQLite cannot drop a
+ * CHECK, so rebuild the table from its stored definition (which keeps every
+ * column added by later migrations) without it.
+ */
+export function migrateTriggerSessionCheck(database: Database): void {
+  // Same lock-before-inspect rule as ensureChannelOutboundReceiptSchema: a
+  // daemon and CLI can initialize the database concurrently.
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    const tableRow = database
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'triggers'")
+      .get() as { sql: string | null } | undefined;
+    const sql = tableRow?.sql ?? "";
+    if (!LEGACY_TRIGGER_SESSION_CHECK.test(sql)) {
+      database.exec("COMMIT");
+      return;
+    }
+    const rebuiltSql = sql
+      .replace(LEGACY_TRIGGER_SESSION_CHECK, "")
+      .replace(/^CREATE TABLE\s+("?)triggers\1/, "CREATE TABLE triggers_session_migration");
+    if (!rebuiltSql.startsWith("CREATE TABLE triggers_session_migration")) {
+      throw new Error("Unexpected triggers table definition; cannot migrate session CHECK");
+    }
+    // DROP TABLE removes the table's indexes; recreate them as they were.
+    const indexSqls = (
+      database
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'triggers' AND sql IS NOT NULL")
+        .all() as Array<{ sql: string }>
+    ).map((row) => row.sql);
+    database.exec(rebuiltSql);
+    database.exec("INSERT INTO triggers_session_migration SELECT * FROM triggers");
+    database.exec("DROP TABLE triggers");
+    database.exec("ALTER TABLE triggers_session_migration RENAME TO triggers");
+    for (const indexSql of indexSqls) database.exec(indexSql);
+    database.exec("COMMIT");
+    log.info("Dropped the triggers.session main|isolated CHECK; sessions are now names");
+  } catch (error) {
+    try {
+      database.exec("ROLLBACK");
+    } catch {
+      // SQLite may already have rolled the transaction back.
+    }
+    throw error;
+  }
+}
+
+/**
+ * Lazily required: the permissions module reaches the CLI context, which
+ * imports this module back at load time.
+ */
+function assertAgentWorkspaceChangeAllowed(op: string): void {
+  const { assertNotActorBreakGlassLimited } =
+    require("../permissions/user-overlay-automation.js") as typeof import("../permissions/user-overlay-automation.js");
+  assertNotActorBreakGlassLimited(op);
 }

@@ -1,8 +1,11 @@
 import { getContext } from "../cli/context.js";
 import { buildAuditContextProvenance } from "../permissions/audit-provenance.js";
 import { recordAndEmitPermissionDenial } from "../permissions/denials.js";
-import { agentCan, canWithCapabilityContext, localOperatorCan } from "../permissions/provider-runtime.js";
+import { dbGetContext, type ContextRecord } from "../router/router-db.js";
+import { isRuntimeContextLive } from "../runtime/context-liveness.js";
+import { askResourceSource, resourceSubjectOf } from "../permissions/source/resource-ask.js";
 import { normalizeAppId } from "./service.js";
+import { storeExposureFor } from "./store/gate.js";
 import { RaviAppError, type RaviAppCheckResult, type RaviAppManifestRecord } from "./types.js";
 
 export class RaviAppPermissionDeniedError extends Error {
@@ -23,16 +26,30 @@ export function canExecuteApp(appId: string): boolean {
 export function canAccessApp(appId: string, relation: "use" | "execute"): boolean {
   const normalizedAppId = normalizeAppId(appId);
   const ctx = getContext();
-  if (!ctx?.agentId) return localOperatorCan(relation, "app", normalizedAppId);
+  // A store app needs the operator's `ravi apps allow` on top of the agent's own grants (spec apps/store).
+  if (ctx?.agentId && storeExposureFor(normalizedAppId, ctx.context?.agentId ?? ctx.agentId) === "hidden") return false;
 
-  return ctx.context
-    ? canWithCapabilityContext(
-        { ...ctx.context, agentId: ctx.context.agentId ?? ctx.agentId },
-        relation,
-        "app",
-        normalizedAppId,
-      )
-    : agentCan(ctx.agentId, relation, "app", normalizedAppId);
+  // One question to the permission source, which is the only place that decides: the local operator, an agent and an
+  // issued context are all answered there. An issued context comes first, so a context issued without an agent (the
+  // voice device key) is what it carries, never the operator.
+  const context = relation === "use" ? visibilityContext(ctx?.context) : ctx?.context;
+  return askResourceSource(resourceSubjectOf({ agentId: ctx?.agentId, context }), relation, "app", [normalizedAppId]);
+}
+
+/**
+ * The `apps` app answers "which apps exist" by running `ravi apps list` under a child credential that holds only its
+ * own `context.allow` (`execute:group:apps`). Judged by that credential, no app passes `use:app:<id>` and the listing
+ * is empty. Every `use` decision of that child (the listing, and whether a non-mutating operation may run) is therefore
+ * judged by the caller that asked: the live parent context. `execute` is never lent. The child never holds more than
+ * its parent (issue refuses that), so this widens nothing; a gone or revoked parent falls back to the child.
+ */
+function visibilityContext(context: ContextRecord | undefined): ContextRecord | undefined {
+  if (!context || context.kind !== "app-runtime" || context.metadata?.appId !== "apps") return context;
+  // A revoked or expired child keeps no borrowed authority: it falls back to its own (narrow) grants.
+  if (!isRuntimeContextLive(context)) return context;
+  const parentId = context.metadata?.parentContextId;
+  const parent = typeof parentId === "string" ? dbGetContext(parentId) : null;
+  return parent && isRuntimeContextLive(parent) ? parent : context;
 }
 
 export function filterVisibleAppManifests<T extends RaviAppManifestRecord>(records: T[]): T[] {

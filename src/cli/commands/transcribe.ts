@@ -4,12 +4,13 @@
 
 import "reflect-metadata";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
 import { z } from "zod";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import { fail } from "../context.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { contractFail } from "../agent-contract.js";
 import { SUPPORTED_AUDIO_EXTENSIONS, inferAudioMimeType, transcribeFile } from "../../transcribe/service.js";
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 
 const transcribeFileReturnSchema = z.object({
   success: z.literal(true),
@@ -53,13 +54,22 @@ export class TranscribeCommands {
     if (!mimetype) {
       fail(`Unsupported audio format. Supported: ${SUPPORTED_AUDIO_EXTENSIONS.join(", ")}`);
     }
-    const absPath = resolve(filePath);
+    // The daemon reads the file with its own authority: the caller must be able to read it.
+    const absPath = resolveCallerPath(filePath, "read");
     if (!existsSync(absPath)) {
       contractFail("transcribe file", "FILE_NOT_FOUND", "Audio file was not found.", {
-        asJson,
-        details: {
-          suggestedAction: "Check the local audio file path and re-run",
+        ...{
+          asJson,
+          details: {
+            ...errorDiagnostic("The requested audio file does not exist.", {
+              operation: "transcribe file",
+              file: absPath,
+              code: "ENOENT",
+            }),
+            suggestedAction: "Check the local audio file path and re-run",
+          },
         },
+        diagnostic: errorDiagnostic("Audio file was not found.", { operation: "transcribe file" }),
       });
     }
 
@@ -70,13 +80,17 @@ export class TranscribeCommands {
     let result: Awaited<ReturnType<typeof transcribeFile>>;
     try {
       result = await transcribeFile({ filePath: absPath, mimeType: mimetype, language: _lang ?? "pt" });
-    } catch {
+    } catch (error) {
       contractFail("transcribe file", "TRANSCRIBE_FAILED", "Audio transcription failed.", {
-        asJson,
-        details: {
-          retryable: true,
-          suggestedAction: "Check OPENAI_API_KEY and the audio file, then retry",
+        ...{
+          asJson,
+          details: {
+            ...errorDiagnostic(error, { operation: "transcribe file", file: absPath }),
+            retryable: true,
+            suggestedAction: "Resolve the reported provider or file error, then retry",
+          },
         },
+        diagnostic: errorDiagnostic(error, { operation: "transcribe file" }),
       });
     }
 

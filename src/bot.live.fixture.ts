@@ -125,6 +125,8 @@ mock.module("./db.js", () => ({
 
 mock.module("./prompt-builder.js", () => ({
   buildSystemPrompt: () => "",
+  buildSystemPromptSections: () => [],
+  renderPromptSections: () => "",
   SILENT_TOKEN: "@@SILENT@@",
 }));
 
@@ -221,6 +223,10 @@ mock.module("./heartbeat/index.js", () => ({
 }));
 
 mock.module("./bash/index.js", () => ({
+  buildPreToolUseDenyResult: (reason: string) => ({
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
+  }),
+  canExecuteArbitraryShell: () => false,
   checkDangerousPatterns: () => ({ safe: true }),
   createBashPermissionHook: () => ({
     matcher: "Bash",
@@ -231,6 +237,7 @@ mock.module("./bash/index.js", () => ({
   }),
   emitBashDeniedAudit: mock(() => {}),
   evaluateBashPermission: () => ({ allowed: true }),
+  extractRaviTarget: () => null,
   parseBashCommand: () => ({ success: true, executables: [] }),
   UNCONDITIONAL_BLOCKS: new Set(["bash", "sh", "zsh"]),
 }));
@@ -241,10 +248,6 @@ mock.module("./hooks/index.js", () => ({
 
 mock.module("./hooks/sanitize-bash.js", () => ({
   SANITIZED_ENV_VARS: [],
-  createSanitizeBashHook: () => ({
-    matcher: "Bash",
-    hooks: [async () => ({})],
-  }),
 }));
 
 mock.module("./permissions/provider-runtime.js", () => ({
@@ -263,6 +266,7 @@ mock.module("./plugins/index.js", () => ({
 }));
 
 mock.module("./spec/server.js", () => ({
+  SPEC_MCP_SERVER_NAME: "spec",
   createSpecServer: () => null,
   isSpecModeActive: () => false,
   getSpecState: () => undefined,

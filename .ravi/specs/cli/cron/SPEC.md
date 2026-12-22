@@ -67,6 +67,7 @@ with real side effects — so it is braked together with the destructive
 | rm | destructive (schedule + config deleted) | dry-run + `--execute` |
 | run | fires the REAL job now, outside the schedule (agent execution / shell) | dry-run + `--execute` |
 | add / set / enable / disable | reversible config (inverse command exists) | not braked (declared) |
+| ack-failures | settles failed-run reports without notifying the owner (not reversible) | dry-run + `--execute`; blank `--job` is a usage error (exit 2); only jobs the caller can see and modify |
 
 ## Official error cases
 
@@ -80,10 +81,8 @@ with real side effects — so it is braked together with the destructive
 
 `src/plugins/internal/ravi-system/skills/cron/SKILL.md` teaches this surface and
 MUST document `--execute` on `cron run`/`cron rm`. The docs pages
-(`docs/cli/overview.mdx`, `docs/features/overview.mdx`,
-`docs/guides/cron-jobs.mdx`) teach the same flag. `AGENTS.md` still lists the
-bare `ravi cron run <id>` / `ravi cron rm <id>` forms; that root instruction
-file is managed separately from this wave. The daemon-side cron runner
+(`docs/cli/overview.mdx`, `docs/guides/cron-jobs.mdx`) teach the same flag.
+`AGENTS.md` no longer documents cron; it points to the skill. The daemon-side cron runner
 (`src/cron/runner.ts`) executes jobs through the service layer, not through the
 CLI, so the brake never affects scheduled firings.
 
@@ -107,3 +106,20 @@ CLI, so the brake never affects scheduled firings.
   tests (`hasContext is not a function`).
 - `--execute` MUST stay the LAST `@Option` parameter of `run`/`rm`; inserting
   options after it silently shifts positional test call sites.
+
+## One-shot time zone
+
+- `cron add --at <datetime>` MUST read a time without an offset in `--tz` when
+  `--tz` is given. Without `--tz` it reads the time in the timezone of the
+  process that runs the command, as before: the CLI machine for a local run,
+  the gateway host for a call through the gateway. The client does not send its
+  own timezone.
+- A time with an explicit offset (`Z`, `-03:00`) is absolute and MUST win over
+  `--tz`; the command MUST warn that `--tz` was ignored.
+- An unknown `--tz` MUST fail with `Invalid schedule: Invalid timezone: <tz>`
+  when the time is read in it (an `--at` without an offset). With an explicit
+  offset `--tz` is ignored, warned about, and not validated.
+- The `--tz` ignored warning MUST be part of the returned `warnings`, whether or
+  not the caller sets `--json`.
+- `cron show` (text and JSON `scheduleDescription`) MUST show a one-shot time in
+  the executor's local time and in UTC.

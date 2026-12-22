@@ -54,7 +54,9 @@ normative: false
 
 ## CLI Contract Checks
 
-- App invocation must preserve argv, stdout, stderr, and exit status.
+- App invocation must preserve argv, stdout, stderr, and exit status on success.
+  A failed run crosses as the redacted, bounded projection of the app's own
+  error (`apps/router`, "Failed App Output"), never as raw stdout or stderr.
 - The launcher must spawn executable plus argv with `shell: false`; shell-like
   input must remain literal data.
 - The child cwd must be bounded to the app/package root, and the environment
@@ -71,3 +73,18 @@ bun test src/apps/service.test.ts src/apps/router.test.ts src/apps/permissions.t
 bun run typecheck
 bun run build
 ```
+
+## Composition
+
+- A call from one app to another fails when the callee offers services and the
+  called operation is not listed under `provides`, or when the caller did not
+  declare the service in `requires`.
+- A consumer whose provider is missing, outside its range or not offering the
+  service fails before any process starts, and runs again when the provider is
+  restored, with no change to the consumer.
+- The provider's child context is issued from the consumer's, and no context
+  holds more than the one above it.
+- A composed app's child context is revoked when its process ends.
+- A cycle of `requires` fails manifest validation.
+
+- `bun test src/apps/restricted-turn.test.ts src/cli/commands/apps.test.ts`: operator trust and documented command contract.

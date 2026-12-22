@@ -2,6 +2,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, st
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
+import { rememberCloudIdentity } from "./last-identity.js";
+import { clearCloudLoginLost } from "./login-lost.js";
 import {
   CLOUD_AUTH_BACKEND_ENV,
   getCloudUserCredentialsPath,
@@ -90,6 +92,8 @@ export function writeCloudCredentials(credentials: CloudCredentials, env: NodeJS
       writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
       maybeDeletePromotedLegacy(userId, previousActive, env);
       removeLegacyCredentialsFile(env);
+      clearCloudLoginLost(env);
+      rememberIdentitySafely(credentials, env);
       return;
     }
     throw error;
@@ -98,6 +102,17 @@ export function writeCloudCredentials(credentials: CloudCredentials, env: NodeJS
   writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
   maybeDeletePromotedLegacy(userId, previousActive, env);
   removeLegacyCredentialsFile(env);
+  // A working login is stored again: the loss the owner was warned about is over.
+  clearCloudLoginLost(env);
+  rememberIdentitySafely(credentials, env);
+}
+
+function rememberIdentitySafely(credentials: CloudCredentials, env: NodeJS.ProcessEnv): void {
+  try {
+    rememberCloudIdentity(credentials, env);
+  } catch {
+    // no-cause: the identity record only helps a later chat re-login; the login itself is already stored.
+  }
 }
 
 export function deleteCloudCredentials(env: NodeJS.ProcessEnv = process.env): void {
@@ -153,16 +168,24 @@ export function toSafeCloudAuthSession(credentials: CloudCredentials): SafeCloud
   };
 }
 
+/**
+ * Merge `/api/cli/me` into stored credentials. The Console's
+ * `localInstallation.id` replaces a locally generated installation id, so
+ * calls pinned to the CLI session's installation name the one Console knows.
+ */
 export function persistMeIntoCredentials(
   credentials: CloudCredentials,
   me: {
     user?: CloudCredentials["user"];
     organization?: CloudCredentials["organization"];
     org?: CloudCredentials["organization"];
+    localInstallation?: { id?: string | null } | null;
   },
 ): CloudCredentials {
+  const installationId = me.localInstallation?.id?.trim();
   return {
     ...credentials,
+    ...(installationId ? { installationId } : {}),
     user: me.user ?? credentials.user ?? null,
     organization: me.organization ?? me.org ?? credentials.organization ?? null,
     updatedAt: new Date().toISOString(),
@@ -174,7 +197,10 @@ export function shouldPersistHydratedIdentity(previous: CloudCredentials, next: 
   const nextUserId = next.user?.id?.trim() || "";
   const previousOrgId = previous.organization?.id?.trim() || "";
   const nextOrgId = next.organization?.id?.trim() || "";
-  return Boolean((nextUserId && nextUserId !== previousUserId) || (nextOrgId && nextOrgId !== previousOrgId));
+  const installationChanged = Boolean(next.installationId && next.installationId !== previous.installationId);
+  return Boolean(
+    (nextUserId && nextUserId !== previousUserId) || (nextOrgId && nextOrgId !== previousOrgId) || installationChanged,
+  );
 }
 
 export function migrateLegacyCloudAuthStore(env: NodeJS.ProcessEnv = process.env): void {

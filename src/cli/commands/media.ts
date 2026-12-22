@@ -4,13 +4,16 @@
 
 import "reflect-metadata";
 import { existsSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename } from "node:path";
 import { z } from "zod";
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import { getContext } from "../context.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { contractDryRun, contractFail } from "../agent-contract.js";
 import { looseObjectSchema } from "../return-schemas.js";
 import { inferMediaMimeType, inferMediaType, sendMediaWithOmniCli } from "../media-send.js";
+import { NativeMediaSendError } from "../media-send-native-error.js";
 import { MEDIA_SEND_COMMAND_ACCESS } from "../media-send-access.js";
 import {
   FILE_NOT_FOUND_CODE,
@@ -67,12 +70,21 @@ export class MediaCommands {
     })
     execute?: boolean,
   ) {
+    // The daemon reads this path with its own filesystem authority, so the
+    // caller must be able to read it (use:tool:Read; a person held below the
+    // agent only inside the session workspace and temp). Checked before the
+    // existence probe so a refused path never reveals whether it exists.
     // Validation BEFORE the brake: a missing file is an execution error (exit 1),
     // not something --execute should be spent on.
-    const absPath = resolve(filePath);
+    const absPath = resolveCallerPath(filePath, "read");
     if (!existsSync(absPath)) {
       contractFail("media send", FILE_NOT_FOUND_CODE, FILE_NOT_FOUND_MESSAGE, {
         asJson,
+        diagnostic: errorDiagnostic("The source file does not exist on the local filesystem.", {
+          operation: "media send",
+          provider: "filesystem",
+          code: "ENOENT",
+        }),
         details: {
           suggestedAction: FILE_NOT_FOUND_SUGGESTED_ACTION,
         },
@@ -141,16 +153,48 @@ export class MediaCommands {
 
       if (asJson) {
         console.log(JSON.stringify(payload, null, 2));
+      } else if (sent.delivery.transport === "channel-outbound" && sent.delivery.status === "queued") {
+        console.log(`… ${sent.type} queued: ${sent.filename} (not confirmed yet: ${sent.delivery.note ?? "waiting"})`);
       } else {
         const deliverySuffix = sent.delivery.messageId ? ` (${sent.delivery.messageId})` : "";
         console.log(`✓ ${sent.type} sent: ${sent.filename}${deliverySuffix}`);
       }
+      if (!asJson && sent.delivery.transport === "channel-outbound") {
+        for (const warning of sent.delivery.warnings) console.log(`! ${warning}`);
+      }
 
       return payload;
     } catch (error) {
-      const mapped = mapMediaSendFailure(error);
+      if (error instanceof NativeMediaSendError) {
+        const code =
+          error.code === "invalid_media"
+            ? "INVALID_MEDIA"
+            : error.code === "queue_error"
+              ? "MEDIA_QUEUE_ERROR"
+              : "MEDIA_DELIVERY_FAILED";
+        contractFail("media send", code, error.message, {
+          asJson,
+          diagnostic: errorDiagnostic(error, {
+            operation: "media send",
+            provider: "channel-outbound",
+            code: error.code,
+          }),
+          details: {
+            retryable: error.retryable,
+            suggestedAction:
+              error.code === "invalid_media"
+                ? "Check the file (it must be a regular file outside the Ravi state directory, within the size limit) and re-run"
+                : "Check the channel status (ravi channels status) and re-run",
+          },
+        });
+      }
+      const mapped = mapMediaSendFailure(
+        error,
+        (channel ?? source?.channel)?.toLowerCase() === "slack" ? "slack" : "omni",
+      );
       contractFail("media send", mapped.code, mapped.message, {
         asJson,
+        diagnostic: { cause: mapped.cause, context: mapped.context },
         details: {
           retryable: mapped.retryable,
           suggestedAction: mapped.suggestedAction,

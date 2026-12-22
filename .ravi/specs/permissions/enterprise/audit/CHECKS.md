@@ -25,6 +25,10 @@ feature: audit
   coverage.
 - Runtime policy denials that are not grant-shaped emit `ravi.audit.denied`
   with a stable `blockType`, even when no `permission_denials` row is created.
+- A deny recorded in `permission_denials` keeps its `blockType` as
+  `detail.blockType` and on the event, while the reason stays
+  `[REDACTED:content length=N]`; a value that is not a snake_case code is not
+  stored (`src/permissions/denials.test.ts`, `src/bash/hook.test.ts`).
 - Allow and deny records are built by the shared `audit-provenance` builder and
   are structurally comparable.
 - A record contains no secrets, no `contextKey`, no raw credentials, and no full

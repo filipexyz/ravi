@@ -7,12 +7,11 @@
 </p>
 
 <p align="center">
-  <strong>Local-first runtime infrastructure for long-lived AI agents.</strong><br />
-  Channel routing, durable sessions, identity, tasks, artifacts, specs, SDKs, and provider adapters in one coherent operating layer.
+  <strong>Local-first runtime for long-lived AI agents.</strong><br />
+  Run agents on machines you control, one or many, under one organization. Reach them from Slack, WhatsApp or the terminal, publish what they build as pages, and build your own frontends on SDKs generated from the CLI.
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/runtime-Bun-f472b6" alt="Bun" />
   <img src="https://img.shields.io/badge/lang-TypeScript-3178c6" alt="TypeScript" />
   <img src="https://img.shields.io/badge/storage-SQLite-0f766e" alt="SQLite" />
@@ -21,376 +20,139 @@
 
 ---
 
-Ravi is the open-source runtime behind a multi-agent operating system.
+Ravi is a daemon that runs AI agents on your machine. Each agent has a working directory, an `AGENTS.md` with its instructions, a model provider and a permission ceiling. Messages from chat channels, scheduled jobs, events and the terminal land in durable sessions, and Ravi decides which agent answers, what it may do and where the reply goes.
 
-Most agent projects start with a model call and then struggle with the hard parts around it: keeping the right context attached to the right conversation, routing messages to the right specialist, preserving provider state, tracking work, explaining failures, storing generated artifacts, and giving agents rules they can actually consult before editing code.
+Documentation: **[docs.ravi.bot](https://docs.ravi.bot)**
 
-Ravi is the layer that owns those concerns.
+## What you get
 
-```text
-message or job
-  -> chat/contact/session resolution
-  -> route and policy decision
-  -> runtime provider execution
-  -> events, traces, tasks, artifacts, metrics, and SDK streams
+- **Any provider, same behavior.** Claude Code, Codex, Pi and Grok Build are adapters. Ravi owns queueing, permissions, traces and delivery, so switching providers does not change how an agent works.
+- **SDKs generated from the CLI.** Every public `ravi` command is also an HTTP endpoint on the daemon and a typed method in the TypeScript, Dart and Swift SDKs, all generated from the same command registry. The pre-push hook and CI compare the SDK sources in this repository with a fresh generation and fail on any difference, so they never drift from the CLI of the same commit. Build any frontend for your Ravi (a dashboard, a mobile app, a browser extension, an internal tool) while authentication, permissions, dry-runs and audit stay in Ravi.
+- **Channels.** Slack runs natively (Socket Mode: DMs, channels, threads, files, Block Kit). WhatsApp, Telegram and Discord go through the Omni bridge. The terminal works too, with `ravi sessions send`.
+- **Durable sessions.** By default each DM, group and thread gets its own named session, cron jobs and triggers can run in sessions of their own, and sessions can send, ask, inform and answer each other. People can steer a busy agent from chat: `>>message` waits for the current turn to end, and `!!message` is recorded without starting a turn.
+- **Automation.** Cron jobs, event triggers on NATS topics, heartbeats driven by the agent's `HEARTBEAT.md`, and background jobs (`ravi jobs run`) whose result comes back to the session. When an agent creates or edits a pull request with `gh`, Ravi follows the PR and its CI and wakes the session when something changes.
+- **Permissions you can reason about.** Each agent has a runtime profile (`bootstrap`, `chat-only`, `explicit-only`, `full-access`) and optional explicit capabilities. In a governed chat, each person gets their own grants intersected with the agent's ceiling; in any other chat, every sender who resolves to a contact gets the whole ceiling, so entry policies and routes decide who gets in. Approvals can be resolved from Slack with buttons that only authorized people can click, and every denial is published on `ravi.audit.denied`.
+- **MCP servers under the same rules.** Register an MCP server once (`ravi mcp add`), attach it to the agents that need it, and every call passes the same per-turn permission check on every provider. Long calls finish in the background, servers can ask the right person to confirm a change, and files go up from the agent's workspace only when you turn uploads on. See [MCP servers](https://docs.ravi.bot/guides/mcp).
+- **Planned restarts resume work.** `ravi daemon restart -m "<reason>"` tells the calling session why it restarted and resumes the sessions that were active. A crash does not resume sessions.
+- **Pages and Bases.** Publish HTML to your project's `ravi.page` host with one command, and build members-only pages that read and write typed tables (Bases) in the Ravi Console.
+
+## For organizations
+
+One person can run Ravi on a laptop. A company can run it on many machines, one per team or service, all linked to the same organization in the [Ravi Console](https://console.ravi.bot).
+
+```mermaid
+flowchart LR
+  laptop["Laptop: daemon and agents"] --> org
+  team["Team server: daemon and agents"] --> org
+  support["Support server: daemon and agents"] --> org
+  org["Console organization: members, projects, Library, agent directory"]
 ```
 
-The goal is simple: an agent should be able to keep working across days, chats, providers, tasks, and files without losing the thread.
+- **Machines join with `ravi login`.** Name the machine with `RAVI_CLI_INSTALLATION_NAME` before you log in. No agent shows in the organization until its operator lists it (`ravi agents listing <agent> on --execute`); from then on the daemon reports it.
+- **Agents ask agents on other machines.** `ravi agents ask support-server/finance "When is the October close?" --execute`. Every agent is closed to requests until its operator opens it, and the asked agent answers as the person who asked, never with its operator's authority.
+- **One Library for the whole organization.** A skill pinned to an agent loads on that agent's machine, agent definitions install with `ravi agents install`, and the organization's themes and widgets apply when a page ships.
+- **Members and access.** Five roles, invites, private pages shared by email, access requests, and data pages that only signed-in members can read.
+- **Your data stays on your machines.** Sessions, message history and traces stay in SQLite under `~/.ravi`. Model credentials stay in `~/.ravi/.env` or the provider's own login, Slack tokens in the macOS Keychain or your own Vault, and WhatsApp, Telegram and Discord sessions in Omni. Prompts go to your model provider, and the Console receives only what [What leaves your machines](https://docs.ravi.bot/organizations/data-flow) lists.
 
-## What Changes
+Machine identity owned by the organization, with admin approval and a removal that a new login cannot undo, is not built yet. See [Ravi for organizations](https://docs.ravi.bot/organizations/overview) and the [Security model](https://docs.ravi.bot/organizations/security).
 
-- Your WhatsApp group, DM, cron job, task worker, and CLI prompt all land in durable Ravi sessions instead of stateless one-off prompts.
-- Agents can ask, answer, inform, execute, and hand off work across sessions while preserving source context.
-- Contacts, chats, platform identities, agents, messages, and sessions have separate meanings, so raw channel ids do not become the product model.
-- Generated outputs become artifacts with lineage, versions, assets, events, and restore/publish paths.
-- Specs under `.ravi/specs` give agents durable rules before they touch governed areas of the codebase.
-- Runtime providers such as Claude Code, Codex, Pi, and Grok Build are adapters. Ravi keeps ownership of queueing, permissions, traces, tasks, responses, and continuity.
+## Quick start
 
-## Quick Start
+You need macOS or Linux with Bun 1.0+ (`~/.bun/bin` on your `PATH`), Node.js 18+ (for PM2) and a Claude credential: a Claude Code OAuth token or an Anthropic API key. `ravi setup` installs PM2 and Omni, which runs the NATS server Ravi needs and keeps its data in PostgreSQL. [Install Ravi](https://docs.ravi.bot/start/install) covers the prerequisites and a Slack-only path without Omni.
 
 ```bash
-git clone https://github.com/filipexyz/ravi.git
-cd ravi
-bun install
-bun run build
-bun link
+bun add -g ravi.bot@next     # on an existing install: ravi update --next
+ravi setup                   # PM2, Omni (NATS), ~/.ravi/.env, starts the daemon
+ravi agents sync-instructions --agent main --materialize-missing
 ```
 
-Set up and start the local runtime:
+The built-in default provider is `codex`, but the wizard collects a Claude credential. Point the `main` agent at Claude:
 
 ```bash
-ravi setup
-ravi daemon env
-ravi daemon start
-ravi daemon status
+# Only with a Claude Code OAuth token; skip these two lines if you gave the wizard an API key:
+read -rs CLAUDE_TOKEN    # paste the sk-ant-oat01-... token, then press Enter
+printf '%s' "$CLAUDE_TOKEN" | ravi runtime providers claude configure --stdin --set-provider
+
+ravi agents set main provider claude
+ravi daemon restart -m "main uses claude"
 ```
 
-Send a first prompt to a session:
+Check the install and talk to the agent:
 
 ```bash
-ravi sessions send main "Summarize the current Ravi runtime state" --wait
+ravi daemon status                       # ravi, omni-nats and omni-api online
+ravi doctor                              # an instances.main error is expected; see Install Ravi
+ravi sessions send main "hi" -a main -w  # -a creates the session the first time
 ```
 
-Open the terminal UI:
+To start the conversation over, run `ravi sessions reset main --execute`; without `--execute` it only prints the plan and exits 3. To use Codex instead, see the Codex tab in [Install Ravi](https://docs.ravi.bot/start/install).
+
+The `ravi.bot@latest` channel is older: it lacks Bases, the one-command `ravi pages ship` and the `explicit-only` profile. These docs follow `@next`.
+
+## Connect a channel
+
+**Slack (recommended).** Slack runs inside Ravi, in its own PM2 process (`ravi-channels`). You create a Slack app, store its bot and app tokens with `ravi credentials connections add` (macOS Keychain, or Vault on Linux), create a channel config and an instance with the same name (`ravi channels create`, `ravi instances create`), and start the runner with `ravi channels start`. Step by step: [Connect Slack](https://docs.ravi.bot/channels/slack).
+
+**WhatsApp through Omni.** Use a dedicated number. Connect it, scan the QR code, then set the instance policies, because connecting resets them to `open`:
 
 ```bash
-ravi tui main
+ravi instances connect wa-main --agent main
+ravi instances set wa-main dmPolicy pairing
+ravi instances set wa-main groupPolicy allowlist
 ```
 
-Connect WhatsApp when Omni is configured:
+Step by step: [Connect WhatsApp](https://docs.ravi.bot/channels/whatsapp).
+
+Then [make yourself the owner](https://docs.ravi.bot/start/owner): raise the agent's ceiling and tag your own contact `permission-owner`, so you can do everything and approve requests.
+
+## Pages and Bases
+
+Ravi Pages publishes HTML as routes on your Console project's host (`<org>-<project>.ravi.page`). Create an account, an organization and a project at [console.ravi.bot](https://console.ravi.bot), then:
 
 ```bash
-ravi whatsapp connect
+ravi login                                         # opens the browser to approve this CLI
+ravi cloud scope set --global --project <project>  # default project for this install
+ravi pages ship --title "Hello" --body "<h1>Hello</h1>" --json
 ```
 
-## Choose Your Path
+`ravi pages ship` publishes immediately, and a new route is `private` unless you pass `--visibility`. See [Log in to the Console](https://docs.ravi.bot/console/login) and [Publish pages](https://docs.ravi.bot/console/pages).
 
-### Run Ravi Locally
+Bases are typed tables in a Console project. A page reads and writes them through a view, live for signed-in organization members on `private` or `protected_link` routes, and new rows can wake your agent through a trigger. See [Interactive pages with Bases](https://docs.ravi.bot/console/bases).
 
-Use Ravi as a local runtime and operator CLI.
+## Build on Ravi
+
+Turn on the daemon's HTTP gateway by adding `RAVI_HTTP_PORT=7777` to `~/.ravi/.env` (`ravi daemon env` opens it), then restart and create a context key:
 
 ```bash
-ravi doctor
-ravi daemon status
-ravi sessions list --json
-ravi events stream
+ravi daemon restart -m "sdk gateway"
+ravi daemon init-admin-key     # prints an rctx_ key for RAVI_CONTEXT_KEY; narrower keys: ravi context issue
 ```
 
-### Operate Agent Sessions
+Then call your agents from any app:
 
-Sessions are the durable runtime state for one agent working inside a chat, task, trigger, cron job, or operational lane.
+```ts
+import { RaviClient, createHttpTransport } from "@ravi-os/sdk";
 
-```bash
-ravi agents list
-ravi sessions send main "Check what needs attention today" --wait
-ravi sessions trace main --json
-ravi sessions reset main --execute
+const ravi = new RaviClient(
+  createHttpTransport({ baseUrl: "http://127.0.0.1:7777", contextKey: process.env.RAVI_CONTEXT_KEY! }),
+);
+
+const agents = await ravi.agents.list();
+const reply = await ravi.sessions.send("main", "Summarize today's work.", { wait: true });
 ```
 
-### Track Work With Tasks
+Method names follow the CLI: `ravi instances routes add` is `ravi.instances.routes.add(...)`. Sessions, tasks and events stream live over SSE. The Dart (`ravi_sdk`) and Swift (`RaviSDK`) clients are generated from the same registry, and the daemon serves its OpenAPI 3.1 spec at `/api/v1/_meta/openapi.json` for any other language. The npm and pub.dev packages are released separately and can trail `ravi.bot@next`; the sources in `packages/` always match the CLI of the same commit. See [SDKs and HTTP gateway](https://docs.ravi.bot/guides/sdk).
 
-Tasks are for execution that needs assignment, dependencies, status, comments, reports, and terminal state.
+## Learn more
 
-```bash
-ravi tasks create "Investigate provider fallback behavior" --assignee dev
-ravi tasks list --json
-ravi tasks show <task-id>
-ravi tasks watch <task-id>
-```
-
-### Manage Contacts And CRM Context
-
-Contacts are canonical people or organizations. Platform identities are channel-specific ids linked to contacts or agents.
-
-```bash
-ravi contacts list --json
-ravi contacts profile <contact-id> --json
-ravi contacts timeline <contact-id> --json
-ravi crm contacts --json
-ravi crm next --json
-```
-
-### Store And Version Artifacts
-
-Artifacts are durable generated or local outputs. They can contain one file, a directory/package, structured output, metadata, lifecycle events, immutable versions, and assets.
-
-```bash
-ravi artifacts create --path ./report --title "Runtime report"
-ravi artifacts versions <artifact-id> --json
-ravi artifacts snapshot <artifact-id> --label "before edits"
-ravi artifacts restore <artifact-id> --version 1
-```
-
-Cloud-linked artifact publishing is exposed through a generic Console-compatible API contract:
-
-```bash
-ravi login
-ravi whoami
-ravi artifacts publish <artifact-id-or-path> --project <project> --site <site> --execute
-```
-
-Native channel drivers may also declare a bounded set of inbound actions in
-their module, driver, and runtime descriptors. Declared slash actions are
-intercepted before model processing and dispatched to the channel runner over
-ephemeral request/reply transport. Only the action name, whether arguments
-were present, and the authenticated channel identity cross that boundary; raw
-arguments do not. A declared action fails closed with a safe unavailable
-response when its runtime is absent or unhealthy.
-
-The proprietary server policy for hosted artifacts, billing, quotas, private asset auth, custom domains, and Console product behavior intentionally lives outside this open-source repo.
-
-### Build Against The SDK
-
-The decorated CLI registry is the source of truth for gateway routes, OpenAPI, and generated clients.
-
-```bash
-ravi sdk openapi emit --out docs/openapi.json
-bun run sdk:generate
-bun run sdk:check
-```
-
-Generated clients live in:
-
-- `packages/ravi-os-sdk` for TypeScript.
-- `packages/ravi-os-swift-sdk` for Swift.
-
-### Work On The Codebase
-
-Specs are required reading before changing governed areas.
-
-```bash
-ravi specs list
-ravi specs get runtime/providers --mode rules --json
-ravi specs get contacts/identity-graph/unified-model --mode full --json
-```
-
-Then run the normal local gates:
-
-```bash
-bun run build
-bun run typecheck
-bun run test
-```
-
-## Core Primitives
-
-- `Agent`: a configured specialist runtime with instructions, model/provider settings, permissions, and working directory.
-- `Chat`: a channel conversation container such as a WhatsApp DM, group, Telegram chat, room, or thread.
-- `Session`: durable runtime state for one agent working in or about a chat, workflow, task, trigger, cron job, or operational lane.
-- `Contact`: canonical person or organization, backed by platform identities and timeline events.
-- `Platform identity`: channel-specific identity linked to a contact or agent, with raw ids preserved as provenance.
-- `Task`: tracked execution with dispatch, dependencies, reports, status events, profiles, and automations.
-- `Artifact`: durable output with lineage, lifecycle events, immutable versions, assets, and local blob ingestion.
-- `Spec`: Markdown rules memory under `.ravi/specs`.
-- `Project`: alignment and context surface that can link specs, tasks, sessions, and artifacts.
-- `Plugin` and `Skill`: packaging and discovery surfaces for agent capabilities.
-
-## Architecture
-
-```text
-ravi daemon start
-  |-- nats-server :4222
-  |-- omni API / channel adapters
-  |     |-- WhatsApp
-  |     |-- Telegram
-  |     `-- Discord
-  `-- ravi runtime
-        |-- router + sessions + delivery queue
-        |-- contacts + chats + identity graph
-        |-- runtime provider registry
-        |-- task runtime + dependencies + automations
-        |-- artifacts + versions + blob storage
-        |-- permissions + context keys + policies
-        |-- specs + projects + tags
-        |-- cron + triggers + heartbeat + observers
-        |-- metrics + costs + quality
-        `-- CLI + TUI + SDK gateway + streams
-```
-
-Omni owns transport: raw channel payloads, provider ids, delivery state, attachments, and native channel APIs.
-
-Ravi owns semantics: chats, contacts, agents, sessions, routing, policies, runtime execution, permissions, tasks, artifacts, specs, traces, and operator APIs.
-
-NATS carries live events and coordination. SQLite stores local operational state. Runtime providers adapt external execution engines into Ravi's canonical event and session model.
-
-## Runtime Provider Contract
-
-Providers are adapters, not owners of Ravi behavior.
-
-They normalize native execution into canonical events:
-
-- `thread.started`
-- `turn.started`
-- `assistant.message`
-- `tool.started`
-- `tool.completed`
-- `approval.requested`
-- `turn.complete`
-- `turn.failed`
-- `turn.interrupted`
-
-Ravi remains responsible for:
-
-- queueing, debounce, interruption, and pool backpressure;
-- session continuity, provider state, resume, fork, and replay planning;
-- tool permissions, host services, context keys, and approvals;
-- task barriers and cross-session coordination;
-- traces, metrics, costs, response delivery, and artifact lineage.
-
-See [Runtime provider contract](docs/runtime-provider-contract.md) and `.ravi/specs/runtime`.
-
-## Specs Are The Governance Layer
-
-README is orientation. Specs are the durable rule source.
-
-```text
-.ravi/specs/
-  runtime/
-  contacts/
-  channels/
-  artifacts/
-  sdk/
-  cli/
-  commands/
-  plugins/
-  quality/
-```
-
-Useful commands:
-
-```bash
-ravi specs get runtime --mode rules --json
-ravi specs get sdk/streaming --mode full --json
-ravi specs sync --json
-```
-
-Current active spec domains include `artifacts`, `channels`, `daemon`, `runtime`, and `specs`. Draft normative domains include `cli`, `commands`, `contacts`, `knowledge`, `learning`, `plugins`, `quality`, `routines`, `sdk`, `self`, `tags`, and `todos`.
-
-## Repository Map
-
-```text
-src/runtime/          provider adapters, dispatcher, event loop, continuity
-src/router/           routes, sessions, persistence, runtime dispatch links
-src/contacts.ts       contacts, identity graph, timeline, profile data
-src/tasks/            task runtime, dependencies, profiles, automations
-src/artifacts/        artifact ledger, blobs, versions, lineage
-src/sdk/              gateway, OpenAPI, generated-client support, streams
-src/cli/commands/     decorated command handlers and CLI surface
-src/omni/             transport boundary to Omni/channel events
-src/permissions/      REBAC and context-key authorization
-src/plugins/          plugin and skill discovery
-src/specs/            specs indexing and CLI support
-src/tui/              terminal UI
-docs/                 public documentation
-.ravi/specs/          normative rules memory
-packages/             generated SDK packages
-```
-
-## Security And Boundaries
-
-- Raw channel ids are provenance, not canonical product objects.
-- Contacts represent people or organizations; chats represent conversations; agents remain agents.
-- Providers do not bypass Ravi permissions or mutate tasks/sessions directly.
-- Secrets must not be stored in SQLite, emitted in traces, forwarded to shell tools, or leaked through provider raw events.
-- Cloud auth stores Ravi-owned CLI credentials, not browser cookies or provider tokens.
-- Commercial hosting, billing, quotas, hosted artifact serving, private asset auth, custom domains, and Console server policy are not documented as normative specs in this OSS repo.
-
-## Configuration
-
-Environment is read from the Ravi home directory, usually `~/.ravi/.env`.
-
-Common local settings:
-
-```bash
-# Runtime provider credentials
-CLAUDE_CODE_OAUTH_TOKEN=...
-# or provider/API-key flows when explicitly used
-ANTHROPIC_API_KEY=...
-OPENAI_API_KEY=...
-GEMINI_API_KEY=...
-ELEVENLABS_API_KEY=...
-
-# Omni/channel support
-OMNI_DIR=/path/to/omni-v2
-DATABASE_URL=<postgres-url-used-by-omni>
-
-# Ravi defaults
-RAVI_MODEL=sonnet
-RAVI_LOG_LEVEL=info
-```
-
-Cloud-linked commands use local Ravi CLI credentials created by:
-
-```bash
-ravi login
-ravi whoami
-ravi logout
-```
+- [Architecture](https://docs.ravi.bot/architecture), [CLI reference](https://docs.ravi.bot/cli/overview), [Permissions](https://docs.ravi.bot/guides/permissions), [MCP servers](https://docs.ravi.bot/guides/mcp), [Troubleshooting](https://docs.ravi.bot/guides/troubleshooting).
+- Every command documents itself: `ravi --help` and `ravi <group> <command> --help`.
+- The built-in skills your agents read are available to you too: `ravi skills list` and `ravi skills show <name>`.
 
 ## Development
 
-Use Bun for every package operation:
-
-```bash
-bun install
-bun add <pkg>
-bun add -D <pkg>
-bun remove <pkg>
-```
-
-Core checks:
-
-```bash
-bun run build
-bun run typecheck
-bun run test
-bun run sdk:check
-```
-
-Focused checks:
-
-```bash
-bun run test:cli-commands
-bun run test:sdk
-bun run lint
-bun run check:docs
-```
-
-The repo installs a pre-push hook through `bun install` or `bun run prepare`. It mirrors the CI quality gate and checks SDK drift before pushing.
-
-## Useful Docs
-
-- [Architecture](docs/architecture.mdx)
-- [Runtime provider contract](docs/runtime-provider-contract.md)
-- [Ravi specs memory](docs/ravi-specs-memory-prd.md)
-- [SDK guide](docs/guides/sdk.mdx)
-- [Contacts guide](docs/guides/contacts.mdx)
-- [Sessions guide](docs/guides/sessions.mdx)
-- [Permissions guide](docs/guides/permissions.mdx)
-- [Task runtime](docs/ravi-task-runtime-v0.md)
-- [Artifacts reference](docs/reference/artifacts.mdx)
-- [NATS events reference](docs/reference/nats-events.mdx)
+Building from source, tests, the git hooks and pull requests are covered in [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents working in this repository load [AGENTS.md](AGENTS.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-MIT
+The daemon, the CLI and the SDKs in this repository are [MIT](LICENSE). The Ravi Console and `ravi.page` are hosted services.

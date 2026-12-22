@@ -5,7 +5,7 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 export const CHANNEL_OUTBOUND_CLAIM_LEASE_MS = 5 * 60 * 1_000;
 export const CHANNEL_OUTBOUND_RECEIPT_RETENTION_MS = 14 * DAY_MS;
 
-export type ChannelOutboundReceiptState = "claimed" | "sent" | "persisted" | "complete";
+export type ChannelOutboundReceiptState = "claimed" | "sent" | "persisted" | "complete" | "suppressed";
 export type ChannelOutboundReceiptErrorPhase =
   | "adapter_lookup"
   | "send"
@@ -35,6 +35,11 @@ export interface ChannelOutboundReceipt {
   persistedAt?: number;
   traceRecordedAt?: number;
   completedAt?: number;
+  suppressionReason?: string;
+  /** Permanent non-idempotent send marker, retained through every receipt phase. */
+  resendProhibited?: boolean;
+  /** Keep this canonical output identity indefinitely without changing lease retries. */
+  retainIdentity?: boolean;
   lastErrorPhase?: ChannelOutboundReceiptErrorPhase;
   lastErrorMessage?: string;
   lastErrorAt?: number;
@@ -60,6 +65,9 @@ interface ChannelOutboundReceiptRow {
   persisted_at: number | null;
   trace_recorded_at: number | null;
   completed_at: number | null;
+  suppression_reason: string | null;
+  resend_prohibited: number;
+  retain_identity: number;
   last_error_phase: ChannelOutboundReceiptErrorPhase | null;
   last_error_message: string | null;
   last_error_at: number | null;
@@ -85,6 +93,9 @@ export interface ChannelOutboundReceiptStore {
     provider: string;
     now?: number;
     leaseMs?: number;
+    /** Non-idempotent providers must never take over an ambiguous earlier send. */
+    allowExpiredTakeover?: boolean;
+    retainIdentity?: boolean;
   }): ChannelOutboundClaimResult;
   releaseClaim(input: {
     idempotencyKey: string;
@@ -109,6 +120,13 @@ export interface ChannelOutboundReceiptStore {
   ): ChannelOutboundReceipt;
   markTraceRecorded(idempotencyKey: string, recordedAt?: number): ChannelOutboundReceipt;
   markComplete(idempotencyKey: string, completedAt?: number): ChannelOutboundReceipt;
+  markSuppressed(input: {
+    idempotencyKey: string;
+    requestFingerprint: string;
+    owner: string;
+    reason: string;
+    suppressedAt?: number;
+  }): ChannelOutboundReceipt;
   markTerminalError(
     idempotencyKey: string,
     phase: ChannelOutboundReceiptErrorPhase,
@@ -122,6 +140,19 @@ export interface ChannelOutboundReceiptStore {
     failedAt?: number,
   ): ChannelOutboundReceipt | null;
   pruneExpired(cutoff: number, now?: number): number;
+  /**
+   * Releases the claim of a send the channel refused for good AND records the refusal, in one write: either both
+   * land or neither does (the caller then keeps the job instead of acknowledging it).
+   */
+  /** The refusal recorded for this key, if the channel refused it for good. */
+  getFinalFailure?(idempotencyKey: string): ChannelOutboundFinalFailure | null;
+  releaseClaimAsFinal?(input: {
+    idempotencyKey: string;
+    requestFingerprint: string;
+    owner: string;
+    error: string;
+    releasedAt?: number;
+  }): ChannelOutboundReceipt;
 }
 
 export const sqliteChannelOutboundReceiptStore: ChannelOutboundReceiptStore = {
@@ -132,14 +163,42 @@ export const sqliteChannelOutboundReceiptStore: ChannelOutboundReceiptStore = {
   markPersisted: markChannelOutboundReceiptPersisted,
   markTraceRecorded: markChannelOutboundReceiptTraceRecorded,
   markComplete: markChannelOutboundReceiptComplete,
+  markSuppressed: markChannelOutboundReceiptSuppressed,
   markTerminalError: markChannelOutboundReceiptTerminalError,
   recordError: recordChannelOutboundReceiptError,
   pruneExpired: pruneExpiredChannelOutboundReceipts,
+  releaseClaimAsFinal: releaseChannelOutboundReceiptClaimAsFinal,
+  getFinalFailure: getChannelOutboundFinalFailure,
 };
 
 export function getChannelOutboundReceipt(idempotencyKey: string): ChannelOutboundReceipt | null {
   const row = selectReceiptRow(requireText(idempotencyKey, "idempotencyKey"));
   return row ? rowToReceipt(row) : null;
+}
+
+/**
+ * Atomically inserts or claims a matching key/fingerprint for an owner.
+ * Returns acquired for that owner, busy for a competing protected claim,
+ * existing for a post-claim state, or conflict for a different fingerprint.
+ * Reacquiring as the same owner does not renew the lease. Another owner can
+ * take over an expired/absent lease only when resend has not been prohibited.
+ *
+ * Matching requests may monotonically set `resendProhibited` (no takeover and
+ * no pruning) or `retainIdentity` (no pruning, but takeover remains possible).
+ * A fingerprint conflict returns before either flag can be promoted.
+ */
+/** Latest delivered platform id recorded for a canonical message, from receipts still retained. */
+export function findChannelOutboundPlatformMessageIdByCanonicalMessageId(canonicalMessageId: string): string | null {
+  const id = canonicalMessageId.trim();
+  if (!id) return null;
+  const row = getDb()
+    .prepare(
+      `SELECT platform_message_id FROM channel_outbound_receipts
+       WHERE canonical_message_id = ? AND platform_message_id IS NOT NULL
+       ORDER BY updated_at DESC LIMIT 1`,
+    )
+    .get(id) as { platform_message_id: string | null } | undefined;
+  return row?.platform_message_id ?? null;
 }
 
 export function claimChannelOutboundReceipt(input: {
@@ -152,6 +211,8 @@ export function claimChannelOutboundReceipt(input: {
   provider: string;
   now?: number;
   leaseMs?: number;
+  allowExpiredTakeover?: boolean;
+  retainIdentity?: boolean;
 }): ChannelOutboundClaimResult {
   const database = getDb();
   const idempotencyKey = requireText(input.idempotencyKey, "idempotencyKey");
@@ -170,8 +231,8 @@ export function claimChannelOutboundReceipt(input: {
            state, provider, delivery_message_id, platform_message_id, provider_timestamp,
            canonical_message_id, claim_owner, claim_expires_at, sent_at, persisted_at,
            trace_recorded_at, completed_at, last_error_phase, last_error_message,
-           last_error_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, 'claimed', ?, NULL, NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?)`,
+           last_error_at, created_at, updated_at, resend_prohibited, retain_identity
+         ) VALUES (?, ?, ?, ?, ?, 'claimed', ?, NULL, NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?)`,
       )
       .run(
         idempotencyKey,
@@ -184,11 +245,25 @@ export function claimChannelOutboundReceipt(input: {
         claimExpiresAt,
         now,
         now,
+        input.allowExpiredTakeover === false ? 1 : 0,
+        input.retainIdentity === true ? 1 : 0,
       );
 
     let receipt = requireReceipt(idempotencyKey);
     if (receipt.requestFingerprint !== requestFingerprint) {
       return { status: "conflict", receipt };
+    }
+    if (input.allowExpiredTakeover === false && !receipt.resendProhibited) {
+      database
+        .prepare("UPDATE channel_outbound_receipts SET resend_prohibited = 1 WHERE idempotency_key = ?")
+        .run(idempotencyKey);
+      receipt = requireReceipt(idempotencyKey);
+    }
+    if (input.retainIdentity === true && !receipt.retainIdentity) {
+      database
+        .prepare("UPDATE channel_outbound_receipts SET retain_identity = 1 WHERE idempotency_key = ?")
+        .run(idempotencyKey);
+      receipt = requireReceipt(idempotencyKey);
     }
     if (receipt.state !== "claimed") {
       return { status: "existing", receipt };
@@ -196,7 +271,7 @@ export function claimChannelOutboundReceipt(input: {
     if (receipt.claimOwner === owner) {
       return { status: "acquired", receipt };
     }
-    if (receipt.claimExpiresAt !== undefined && receipt.claimExpiresAt > now) {
+    if (receipt.resendProhibited || (receipt.claimExpiresAt !== undefined && receipt.claimExpiresAt > now)) {
       return { status: "busy", receipt };
     }
 
@@ -209,6 +284,7 @@ export function claimChannelOutboundReceipt(input: {
          WHERE idempotency_key = ?
            AND request_fingerprint = ?
            AND state = 'claimed'
+           AND resend_prohibited = 0
            AND (claim_expires_at IS NULL OR claim_expires_at <= ?)`,
       )
       .run(
@@ -259,6 +335,47 @@ export function releaseChannelOutboundReceiptClaim(input: {
     );
   if (result.changes === 0) throw new Error(`Outbound receipt claim lost: ${idempotencyKey}`);
   return requireReceipt(idempotencyKey);
+}
+
+/**
+ * A send the channel refused for good: the claim is released (as for any send error) and the refusal recorded in the
+ * same transaction, so the outcome is never "released, retryable-looking" without the record that says it is final.
+ */
+export function releaseChannelOutboundReceiptClaimAsFinal(input: {
+  idempotencyKey: string;
+  requestFingerprint: string;
+  owner: string;
+  error: string;
+  releasedAt?: number;
+}): ChannelOutboundReceipt {
+  const releasedAt = finiteNumber(input.releasedAt) ?? Date.now();
+  return getDb().transaction(() => {
+    // The claim is released when this owner still holds it; the refusal is recorded either way (a claim this owner
+    // lost cannot turn a refusal the channel gave into a send to retry).
+    getDb()
+      .prepare(
+        `UPDATE channel_outbound_receipts
+         SET claim_expires_at = ?, last_error_phase = 'send', last_error_message = ?,
+             last_error_at = ?, updated_at = ?
+         WHERE idempotency_key = ? AND request_fingerprint = ?
+           AND state = 'claimed' AND claim_owner = ?`,
+      )
+      .run(
+        releasedAt,
+        requireText(input.error, "error"),
+        releasedAt,
+        releasedAt,
+        requireText(input.idempotencyKey, "idempotencyKey"),
+        requireText(input.requestFingerprint, "requestFingerprint"),
+        requireText(input.owner, "owner"),
+      );
+    recordChannelOutboundFinalFailure({
+      idempotencyKey: input.idempotencyKey,
+      error: input.error,
+      failedAt: releasedAt,
+    });
+    return requireReceipt(input.idempotencyKey);
+  })();
 }
 
 export function recordChannelOutboundSent(input: {
@@ -363,6 +480,48 @@ export function markChannelOutboundReceiptComplete(
   return requireReceipt(key);
 }
 
+/**
+ * Closes a claimed key/fingerprint by owner-checked compare-and-swap, clearing
+ * owner/lease and retaining a terminal reason without asserting a provider send.
+ * Replay with the same fingerprint and reason returns the existing tombstone;
+ * any other lost claim throws. The physical suppressed state can also retain
+ * an integrity failure: callers must interpret its reason before reporting
+ * policy suppression or allowing cleanup.
+ */
+export function markChannelOutboundReceiptSuppressed(input: {
+  idempotencyKey: string;
+  requestFingerprint: string;
+  owner: string;
+  reason: string;
+  suppressedAt?: number;
+}): ChannelOutboundReceipt {
+  const key = requireText(input.idempotencyKey, "idempotencyKey");
+  const fingerprint = requireText(input.requestFingerprint, "requestFingerprint");
+  const reason = requireText(input.reason, "reason");
+  const at = finiteNumber(input.suppressedAt) ?? Date.now();
+  const result = getDb()
+    .prepare(
+      `UPDATE channel_outbound_receipts
+       SET state = 'suppressed', suppression_reason = ?, completed_at = ?,
+           claim_owner = NULL, claim_expires_at = NULL, updated_at = ?
+       WHERE idempotency_key = ? AND request_fingerprint = ?
+         AND state = 'claimed' AND claim_owner = ?`,
+    )
+    .run(reason, at, at, key, fingerprint, requireText(input.owner, "owner"));
+  const receipt = requireReceipt(key);
+  if (
+    result.changes === 0 &&
+    !(
+      receipt.state === "suppressed" &&
+      receipt.requestFingerprint === fingerprint &&
+      receipt.suppressionReason === reason
+    )
+  ) {
+    throw new Error(`Outbound receipt claim lost: ${key}`);
+  }
+  return receipt;
+}
+
 export function markChannelOutboundReceiptTerminalError(
   idempotencyKey: string,
   phase: ChannelOutboundReceiptErrorPhase,
@@ -401,18 +560,66 @@ export function recordChannelOutboundReceiptError(
   return getChannelOutboundReceipt(key);
 }
 
+/**
+ * Removes rows last updated at/before cutoff and returns the number removed.
+ * Preserves suppressed, resend-prohibited and retain-identity rows regardless
+ * of age, plus claims whose lease is active at `now`. Both timestamps must be
+ * finite; expiring a lease does not discard the permanent retention flags.
+ */
 export function pruneExpiredChannelOutboundReceipts(cutoff: number, now = Date.now()): number {
   const normalizedCutoff = finiteNumber(cutoff);
   if (normalizedCutoff === null) throw new Error("cutoff must be a finite number");
   const normalizedNow = finiteNumber(now);
   if (normalizedNow === null) throw new Error("now must be a finite number");
-  return getDb()
+  const removed = getDb()
     .prepare(
       `DELETE FROM channel_outbound_receipts
        WHERE updated_at <= ?
+         AND state != 'suppressed'
+         AND resend_prohibited = 0
+         AND retain_identity = 0
          AND NOT (state = 'claimed' AND claim_expires_at IS NOT NULL AND claim_expires_at > ?)`,
     )
     .run(normalizedCutoff, normalizedNow).changes;
+  getDb().prepare("DELETE FROM channel_outbound_final_failures WHERE failed_at <= ?").run(normalizedCutoff);
+  return removed;
+}
+
+export interface ChannelOutboundFinalFailure {
+  idempotencyKey: string;
+  error: string;
+  failedAt: number;
+}
+
+/**
+ * A send the channel refused with a non-retryable error. The receipt's claim is released the same way as for a
+ * retryable error (`lastErrorPhase: "send"`), so the receipt alone cannot say whether the runner will try again; this
+ * record says it will not. A later send that succeeds under the same key still wins: readers check the receipt first.
+ */
+export function recordChannelOutboundFinalFailure(input: {
+  idempotencyKey: string;
+  error: string;
+  failedAt?: number;
+}): void {
+  getDb()
+    .prepare(
+      `INSERT INTO channel_outbound_final_failures (idempotency_key, error, failed_at) VALUES (?, ?, ?)
+       ON CONFLICT(idempotency_key) DO UPDATE SET error = excluded.error, failed_at = excluded.failed_at`,
+    )
+    .run(
+      requireText(input.idempotencyKey, "idempotencyKey"),
+      requireText(input.error, "error"),
+      finiteNumber(input.failedAt) ?? Date.now(),
+    );
+}
+
+export function getChannelOutboundFinalFailure(idempotencyKey: string): ChannelOutboundFinalFailure | null {
+  const row = getDb()
+    .prepare("SELECT idempotency_key, error, failed_at FROM channel_outbound_final_failures WHERE idempotency_key = ?")
+    .get(requireText(idempotencyKey, "idempotencyKey")) as
+    | { idempotency_key: string; error: string; failed_at: number }
+    | undefined;
+  return row ? { idempotencyKey: row.idempotency_key, error: row.error, failedAt: row.failed_at } : null;
 }
 
 function selectReceiptRow(idempotencyKey: string): ChannelOutboundReceiptRow | null {
@@ -429,6 +636,11 @@ function requireReceipt(idempotencyKey: string): ChannelOutboundReceipt {
   return rowToReceipt(row);
 }
 
+/**
+ * Projects SQL optional fields and permanent retention/resend flags without
+ * deriving a delivery outcome. In particular, suppressed state alone proves
+ * neither a send nor a policy disposition/cleanup permission; read its reason.
+ */
 function rowToReceipt(row: ChannelOutboundReceiptRow): ChannelOutboundReceipt {
   return {
     idempotencyKey: row.idempotency_key,
@@ -448,6 +660,9 @@ function rowToReceipt(row: ChannelOutboundReceiptRow): ChannelOutboundReceipt {
     ...(row.persisted_at !== null ? { persistedAt: row.persisted_at } : {}),
     ...(row.trace_recorded_at !== null ? { traceRecordedAt: row.trace_recorded_at } : {}),
     ...(row.completed_at !== null ? { completedAt: row.completed_at } : {}),
+    ...(row.suppression_reason ? { suppressionReason: row.suppression_reason } : {}),
+    ...(row.resend_prohibited === 1 ? { resendProhibited: true } : {}),
+    ...(row.retain_identity === 1 ? { retainIdentity: true } : {}),
     ...(row.last_error_phase ? { lastErrorPhase: row.last_error_phase } : {}),
     ...(row.last_error_message ? { lastErrorMessage: row.last_error_message } : {}),
     ...(row.last_error_at !== null ? { lastErrorAt: row.last_error_at } : {}),

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import type { ConsoleApiClient } from "../cloud-auth/client.js";
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
+import { makeFifo, probeInChild } from "../fs/fifo-probe.js";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
 import {
   createArtifact,
@@ -877,3 +878,19 @@ async function requestBodySize(body: RequestInit["body"]): Promise<number> {
   if (ArrayBuffer.isView(body)) return body.byteLength;
   return 0;
 }
+
+describe("a named pipe never parks the artifact publisher", () => {
+  it("refuses a FIFO as the package target without blocking (real mkfifo, child process with a hard timeout)", async () => {
+    const dir = await tempDir();
+    const pipe = join(dir, "pipe");
+    makeFifo(pipe);
+    const result = probeInChild(
+      `import { buildArtifactPackageManifest } from "./src/artifacts/publish-client.ts";
+try { await buildArtifactPackageManifest(process.env.P!); console.log("BUILT"); }
+catch (e) { console.log((e as { code?: string }).code ?? "error"); }`,
+      { P: pipe },
+    );
+    expect(result.blocked).toBe(false);
+    expect(result.stdout).toBe("PAYLOAD_INVALID");
+  }, 20_000);
+});

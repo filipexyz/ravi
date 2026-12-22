@@ -1,8 +1,34 @@
 import { getContact, getContactDetails, resolvePlatformIdentity, type PlatformIdentity } from "../contacts.js";
-import { canWithCapabilities } from "../permissions/capability-snapshot.js";
 import { materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
+import { askSnapshotSource } from "../permissions/source/snapshot-ask.js";
+
+/**
+ * How one channel turns a verified platform sender into a contact. A channel
+ * whose identities are scoped in a way the generic lookup cannot read (Slack
+ * workspaces and their aliases) registers its own; every other channel uses the
+ * generic platform-identity lookup below.
+ */
+export type GrantorIdentityResolver = (input: {
+  readonly senderId: string;
+  /** Other forms of the same verified sender id (for example a namespaced LID). */
+  readonly senderAliases?: readonly string[];
+  readonly instanceId?: string | null;
+  readonly accountId?: string;
+}) => Pick<PlatformIdentity, "ownerType" | "ownerId"> | null;
+
+const identityResolvers = new Map<string, GrantorIdentityResolver>();
+
+export function registerGrantorIdentityResolver(channel: string, resolver: GrantorIdentityResolver): void {
+  identityResolvers.set(channel.trim().toLowerCase(), resolver);
+}
+
+export function unregisterGrantorIdentityResolver(channel: string): void {
+  identityResolvers.delete(channel.trim().toLowerCase());
+}
 
 export interface ApprovalGrantorInput {
+  /** Other forms of the same verified sender id; the channel's own lookup decides what they mean. */
+  readonly senderAliases?: readonly string[];
   readonly channel: string;
   readonly accountId?: string;
   readonly instanceId?: string | null;
@@ -23,13 +49,40 @@ export interface ApprovalGrantorResult {
  * Server-side grantor gate. Reuses the live permission materializer + capability
  * matcher. Button values, emoji, and client claims are not consulted here.
  */
+/**
+ * The owner of a verified platform sender, by the same channel lookup the grantor gate uses, and nothing more: no
+ * permission is checked. Null when the sender is missing, unknown, ambiguous or not a contact or agent.
+ */
+export function resolveVerifiedSenderOwner(
+  input: Pick<ApprovalGrantorInput, "channel" | "accountId" | "instanceId" | "senderId" | "senderAliases">,
+): Pick<PlatformIdentity, "ownerType" | "ownerId"> | null {
+  const senderId = input.senderId?.trim();
+  if (!senderId) return null;
+  const channelResolver = identityResolvers.get(input.channel.trim().toLowerCase());
+  const identity = channelResolver
+    ? channelResolver({
+        senderId,
+        ...(input.senderAliases?.length ? { senderAliases: input.senderAliases } : {}),
+        ...(input.instanceId !== undefined ? { instanceId: input.instanceId } : {}),
+        ...(input.accountId ? { accountId: input.accountId } : {}),
+      })
+    : resolveGrantorIdentity(
+        input.channel,
+        [senderId, ...(input.senderAliases ?? [])],
+        [input.instanceId, input.accountId, ""],
+      );
+  if (!identity?.ownerType || !identity.ownerId || (identity.ownerType !== "contact" && identity.ownerType !== "agent"))
+    return null;
+  return identity;
+}
+
 export function actorCanGrantRequestedPermission(input: ApprovalGrantorInput): ApprovalGrantorResult {
   const senderId = input.senderId?.trim();
   if (!senderId) {
     return { allowed: false, reason: "missing_actor" };
   }
 
-  const identity = resolveGrantorIdentity(input.channel, senderId, [input.instanceId, input.accountId, ""]);
+  const identity = resolveVerifiedSenderOwner(input);
   if (
     !identity?.ownerType ||
     !identity.ownerId ||
@@ -42,10 +95,14 @@ export function actorCanGrantRequestedPermission(input: ApprovalGrantorInput): A
   const permission = input.permission?.trim();
   const objectType = input.objectType?.trim();
   const objectId = input.objectId?.trim();
-  const allowed =
+  // Asked of the permission source, which holds the snapshot rule: a source that cannot answer is a NO here (a gate that
+  // can only open something never opens on a failed read). No ask is incomplete: a half-asked capability is the full-access
+  // question, as before.
+  const asked =
     permission && objectType && objectId
-      ? canWithCapabilities(capabilities, permission, objectType, objectId)
-      : canWithCapabilities(capabilities, "admin", "system", "*");
+      ? { permission, objectType, objectId }
+      : { permission: "admin", objectType: "system", objectId: "*" };
+  const allowed = askSnapshotSource(capabilities, [asked]);
 
   return {
     allowed,
@@ -57,25 +114,42 @@ export function actorCanGrantRequestedPermission(input: ApprovalGrantorInput): A
 
 function resolveGrantorIdentity(
   channel: string,
-  senderId: string,
+  senderIds: readonly string[],
   instanceCandidates: Array<string | null | undefined>,
 ): Pick<PlatformIdentity, "ownerType" | "ownerId"> | null {
+  const senderId = senderIds[0] ?? "";
   const seen = new Set<string>();
-  for (const candidate of instanceCandidates) {
-    const instanceId = candidate?.trim() ?? "";
-    const key = `${channel}:${instanceId}:${senderId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const identity =
-      typeof resolvePlatformIdentity === "function"
-        ? resolvePlatformIdentity({
-            channel,
-            instanceId,
-            platformUserId: senderId,
-          })
-        : null;
-    if (identity?.ownerType && identity.ownerId) return identity;
+  // A namespaced sender (`lid:...`) is only its own identity: its bare digits are not a phone
+  // number and must not be looked up as one, neither as an identity nor as a contact below.
+  const namespaced = senderIds.some((id) => id.startsWith("lid:"));
+  const lookupIds = namespaced ? senderIds.filter((id) => id.startsWith("lid:")) : senderIds;
+  const owners = new Map<string, Pick<PlatformIdentity, "ownerType" | "ownerId">>();
+  for (const platformUserId of lookupIds) {
+    for (const candidate of instanceCandidates) {
+      const instanceId = candidate?.trim() ?? "";
+      const key = `${channel}:${instanceId}:${platformUserId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const identity =
+        typeof resolvePlatformIdentity === "function"
+          ? resolvePlatformIdentity({
+              channel,
+              instanceId,
+              platformUserId,
+            })
+          : null;
+      if (identity?.ownerType && identity.ownerId) {
+        owners.set(`${identity.ownerType}:${identity.ownerId}`, identity);
+      }
+    }
   }
+  // One verified sender, one owner. Forms of the same sender that resolve to different owners
+  // (a bare number and its namespaced `lid:` form) are ambiguous, and ambiguity never authorizes.
+  if (owners.size > 1) return null;
+  const [only] = owners.values();
+  if (only) return only;
+
+  if (namespaced) return null;
 
   // Prefer the canonical details lookup. `getContact` is a thin export and is
   // sometimes replaced by leaked bun test mocks that return a dummy object.

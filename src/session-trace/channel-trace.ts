@@ -53,6 +53,9 @@ export type RouteRejectionReason =
   | "group_allowlist_pending"
   | "dm_closed"
   | "dm_pairing_pending"
+  | "dm_owner_session_non_owner"
+  /** The installation has no owner, its grace period is over and the close switch is on (error code NO_OWNER). */
+  | "dm_no_owner_closed"
   | "agent_contact_scope_denied"
   | "agent_actor_observed";
 
@@ -495,6 +498,7 @@ export function recordResponseEmittedTrace(input: RecordResponseEmittedTraceInpu
     sessionName: input.sessionName,
     agentId: session.agentId,
     eventType: "response.emitted",
+    turnId: input.response.traceTurnId,
     eventGroup: "response",
     status: "emitted",
     timestamp: input.timestamp,
@@ -503,7 +507,9 @@ export function recordResponseEmittedTrace(input: RecordResponseEmittedTraceInpu
       emitId: input.response._emitId,
       target: input.response.target,
       textLen: responseText?.length ?? 0,
+      mediaCount: input.response.content?.filter((part) => part.type === "media").length ?? 0,
       hasError: Boolean(input.response.error),
+      responsePhase: input.response.metadata?.item?.phase,
     },
     preview: previewText(responseText),
     error: input.response.error,
@@ -531,6 +537,7 @@ export function recordDeliveryTrace(input: RecordDeliveryTraceInput): SessionEve
     agentId: session.agentId,
     eventType,
     eventGroup: "delivery",
+    turnId: cleanText(input.delivery.traceTurnId) ?? input.response?.traceTurnId,
     status,
     timestamp: input.timestamp,
     ...sourceFields,
@@ -545,10 +552,12 @@ export function recordDeliveryTrace(input: RecordDeliveryTraceInput): SessionEve
       platformMessageId: input.delivery.platformMessageId,
       providerMessageId: input.delivery.providerMessageId,
       providerTimestamp: input.delivery.providerTimestamp,
-      responsePhase: input.delivery.responsePhase,
+      responsePhase: input.delivery.responsePhase ?? input.response?.metadata?.item?.phase,
       idempotencyKey: input.delivery.idempotencyKey,
       target,
       textLen: input.delivery.textLen,
+      mediaCount: input.delivery.contentType === "media" ? 1 : (cleanNumber(input.delivery.mediaCount) ?? 0),
+      hasError: Boolean(error || input.response?.error),
       deliveredAt: input.delivery.deliveredAt,
       instanceId: input.delivery.instanceId,
       channelChatId: input.delivery.chatId,

@@ -1,23 +1,39 @@
 import { randomBytes } from "node:crypto";
+import { bridgeContextLive } from "../bridge/authority.js";
 import {
   dbCreateContext,
   dbGetContext,
   dbGetContextByKey,
   dbGetContextByKeyReadOnly,
+  dbListActiveActorProjections,
+  dbListChildContexts,
   dbListContexts,
   dbTouchContext,
-  dbUpdateContextRuntimeState,
+  dbUpdateContextMetadata,
   dbRevokeContextCascade,
   type ContextCapability,
   type ContextRecord,
   type ContextSource,
   type RevokeContextResult,
 } from "../router/router-db.js";
-import { canWithCapabilityContext, materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
+import { materializeSubjectCapabilities } from "../permissions/provider-runtime.js";
+import { isCompleteCandidate } from "../permissions/source/candidate.js";
+import { askResourceSource } from "../permissions/source/resource-ask.js";
+import {
+  contextRestsOnContactGrant,
+  contextRestsOnProfile,
+  dropCallerSuppliedTurnLimits,
+  inheritedTurnLimits,
+  relayCallerContextIdOf,
+} from "../permissions/source/lineage.js";
 import { TURN_SCOPED_AUTHORITY_KIND } from "../permissions/delegation.js";
+import { isRuntimeContextLive } from "./context-liveness.js";
+import { isJobContinuationContext } from "./job-continuation-meta.js";
 import {
   capabilityNotGrantedByParentError,
   delegatedAgentIdRequiredError,
+  delegatedSessionActorRequiresSessionError,
+  delegatedSessionActorUnavailableError,
   delegatedSessionBindingsMustBePairedError,
   identityDelegationRequiresAdminError,
 } from "./context-errors.js";
@@ -51,12 +67,6 @@ export interface CreateRuntimeContextInput {
   contextKey?: string;
 }
 
-export interface GetOrCreateAgentRuntimeContextInput
-  extends Omit<CreateRuntimeContextInput, "kind" | "agentId" | "sessionKey"> {
-  agentId: string;
-  sessionKey: string;
-}
-
 export interface IssueRuntimeContextInput {
   parent: ContextRecord;
   cliName: string;
@@ -73,6 +83,13 @@ export interface IssueRuntimeContextInput {
     agentId: string;
     sessionKey?: string;
     sessionName?: string;
+    /**
+     * Project the verified human actor of the target session's live turn onto
+     * the child. Only a runtime-issued `turn-runtime` context whose actor is a
+     * resolved contact qualifies; otherwise issuance fails closed. The child
+     * never outlives that turn.
+     */
+    projectSessionActor?: boolean;
   };
 }
 
@@ -93,56 +110,6 @@ export function createRuntimeContext(input: CreateRuntimeContextInput): ContextR
   });
 }
 
-export function getOrCreateAgentRuntimeContext(input: GetOrCreateAgentRuntimeContextInput): ContextRecord {
-  const now = Date.now();
-  const reusable = findLiveAgentRuntimeContext({
-    agentId: input.agentId,
-    sessionKey: input.sessionKey,
-    now,
-  });
-
-  if (reusable) {
-    return dbUpdateContextRuntimeState(
-      reusable.contextId,
-      {
-        sessionName: input.sessionName,
-        source: input.source,
-        metadata: input.metadata,
-      },
-      now,
-    );
-  }
-
-  return createRuntimeContext({
-    ...input,
-    kind: "agent-runtime",
-    agentId: input.agentId,
-    sessionKey: input.sessionKey,
-  });
-}
-
-export function findLiveAgentRuntimeContext(input: {
-  agentId: string;
-  sessionKey: string;
-  now?: number;
-}): ContextRecord | null {
-  const now = input.now ?? Date.now();
-  const contexts = dbListContexts({
-    agentId: input.agentId,
-    sessionKey: input.sessionKey,
-    kind: "agent-runtime",
-    includeInactive: false,
-  }).filter((ctx) => isContextLive(ctx, now));
-
-  contexts.sort((a, b) => {
-    const aUsed = a.lastUsedAt ?? a.createdAt;
-    const bUsed = b.lastUsedAt ?? b.createdAt;
-    return bUsed - aUsed || b.createdAt - a.createdAt;
-  });
-
-  return contexts[0] ?? null;
-}
-
 /**
  * Authority kinds that occupy a single runtime session slot.
  *
@@ -161,20 +128,30 @@ function sessionSlotAuthorityKinds(): string[] {
  *
  * Used by every path that hands the session's authority slot back: turn abort,
  * provider-policy recovery, prompt-too-long reset, context-window recovery and
- * explicit session resets. The lookup covers both the current `turn-runtime`
- * kind and the legacy `agent-runtime` kind, and is done per kind so the
- * `(session_key, kind)` index stays usable.
+ * explicit session resets. Cascading cleanup also owns still-live derived
+ * credentials whose turn root already completed; no history scan is needed.
+ * Ordinary launch reclamation (`cascade: false`) preserves their independent TTLs.
  */
 export function revokeAgentRuntimeContextsForSession(
   sessionKey: string,
   options: RevokeRuntimeContextOptions = {},
 ): RevokeContextResult[] {
   const now = Date.now();
-  const contexts = sessionSlotAuthorityKinds()
-    .flatMap((kind) => dbListContexts({ sessionKey, kind, includeInactive: false }))
-    .filter((ctx) => isContextLive(ctx, now));
+  const slotKinds = sessionSlotAuthorityKinds();
+  const contexts = dbListContexts({ sessionKey, includeInactive: false }).filter(
+    (context) =>
+      isContextLive(context, now) &&
+      (slotKinds.includes(context.kind) ||
+        (options.cascade !== false && typeof context.metadata?.parentContextId === "string")),
+  );
+  const liveContextIds = new Set(contexts.map((context) => context.contextId));
+  const roots = contexts.filter((context) => {
+    const parentContextId = context.metadata?.parentContextId;
+    return typeof parentContextId !== "string" || !liveContextIds.has(parentContextId);
+  });
 
-  return contexts.map((ctx) =>
+  const targets = options.cascade === false ? contexts : roots;
+  return targets.map((ctx) =>
     revokeRuntimeContext(ctx.contextId, {
       cascade: options.cascade,
       reason: options.reason ?? "session_context_reset",
@@ -196,7 +173,9 @@ export function revokeLiveRuntimeContextsForAgent(
   agentId: string,
   options: RevokeRuntimeContextOptions = {},
 ): RevokeContextResult[] {
-  const contexts = dbListContexts({ agentId, includeInactive: false });
+  const contexts = dbListContexts({ agentId, includeInactive: false }).filter(
+    (context) => !context.metadata?.bridgeTurnId,
+  );
   const liveContextIds = new Set(contexts.map((context) => context.contextId));
   const roots = contexts.filter((context) => {
     const parentContextId = context.metadata?.parentContextId;
@@ -212,18 +191,105 @@ export function revokeLiveRuntimeContextsForAgent(
   );
 }
 
+/**
+ * Revoke live authority snapshots whose user overlay used one contact grant.
+ *
+ * `grantRef` is the `<profile>@<scope>` entry the turn recorded for the contact grants that governed it.
+ * Like agent permission reductions, a revoked grant must stop authorizing
+ * immediately instead of lasting until the turn ends.
+ */
+export function revokeLiveRuntimeContextsForContactGrant(
+  contactId: string,
+  grantRef: string,
+  options: RevokeRuntimeContextOptions = {},
+): RevokeContextResult[] {
+  const contexts = dbListContexts({ includeInactive: false }).filter((context) =>
+    contextRestsOnContactGrant(context.metadata, contactId, grantRef),
+  );
+  const matchingIds = new Set(contexts.map((context) => context.contextId));
+  const roots = contexts.filter((context) => {
+    const parentContextId = context.metadata?.parentContextId;
+    return typeof parentContextId !== "string" || !matchingIds.has(parentContextId);
+  });
+
+  return roots.map((context) =>
+    revokeRuntimeContext(context.contextId, {
+      cascade: options.cascade,
+      reason: options.reason ?? "contact_grant_revoked",
+      revokedAt: options.revokedAt,
+    }),
+  );
+}
+
+/** A definition is shared by every holder; narrowing it invalidates all of its snapshots. */
+export function revokeLiveRuntimeContextsForPermissionProfile(profile: string): RevokeContextResult[] {
+  // Turn rotation can leave issued children alive after their root is revoked.
+  // Retain historical lineage while finding every still-live dependent.
+  const all = dbListContexts({ includeInactive: true });
+  const contexts = all.filter((context) => contextRestsOnProfile(context, profile));
+  const matchingIds = new Set(contexts.map((context) => context.contextId));
+  const dependents = new Map<string, string[]>();
+  for (const context of all) {
+    for (const parent of [
+      context.metadata?.parentContextId,
+      readActorProjectionSourceContextId(context.metadata),
+      relayCallerContextIdOf(context.metadata),
+    ]) {
+      if (typeof parent !== "string") continue;
+      const children = dependents.get(parent) ?? [];
+      children.push(context.contextId);
+      dependents.set(parent, children);
+    }
+  }
+  const queue = [...matchingIds];
+  for (let index = 0; index < queue.length; index++) {
+    for (const child of dependents.get(queue[index]!) ?? []) {
+      if (matchingIds.has(child)) continue;
+      matchingIds.add(child);
+      queue.push(child);
+    }
+  }
+  const now = Date.now();
+  // Historical callers remain available for queued relays after ordinary turn
+  // rotation. Mark this authority withdrawal separately so they cannot lend the
+  // removed capabilities to a new relay after the profile update commits.
+  for (const context of all) {
+    if (!matchingIds.has(context.contextId)) continue;
+    dbUpdateContextMetadata(context.contextId, { ...context.metadata, permissionProfileRevokedAt: now });
+  }
+  const live = all.filter((context) => matchingIds.has(context.contextId) && isContextLive(context, now));
+  const liveIds = new Set(live.map((context) => context.contextId));
+  return live
+    .filter((context) => {
+      const parent = context.metadata?.parentContextId;
+      return typeof parent !== "string" || !liveIds.has(parent);
+    })
+    .map((context) => revokeRuntimeContext(context.contextId, { reason: "permission_profile_reduced" }));
+}
+
 export function snapshotAgentCapabilities(agentId: string): ContextCapability[] {
   return dedupeCapabilities(materializeSubjectCapabilities("agent", agentId));
 }
 
 export function resolveRuntimeContext(
   contextKey: string,
-  options?: { touch?: boolean; readOnly?: boolean },
+  options?: {
+    touch?: boolean;
+    readOnly?: boolean;
+    /**
+     * A turn context held for a running detached job (`jobs/continuation.ts`)
+     * resolves only for callers that run it through the CLI command gate (the
+     * gateway and the local CLI). Everyone else gets `null`, as if revoked.
+     */
+    allowJobContinuation?: boolean;
+  },
 ): ContextRecord | null {
   const record = options?.readOnly ? dbGetContextByKeyReadOnly(contextKey) : dbGetContextByKey(contextKey);
   if (!record) return null;
+  if (!bridgeContextLive(record.metadata)) return null;
   if (record.revokedAt && record.revokedAt <= Date.now()) return null;
   if (record.expiresAt && record.expiresAt <= Date.now()) return null;
+  if (!options?.allowJobContinuation && isJobContinuationContext(record)) return null;
 
   if (!options?.readOnly && options?.touch !== false) {
     const lastUsedAt = Date.now();
@@ -231,6 +297,21 @@ export function resolveRuntimeContext(
     record.lastUsedAt = lastUsedAt;
   }
 
+  return record;
+}
+
+/**
+ * Same liveness rules as `resolveRuntimeContext`, for a record the caller
+ * already holds by id. The registry keeps only key hashes, so a record read by
+ * id can no longer be re-resolved through its key.
+ */
+export function resolveRuntimeContextById(contextId: string): ContextRecord | null {
+  const record = dbGetContext(contextId);
+  if (!record) return null;
+  if (!bridgeContextLive(record.metadata)) return null;
+  if (record.revokedAt && record.revokedAt <= Date.now()) return null;
+  if (record.expiresAt && record.expiresAt <= Date.now()) return null;
+  if (isJobContinuationContext(record)) return null;
   return record;
 }
 
@@ -242,12 +323,14 @@ export function resolveRuntimeContextOrThrow(
   if (!record) {
     throw new Error("Context not found");
   }
+  if (!bridgeContextLive(record.metadata)) throw new Error("Bridge context revoked or expired");
   if (record.revokedAt && record.revokedAt <= Date.now()) {
     throw new Error("Context revoked");
   }
   if (record.expiresAt && record.expiresAt <= Date.now()) {
     throw new Error("Context expired");
   }
+  if (isJobContinuationContext(record)) throw new Error("Context revoked");
 
   if (!options?.readOnly && options?.touch !== false) {
     const lastUsedAt = Date.now();
@@ -266,7 +349,16 @@ export function getRuntimeContextFromEnv(env: NodeJS.ProcessEnv = process.env): 
 
 export function issueRuntimeContext(input: IssueRuntimeContextInput): ContextRecord {
   const now = Date.now();
+  if (!isRuntimeContextLive(input.parent, now)) {
+    throw new Error(`Parent context ${input.parent.contextId} is revoked or expired`);
+  }
+  if (input.parent.metadata?.bridgeTurnId && (input.identity || input.kind === "turn-runtime"))
+    throw new Error("Bridge children cannot replace their session identity or become a root turn");
   const delegatedIdentity = input.identity ? resolveDelegatedIdentity(input.parent, input.identity) : undefined;
+  const sessionActor =
+    delegatedIdentity && input.identity?.projectSessionActor
+      ? resolveDelegatedSessionActor(delegatedIdentity, now)
+      : undefined;
   const identity = delegatedIdentity ?? {
     agentId: input.parent.agentId,
     sessionKey: input.parent.sessionKey,
@@ -278,10 +370,18 @@ export function issueRuntimeContext(input: IssueRuntimeContextInput): ContextRec
   ]);
 
   for (const capability of requestedCapabilities) {
-    if (!canWithCapabilityContext(input.parent, capability.permission, capability.objectType, capability.objectId)) {
+    // A half-asked capability (an empty permission, object type or object id) is never granted: refused here with the
+    // same error as before, without asking the source (which would answer "invalid query", a different failure).
+    if (
+      !isCompleteCandidate(capability) ||
+      !askResourceSource({ kind: "context", context: input.parent }, capability.permission, capability.objectType, [
+        capability.objectId,
+      ])
+    ) {
       throw capabilityNotGrantedByParentError(capability);
     }
   }
+  const limits = inheritedTurnLimits(input.parent);
 
   return createRuntimeContext({
     kind: input.kind ?? "cli-runtime",
@@ -289,7 +389,7 @@ export function issueRuntimeContext(input: IssueRuntimeContextInput): ContextRec
     sessionKey: identity.sessionKey,
     sessionName: identity.sessionName,
     source: input.identity ? undefined : input.parent.source,
-    capabilities: requestedCapabilities,
+    capabilities: dedupeCapabilities([...requestedCapabilities, ...limits.capabilities]),
     metadata: buildDerivedContextMetadata(
       input.parent,
       input.cliName,
@@ -297,8 +397,12 @@ export function issueRuntimeContext(input: IssueRuntimeContextInput): ContextRec
       input.inheritCapabilities,
       now,
       delegatedIdentity,
+      sessionActor?.metadata,
     ),
-    expiresAt: resolveChildExpiresAt(input.parent.expiresAt, input.ttlMs, now),
+    expiresAt: capExpiresAt(
+      resolveChildExpiresAt(input.parent.expiresAt, input.ttlMs, now),
+      sessionActor?.source.expiresAt,
+    ),
   });
 }
 
@@ -312,11 +416,73 @@ export function revokeRuntimeContext(
   contextId: string,
   options: RevokeRuntimeContextOptions = {},
 ): RevokeContextResult {
-  return dbRevokeContextCascade(contextId, {
+  const result = dbRevokeContextCascade(contextId, {
     revokedAt: options.revokedAt,
     cascade: options.cascade,
     reason: options.reason,
   });
+  // Independent of `cascade`: a projection borrows the source turn's actor, so
+  // it can never outlive that turn, even when lineage descendants are kept.
+  revokeDependentActorProjections(result, options);
+  return result;
+}
+
+/**
+ * Revoke what hangs off a context without revoking the context itself: its
+ * actor projections always, its lineage descendants when `cascade`. Used when a
+ * turn ends while a detached job it registered still runs: the turn context is
+ * held for the job (`jobs/continuation.ts`), but nothing that borrowed the
+ * turn's authority outlives the turn.
+ */
+export function revokeRuntimeContextDependents(
+  contextId: string,
+  options: RevokeRuntimeContextOptions = {},
+): ContextRecord[] {
+  const root = dbGetContext(contextId);
+  if (!root) return [];
+  const revoked: ContextRecord[] = [];
+  if (options.cascade) {
+    const children = dbListChildContexts(contextId).filter((ctx) => ctx.contextId !== contextId);
+    for (const child of children) {
+      if (dbGetContext(child.contextId)?.revokedAt) continue;
+      const nested = revokeRuntimeContext(child.contextId, { ...options, cascade: true });
+      revoked.push(nested.context, ...nested.cascaded);
+    }
+  }
+  const result: RevokeContextResult = { context: root, cascaded: [], revokedAt: options.revokedAt ?? Date.now() };
+  revokeDependentActorProjections(result, options);
+  revoked.push(...result.cascaded);
+  return revoked;
+}
+
+/**
+ * A child that projects a delegated session's actor depends on that session's
+ * turn context as well as on its issuing parent: revoking the turn (or any of
+ * its ancestors) must revoke the projection too, not leave it live until TTL.
+ */
+function revokeDependentActorProjections(result: RevokeContextResult, options: RevokeRuntimeContextOptions): void {
+  const revokedIds = new Set([result.context.contextId, ...result.cascaded.map((ctx) => ctx.contextId)]);
+  // Indexed lookup: scanning every live context here stalled the event loop on
+  // every turn end (04/12). The metadata check stays as the authority filter.
+  const dependents = dbListActiveActorProjections([...revokedIds]).filter((ctx) => {
+    const sourceContextId = readActorProjectionSourceContextId(ctx.metadata);
+    return sourceContextId !== null && revokedIds.has(sourceContextId) && !revokedIds.has(ctx.contextId);
+  });
+  for (const dependent of dependents) {
+    if (dbGetContext(dependent.contextId)?.revokedAt) continue;
+    const nested = revokeRuntimeContext(dependent.contextId, {
+      ...options,
+      reason: options.reason ?? "actor_projection_source_revoked",
+    });
+    result.cascaded.push(nested.context, ...nested.cascaded);
+  }
+}
+
+function readActorProjectionSourceContextId(metadata: Record<string, unknown> | undefined): string | null {
+  const projection = metadata?.actorProjection;
+  if (!projection || typeof projection !== "object" || Array.isArray(projection)) return null;
+  const sourceContextId = (projection as Record<string, unknown>).sourceContextId;
+  return typeof sourceContextId === "string" ? sourceContextId : null;
 }
 
 export interface ContextLineage {
@@ -388,10 +554,6 @@ export function listLiveAdminContexts(): ContextRecord[] {
   });
 }
 
-export function hasLiveAdminContext(): boolean {
-  return listLiveAdminContexts().length > 0;
-}
-
 function dedupeCapabilities(capabilities: ContextCapability[]): ContextCapability[] {
   const seen = new Set<string>();
   const result: ContextCapability[] = [];
@@ -421,6 +583,7 @@ function buildDerivedContextMetadata(
     sessionKey?: string;
     sessionName?: string;
   },
+  sessionActorMetadata?: Record<string, unknown>,
 ): Record<string, unknown> {
   const derived: Record<string, unknown> = {
     parentContextId: parent.contextId,
@@ -449,7 +612,105 @@ function buildDerivedContextMetadata(
     }
   }
 
+  // The borrowed approval origin and its marker are host-owned, like the lineage
+  // below: a CLI child cannot replace where its approvals are asked, nor hide
+  // that it borrowed it.
+  delete derived.approvalSource;
+  if (approvalSource !== undefined) derived.approvalSource = approvalSource;
+  // Host-set at the channel entry only (`isDirectHumanTurn`): a child context never carries it, whatever the caller passed.
+  delete derived.directHumanTurn;
+  delete derived.approvalSourceOnly;
+  // Lineage is host-owned. A CLI child must not erase its ancestry and pose
+  // as a runtime-issued human turn when it dispatches a relay or bootstrap.
+  if (parent.metadata?.approvalSourceOnly === true) derived.approvalSourceOnly = true;
+  derived.parentContextId = parent.contextId;
+  derived.parentContextKind = parent.kind;
+  derived.issuedFor = cliName;
+  derived.issuedAt = now;
+  derived.issuanceMode = inheritCapabilities ? "inherit" : "explicit";
+
+  // Applied last so caller-supplied metadata can never forge the projected actor.
+  if (sessionActorMetadata) {
+    for (const key of PROJECTED_SESSION_ACTOR_KEYS) {
+      delete derived[key];
+    }
+    delete derived.actorProjection;
+    Object.assign(derived, sessionActorMetadata);
+  }
+
+  // The marks that hold a turn below its agent are host-owned like the lineage:
+  // a child carries the parent's, and caller-supplied metadata cannot forge or drop them.
+  dropCallerSuppliedTurnLimits(derived);
+  Object.assign(derived, inheritedTurnLimits(parent).metadata);
+
+  // A child cannot discard or replace the parent's live bridge lease.
+  for (const key of Object.keys(derived)) if (key.startsWith("bridge")) delete derived[key];
+  if (parent.metadata?.bridgeTurnId) {
+    for (const [key, value] of Object.entries(parent.metadata))
+      if (key.startsWith("bridge") || key.startsWith("console")) derived[key] = value;
+    derived.authorityResolver = "console-bridge-v2";
+  }
   return derived;
+}
+
+const PROJECTED_SESSION_ACTOR_KEYS = [
+  "actorPrincipal",
+  "actorResolution",
+  "actorDisplayName",
+  "consoleUserId",
+  "consoleOrgId",
+] as const;
+
+/**
+ * Resolve the verified human actor of a delegated session from its live
+ * runtime-issued turn context. Fails closed unless the actor is a resolved
+ * contact; the projection is never reconstructed from traces or env.
+ */
+function resolveDelegatedSessionActor(
+  identity: { agentId: string; sessionKey?: string; sessionName?: string },
+  now: number,
+): { source: ContextRecord; metadata: Record<string, unknown> } {
+  if (!identity.sessionKey) throw delegatedSessionActorRequiresSessionError();
+
+  const turns = dbListContexts({
+    agentId: identity.agentId,
+    sessionKey: identity.sessionKey,
+    kind: TURN_SCOPED_AUTHORITY_KIND,
+    includeInactive: false,
+  })
+    .filter((ctx) => isContextLive(ctx, now))
+    .sort((a, b) => b.createdAt - a.createdAt);
+  const source = turns[0];
+  if (!source) throw delegatedSessionActorUnavailableError("no_live_turn");
+
+  const sourceMetadata = source.metadata ?? {};
+  const actorPrincipal = sourceMetadata.actorPrincipal;
+  if (sourceMetadata.actorResolution !== "resolved") {
+    throw delegatedSessionActorUnavailableError("actor_not_resolved");
+  }
+  if (typeof actorPrincipal !== "string" || !actorPrincipal.startsWith("contact:")) {
+    throw delegatedSessionActorUnavailableError("actor_not_human");
+  }
+
+  const metadata: Record<string, unknown> = {};
+  for (const key of PROJECTED_SESSION_ACTOR_KEYS) {
+    const value = sourceMetadata[key];
+    if (typeof value === "string" && value) metadata[key] = value;
+  }
+  metadata.actorProjection = {
+    source: "delegated-session-turn",
+    sourceContextId: source.contextId,
+    agentId: identity.agentId,
+    sessionKey: identity.sessionKey,
+    projectedAt: now,
+  };
+  return { source, metadata };
+}
+
+function capExpiresAt(expiresAt: number | undefined, cap: number | undefined): number | undefined {
+  if (cap === undefined) return expiresAt;
+  if (expiresAt === undefined) return cap;
+  return Math.min(expiresAt, cap);
 }
 
 function resolveDelegatedIdentity(
@@ -458,9 +719,10 @@ function resolveDelegatedIdentity(
     agentId: string;
     sessionKey?: string;
     sessionName?: string;
+    projectSessionActor?: boolean;
   },
 ): { agentId: string; sessionKey?: string; sessionName?: string } {
-  if (!canWithCapabilityContext(parent, "admin", "system", "*")) {
+  if (!askResourceSource({ kind: "context", context: parent }, "admin", "system", ["*"])) {
     throw identityDelegationRequiresAdminError();
   }
 

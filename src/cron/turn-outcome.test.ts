@@ -23,6 +23,19 @@ describe("parseRuntimeSessionName", () => {
 });
 
 describe("parseCronTurnOutcome", () => {
+  it("settles permanent intake drops while leaving retryable dispatch refusals pending", () => {
+    const event = {
+      topic: "ravi.session.main.runtime",
+      data: {
+        type: "dispatch.dropped",
+        reason: "intake_failed:no_agent",
+        _turnProvenance: { ...cronProvenance("job"), cronRunId: "run" },
+      },
+    };
+    expect(parseCronTurnOutcome(event)).toMatchObject({ kind: "failed", jobId: "job", runId: "run" });
+    expect(parseCronTurnOutcome({ ...event, data: { ...event.data, reason: "capacity" } })).toBeNull();
+  });
+
   it("ignores non-terminal runtime events", () => {
     for (const type of ["assistant.message", "tool.start", "status", "silent", "text.delta"]) {
       expect(parseCronTurnOutcome({ topic: "ravi.session.main.runtime", data: { type } })).toBeNull();
@@ -54,6 +67,22 @@ describe("parseCronTurnOutcome", () => {
       jobId: "481e4008",
       error: "400 The requested model 'gpt-5.3-codex-spark' is not supported.",
     });
+  });
+
+  it("leaves the run open when the runtime re-runs the same input as a new turn", () => {
+    const silentFailure = {
+      type: "turn.failed",
+      provider: "pi",
+      error: "Provider produced no model output for 180000ms.",
+      recoverable: true,
+      reason: "provider_turn_inactive",
+      _turnProvenance: cronProvenance("aa70c391"),
+    };
+    expect(
+      parseCronTurnOutcome({ topic: "ravi.session.journal.runtime", data: { ...silentFailure, turnReplayed: true } }),
+    ).toBeNull();
+    // Without the replay the failure is the run's outcome, as before.
+    expect(parseCronTurnOutcome({ topic: "ravi.session.journal.runtime", data: silentFailure })?.kind).toBe("failed");
   });
 
   it("maps a completed cron turn", () => {

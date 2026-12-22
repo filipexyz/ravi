@@ -1,4 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { isOrdinaryTurnCompletionRevocation } from "../../runtime/context-revocation.js";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => mock.restore());
 
@@ -73,6 +75,7 @@ let authorizeResult:
       };
     }
   | undefined;
+let lastIssuedIdentity: Record<string, unknown> | undefined;
 let issuedContext:
   | {
       contextId: string;
@@ -184,6 +187,7 @@ let resolvedSession:
       totalTokens?: number;
     }
   | undefined;
+let registeredSessions: Array<NonNullable<typeof resolvedSession>> = [];
 let commandSkillGateDecision:
   | {
       allowed: boolean;
@@ -195,16 +199,7 @@ let commandSkillGateDecision:
   | undefined;
 let commandSkillGateCalls: Array<Record<string, unknown>> = [];
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   ...actualCliContextModule,
@@ -229,9 +224,10 @@ mock.module("../../runtime/context-registry.js", () => ({
   },
   issueRuntimeContext: (input: {
     parent?: { capabilities?: Array<{ permission: string; objectType: string; objectId: string }> };
-    identity?: { agentId?: string; sessionKey?: string; sessionName?: string };
+    identity?: { agentId?: string; sessionKey?: string; sessionName?: string; projectSessionActor?: boolean };
     cliName?: string;
   }) => {
+    lastIssuedIdentity = input.identity;
     if (input.identity) {
       const hasAdmin = (input.parent?.capabilities ?? []).some(
         (capability) =>
@@ -308,6 +304,11 @@ mock.module("../../router/sessions.js", () => ({
     resolvedSession && (resolvedSession.sessionKey === nameOrKey || resolvedSession.name === nameOrKey)
       ? resolvedSession
       : actualRouterSessionsModule.resolveSession(nameOrKey),
+
+  getSession: (sessionKey: string) =>
+    [resolvedSession, ...registeredSessions].find((session) => session?.sessionKey === sessionKey) ?? null,
+  getSessionByName: (name: string) =>
+    [resolvedSession, ...registeredSessions].find((session) => session?.name === name) ?? null,
 }));
 
 mock.module("../../approval/service.js", () => ({
@@ -377,6 +378,8 @@ describe("ContextCommands", () => {
     inlineContext = undefined;
     authorizeResult = undefined;
     issuedContext = undefined;
+    lastIssuedIdentity = undefined;
+    registeredSessions = [];
     resolvedContext = {
       contextId: "ctx_123",
       contextKey: "rctx_parent_123",
@@ -943,7 +946,151 @@ describe("ContextCommands", () => {
     expect((caught as InstanceType<typeof ContractError>).details.suggestedAction).toContain("agent:main:");
   });
 
-  it("issues a delegated child context when the parent has admin:system:*", () => {
+  function issueDelegated(sessionKey: string, sessionName: string, withSessionActor = false) {
+    const command = new ContextCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+      return {
+        payload: command.issue(
+          "bridge",
+          undefined,
+          undefined,
+          false,
+          true,
+          "main",
+          sessionKey,
+          sessionName,
+          withSessionActor,
+        ) as unknown as Record<string, unknown>,
+        caught: undefined as unknown,
+      };
+    } catch (error) {
+      return { payload: undefined, caught: error };
+    } finally {
+      console.log = originalLog;
+    }
+  }
+
+  function grantAdminParent() {
+    resolvedContext = {
+      ...resolvedContext!,
+      capabilities: [{ permission: "admin", objectType: "system", objectId: "*" }],
+    };
+  }
+
+  it("accepts a registered named session whose bare key is owned by --as-agent", () => {
+    listedAgents = [{ id: "main", cwd: "/tmp/ravi-main" }];
+    grantAdminParent();
+    resolvedSession = {
+      sessionKey: "workspace-pages",
+      name: "workspace-pages",
+      agentId: "main",
+      agentCwd: "/tmp/ravi-main",
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const { payload, caught } = issueDelegated("workspace-pages", "workspace-pages", true);
+
+    expect(caught).toBeUndefined();
+    expect(payload).toMatchObject({ agentId: "main", sessionKey: "workspace-pages", sessionName: "workspace-pages" });
+    expect(lastIssuedIdentity).toEqual({
+      agentId: "main",
+      sessionKey: "workspace-pages",
+      sessionName: "workspace-pages",
+      projectSessionActor: true,
+    });
+  });
+
+  it("rejects a registered bare key owned by another agent", () => {
+    listedAgents = [{ id: "main", cwd: "/tmp/ravi-main" }];
+    grantAdminParent();
+    resolvedSession = {
+      sessionKey: "workspace-pages",
+      name: "workspace-pages",
+      agentId: "other",
+      agentCwd: "/tmp/ravi-other",
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const { caught } = issueDelegated("workspace-pages", "workspace-pages", true);
+
+    expect(caught).toMatchObject({ code: "USAGE_ERROR", message: "Delegated session does not belong to agent main" });
+  });
+
+  it("rejects an unregistered bare key", () => {
+    listedAgents = [{ id: "main", cwd: "/tmp/ravi-main" }];
+    grantAdminParent();
+
+    const { caught } = issueDelegated("not-registered-anywhere", "not-registered-anywhere");
+
+    expect(caught).toMatchObject({ code: "USAGE_ERROR", message: "Delegated session key must belong to agent main" });
+  });
+
+  it("rejects a session name that names a different registered session than the key", () => {
+    listedAgents = [{ id: "main", cwd: "/tmp/ravi-main" }];
+    grantAdminParent();
+    resolvedSession = {
+      sessionKey: "workspace-pages",
+      name: "workspace-pages",
+      agentId: "main",
+      agentCwd: "/tmp/ravi-main",
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+    registeredSessions = [{ ...resolvedSession, sessionKey: "agent:main:main", name: "main" }];
+
+    const { caught } = issueDelegated("workspace-pages", "main", true);
+
+    expect(caught).toMatchObject({
+      code: "USAGE_ERROR",
+      message: "--as-session-name main does not name the session of --as-session-key",
+    });
+  });
+
+  it("rejects an unregistered key paired with the name of a registered session", () => {
+    listedAgents = [{ id: "main", cwd: "/tmp/ravi-main" }];
+    grantAdminParent();
+    resolvedSession = {
+      sessionKey: "workspace-pages",
+      name: "workspace-pages",
+      agentId: "main",
+      agentCwd: "/tmp/ravi-main",
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const { caught } = issueDelegated("agent:main:new-session", "workspace-pages", true);
+
+    expect(caught).toMatchObject({
+      code: "USAGE_ERROR",
+      message: "--as-session-name workspace-pages does not name the session of --as-session-key",
+    });
+  });
+
+  it("rejects a registered key paired with a name the session does not carry", () => {
+    listedAgents = [{ id: "main", cwd: "/tmp/ravi-main" }];
+    grantAdminParent();
+    resolvedSession = {
+      sessionKey: "workspace-pages",
+      name: "workspace-pages",
+      agentId: "main",
+      agentCwd: "/tmp/ravi-main",
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const { caught } = issueDelegated("workspace-pages", "unregistered-name", true);
+
+    expect(caught).toMatchObject({
+      code: "USAGE_ERROR",
+      message: "--as-session-name unregistered-name does not name the session of --as-session-key",
+    });
+  });
+
+  it("issues a delegated child context when the parent has admin:system:*", async () => {
     listedAgents = [{ id: "main", cwd: "/tmp/ravi-main" }];
     resolvedSession = {
       sessionKey: "agent:main:main",
@@ -997,6 +1144,76 @@ describe("ContextCommands", () => {
     const printed = JSON.parse(lines[0] ?? "{}");
     expect(printed.agentId).toBe("main");
     expect(printed.sessionKey).toBe("agent:main:main");
+    expect(printed.warnings).toEqual([expect.stringContaining("--with-session-actor")]);
+    const { contextIssueReturnSchema } = await import("./operational-return-schemas.js");
+    expect(contextIssueReturnSchema.safeParse(printed).success).toBe(true);
+  });
+
+  it("returns USAGE_ERROR when --with-session-actor has no delegated session", () => {
+    listedAgents = [{ id: "main", cwd: "/tmp/ravi-main" }];
+    const command = new ContextCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    let caught: unknown;
+    try {
+      command.issue("nba", undefined, undefined, false, true, "main", undefined, undefined, true);
+    } catch (error) {
+      caught = error;
+    } finally {
+      console.log = originalLog;
+    }
+
+    expect(caught).toBeInstanceOf(ContractError);
+    expect(caught).toMatchObject({
+      code: "USAGE_ERROR",
+      exitCode: 2,
+      message: "--with-session-actor requires a delegated session binding",
+    });
+    expect(lastIssuedIdentity).toBeUndefined();
+  });
+
+  it("forwards --with-session-actor as an explicit session actor projection request", () => {
+    listedAgents = [{ id: "main", cwd: "/tmp/ravi-main" }];
+    resolvedSession = {
+      sessionKey: "agent:main:main",
+      name: "main",
+      agentId: "main",
+      agentCwd: "/tmp/ravi-main",
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+    resolvedContext = {
+      ...resolvedContext!,
+      capabilities: [{ permission: "admin", objectType: "system", objectId: "*" }],
+    };
+    const command = new ContextCommands();
+    const originalLog = console.log;
+    console.log = () => {};
+    let payload: Record<string, unknown>;
+    try {
+      payload = command.issue(
+        "nba",
+        undefined,
+        undefined,
+        false,
+        true,
+        "main",
+        "agent:main:main",
+        "main",
+        true,
+      ) as unknown as Record<string, unknown>;
+    } finally {
+      console.log = originalLog;
+    }
+
+    expect(payload.warnings).toBeUndefined();
+
+    expect(lastIssuedIdentity).toEqual({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionName: "main",
+      projectSessionActor: true,
+    });
   });
 
   it("revokes a context and prints the updated state in --json mode", () => {
@@ -1007,14 +1224,15 @@ describe("ContextCommands", () => {
 
     const command = new ContextCommands();
     const lines: string[] = [];
-    const errors: string[] = [];
+    // Every argument of every call: a second argument is printed too, so it has to be seen here.
+    const errors: unknown[][] = [];
     const originalLog = console.log;
     const originalError = console.error;
     console.log = (value?: unknown) => {
       lines.push(String(value));
     };
-    console.error = (value?: unknown) => {
-      errors.push(String(value));
+    console.error = (...args: unknown[]) => {
+      errors.push(args);
     };
 
     try {
@@ -1034,8 +1252,17 @@ describe("ContextCommands", () => {
       cascaded: [],
       revokedAt: 5000,
     });
-    expect(revokedCalls.at(-1)).toEqual({ contextId: "ctx_123", options: { cascade: false, reason: undefined } });
-    expect(errors.join("\n")).toContain("--no-cascade leaves descendant contexts active");
+    expect(revokedCalls.at(-1)).toEqual({
+      contextId: "ctx_123",
+      options: { cascade: false, reason: "context_revoked" },
+    });
+    // One call with one argument, the whole text: no sentence of it can change, grow or go, and nothing can be
+    // printed beside it, without this case failing. The spec quotes it and names the case behind each sentence.
+    expect(errors).toEqual([
+      [
+        "WARNING: --no-cascade does not cascade the revoke through this context's lineage. An ordinary child rctx_* key is not revoked by it: to end one, revoke it or revoke without --no-cascade. Actor projections whose source is this context are still revoked.",
+      ],
+    ]);
   });
 
   it("fails on malformed capability specs", () => {
@@ -1171,7 +1398,7 @@ describe("ContextCommands", () => {
     it("publishes executable deny audit events for non-bootstrap executables", async () => {
       const result = await callCodexBashHook({
         tool_input: {
-          command: "node -v",
+          command: "python3 -V",
         },
       });
 
@@ -1179,7 +1406,7 @@ describe("ContextCommands", () => {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
           permissionDecision: "deny",
-          permissionDecisionReason: "Permission denied: agent:codex cannot execute: node",
+          permissionDecisionReason: "Permission denied: agent:codex cannot execute: python3",
         },
       });
       expect(publishedAuditEvents).toEqual([
@@ -1188,10 +1415,10 @@ describe("ContextCommands", () => {
           data: expect.objectContaining({
             type: "executable",
             agentId: "codex",
-            denied: "node",
-            reason: "[REDACTED:content length=51]",
-            dedupeKey: "audit.denied:executable:codex:node:[REDACTED:content length=51]",
-            detail: { commandChars: 7 },
+            denied: "python3",
+            reason: "[REDACTED:content length=54]",
+            dedupeKey: "audit.denied:executable:codex:python3:[REDACTED:content length=54]",
+            detail: { commandChars: 10 },
             context: expect.objectContaining({
               contextId: "ctx_codex",
               kind: "agent-runtime",
@@ -1204,7 +1431,7 @@ describe("ContextCommands", () => {
         },
       ]);
       expect(JSON.stringify(publishedAuditEvents[0].data)).not.toContain("rctx_codex");
-      expect(JSON.stringify(publishedAuditEvents[0].data)).not.toContain("node -v");
+      expect(JSON.stringify(publishedAuditEvents[0].data)).not.toContain("python3 -V");
     });
 
     it("publishes env spoofing audit events", async () => {
@@ -1551,10 +1778,26 @@ describe("ContextCommands", () => {
       };
 
       expect(thrown).toBeUndefined();
-      expect(revokedCalls).toEqual([{ contextId: "ctx_123", options: { cascade: true, reason: undefined } }]);
+      expect(revokedCalls).toEqual([{ contextId: "ctx_123", options: { cascade: true, reason: "context_revoked" } }]);
       expect(result).toMatchObject(expectedPayload);
       expect(JSON.parse(logs[0] ?? "{}")).toMatchObject(expectedPayload);
     });
+
+    it.each(["turn_context_completed", "turn_context_rotated", "stale_turn_context_reclaimed"])(
+      "public revoke --reason %s stays an explicit authority withdrawal",
+      (reason) => {
+        revokedContext = { ...fetchedContext!, revokedAt: 5000 };
+        const command = new ContextCommands();
+        const { thrown } = captureContractCall(() => command.revoke("ctx_123", true, `  ${reason}  `, true));
+        expect(thrown).toBeUndefined();
+        const options = revokedCalls.at(-1)?.options as { cascade: boolean; reason: string };
+        expect(options).toEqual({ cascade: false, reason: `context_revoked: ${reason}` });
+        // The free-text audit note must not become the host's completion
+        // signal, which would admit queued human handoffs after revocation.
+        expect(isOrdinaryTurnCompletionRevocation(reason)).toBe(true);
+        expect(isOrdinaryTurnCompletionRevocation(options.reason)).toBe(false);
+      },
+    );
 
     it("emits CONTEXT_NOT_FOUND on revoke of an unknown context before any mutation", () => {
       fetchedContext = undefined;

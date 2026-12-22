@@ -6,8 +6,12 @@
  */
 
 import type { Statement } from "bun:sqlite";
+import { getRecentHistory } from "../db.js";
 import { toPersistedChannelContext, type ChannelContext } from "../channels/context.js";
-import type { SessionEntry } from "./types.js";
+import { getContact } from "../contacts.js";
+import { buildSessionKey } from "./session-key.js";
+import type { DmScope, SessionEntry } from "./types.js";
+import { findOpenThreadIdentity, renameThreadSessionNames } from "./thread-identity.js";
 import {
   dbCreateSessionChatSubscription,
   dbDetachSessionChatSubscription,
@@ -15,8 +19,11 @@ import {
   dbGetChat,
   dbGetSessionOutputAttachment,
   dbGetInstanceByInstanceId,
+  dbListRoutesBySessionName,
   dbListSessionChatSubscriptions,
-  dbRenameRouteSessionName,
+  dbGetAgent,
+  dbRenameRouteSessionNameForIds,
+  getDefaultDmScope,
   dbSetSessionOutputAttachment,
   getDb,
   getDbChanges,
@@ -28,6 +35,13 @@ import {
 } from "./router-db.js";
 import { executeWrite } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
+import { clearSessionReads } from "../knowledge/store/turn-reads.js";
+import {
+  isTriggerOwnSessionKey,
+  looksLikeTriggerSessionKey,
+  triggerOfSessionKey,
+  triggerOwnSessionName,
+} from "../triggers/authority.js";
 
 const log = logger.child("router:sessions");
 
@@ -43,7 +57,10 @@ interface SessionRow {
   sdk_session_id: string | null;
   runtime_provider: string | null;
   runtime_provider_override: string | null;
+  runtime_provider_config_revision: number;
   runtime_session_json: string | null;
+  history_reset_after_id: number | null;
+  trigger_owner_lent_at: number | null;
   runtime_session_display_id: string | null;
   agent_id: string;
   agent_cwd: string;
@@ -89,7 +106,10 @@ function rowToEntry(row: SessionRow): SessionEntry {
     name: row.name ?? undefined,
     runtimeProvider: row.runtime_provider ?? undefined,
     runtimeProviderOverride: row.runtime_provider_override ?? undefined,
+    runtimeProviderConfigRevision: row.runtime_provider_config_revision ?? 0,
     runtimeSessionParams,
+    historyResetAfterId: row.history_reset_after_id ?? undefined,
+    triggerOwnerLentAt: row.trigger_owner_lent_at ?? undefined,
     runtimeSessionDisplayId: row.runtime_session_display_id ?? undefined,
     providerSessionId,
     sdkSessionId: row.sdk_session_id ?? undefined,
@@ -145,6 +165,7 @@ interface SessionStatements {
   updateProviderState: Statement;
   updateRuntimeProviderOnly: Statement;
   updateRuntimeProviderOverride: Statement;
+  bumpRuntimeProviderConfigRevision: Statement;
   clearProviderState: Statement;
   updateTokens: Statement;
   updateName: Statement;
@@ -160,6 +181,9 @@ interface SessionStatements {
   updateModelOverride: Statement;
   updateEffortOverride: Statement;
   updateThinkingLevel: Statement;
+  restoreRuntimeConfigIfOwned: Statement;
+  runtimeConfigOwned: Statement;
+  clearProviderStateIfRuntimeConfigOwned: Statement;
 }
 
 export interface SessionTurnUsage {
@@ -168,12 +192,15 @@ export interface SessionTurnUsage {
   startedAt: number;
   completedAt: number | null;
   durationMs: number | null;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
-  effectiveContextTokens: number;
-  costUsd: number;
+  /** `null` = the provider reported no usage for this turn: render `unknown`, never `0`. */
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheCreationTokens: number | null;
+  effectiveContextTokens: number | null;
+  costUsd: number | null;
+  /** `incomplete` when the turn ended with commentary and no final utterance. */
+  outputState: string | null;
 }
 
 export interface SessionRecentTurnUsage {
@@ -185,6 +212,8 @@ export interface SessionRecentTurnUsage {
   effectiveContextTokensMax: number;
   durationMsAvg: number | null;
   costUsdTotal: number;
+  /** Finished turns in the window (any status) with no reported usage; never summed as zero. */
+  unknownUsageTurns: number;
 }
 
 export interface SessionTurnUsageSummary {
@@ -271,7 +300,10 @@ function getStatements(): SessionStatements {
       "UPDATE sessions SET runtime_provider = ?, updated_at = ? WHERE session_key = ?",
     ),
     updateRuntimeProviderOverride: db.prepare(
-      "UPDATE sessions SET runtime_provider_override = ?, updated_at = ? WHERE session_key = ?",
+      "UPDATE sessions SET runtime_provider_override = ?, runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?",
+    ),
+    bumpRuntimeProviderConfigRevision: db.prepare(
+      "UPDATE sessions SET runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?",
     ),
     clearProviderState: db.prepare(
       "UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL, updated_at = ? WHERE session_key = ?",
@@ -281,7 +313,7 @@ function getStatements(): SessionStatements {
         input_tokens = input_tokens + ?,
         output_tokens = output_tokens + ?,
         total_tokens = total_tokens + ?,
-        context_tokens = ?,
+        context_tokens = COALESCE(?, context_tokens),
         updated_at = ?
       WHERE session_key = ?
     `),
@@ -299,9 +331,26 @@ function getStatements(): SessionStatements {
     updateThreadId: db.prepare("UPDATE sessions SET last_thread_id = ?, updated_at = ? WHERE session_key = ?"),
     updateDisplayName: db.prepare("UPDATE sessions SET display_name = ?, updated_at = ? WHERE session_key = ?"),
     updateContext: db.prepare("UPDATE sessions SET last_context = ?, updated_at = ? WHERE session_key = ?"),
-    updateModelOverride: db.prepare("UPDATE sessions SET model_override = ?, updated_at = ? WHERE session_key = ?"),
-    updateEffortOverride: db.prepare("UPDATE sessions SET effort_override = ?, updated_at = ? WHERE session_key = ?"),
-    updateThinkingLevel: db.prepare("UPDATE sessions SET thinking_level = ?, updated_at = ? WHERE session_key = ?"),
+    updateModelOverride: db.prepare("UPDATE sessions SET model_override = ? WHERE session_key = ?"),
+    updateEffortOverride: db.prepare("UPDATE sessions SET effort_override = ? WHERE session_key = ?"),
+    updateThinkingLevel: db.prepare("UPDATE sessions SET thinking_level = ? WHERE session_key = ?"),
+    restoreRuntimeConfigIfOwned: db.prepare(
+      `UPDATE sessions SET
+        runtime_provider_override = ?, model_override = ?, effort_override = ?, thinking_level = ?,
+        runtime_provider_config_revision = runtime_provider_config_revision + 1
+      WHERE session_key = ? AND runtime_provider_config_revision = ?
+        AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
+    ),
+    runtimeConfigOwned: db.prepare(
+      `SELECT 1 FROM sessions
+      WHERE session_key = ? AND runtime_provider_config_revision = ?
+        AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
+    ),
+    clearProviderStateIfRuntimeConfigOwned: db.prepare(
+      `UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL
+      WHERE session_key = ? AND runtime_provider_config_revision = ?
+        AND runtime_provider_override IS ? AND model_override IS ? AND effort_override IS ? AND thinking_level IS ?`,
+    ),
   };
   statementsDbPath = currentDbPath;
 
@@ -313,13 +362,66 @@ function getStatements(): SessionStatements {
 // ============================================================================
 
 /**
- * Get or create a session entry
+ * A session key only the trigger runner may create: `agent:<agent>:trigger:<id>`
+ * and its `:key:<hash>` form. A session under such a key is one a trigger
+ * created, which is what lends the trigger owner's authority in Bases, so no
+ * session created from a name someone chose may take one.
+ */
+export function isReservedSessionKey(sessionKey: string): boolean {
+  return triggerOfSessionKey(sessionKey) !== null;
+}
+
+/** Refusal to create a session under a key reserved for the trigger runner. */
+export class ReservedSessionKeyError extends Error {
+  readonly code = "SESSION_KEY_RESERVED" as const;
+  constructor(public readonly sessionKey: string) {
+    super(`Session key ${sessionKey} is reserved for the trigger that creates it; use another session name.`);
+    this.name = "ReservedSessionKeyError";
+  }
+}
+
+/**
+ * Whether a session may not go by this name.
+ *
+ * - A trigger's own session goes by one name, its key (`triggerOwnSessionName`),
+ *   and nothing else. The name is therefore never free for another session to
+ *   take, while the own session exists or after it is deleted: what was stored
+ *   under that name stays that trigger's.
+ * - No other session goes by a name spelled like a trigger's session key,
+ *   unless it is that session's own key. Names and keys share one namespace
+ *   (a session is found by either), so a session going by the key a trigger's
+ *   session has, or will have, would be taken for it by whatever looks it up
+ *   by name first.
+ */
+export function isSessionNameReserved(sessionKey: string, name: string): boolean {
+  const trimmed = name.trim();
+  if (isTriggerOwnSessionKey(sessionKey)) return trimmed !== triggerOwnSessionName(sessionKey);
+  return trimmed !== sessionKey && looksLikeTriggerSessionKey(trimmed);
+}
+
+function assertSessionMayTakeName(sessionKey: string, name: string): void {
+  if (!isSessionNameReserved(sessionKey, name)) return;
+  if (isTriggerOwnSessionKey(sessionKey)) {
+    throw new Error(`A trigger's own session goes by its own name only: ${triggerOwnSessionName(sessionKey)}`);
+  }
+  throw new Error(`Session name ${name.trim()} is reserved for the trigger's session with that key`);
+}
+
+export interface CreateSessionOptions {
+  /** The trigger runner creating a trigger's own session. Nothing else sets this. */
+  triggerRunner?: boolean;
+}
+
+/**
+ * Get or create a session entry. An existing session is returned whatever its
+ * key; a new one under a reserved key is created for the trigger runner only.
  */
 export function getOrCreateSession(
   sessionKey: string,
   agentId: string,
   agentCwd: string,
   defaults?: Partial<SessionEntry>,
+  options: CreateSessionOptions = {},
 ): SessionEntry {
   const s = getStatements();
   const existing = s.getByKey.get(sessionKey) as SessionRow | undefined;
@@ -343,10 +445,17 @@ export function getOrCreateSession(
     return rowToEntry(existing);
   }
 
+  if (!options.triggerRunner && isReservedSessionKey(sessionKey)) {
+    throw new ReservedSessionKeyError(sessionKey);
+  }
+  if (defaults?.name) assertSessionMayTakeName(sessionKey, defaults.name);
+  // A trigger's own session goes by its own name, whatever the caller left out.
+  const name = isTriggerOwnSessionKey(sessionKey) ? triggerOwnSessionName(sessionKey) : (defaults?.name ?? null);
+
   const now = Date.now();
   s.upsert.run(
     sessionKey,
-    defaults?.name ?? null,
+    name,
     defaults?.providerSessionId ?? defaults?.sdkSessionId ?? null,
     defaults?.runtimeProvider ?? null,
     defaults?.runtimeProviderOverride ?? null,
@@ -500,11 +609,16 @@ export function updateSessionRuntimeProviderOverride(
   runtimeProvider: SessionEntry["runtimeProviderOverride"] | null,
 ): void {
   const s = getStatements();
-  s.updateRuntimeProviderOverride.run(runtimeProvider ?? null, Date.now(), sessionKey);
+  s.updateRuntimeProviderOverride.run(runtimeProvider ?? null, sessionKey);
   log.debug("Updated session runtime provider override", {
     sessionKey,
     runtimeProvider,
   });
+}
+
+/** Invalidate prior launch snapshots when administrative selection is rematerialized. */
+export function bumpSessionRuntimeProviderConfigRevision(sessionKey: string): void {
+  getStatements().bumpRuntimeProviderConfigRevision.run(sessionKey);
 }
 
 export function updateProviderSessionId(
@@ -519,6 +633,33 @@ export function updateProviderSessionId(
   updateSdkSessionId(sessionKey, providerSessionId);
 }
 
+/**
+ * Records that a turn in this session runs with its trigger's owner's
+ * authority, answering to no chat. Written before that turn starts and kept
+ * with the session's history: from then on the session answers to no chat,
+ * whoever is attached to it later, until a reset drops the history
+ * (`resetSession`). Returns whether the session now carries the mark; a turn
+ * whose mark could not be written must not lend anything.
+ */
+export function markSessionTriggerOwnerLent(sessionKey: string): boolean {
+  getDb()
+    .prepare("UPDATE sessions SET trigger_owner_lent_at = ? WHERE session_key = ? AND trigger_owner_lent_at IS NULL")
+    .run(Date.now(), sessionKey);
+  return sessionHoldsTriggerOwnerHistory(sessionKey);
+}
+
+/**
+ * Whether this session's history holds what a turn read with its trigger's
+ * owner's authority: read for nobody but the owner, so no chat is answered
+ * from it.
+ */
+export function sessionHoldsTriggerOwnerHistory(sessionKey: string): boolean {
+  const row = getDb()
+    .prepare("SELECT trigger_owner_lent_at AS at FROM sessions WHERE session_key = ?")
+    .get(sessionKey) as { at: number | null } | undefined;
+  return typeof row?.at === "number";
+}
+
 export function clearProviderSession(sessionKey: string): void {
   const s = getStatements();
   s.clearProviderState.run(Date.now(), sessionKey);
@@ -526,11 +667,149 @@ export function clearProviderSession(sessionKey: string): void {
 }
 
 /**
- * Update token usage
+ * Drop the stored provider session because the session's runtime configuration changed (a new provider
+ * pin). Configuration is not activity: `updated_at` orders recent sessions and picks a chat's latest
+ * session, so restoring a pin must not move the session to the top.
  */
-export function updateTokens(sessionKey: string, input: number, output: number, context?: number): void {
+export function clearProviderSessionForConfigChange(sessionKey: string): void {
+  getDb()
+    .prepare(
+      "UPDATE sessions SET sdk_session_id = NULL, runtime_provider = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL WHERE session_key = ?",
+    )
+    .run(sessionKey);
+  log.debug("Cleared provider session state for a runtime config change", { sessionKey });
+}
+
+/**
+ * Administrative rematerialize (agents set / --propagate): point a session at the agent's runtime
+ * provider and invalidate prior launch snapshots, optionally dropping the stored provider session.
+ *
+ * Configuration is not activity: `updated_at` orders "recent sessions" and picks the latest session
+ * of a chat, so an admin sweep over hundreds of sessions must not move them to the top or change
+ * which session a chat resolves to.
+ */
+export function rematerializeSessionRuntimeProviderQuietly(
+  sessionKey: string,
+  runtimeProvider: SessionEntry["runtimeProvider"],
+  options: { clearStoredSession: boolean },
+): void {
+  const sql = options.clearStoredSession
+    ? "UPDATE sessions SET sdk_session_id = NULL, runtime_session_json = NULL, runtime_session_display_id = NULL, runtime_provider = ?, runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?"
+    : "UPDATE sessions SET runtime_provider = ?, runtime_provider_config_revision = runtime_provider_config_revision + 1 WHERE session_key = ?";
+  getDb()
+    .prepare(sql)
+    .run(runtimeProvider ?? null, sessionKey);
+  log.debug("Rematerialized session runtime provider", {
+    sessionKey,
+    runtimeProvider,
+    clearedStoredSession: options.clearStoredSession,
+  });
+}
+
+/** The four runtime-config override axes an atomic update owns while its probe runs. */
+export interface SessionRuntimeConfigSnapshot {
+  runtimeProviderOverride: string | null;
+  modelOverride: string | null;
+  effortOverride: string | null;
+  thinkingLevel: string | null;
+}
+
+function runtimeConfigOwnershipParams(
+  sessionKey: string,
+  ownedRevision: number,
+  written: SessionRuntimeConfigSnapshot,
+) {
+  return [
+    sessionKey,
+    ownedRevision,
+    written.runtimeProviderOverride,
+    written.modelOverride,
+    written.effortOverride,
+    written.thinkingLevel,
+  ] as const;
+}
+
+/**
+ * Run the axis writes of one atomic runtime update as a single SQLite
+ * transaction. The writes (and the read that captures their ownership) all
+ * land or none does: a setter that throws midway rolls back the statements
+ * before it, and no other writer can slot a statement between them — a writer
+ * from another process waits for the commit or the rollback. That removes the
+ * need to infer, from persisted values, whether a half-applied configuration is
+ * "ours" before undoing it (CodeRabbit finding on #829).
+ *
+ * `write` must be synchronous: a transaction cannot span an await. The error it
+ * throws, if any, is rethrown unchanged after the rollback.
+ */
+export function applySessionRuntimeConfigAtomically<T>(write: () => T): T {
+  return getDb().transaction(write)();
+}
+
+/**
+ * Conditionally restore the four runtime-config axes after a failed probe.
+ *
+ * The restore applies only while the caller still owns the configuration: the
+ * persisted revision and all four values must still be exactly what the caller
+ * wrote. One statement, so there is no window between the ownership check and
+ * the write. Returns false when a concurrent update superseded the caller —
+ * the newer configuration is left untouched (CodeRabbit lost-update finding
+ * on #829). Bumps the revision so the live daemon reloads the restored config.
+ */
+export function restoreSessionRuntimeConfigIfOwned(
+  sessionKey: string,
+  ownedRevision: number,
+  written: SessionRuntimeConfigSnapshot,
+  restore: SessionRuntimeConfigSnapshot,
+): boolean {
+  const result = getStatements().restoreRuntimeConfigIfOwned.run(
+    restore.runtimeProviderOverride,
+    restore.modelOverride,
+    restore.effortOverride,
+    restore.thinkingLevel,
+    ...runtimeConfigOwnershipParams(sessionKey, ownedRevision, written),
+  );
+  const restored = Number(result.changes ?? 0) > 0;
+  log.debug(restored ? "Restored runtime config after failed probe" : "Runtime config superseded; restore skipped", {
+    sessionKey,
+    ownedRevision,
+  });
+  return restored;
+}
+
+/** True while the atomic update that persisted (ownedRevision, written) still owns the runtime config. */
+export function sessionRuntimeConfigOwned(
+  sessionKey: string,
+  ownedRevision: number,
+  written: SessionRuntimeConfigSnapshot,
+): boolean {
+  return Boolean(
+    getStatements().runtimeConfigOwned.get(...runtimeConfigOwnershipParams(sessionKey, ownedRevision, written)),
+  );
+}
+
+/**
+ * Clear provider continuity only while the caller still owns the runtime
+ * config (same single-statement ownership condition as the restore): a
+ * superseded update must not destroy the continuity of the configuration that
+ * replaced it.
+ */
+export function clearProviderSessionIfRuntimeConfigOwned(
+  sessionKey: string,
+  ownedRevision: number,
+  written: SessionRuntimeConfigSnapshot,
+): boolean {
+  const result = getStatements().clearProviderStateIfRuntimeConfigOwned.run(
+    ...runtimeConfigOwnershipParams(sessionKey, ownedRevision, written),
+  );
+  return Number(result.changes ?? 0) > 0;
+}
+
+/**
+ * Update additive usage. A null context preserves the current owner's snapshot.
+ */
+export function updateTokens(sessionKey: string, input: number, output: number, context?: number | null): void {
   const s = getStatements();
-  s.updateTokens.run(input, output, input + output, context ?? 0, Date.now(), sessionKey);
+  s.updateTokens.run(input, output, input + output, context === null ? null : (context ?? 0), Date.now(), sessionKey);
 }
 
 function numberFromRow(value: unknown): number {
@@ -543,9 +822,9 @@ function nullableNumberFromRow(value: unknown): number | null {
 
 function turnUsageFromRow(row: Record<string, unknown> | null): SessionTurnUsage | null {
   if (!row) return null;
-  const inputTokens = numberFromRow(row.input_tokens);
-  const cacheReadTokens = numberFromRow(row.cache_read_tokens);
-  const cacheCreationTokens = numberFromRow(row.cache_creation_tokens);
+  const inputTokens = nullableNumberFromRow(row.input_tokens);
+  const cacheReadTokens = nullableNumberFromRow(row.cache_read_tokens);
+  const cacheCreationTokens = nullableNumberFromRow(row.cache_creation_tokens);
   return {
     runId: typeof row.run_id === "string" ? row.run_id : null,
     status: typeof row.status === "string" ? row.status : "unknown",
@@ -553,11 +832,13 @@ function turnUsageFromRow(row: Record<string, unknown> | null): SessionTurnUsage
     completedAt: nullableNumberFromRow(row.completed_at),
     durationMs: nullableNumberFromRow(row.duration_ms),
     inputTokens,
-    outputTokens: numberFromRow(row.output_tokens),
+    outputTokens: nullableNumberFromRow(row.output_tokens),
     cacheReadTokens,
     cacheCreationTokens,
-    effectiveContextTokens: inputTokens + cacheReadTokens + cacheCreationTokens,
-    costUsd: numberFromRow(row.cost_usd),
+    effectiveContextTokens:
+      inputTokens === null ? null : inputTokens + (cacheReadTokens ?? 0) + (cacheCreationTokens ?? 0),
+    costUsd: nullableNumberFromRow(row.cost_usd),
+    outputState: typeof row.output_state === "string" ? row.output_state : null,
   };
 }
 
@@ -592,7 +873,8 @@ export function getSessionTurnUsageSummary(
           output_tokens,
           cache_read_tokens,
           cache_creation_tokens,
-          cost_usd
+          cost_usd,
+          output_state
         FROM session_turns
         WHERE session_key = ?
         ORDER BY started_at DESC
@@ -610,17 +892,25 @@ export function getSessionTurnUsageSummary(
         COUNT(*) AS complete_turns,
         AVG(input_tokens) AS input_tokens_avg,
         AVG(output_tokens) AS output_tokens_avg,
-        AVG(input_tokens + cache_read_tokens + cache_creation_tokens) AS effective_context_tokens_avg,
-        MAX(input_tokens + cache_read_tokens + cache_creation_tokens) AS effective_context_tokens_max,
+        -- NULL usage is unknown, not zero: AVG/MAX/SUM skip it and it is counted apart.
+        AVG(input_tokens + COALESCE(cache_read_tokens, 0) + COALESCE(cache_creation_tokens, 0)) AS effective_context_tokens_avg,
+        MAX(input_tokens + COALESCE(cache_read_tokens, 0) + COALESCE(cache_creation_tokens, 0)) AS effective_context_tokens_max,
         AVG(completed_at - started_at) AS duration_ms_avg,
-        SUM(cost_usd) AS cost_usd_total
+        SUM(cost_usd) AS cost_usd_total,
+        (
+          SELECT COUNT(*) FROM session_turns unknown_usage
+          WHERE unknown_usage.session_key = ?
+            AND unknown_usage.started_at >= ?
+            AND unknown_usage.input_tokens IS NULL
+            AND unknown_usage.completed_at IS NOT NULL
+        ) AS unknown_usage_turns
       FROM session_turns
       WHERE session_key = ?
         AND status = 'complete'
         AND started_at >= ?
     `,
       )
-      .get(sessionKey, since) as Record<string, unknown> | null) ?? {};
+      .get(sessionKey, since, sessionKey, since) as Record<string, unknown> | null) ?? {};
 
   return {
     lastTurn,
@@ -633,6 +923,7 @@ export function getSessionTurnUsageSummary(
       effectiveContextTokensMax: numberFromRow(recentRow.effective_context_tokens_max),
       durationMsAvg: nullableNumberFromRow(recentRow.duration_ms_avg),
       costUsdTotal: numberFromRow(recentRow.cost_usd_total),
+      unknownUsageTurns: numberFromRow(recentRow.unknown_usage_turns),
     },
   };
 }
@@ -650,8 +941,15 @@ export function deleteSession(sessionKey: string): boolean {
  * Reset a session — clears conversation state but keeps the session entry
  * (name, agent, routing, display name, etc. are preserved).
  */
-export function resetSession(sessionKey: string): boolean {
+export function resetSession(sessionKey: string, options: { preserveHistoryContext?: boolean } = {}): boolean {
   const db = getDb();
+  const session = getSession(sessionKey);
+  const historyResetAfterId = options.preserveHistoryContext
+    ? (session?.historyResetAfterId ?? null)
+    : (getRecentHistory(session?.name ?? sessionKey, 1).at(-1)?.id ?? 0);
+  // What a trigger owner's turns read goes with the history: kept with it,
+  // dropped with it.
+  const triggerOwnerLentAt = options.preserveHistoryContext ? (session?.triggerOwnerLentAt ?? null) : null;
   db.prepare(
     `
     UPDATE sessions SET
@@ -659,6 +957,8 @@ export function resetSession(sessionKey: string): boolean {
       runtime_provider = NULL,
       runtime_session_json = NULL,
       runtime_session_display_id = NULL,
+      history_reset_after_id = ?,
+      trigger_owner_lent_at = ?,
       system_sent = 0,
       aborted_last_run = 0,
       compaction_count = 0,
@@ -669,8 +969,15 @@ export function resetSession(sessionKey: string): boolean {
       updated_at = ?
     WHERE session_key = ?
   `,
-  ).run(Date.now(), sessionKey);
-  return getDbChanges() > 0;
+  ).run(historyResetAfterId, triggerOwnerLentAt, Date.now(), sessionKey);
+  const changed = getDbChanges() > 0;
+  try {
+    // What the old context read no longer gates writes (Knowledge §11.4).
+    clearSessionReads(sessionKey);
+  } catch (error) {
+    log.warn("knowledge session reads not cleared", { sessionKey, error: String(error) });
+  }
+  return changed;
 }
 
 function parseRuntimeSessionParams(raw: string | null): Record<string, unknown> | undefined {
@@ -711,9 +1018,15 @@ function normalizeCanonicalSessionName(name: string): string {
  */
 export function findSessionByChatId(chatId: string): SessionEntry | null {
   const db = getDb();
+  // A trigger's own session (`agent:<agent>:trigger:<id>:own`) runs that
+  // trigger's fires only: a chat it last answered is not reached through it,
+  // so the chat id is not a way to it.
   const row = db
     .prepare(
-      "SELECT * FROM sessions WHERE last_to = ? COLLATE NOCASE AND last_channel IS NOT NULL ORDER BY updated_at DESC LIMIT 1",
+      `SELECT * FROM sessions
+       WHERE last_to = ? COLLATE NOCASE AND last_channel IS NOT NULL
+         AND session_key NOT GLOB 'agent:*:trigger:*:own'
+       ORDER BY updated_at DESC LIMIT 1`,
     )
     .get(chatId) as SessionRow | undefined;
   return row ? rowToEntry(row) : null;
@@ -766,7 +1079,7 @@ export function updateSessionContext(sessionKey: string, context: ChannelContext
  */
 export function updateSessionModelOverride(sessionKey: string, model: string | null): void {
   const s = getStatements();
-  s.updateModelOverride.run(model, Date.now(), sessionKey);
+  s.updateModelOverride.run(model, sessionKey);
 }
 
 /**
@@ -774,7 +1087,7 @@ export function updateSessionModelOverride(sessionKey: string, model: string | n
  */
 export function updateSessionEffortOverride(sessionKey: string, effort: SessionEntry["effortOverride"] | null): void {
   const s = getStatements();
-  s.updateEffortOverride.run(effort, Date.now(), sessionKey);
+  s.updateEffortOverride.run(effort, sessionKey);
 }
 
 /**
@@ -782,7 +1095,7 @@ export function updateSessionEffortOverride(sessionKey: string, effort: SessionE
  */
 export function updateSessionThinkingLevel(sessionKey: string, level: string | null): void {
   const s = getStatements();
-  s.updateThinkingLevel.run(level, Date.now(), sessionKey);
+  s.updateThinkingLevel.run(level, sessionKey);
 }
 
 export function updateSessionHeartbeat(sessionKey: string, text: string): void {
@@ -817,8 +1130,46 @@ export function getSessionByName(name: string): SessionEntry | null {
  */
 export function updateSessionName(sessionKey: string, name: string): void {
   const normalized = normalizeCanonicalSessionName(name);
+  assertSessionMayTakeName(sessionKey, normalized);
   const s = getStatements();
   s.updateName.run(normalized, Date.now(), sessionKey);
+}
+
+/**
+ * The peer a route's pattern lands on. A WhatsApp LID DM that resolved to a phone
+ * keys its session on the phone (the live path since #1093), so a `lid:` pattern
+ * resolves through its contact to that phone; unresolved, it stays as written.
+ */
+function routePeerIdentity(pattern: string): string {
+  if (!pattern.toLowerCase().startsWith("lid:")) return pattern;
+  const phone = getContact(pattern)?.phone;
+  return phone && /^\d+$/.test(phone) ? phone : pattern;
+}
+
+/**
+ * Does a route's forced session name target THIS session key? Routes force a
+ * session by name, so a name shared with another session's route must not be
+ * dragged along by a rename of this one (29/11: renaming agent:main:main moved
+ * the luis-dm DM routes back to `main`). Only routes whose resolved key equals
+ * the renamed session follow; wildcard/unresolvable patterns do not.
+ */
+function routeResolvesToSession(
+  route: { pattern: string; accountId: string; agent: string; dmScope?: string | null; channel?: string | null },
+  sessionKey: string,
+): boolean {
+  const dmScope = (route.dmScope ?? dbGetAgent(route.agent)?.dmScope ?? getDefaultDmScope()) as DmScope;
+  const isPeerPattern = !route.pattern.includes("*") && !/^(group|thread):/i.test(route.pattern);
+  if (dmScope !== "main" && !isPeerPattern) return false;
+  return (
+    buildSessionKey({
+      agentId: route.agent,
+      ...(route.channel ? { channel: route.channel } : {}),
+      accountId: route.accountId,
+      peerKind: "dm",
+      peerId: routePeerIdentity(route.pattern),
+      dmScope,
+    }) === sessionKey
+  );
 }
 
 export interface RenameSessionNameResult {
@@ -828,6 +1179,10 @@ export interface RenameSessionNameResult {
   newName: string;
   changed: boolean;
   routeReferencesUpdated: number;
+  /** `<instance>:<pattern>` of every route whose forced session name followed the rename. */
+  routePatternsUpdated: string[];
+  /** Routes forcing the old name that were left alone because they target another session. */
+  routePatternsSkipped: string[];
 }
 
 /**
@@ -846,6 +1201,21 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
   if (existing && existing.sessionKey !== sessionKey) {
     throw new Error(`Session name already exists: ${newName}`);
   }
+  // Names and keys share one namespace: runners resolve both by name first, so
+  // a name equal to another session's key would capture that session's prompts.
+  const keyHolder = getSession(newName);
+  if (keyHolder && keyHolder.sessionKey !== sessionKey) {
+    throw new Error(`Session name collides with a session key: ${newName}`);
+  }
+  assertSessionMayTakeName(sessionKey, newName);
+  // An own session's one name is spelled like a key and was checked just above.
+  if (newName.toLowerCase().startsWith("agent:") && newName !== sessionKey && !isTriggerOwnSessionKey(sessionKey)) {
+    throw new Error(`Session names starting with 'agent:' are reserved for session keys: ${newName}`);
+  }
+  const reservedBy = findOpenThreadIdentity(newName);
+  if (reservedBy && reservedBy.childSessionKey !== sessionKey) {
+    throw new Error(`Session name is reserved by an open channel thread: ${newName}`);
+  }
 
   const oldName = before.name ?? null;
   if (oldName === newName) {
@@ -856,16 +1226,54 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
       newName,
       changed: false,
       routeReferencesUpdated: 0,
+      routePatternsUpdated: [],
+      routePatternsSkipped: [],
     };
   }
 
   const db = getDb();
+  // Routes force a session by NAME, not key: a route written for another session
+  // under the same name follows this rename silently. Report which ones moved.
+  // Captured inside the same write as the UPDATE so the report matches what moved.
+  let routePatternsUpdated: string[] = [];
+  let routePatternsSkipped: string[] = [];
   const routeReferencesUpdated = executeWrite(
     db,
     () => {
       const s = getStatements();
       s.updateName.run(newName, Date.now(), sessionKey);
-      return oldName ? dbRenameRouteSessionName(oldName, newName) : 0;
+      renameThreadSessionNames(db, sessionKey, newName);
+      // Task assignments still store a session name. Keep active bindings attached
+      // to this runtime so renaming cannot bypass decision self-answer protection.
+      // Task tables are lazily initialized; do not create them just for a rename.
+      if (oldName && db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_assignments'").get()) {
+        db.query(`UPDATE tasks SET assignee_session_name=? WHERE assignee_session_name=? AND id IN
+          (SELECT task_id FROM task_assignments WHERE session_name=? AND status IN ('assigned','accepted','blocked'))`).run(
+          newName,
+          oldName,
+          oldName,
+        );
+        db.query(
+          "UPDATE task_assignments SET session_name=? WHERE session_name=? AND status IN ('assigned','accepted','blocked')",
+        ).run(newName, oldName);
+      }
+      // Deferred notices wait under the session name (runtime/session-inbox): they follow it, or
+      // the next owner turn of the renamed session would never drain them.
+      if (oldName && db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_inbox'").get()) {
+        db.query("UPDATE session_inbox SET target_session_name=? WHERE target_session_name=?").run(newName, oldName);
+      }
+      if (!oldName) return 0;
+      const forcing = dbListRoutesBySessionName(oldName);
+      const own = forcing.filter((route) => routeResolvesToSession(route, sessionKey));
+      routePatternsUpdated = own.map((route) => `${route.accountId}:${route.pattern}`);
+      routePatternsSkipped = forcing
+        .filter((route) => !own.includes(route))
+        .map((route) => `${route.accountId}:${route.pattern}`);
+      return dbRenameRouteSessionNameForIds(
+        own.map((route) => route.id),
+        oldName,
+        newName,
+      );
     },
     { label: "router:renameSessionCanonical" },
   );
@@ -880,6 +1288,8 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
     oldName,
     newName,
     routeReferencesUpdated,
+    routePatternsUpdated,
+    routePatternsSkipped,
   });
 
   return {
@@ -889,6 +1299,8 @@ export function renameSessionName(sessionKey: string, name: string): RenameSessi
     newName,
     changed: true,
     routeReferencesUpdated,
+    routePatternsUpdated,
+    routePatternsSkipped,
   };
 }
 
@@ -960,9 +1372,15 @@ export function makeSessionPermanent(nameOrKey: string): boolean {
   return true;
 }
 
-/**
- * Get ephemeral sessions expiring within the next `withinMs` milliseconds.
- */
+/** The orphan sweep needs no provider state or permanent sessions. */
+export function listEphemeralSessionIdentities(): Array<{ sessionKey: string; name: string | null }> {
+  return getDb().query("SELECT session_key AS sessionKey, name FROM sessions WHERE ephemeral = 1").all() as Array<{
+    sessionKey: string;
+    name: string | null;
+  }>;
+}
+
+/** Get ephemeral sessions expiring within the next `withinMs` milliseconds. */
 export function getExpiringSessions(withinMs: number): SessionEntry[] {
   const db = getDb();
   const now = Date.now();
@@ -1037,6 +1455,11 @@ export function getMainSession(agentId: string): SessionEntry | null {
  * This allows CLI commands to accept either format.
  */
 export function resolveSession(nameOrKey: string): SessionEntry | null {
+  // A key-shaped ref is a key: a name may not shadow another session's key.
+  if (nameOrKey.startsWith("agent:")) {
+    const byKey = getSession(nameOrKey);
+    if (byKey) return byKey;
+  }
   // Try name first
   const byName = getSessionByName(nameOrKey);
   if (byName) return byName;

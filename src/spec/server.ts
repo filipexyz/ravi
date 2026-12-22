@@ -16,6 +16,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { logger } from "../utils/logger.js";
 import { DEFAULT_SPEC_PROMPT } from "./default-prompt.js";
+import { SPEC_MCP_SERVER_NAME } from "./server-name.js";
 
 const log = logger.child("spec");
 
@@ -57,9 +58,20 @@ function loadSpecPrompt(cwd: string): string {
 
 // --- MCP Server factory ---
 
+/**
+ * The key this server is registered under in a session's `mcpServers`. The
+ * tool permission hook exempts host servers by this name, so the registration
+ * and the exemption must use the same value. The tool names it produces
+ * (`mcp__spec__*`) are also written out in `runtime/host-hooks.ts` (the exit
+ * approval matcher and the spec-mode block), `runtime/tool-liveness.ts` and
+ * `hooks/tool-safety.ts`: a rename must change those too, or
+ * `exit_spec_mode` stops asking for approval.
+ */
+export { SPEC_MCP_SERVER_NAME };
+
 export function createSpecServer(sessionId: string, cwd: string) {
   return createSdkMcpServer({
-    name: "spec",
+    name: SPEC_MCP_SERVER_NAME,
     version: "1.0.0",
     tools: [
       tool(

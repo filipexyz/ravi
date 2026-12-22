@@ -1,5 +1,40 @@
-import { resolveCredentialSecret } from "../../credentials/broker.js";
+import {
+  resolveCredentialSecret,
+  type CredentialActionTarget,
+  type CredentialBrokerAuthority,
+} from "../../credentials/broker.js";
+import { CredentialBrokerError } from "../../credentials/errors.js";
 import { getCredentialConnection } from "../../credentials/store.js";
+import { registerYouTubeProviderReads } from "./provider-reads.js";
+
+registerYouTubeProviderReads();
+
+/** Broker failures that mean the connection is not set up (as opposed to a refusal of this call). */
+const BROKER_SETUP_CODES: ReadonlySet<string> = new Set([
+  "connection_not_found",
+  "secret_unavailable",
+  "backend_unavailable",
+]);
+
+/**
+ * The broker refused this call (as opposed to a connection that is not set
+ * up). Keeps the broker's code, detail and approval cause; the `yt` commands
+ * answer it with a typed refusal by its class, not by its message.
+ */
+export class YouTubeCredentialRefusal extends CredentialBrokerError {
+  constructor(error: CredentialBrokerError, connection: string) {
+    super(
+      error.code,
+      `YouTube credential refused for connection "${connection}" (${error.code}): ${error.message}${error.detail ? ` ${error.detail}` : ""}`,
+      {
+        cause: error,
+        ...(error.detail ? { detail: error.detail } : {}),
+        ...(error.approval ? { approval: error.approval } : {}),
+      },
+    );
+    this.name = "YouTubeCredentialRefusal";
+  }
+}
 
 export interface YouTubeCredential {
   accessToken: string;
@@ -7,6 +42,8 @@ export interface YouTubeCredential {
 
 export interface YouTubeClientOptions {
   connection?: string;
+  /** Explicit host intent; the broker still enforces any active runtime caller. */
+  authority?: CredentialBrokerAuthority;
   fetch?: typeof globalThis.fetch;
   /** In-process credential injection for unit tests and the later read-only proof phase. */
   credential?: YouTubeCredential;
@@ -72,7 +109,11 @@ export interface AnalyticsResultTable {
   rows?: unknown[][];
 }
 
-type CredentialResolver = (connection: string, action: string) => Promise<YouTubeCredential>;
+type CredentialResolver = (
+  connection: string,
+  action: string,
+  target?: CredentialActionTarget,
+) => Promise<YouTubeCredential>;
 type ConnectionInspector = (connection: string) => { status?: string } | null;
 type QueryValue = string | number | boolean | undefined;
 
@@ -93,13 +134,15 @@ export class YouTubeClient {
     this.#credential = options.credential;
     this.#credentialResolver =
       options.credentialResolver ??
-      (async (connection, action) =>
+      (async (connection, action, target) =>
         parseYouTubeCredential(
           (
             await resolveCredentialSecret({
               provider: "youtube",
               connection,
               action,
+              authority: options.authority,
+              ...(target ? { target } : {}),
             })
           ).secret,
         ));
@@ -684,7 +727,7 @@ export class YouTubeClient {
     action: string,
     init: RequestInit,
   ): Promise<Response> {
-    const credential = await this.resolveCredential(action);
+    const credential = await this.resolveCredential(action, youtubeWriteTarget(baseUrl, query, init));
     const url = new URL(baseUrl);
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined) url.searchParams.set(key, String(value));
@@ -699,17 +742,56 @@ export class YouTubeClient {
     });
   }
 
-  private async resolveCredential(action: string): Promise<YouTubeCredential> {
+  private async resolveCredential(action: string, target?: CredentialActionTarget): Promise<YouTubeCredential> {
     if (this.#credential) return this.#credential;
     try {
-      return await this.#credentialResolver(this.#connection, action);
-    } catch {
+      return await this.#credentialResolver(this.#connection, action, target);
+    } catch (error) {
+      // A broker refusal keeps its code, its cause and its detail (a fixed, non-secret text that says what
+      // to do): the caller must read why, not "configure the provider". Only a setup problem, or an error
+      // that is not the broker's (it may carry backend text), gets the generic onboarding message.
+      if (error instanceof CredentialBrokerError && !BROKER_SETUP_CODES.has(error.code)) {
+        throw new YouTubeCredentialRefusal(error, this.#connection);
+      }
+      const code = error instanceof CredentialBrokerError ? ` (${error.code})` : "";
       throw new Error(
-        `YouTube credential unavailable for connection "${this.#connection}". ` +
+        `YouTube credential unavailable for connection "${this.#connection}"${code}. ` +
           'Configure provider "youtube" in the Ravi credential broker; OAuth onboarding is outside Phase 1.',
       );
     }
   }
+}
+
+/**
+ * What a YouTube write touches, for the approval card: the API resource, the id it changes (or the video and
+ * playlist it links) and the title it writes. Read from the same request sent to YouTube; a read has none.
+ */
+export function youtubeWriteTarget(
+  baseUrl: string,
+  query: Record<string, QueryValue>,
+  init: RequestInit,
+): CredentialActionTarget | undefined {
+  const method = (init.method ?? "GET").toUpperCase();
+  if (method === "GET") return undefined;
+  const where = `YouTube ${new URL(baseUrl).pathname.replace(/^\/youtube\/v3/, "")}`;
+  let snippet: Record<string, unknown> | undefined;
+  if (typeof init.body === "string") {
+    try {
+      const parsed = JSON.parse(init.body) as { snippet?: unknown };
+      if (parsed.snippet && typeof parsed.snippet === "object") snippet = parsed.snippet as Record<string, unknown>;
+    } catch {
+      // no-cause: a body that is not JSON has no snippet to show; the card keeps the resource and id.
+    }
+  }
+  const resource = snippet?.resourceId as { videoId?: unknown } | undefined;
+  const id = typeof query.id === "string" && query.id ? query.id : undefined;
+  const item = id
+    ? `id ${id}`
+    : typeof resource?.videoId === "string" && typeof snippet?.playlistId === "string"
+      ? `video ${resource.videoId} in playlist ${snippet.playlistId}`
+      : undefined;
+  const preview = typeof snippet?.title === "string" ? snippet.title : undefined;
+  return { where, ...(item ? { item } : {}), ...(preview ? { preview } : {}) };
 }
 
 export function parseYouTubeCredential(value: string): YouTubeCredential {

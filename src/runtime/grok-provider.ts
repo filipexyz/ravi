@@ -1,8 +1,14 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  providerUnavailableTerminalInput,
+  spawnProviderProcess,
+  RuntimeProviderUnavailableError,
+} from "./provider-unavailable.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
+import { logger } from "../utils/logger.js";
 import type { RuntimeEffort } from "./effort.js";
 import { coalesceAssistantTextBlocks, splitEmptyJoinedAssistantUtterances } from "./assistant-transcript.js";
 import { createRuntimeTerminalEventTracker } from "./terminality.js";
@@ -38,10 +44,13 @@ import type {
   RuntimeUsage,
   SessionRuntimeProvider,
 } from "./types.js";
+import { RUNTIME_OPERATION_UNSUPPORTED } from "./runtime-control-errors.js";
 
 const DEFAULT_GROK_COMMAND = "grok";
 const DEFAULT_GROK_RPC_TIMEOUT_MS = 30_000;
 const GROK_INTERRUPT_GRACE_MS = 1_000;
+
+const log = logger.child("runtime:grok");
 const GROK_RUNTIME_CONTROL_OPERATIONS: RuntimeControlOperation[] = ["turn.interrupt"];
 const GROK_ACP_PROTOCOL_VERSION = 1;
 const GROK_ACP_CLIENT_NAME = "ravi";
@@ -180,6 +189,17 @@ const GROK_TOOL_ALIASES: Record<GrokHostedTool, readonly string[]> = Object.from
   GROK_HOSTED_TOOLS.map((tool) => [tool, GROK_TOOL_CATALOG[tool].aliases]),
 ) as Record<GrokHostedTool, readonly string[]>;
 
+/**
+ * Grok's own MCP tools are always off (`mcp` spec): registered servers reach
+ * Grok only through `ravi mcp tools` / `ravi mcp call` in its shell tool. The
+ * class is denied at spawn and refused at every permission request, whatever
+ * the grants say (a `use:tool:MCPTool` or `use:tool:*` grant included).
+ */
+export const GROK_ALWAYS_DENIED_TOOL: GrokHostedTool = "MCPTool";
+
+/** Grok internal ids of the always-denied MCPTool class. */
+export const GROK_MCP_TOOL_IDS: readonly string[] = GROK_TOOL_CATALOG.MCPTool.internalIds;
+
 /** Extra documented IDs to strip on empty/deny so Grok cannot auto-exec them. */
 export const GROK_FAIL_CLOSED_TOOL_IDS = [
   ...new Set([
@@ -278,6 +298,8 @@ interface CreateGrokAcpSubprocessTransportOptions {
 
 export interface CreateGrokRuntimeProviderOptions extends CreateGrokAcpSubprocessTransportOptions {
   transport?: GrokAcpTransport;
+  /** Builds a fresh transport for each spawn, so the session can respawn between turns. */
+  transportFactory?: () => GrokAcpTransport;
 }
 
 export interface GrokRuntimeProvider extends SessionRuntimeProvider {
@@ -357,8 +379,9 @@ export function createGrokRuntimeProvider(options: CreateGrokRuntimeProviderOpti
         interrupted: false,
         loadSessionSupported: false,
       };
-      const transport =
+      const createTransport = (): GrokAcpTransport =>
         options.transport ??
+        options.transportFactory?.() ??
         createGrokAcpSubprocessTransport({
           command: options.command,
           commandArgs: options.commandArgs,
@@ -371,15 +394,20 @@ export function createGrokRuntimeProvider(options: CreateGrokRuntimeProviderOpti
               interrupted: context.interrupted || state.interrupted,
             }),
         });
+      const transport = createTransport();
       state.transport = transport;
 
       return {
         provider: "grok",
-        events: runGrokTurns(input, transport, state),
+        events: runGrokTurns(input, transport, state, {
+          createTransport,
+          canRestartTransport: !options.transport,
+        }),
         interrupt: async () => {
           state.interrupted = true;
-          if (state.sessionId) {
-            await safeGrokNotify(transport, "session/cancel", { sessionId: state.sessionId });
+          const current = state.transport;
+          if (current && state.sessionId) {
+            await safeGrokNotify(current, "session/cancel", { sessionId: state.sessionId });
           }
         },
         close: async () => {
@@ -531,7 +559,7 @@ export function createGrokAcpSubprocessTransport(
       closed = false;
       intentionalClose = false;
       interrupted = false;
-      child = spawn(command, args, {
+      child = spawnProviderProcess("grok", command, args, {
         cwd: input.cwd,
         env: buildGrokAcpSpawnEnv(input),
         stdio: ["pipe", "pipe", "pipe"],
@@ -680,16 +708,22 @@ export function buildGrokAcpProcessArgs(
     "model" | "effort" | "systemPromptAppend" | "allowTools" | "denyTools" | "allowRules" | "allowSubagents"
   >,
 ): string[] {
-  const granted = new Set((input.allowTools ?? []).filter(isGrokHostedTool));
-  const denied = uniqueStrings(
-    (input.denyTools?.length ? input.denyTools : GROK_HOSTED_TOOLS.filter((tool) => !granted.has(tool))).filter(
+  const granted = new Set(
+    (input.allowTools ?? []).filter(isGrokHostedTool).filter((tool) => tool !== GROK_ALWAYS_DENIED_TOOL),
+  );
+  const denied = uniqueStrings([
+    ...(input.denyTools?.length ? input.denyTools : GROK_HOSTED_TOOLS.filter((tool) => !granted.has(tool))).filter(
       isGrokHostedTool,
     ),
-  ).filter(isGrokHostedTool);
-  const allowToolIds = uniqueStrings(input.allowTools ? toolIdsForHostedClasses([...granted]) : []);
+    GROK_ALWAYS_DENIED_TOOL,
+  ]).filter(isGrokHostedTool);
+  const allowToolIds = uniqueStrings(input.allowTools ? toolIdsForHostedClasses([...granted]) : []).filter(
+    (id) => !GROK_MCP_TOOL_IDS.includes(id),
+  );
   const denyToolIds = uniqueStrings([
     ...denied.flatMap((tool) => [...GROK_TOOL_CATALOG[tool].internalIds]),
     ...GROK_FAIL_CLOSED_TOOL_IDS.filter((id) => !allowToolIds.includes(id)),
+    ...GROK_MCP_TOOL_IDS,
   ]);
   const allowSubagents = input.allowSubagents === true || granted.has("Agent");
 
@@ -713,7 +747,7 @@ export function buildGrokAcpProcessArgs(
   } else {
     // Empty `--tools` is ignored by Grok 1.0.5. A full documented denylist plus
     // `--no-subagents` is the fail-closed equivalent that strips auto-exec tools.
-    args.push("--disallowed-tools", GROK_FAIL_CLOSED_TOOL_IDS.join(","));
+    args.push("--disallowed-tools", uniqueStrings([...GROK_FAIL_CLOSED_TOOL_IDS, ...GROK_MCP_TOOL_IDS]).join(","));
   }
   if (!allowSubagents) {
     args.push("--no-subagents");
@@ -735,7 +769,8 @@ export function buildGrokAcpProcessArgs(
 }
 
 export function isGrokScopedPermissionRule(rule: string): boolean {
-  return /^(Bash|Edit|Write|Read|Grep|WebFetch|MCPTool)\(.+\)$/.test(rule.trim());
+  // MCPTool is never a grant (`GROK_ALWAYS_DENIED_TOOL`), so no scoped rule names it.
+  return /^(Bash|Edit|Write|Read|Grep|WebFetch)\(.+\)$/.test(rule.trim());
 }
 
 function toolIdsForHostedClasses(classes: GrokHostedTool[]): string[] {
@@ -806,7 +841,7 @@ export async function resolveGrokToolAccessRules(
   const allow: string[] = [];
   const deny: string[] = [];
   for (const tool of GROK_HOSTED_TOOLS) {
-    if (await isGrokHostedToolAllowed(tool, canUseTool)) {
+    if (tool !== GROK_ALWAYS_DENIED_TOOL && (await isGrokHostedToolAllowed(tool, canUseTool))) {
       allow.push(tool);
     } else {
       deny.push(tool);
@@ -816,6 +851,7 @@ export async function resolveGrokToolAccessRules(
   const denyToolIds = uniqueStrings([
     ...deny.filter(isGrokHostedTool).flatMap((tool) => [...GROK_TOOL_CATALOG[tool].internalIds]),
     ...GROK_FAIL_CLOSED_TOOL_IDS.filter((id) => !allowToolIds.includes(id)),
+    ...GROK_MCP_TOOL_IDS,
   ]);
   return {
     allow,
@@ -926,9 +962,11 @@ export async function authorizeGrokAcpPermission(
 
 async function* runGrokTurns(
   input: RuntimeStartRequest,
-  transport: GrokAcpTransport,
+  initialTransport: GrokAcpTransport,
   state: GrokSessionRuntimeState,
+  options: { createTransport: () => GrokAcpTransport; canRestartTransport: boolean },
 ): AsyncGenerator<RuntimeEvent> {
+  let transport = initialTransport;
   const abortSignal = input.abortController.signal;
   const toolAccess = await resolveGrokToolAccessRules(input.canUseTool);
   const startInput: GrokAcpStartInput = {
@@ -942,11 +980,60 @@ async function* runGrokTurns(
     allowRules: toolAccess.allowRules,
     allowSubagents: toolAccess.allowSubagents,
   };
-  const eventConsumer = createGrokEventConsumer(transport.events[Symbol.asyncIterator]());
+  let eventConsumer = createGrokEventConsumer(transport.events[Symbol.asyncIterator]());
+  let appliedSpawnSignature = buildGrokSpawnSignature(startInput.env, startInput.model, startInput.effort);
+
+  // Grok takes model, effort and env only at spawn. They are per turn, so a
+  // turn that changes them respawns the ACP process and reloads the same
+  // session; the conversation carries over.
+  const respawnForTurn = async (
+    model: string | undefined,
+    effort: RuntimeEffort | undefined,
+    signature: string,
+  ): Promise<void> => {
+    const sessionId = state.sessionId;
+    if (!sessionId || !options.canRestartTransport || !state.loadSessionSupported) {
+      log.warn("grok model, effort or task env changed but the session cannot respawn; keeping the running process", {
+        canRestartTransport: options.canRestartTransport,
+        loadSessionSupported: state.loadSessionSupported,
+      });
+      appliedSpawnSignature = signature;
+      return;
+    }
+    log.info("grok model, effort or task env changed; respawning", {
+      model: model ?? null,
+      effort: toGrokEffort(effort) ?? null,
+    });
+    await transport.close().catch(() => {});
+    transport = options.createTransport();
+    state.transport = transport;
+    eventConsumer = createGrokEventConsumer(transport.events[Symbol.asyncIterator]());
+    startInput.model = model;
+    startInput.effort = effort;
+    await transport.start({ ...startInput });
+    // session/load replays the history as session/update notifications; they
+    // belong to past turns, so drain them before this turn's prompt.
+    for await (const _replayed of eventConsumer.untilSettled(
+      initializeGrokSession(transport, input, state, sessionId),
+    )) {
+      // discard
+    }
+    appliedSpawnSignature = signature;
+  };
 
   try {
-    await transport.start(startInput);
-    await initializeGrokSession(transport, input, state);
+    try {
+      await transport.start({ ...startInput });
+      await initializeGrokSession(transport, input, state);
+    } catch (error) {
+      const unavailable = error instanceof RuntimeProviderUnavailableError ? error : null;
+      if (!unavailable) throw error;
+      // Missing or non-executable binary: one typed terminal failure, not a thrown error.
+      log.warn("Grok runtime binary unavailable", { reason: unavailable.reason, error });
+      const terminal = createRuntimeTerminalEventTracker().fail(providerUnavailableTerminalInput(unavailable));
+      if (terminal) yield terminal;
+      return;
+    }
 
     if (state.sessionId) {
       yield {
@@ -970,11 +1057,31 @@ async function* runGrokTurns(
         throw new Error("Grok ACP session is not initialized");
       }
 
+      const turnModel = promptMessage.runtimeOptions?.model ?? startInput.model;
+      const turnEffort = promptMessage.runtimeOptions ? promptMessage.runtimeOptions.effort : input.effort;
+      const turnSpawnSignature = buildGrokSpawnSignature(startInput.env, turnModel, turnEffort);
+      if (turnSpawnSignature !== appliedSpawnSignature) {
+        try {
+          await respawnForTurn(turnModel, turnEffort, turnSpawnSignature);
+        } catch (error) {
+          const unavailable = error instanceof RuntimeProviderUnavailableError ? error : null;
+          if (!unavailable) throw error;
+          log.warn("Grok runtime binary unavailable", { reason: unavailable.reason, error });
+          const terminal = createRuntimeTerminalEventTracker().fail(providerUnavailableTerminalInput(unavailable));
+          if (terminal) yield terminal;
+          return;
+        }
+        // An abort or reset during the reload must not start this turn.
+        if (abortSignal.aborted || state.interrupted) {
+          break;
+        }
+      }
+
       const terminalTracker = createRuntimeTerminalEventTracker();
       turnIndex += 1;
       const context: GrokEventContext = {
         cwd: input.cwd,
-        model: input.model,
+        model: startInput.model,
         promptMessage,
         turnIndex,
         sessionId: state.sessionId,
@@ -1194,6 +1301,7 @@ async function initializeGrokSession(
   transport: GrokAcpTransport,
   input: RuntimeStartRequest,
   state: GrokSessionRuntimeState,
+  reloadSessionId?: string,
 ): Promise<void> {
   const init = await transport.request("initialize", buildGrokAcpInitializeParams());
   const initRecord = isRecord(init) ? init : {};
@@ -1211,8 +1319,8 @@ async function initializeGrokSession(
     throw new Error("Run `grok login` first, or set XAI_API_KEY.");
   }
 
-  const resumeSessionId = readGrokResumeSessionId(input);
-  if (resumeSessionId && !input.forkSession) {
+  const resumeSessionId = reloadSessionId ?? readGrokResumeSessionId(input);
+  if (resumeSessionId && (reloadSessionId || !input.forkSession)) {
     if (!state.loadSessionSupported) {
       throw new Error("Grok ACP agent does not advertise session/load; cannot resume");
     }
@@ -1234,6 +1342,24 @@ async function initializeGrokSession(
     throw new Error("Grok ACP session/new did not return a sessionId");
   }
   state.sessionId = sessionId;
+}
+
+const GROK_TASK_ENV_PREFIX = "RAVI_TASK_";
+
+/** What a running Grok process baked in at spawn that may change per turn. */
+function buildGrokSpawnSignature(
+  env: NodeJS.ProcessEnv,
+  model: string | undefined,
+  effort: RuntimeEffort | undefined,
+): string {
+  return JSON.stringify({
+    model: model ?? null,
+    effort: toGrokEffort(effort) ?? null,
+    taskEnv: Object.entries(env)
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string")
+      .filter(([key]) => key.startsWith(GROK_TASK_ENV_PREFIX))
+      .sort(([left], [right]) => left.localeCompare(right)),
+  });
 }
 
 function readGrokResumeSessionId(input: RuntimeStartRequest): string | undefined {
@@ -1367,7 +1493,7 @@ function buildGrokToolUse(update: Record<string, unknown>): RuntimeToolUse | nul
   };
 }
 
-function createGrokRuntimeStartRequest(
+export function createGrokRuntimeStartRequest(
   hostServices: RuntimeHostServices,
 ): NonNullable<RuntimePrepareSessionResult["startRequest"]> {
   return {
@@ -1385,10 +1511,14 @@ async function authorizeGrokHostApproval(
       if (!command.trim()) {
         return { approved: false, reason: "Grok command approval request did not include a command." };
       }
+      const raw = request.rawRequest ?? {};
+      const call = isRecord(raw.toolCall) ? raw.toolCall : isRecord(raw.tool_call) ? raw.tool_call : raw;
       return hostServices.authorizeCommandExecution({
         command,
+        callId: firstString(call.toolCallId, call.toolCallID, call.tool_call_id),
         input: request.input,
         eventData: buildGrokApprovalEventData(request),
+        ...(request.runAppHooks ? { runAppHooks: true } : {}),
       });
     }
     case "file_change":
@@ -1444,12 +1574,19 @@ async function decideGrokToolAuthorization(
   handlers: GrokPermissionAuthorizationHandlers,
 ): Promise<boolean> {
   const mapped = mapGrokToolNameToRavi(toolName);
+  if (isGrokMcpPermissionRequest(mapped, rawRequest)) {
+    return false;
+  }
   if (!isKnownGrokAuthorizationTool(mapped) && !isKnownGrokAuthorizationTool(toolName)) {
     return false;
   }
 
-  const toolAllowed = await isGrokToolAllowedByHost(mapped === "tool" ? toolName : mapped, input, handlers);
   const command = firstString(input.command, input.cmd);
+  // A call the model made: the app tool-before chain runs once (spec apps/hooks). A shell call runs it on the command
+  // check below; any other tool on its first name here. Grok cannot run a changed input, so a change is refused.
+  const toolAllowed = await isGrokToolAllowedByHost(mapped === "tool" ? toolName : mapped, input, handlers, {
+    runAppHooks: !command,
+  });
   if (command) {
     if (!toolAllowed) {
       return false;
@@ -1463,6 +1600,7 @@ async function decideGrokToolAuthorization(
       toolName: "Bash",
       input: { ...input, command },
       rawRequest,
+      runAppHooks: true,
     });
     return result.approved;
   }
@@ -1486,19 +1624,61 @@ async function decideGrokToolAuthorization(
   return false;
 }
 
+/**
+ * A permission request is for an MCP tool when its mapped class is MCPTool, or
+ * when any tool-name field of the raw request names MCP (`kind: "mcp"`, an
+ * `mcp__<server>__<tool>` name, `search_tool` / `use_tool`). The raw fields
+ * are checked too because the class mapping matches shell and web substrings
+ * first: `mcp__a__bash` would otherwise map to Bash and ride a Bash grant.
+ */
+export function isGrokMcpPermissionRequest(mappedToolName: string, rawRequest: Record<string, unknown>): boolean {
+  if (mappedToolName === GROK_ALWAYS_DENIED_TOOL) {
+    return true;
+  }
+  const toolCall = isRecord(rawRequest.toolCall)
+    ? rawRequest.toolCall
+    : isRecord(rawRequest.tool_call)
+      ? rawRequest.tool_call
+      : rawRequest;
+  const names = [toolCall.toolName, toolCall.tool_name, toolCall.name, toolCall.kind];
+  for (const value of names) {
+    if (typeof value !== "string") continue;
+    const normalized = value
+      .trim()
+      .toLowerCase()
+      .replace(/[\s_-]+/g, "");
+    if (normalized.includes("mcp") || normalized === "searchtool" || normalized === "usetool") {
+      return true;
+    }
+  }
+  // A title is free text; it counts only when it is shaped like an MCP tool name.
+  return typeof toolCall.title === "string" && /^\s*mcp[_:.-]/i.test(toolCall.title);
+}
+
 async function isGrokToolAllowedByHost(
   toolName: string,
   input: Record<string, unknown>,
   handlers: GrokPermissionAuthorizationHandlers,
+  options: { runAppHooks?: boolean } = {},
 ): Promise<boolean> {
   if (!handlers.canUseTool) {
     return false;
   }
   const names = uniqueStrings([toolName, ...aliasesForGrokTool(toolName)]);
-  for (const name of names) {
-    const result = await handlers.canUseTool(name, input);
+  for (const [index, name] of names.entries()) {
+    const result = await handlers.canUseTool(
+      name,
+      input,
+      // The chain runs once, on the first name, and an app that names any alias of the tool sees it (spec apps/hooks).
+      index === 0 && options.runAppHooks ? { runAppHooks: true, toolAliases: names.slice(1) } : {},
+    );
     if (result.behavior === "allow") {
       return true;
+    }
+    // An app decided on this call (block, respond, a change Grok cannot run): it holds for the tool under every
+    // name, so another alias of the same tool must not let the call through (spec apps/hooks).
+    if (result.appHookDecision) {
+      return false;
     }
   }
   return false;
@@ -1518,6 +1698,13 @@ function isKnownGrokAuthorizationTool(name: string): boolean {
     .replace(/[\s_-]+/g, "");
   return GROK_HOSTED_TOOLS.some((tool) =>
     GROK_TOOL_ALIASES[tool].some((alias) => alias.toLowerCase().replace(/[\s_-]+/g, "") === normalized),
+  );
+}
+
+/** Every (tool, alias) pair a Grok permission request may try, for the app-hook alias tests. */
+export function grokToolAliasPairs(): Array<[string, string]> {
+  return GROK_HOSTED_TOOLS.flatMap((tool) =>
+    GROK_TOOL_ALIASES[tool].filter((alias) => alias !== tool).map((alias) => [tool, alias] as [string, string]),
   );
 }
 
@@ -1605,6 +1792,7 @@ async function controlGrokRuntime(
       operation: request.operation,
       state: controlState(),
       error: `Grok runtime does not support ${request.operation}`,
+      code: RUNTIME_OPERATION_UNSUPPORTED,
     };
   }
 

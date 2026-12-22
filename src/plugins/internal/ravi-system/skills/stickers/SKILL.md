@@ -10,6 +10,9 @@ description: |
 
 # Sticker Library
 
+> Verbos: AGIR (mídia). Compõe com: whatsapp, pages.
+> Solução com mais de uma peça? `ravi skills show solucoes` primeiro.
+
 Stickers são uma surface separada de resposta no Ravi:
 
 - texto normal
@@ -138,3 +141,5 @@ ravi.stickers.send
 ```
 
 O gateway valida capability de canal e usa o caminho omni de mídia com tipo `sticker`.
+
+Quando a conta pertence a um canal nativo de WhatsApp em modo `active`, o comando não emite esse evento: copia a figurinha para a área de saída e publica um job de mídia do tipo `sticker`, e espera até 30 s o recibo do runner (`delivered`, `failed` ou `queued` se ainda não confirmou). Para esse caminho a figurinha precisa ser **WebP de até 1 MiB**, fora do diretório de estado do Ravi (`~/.ravi`); PNG e JPEG são recusados antes de copiar, sem conversão.

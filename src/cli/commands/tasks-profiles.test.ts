@@ -1,7 +1,9 @@
+import { installCloudAuthTestState } from "../../test/cloud-auth-state.js";
 import { afterAll, afterEach, describe, expect, it, mock } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { noopDecorators } from "../../test/noop-decorators.js";
 const actualCliContextModule = await import("../context.js");
 
 let pluginDescriptors: Array<{ path: string }> = [];
@@ -10,16 +12,7 @@ mock.module("../../plugins/index.js", () => ({
   discoverPlugins: () => pluginDescriptors,
 }));
 
-mock.module("../decorators.js", () => ({
-  Group: () => () => {},
-  Command: () => () => {},
-  CommandAccess: () => () => {},
-  Scope: () => () => {},
-  CliOnly: () => () => {},
-  Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
-  Arg: () => () => {},
-  Option: () => () => {},
-}));
+mock.module("../decorators.js", () => noopDecorators);
 
 mock.module("../context.js", () => ({
   ...actualCliContextModule,
@@ -162,7 +155,10 @@ function captureConsole<T>(run: () => T): { output: string; result: T } {
   }
 }
 
+installCloudAuthTestState();
+
 afterEach(() => {
+  process.chdir(originalCwd);
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) {
@@ -171,16 +167,12 @@ afterEach(() => {
   }
 
   pluginDescriptors = [];
-  delete process.env.RAVI_STATE_DIR;
-  process.chdir(originalCwd);
 });
 
 describe("TaskProfileCommands", () => {
   it("lists, shows, and previews resolved profiles through the CLI", () => {
     const workspaceDir = makeTempDir("ravi-task-profiles-cli-");
-    const stateDir = makeTempDir("ravi-task-profiles-cli-state-");
     process.chdir(workspaceDir);
-    process.env.RAVI_STATE_DIR = stateDir;
 
     writeTaskProfile(join(workspaceDir, ".ravi", "task-profiles"), "preview-cli", {
       version: "3",
@@ -232,9 +224,7 @@ describe("TaskProfileCommands", () => {
 
   it("prints state and artifact definitions in textual show output", () => {
     const workspaceDir = makeTempDir("ravi-task-profiles-cli-text-");
-    const stateDir = makeTempDir("ravi-task-profiles-cli-text-state-");
     process.chdir(workspaceDir);
-    process.env.RAVI_STATE_DIR = stateDir;
 
     writeTaskProfile(join(workspaceDir, ".ravi", "task-profiles"), "text-cli", {
       version: "7",
@@ -254,9 +244,7 @@ describe("TaskProfileCommands", () => {
 
   it("validates bad templates and initializes a scaffolded profile through the CLI", () => {
     const workspaceDir = makeTempDir("ravi-task-profiles-cli-validate-");
-    const stateDir = makeTempDir("ravi-task-profiles-cli-validate-state-");
     process.chdir(workspaceDir);
-    process.env.RAVI_STATE_DIR = stateDir;
 
     writeTaskProfile(join(workspaceDir, ".ravi", "task-profiles"), "bad-cli", {
       templateMode: "path",

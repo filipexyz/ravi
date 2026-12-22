@@ -104,11 +104,12 @@ Expected:
 - Check `execute:<provider>:<action>`.
 - Check whether the call is running with `RAVI_CONTEXT_KEY`.
 
-### Approval Missing
+### approval_required From An Agent Turn
 
-- Confirm the action is classified as sensitive.
-- Confirm approval target exists for the runtime source.
-- Denied approval should happen before secret resolution.
+- The action is a write of a provider outside `PROVIDERS_WITHOUT_APPROVAL`:
+  from an agent turn it is refused on purpose and nobody is asked.
+- Run the write from the operator's terminal (no `RAVI_CONTEXT_KEY`), where it
+  runs as operator-control. The refusal happens before secret resolution.
 
 ### Vault Failure
 

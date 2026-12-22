@@ -1,5 +1,7 @@
 import { describe, expect, it, mock } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { WhatsAppTransportError } from "../whatsapp/transport/port.js";
+import { CredentialBrokerError } from "../../credentials/errors.js";
 import type { ChannelConfig } from "../../router/router-db.js";
 import {
   CHANNEL_BACKEND_PROTOCOL,
@@ -26,6 +28,7 @@ import {
   type NativeChannelDriverDescriptor,
   type NativeChannelDriverHost,
   type NativeChannelDriverModuleConfig,
+  type NativeChannelDriverRuntime,
   type NativeInboundChannelActionRequest,
   type NativeChannelRuntimeDescriptor,
 } from "./driver.js";
@@ -169,6 +172,32 @@ function fullDriver(
   };
 }
 
+function mediaDriver(options: { declare?: boolean; surface?: boolean } = {}): NativeChannelDriver {
+  const base = fullDriver();
+  const declare = options.declare ?? true;
+  const withMedia = (capabilities: readonly NativeChannelDriverCapability[]) =>
+    declare ? [...capabilities, "media_delivery" as const] : [...capabilities];
+  return {
+    descriptor: { ...base.descriptor, capabilities: withMedia(base.descriptor.capabilities) },
+    async createRuntime(context) {
+      const runtime = await base.createRuntime(context);
+      return {
+        ...runtime,
+        descriptor: { ...runtime.descriptor, capabilities: withMedia(runtime.descriptor.capabilities) },
+        ...(options.surface === false
+          ? {}
+          : {
+              media: {
+                channelId: "example",
+                supports: mock(() => true),
+                deliverMedia: mock(async () => ({ provider: "example" })),
+              },
+            }),
+      };
+    },
+  };
+}
+
 function inboundActionDriver(
   options: { includeHandler?: boolean; supports?: boolean; driverActions?: string[]; runtimeActions?: string[] } = {},
 ): NativeChannelDriver {
@@ -206,6 +235,17 @@ function inboundActionDriver(
               },
             }),
       };
+    },
+  };
+}
+
+function controlDriver(controls: unknown): NativeChannelDriver {
+  const base = fullDriver();
+  return {
+    descriptor: base.descriptor,
+    async createRuntime(context) {
+      const runtime = await base.createRuntime(context);
+      return { ...runtime, ...(controls === undefined ? {} : { controls }) } as NativeChannelDriverRuntime;
     },
   };
 }
@@ -340,6 +380,35 @@ describe("native channel driver contract", () => {
     expect(registry.get("example")).toBeUndefined();
   });
 
+  it("hands the channel row's mode to the runtime, and nothing when the row has none", async () => {
+    const contexts: Array<{ name: string; mode?: string }> = [];
+    const registry = new NativeChannelDriverRegistry();
+    const base = fullDriver();
+    registry.register({
+      ...base,
+      async createRuntime(context) {
+        contexts.push(context.channel as { name: string; mode?: string });
+        return base.createRuntime(context);
+      },
+    });
+    const manager = new NativeChannelDriverManager({
+      channels: {
+        "example-shadow": { ...channel(), name: "example-shadow", mode: "shadow" } as ChannelConfig,
+        "example-plain": { ...channel(), name: "example-plain" },
+      },
+      registry,
+      createHostLease: () => hostLease(),
+    });
+
+    await manager.start();
+
+    expect(Object.fromEntries(contexts.map((context) => [context.name, context.mode]))).toEqual({
+      "example-shadow": "shadow",
+      "example-plain": undefined,
+    });
+    await manager.stop();
+  });
+
   it("does not derive or import a module for an unregistered provider", async () => {
     const registry = new NativeChannelDriverRegistry();
     const lease = hostLease();
@@ -411,6 +480,166 @@ describe("native channel driver contract", () => {
     ]);
   });
 
+  it("strict drain propagates adapter failure and retains its lease", async () => {
+    const registry = new NativeChannelDriverRegistry();
+    const driver = fullDriver();
+    const create = driver.createRuntime.bind(driver);
+    driver.createRuntime = async (context) => ({
+      ...(await create(context)),
+      stop: async () => {
+        throw new Error("pending receipt");
+      },
+    });
+    registry.register(driver);
+    const lease = hostLease();
+    const manager = new NativeChannelDriverManager({
+      channels: { "example-channel-a": channel() },
+      registry,
+      createHostLease: () => lease,
+    });
+    await manager.start();
+    await expect(manager.stop({ requireDrain: true })).rejects.toThrow("NATIVE_CHANNEL_DRAIN_UNPROVEN");
+    expect(lease.dispose).not.toHaveBeenCalled();
+    expect(manager.health()[0]).toMatchObject({ status: "failed", reason: "stop_failed" });
+  });
+
+  it.each(["create", "start"] as const)(
+    "drain waits for suspended runtime %s and cleanup without starting another channel",
+    async (stage) => {
+      let entered!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let resume!: () => void;
+      const release = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      let cleanupEntered!: () => void;
+      const cleaning = new Promise<void>((resolve) => {
+        cleanupEntered = resolve;
+      });
+      let finishCleanup!: () => void;
+      const cleanup = new Promise<void>((resolve) => {
+        finishCleanup = resolve;
+      });
+      const registry = new NativeChannelDriverRegistry();
+      const driver = fullDriver();
+      const create = driver.createRuntime.bind(driver);
+      const start = mock(async () => {
+        if (stage === "start") {
+          entered();
+          await release;
+        }
+      });
+      const stop = mock(async () => {
+        cleanupEntered();
+        await cleanup;
+      });
+      const createRuntime = mock<typeof driver.createRuntime>(async (context) => {
+        if (stage === "create") {
+          entered();
+          await release;
+        }
+        return { ...(await create(context)), start, stop };
+      });
+      driver.createRuntime = createRuntime;
+      registry.register(driver);
+      const lease = hostLease();
+      const manager = new NativeChannelDriverManager({
+        channels: { a: channel("a"), b: channel("b") },
+        registry,
+        createHostLease: () => lease,
+      });
+      const starting = manager.start();
+      await pending;
+      let stopped = false;
+      const stopping = manager.stop({ requireDrain: true }).then(() => {
+        stopped = true;
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(stopped).toBe(false);
+      resume();
+      await starting;
+      await cleaning;
+      expect(stopped).toBe(false);
+      expect(start).toHaveBeenCalledTimes(stage === "create" ? 0 : 1);
+      expect(createRuntime).toHaveBeenCalledTimes(1);
+      expect(lease.dispose).not.toHaveBeenCalled();
+      finishCleanup();
+      await stopping;
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(lease.dispose).toHaveBeenCalledTimes(1);
+      expect(manager.deliveries()).toEqual([]);
+      await expect(manager.start()).rejects.toThrow("WORK_DRAIN_ADMISSION_CLOSED");
+    },
+  );
+
+  it("strict partial drain removes stopped runtimes and retries only the retained failure", async () => {
+    const registry = new NativeChannelDriverRegistry();
+    const driver = fullDriver();
+    const create = driver.createRuntime.bind(driver);
+    const stopA = mock(async () => {});
+    const stopB = mock<() => Promise<void>>(async () => {
+      throw new Error("unpersisted receipt B");
+    });
+    let deliveryB: Awaited<ReturnType<typeof create>>["delivery"];
+    driver.createRuntime = async (context) => {
+      const runtime = await create(context);
+      const delivery = { ...runtime.delivery!, deliverText: mock(async () => ({ provider: "example" })) };
+      if (context.channel.name === "b") deliveryB = delivery;
+      return { ...runtime, delivery, stop: context.channel.name === "a" ? stopA : stopB };
+    };
+    registry.register(driver);
+    const leaseA = hostLease();
+    const leaseB = hostLease();
+    const manager = new NativeChannelDriverManager({
+      channels: { a: channel("a"), b: channel("b") },
+      registry,
+      createHostLease: (configured) => (configured.name === "a" ? leaseA : leaseB),
+    });
+    await manager.start();
+    await expect(manager.stop({ requireDrain: true })).rejects.toThrow("NATIVE_CHANNEL_DRAIN_UNPROVEN");
+    expect(leaseA.dispose).toHaveBeenCalledTimes(1);
+    expect(leaseB.dispose).not.toHaveBeenCalled();
+    expect(manager.deliveries()).toEqual([deliveryB!]);
+    expect(manager.health()).toEqual([
+      { id: "example:a:example-runtime-a", channelId: "example", status: "disconnected" },
+      { id: "example:b:example-runtime-a", channelId: "example", status: "failed", reason: "stop_failed" },
+    ]);
+    stopB.mockImplementation(async () => {});
+    await manager.stop({ requireDrain: true });
+    expect(stopA).toHaveBeenCalledTimes(1);
+    expect(stopB).toHaveBeenCalledTimes(2);
+    expect(leaseA.dispose).toHaveBeenCalledTimes(1);
+    expect(leaseB.dispose).toHaveBeenCalledTimes(1);
+    expect(manager.deliveries()).toEqual([]);
+  });
+
+  it("a failed startup rollback cannot certify strict drain or dispose the uncertain lease", async () => {
+    const registry = new NativeChannelDriverRegistry();
+    const driver = fullDriver();
+    const create = driver.createRuntime.bind(driver);
+    driver.createRuntime = async (context) => ({
+      ...(await create(context)),
+      start: async () => {
+        throw new Error("startup failed");
+      },
+      stop: async () => {
+        throw new Error("startup rollback failed");
+      },
+    });
+    registry.register(driver);
+    const lease = hostLease();
+    const manager = new NativeChannelDriverManager({
+      channels: { a: channel("a") },
+      registry,
+      createHostLease: () => lease,
+    });
+    await manager.start();
+    await expect(manager.stop({ requireDrain: true })).rejects.toThrow("NATIVE_CHANNEL_DRAIN_UNPROVEN");
+    expect(lease.dispose).not.toHaveBeenCalled();
+  });
+
   it("exposes only validated native inbound action handlers", async () => {
     const registry = new NativeChannelDriverRegistry();
     registry.register(inboundActionDriver());
@@ -459,6 +688,88 @@ describe("native channel driver contract", () => {
         status: "failed",
         reason: testCase.reason,
       });
+    }
+  });
+
+  it("exposes control routes keyed by channel instance only for runtimes that declare controls", async () => {
+    const withControls = new NativeChannelDriverRegistry();
+    withControls.register(controlDriver({ supports: () => true, handle: async () => ({}) }));
+    const managerWith = new NativeChannelDriverManager({
+      channels: { "example-channel-a": channel() },
+      registry: withControls,
+      createHostLease: () => hostLease(),
+    });
+    await managerWith.start();
+    expect(managerWith.controlRoutes().map((route) => route.channel)).toEqual(["example-channel-a"]);
+    expect(managerWith.health()[0]).toMatchObject({ status: "connected" });
+    await managerWith.stop();
+
+    const without = new NativeChannelDriverRegistry();
+    without.register(controlDriver(undefined));
+    const managerWithout = new NativeChannelDriverManager({
+      channels: { "example-channel-a": channel() },
+      registry: without,
+      createHostLease: () => hostLease(),
+    });
+    await managerWithout.start();
+    expect(managerWithout.controlRoutes()).toEqual([]);
+    expect(managerWithout.health()[0]).toMatchObject({ status: "connected" });
+    await managerWithout.stop();
+  });
+
+  it("fails closed on a malformed controls surface", async () => {
+    for (const controls of [
+      null,
+      "nope",
+      { supports: () => true },
+      { handle: async () => ({}) },
+      { supports: 1, handle: 2 },
+    ]) {
+      const registry = new NativeChannelDriverRegistry();
+      registry.register(controlDriver(controls));
+      const manager = new NativeChannelDriverManager({
+        channels: { "example-channel-a": channel() },
+        registry,
+        createHostLease: () => hostLease(),
+      });
+      await manager.start();
+      expect(manager.controlRoutes()).toEqual([]);
+      expect(manager.health()[0]).toMatchObject({ status: "failed", reason: "runtime_surface_mismatch" });
+    }
+  });
+
+  it("exposes a media delivery surface only when the driver declares media_delivery", async () => {
+    const registry = new NativeChannelDriverRegistry();
+    registry.register(mediaDriver());
+    const manager = new NativeChannelDriverManager({
+      channels: { "example-channel-a": channel() },
+      registry,
+      createHostLease: () => hostLease(),
+    });
+
+    await manager.start();
+
+    expect(manager.mediaDeliveries()).toHaveLength(1);
+    expect(manager.health()[0]).toMatchObject({ status: "connected" });
+    await manager.stop();
+  });
+
+  it("fails closed when media_delivery is declared without its surface, or the surface without the declaration", async () => {
+    const cases: Array<NativeChannelDriver> = [mediaDriver({ surface: false }), mediaDriver({ declare: false })];
+
+    for (const driver of cases) {
+      const registry = new NativeChannelDriverRegistry();
+      registry.register(driver);
+      const manager = new NativeChannelDriverManager({
+        channels: { "example-channel-a": channel() },
+        registry,
+        createHostLease: () => hostLease(),
+      });
+
+      await manager.start();
+
+      expect(manager.mediaDeliveries()).toEqual([]);
+      expect(manager.health()[0]).toMatchObject({ status: "failed", reason: "runtime_surface_mismatch" });
     }
   });
 
@@ -594,6 +905,166 @@ describe("native channel driver contract", () => {
     ]);
   });
 
+  it.each([
+    [
+      "an error that offers a stable startup code",
+      Object.assign(new Error("sensitive-path /tmp/x"), { startupDetail: "sidecar_not_found" }),
+      "sidecar_not_found",
+    ],
+    [
+      "an error whose code is not snake_case",
+      Object.assign(new Error("boom"), { startupDetail: "Contains a Message: /tmp/secret" }),
+      undefined,
+    ],
+    ["a plain error", new Error("sensitive-startup-detail"), undefined],
+  ])("shows %s as the startup failure detail", async (_label, thrown, expected) => {
+    const registry = new NativeChannelDriverRegistry();
+    registry.register({
+      descriptor: {
+        protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
+        schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
+        driverId: "example.native",
+        provider: "example",
+        capabilities: ["inbound"],
+      },
+      createRuntime(context) {
+        return {
+          descriptor: {
+            protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
+            schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
+            driverId: "example.native",
+            provider: "example",
+            runtimeId: context.channel.name,
+            channelInstanceId: context.channel.name,
+            capabilities: ["inbound"],
+          },
+          start() {
+            throw thrown;
+          },
+          stop() {},
+          health: () => ({ status: "connected" }),
+        };
+      },
+    });
+    const manager = new NativeChannelDriverManager({
+      channels: { "example-a": channel("example-a") },
+      registry,
+      createHostLease: () => hostLease(),
+    });
+    await manager.start();
+    const health = manager.health();
+    expect(health).toContainEqual({
+      id: "example:example-a",
+      channelId: "example",
+      status: "failed",
+      reason: "startup_failed",
+      ...(expected ? { detail: expected } : {}),
+    });
+    expect(JSON.stringify(health)).not.toContain("/tmp/");
+    expect(JSON.stringify(health)).not.toContain("sensitive-startup-detail");
+  });
+
+  it("shows the code of a real WhatsAppTransportError (a getter on the prototype) in the host health", async () => {
+    const registry = new NativeChannelDriverRegistry();
+    registry.register({
+      descriptor: {
+        protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
+        schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
+        driverId: "example.native",
+        provider: "example",
+        capabilities: ["inbound"],
+      },
+      createRuntime(context) {
+        return {
+          descriptor: {
+            protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
+            schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
+            driverId: "example.native",
+            provider: "example",
+            runtimeId: context.channel.name,
+            channelInstanceId: context.channel.name,
+            capabilities: ["inbound"],
+          },
+          start() {
+            throw new WhatsAppTransportError("sidecar_not_found", "sensitive /secret/path", false);
+          },
+          stop() {},
+          health: () => ({ status: "connected" }),
+        };
+      },
+    });
+    const manager = new NativeChannelDriverManager({
+      channels: { "example-a": channel("example-a") },
+      registry,
+      createHostLease: () => hostLease(),
+    });
+    await manager.start();
+    expect(manager.health()).toContainEqual({
+      id: "example:example-a",
+      channelId: "example",
+      status: "failed",
+      reason: "startup_failed",
+      detail: "sidecar_not_found",
+    });
+    expect(JSON.stringify(manager.health())).not.toContain("/secret/path");
+  });
+
+  it("reports a missing connection as missing_credentials and a backend failure as startup_failed, codes only", async () => {
+    const registry = new NativeChannelDriverRegistry();
+    registry.register({
+      descriptor: {
+        protocol: NATIVE_CHANNEL_DRIVER_PROTOCOL,
+        schemaVersion: NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION,
+        driverId: "example.native",
+        provider: "example",
+        capabilities: ["inbound"],
+      },
+      createRuntime(context) {
+        if (context.channel.name === "example-missing") {
+          throw new CredentialBrokerError("connection_not_found", "Connection not found: example:sensitive-name");
+        }
+        if (context.channel.name === "example-backend") {
+          throw new CredentialBrokerError("backend_unavailable", "VAULT_ADDR and VAULT_TOKEN are required");
+        }
+        throw new Error("sensitive-startup-detail");
+      },
+    });
+    const manager = new NativeChannelDriverManager({
+      channels: {
+        "example-backend": channel("example-backend"),
+        "example-missing": channel("example-missing"),
+        "example-other": channel("example-other"),
+      },
+      registry,
+      createHostLease: () => hostLease(),
+    });
+
+    await manager.start();
+    expect(manager.health()).toContainEqual({
+      id: "example:example-missing",
+      channelId: "example",
+      status: "failed",
+      reason: "missing_credentials",
+      detail: "connection_not_found",
+    });
+    expect(manager.health()).toContainEqual({
+      id: "example:example-backend",
+      channelId: "example",
+      status: "failed",
+      reason: "startup_failed",
+      detail: "backend_unavailable",
+    });
+    expect(manager.health()).toContainEqual({
+      id: "example:example-other",
+      channelId: "example",
+      status: "failed",
+      reason: "startup_failed",
+    });
+    const health = JSON.stringify(manager.health());
+    expect(health).not.toContain("sensitive-name");
+    expect(health).not.toContain("sensitive-startup-detail");
+  });
+
   it("scopes registered sinks to the provider and disposes them with the runtime lease", async () => {
     const lease = createNativeChannelDriverHostLease({
       channel: channel(),
@@ -624,7 +1095,13 @@ describe("native channel driver contract", () => {
     ).toThrow("scope_mismatch");
 
     lease.dispose();
-    await expect(channelOutputSinks.emit(envelope)).rejects.toThrow("unavailable");
+    await expect(channelOutputSinks.emit(envelope)).rejects.toMatchObject({
+      evidence: {
+        disposition: "not_started",
+        code: "SINK_UNAVAILABLE",
+        operationFinished: true,
+      },
+    });
   });
 
   it("rejects duplicate driver ownership without replacing the registered driver", () => {

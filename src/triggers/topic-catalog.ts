@@ -1,3 +1,12 @@
+import {
+  PAGE_COMMENT_CREATED_MESSAGE,
+  PAGE_COMMENT_CREATED_TEMPLATE_ID,
+  PAGE_COMMENT_CREATED_TOPIC,
+  PAGE_COMMENT_RESOLVED_MESSAGE,
+  PAGE_COMMENT_RESOLVED_TEMPLATE_ID,
+  PAGE_COMMENT_RESOLVED_TOPIC,
+} from "../watch/page-comment.js";
+
 export type TriggerTopicCategory =
   | "inbound"
   | "cli"
@@ -186,6 +195,56 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
     ],
   },
   {
+    id: "inbound.session.created",
+    category: "inbound",
+    pattern: "ravi.inbound.session.created",
+    title: "Inbound session created",
+    description: "A Ravi session was created from a native channel message, on the root channel or inside a thread.",
+    payload: "{ provider, eventType, channelId, userId, sessionKey, sessionName, agentId, canonicalChatId, threadTs? }",
+    schema: {
+      version: 1,
+      fields: [
+        { path: "provider", type: "string", required: true, description: "Channel provider, for example slack." },
+        {
+          path: "eventType",
+          type: "string",
+          required: true,
+          description: "Normalized lifecycle event type. Currently session.created.",
+        },
+        { path: "accountId", type: "string", description: "Provider account/workspace route identifier." },
+        { path: "instanceId", type: "string", description: "Ravi channel instance identifier." },
+        { path: "channelId", type: "string", required: true, description: "Provider channel/conversation id." },
+        { path: "userId", type: "string", description: "Provider user id that sent the message." },
+        { path: "messageTs", type: "string", description: "Provider message id that caused the session creation." },
+        {
+          path: "threadTs",
+          type: "string",
+          description: "Provider thread identifier when the session was created from a thread.",
+        },
+        { path: "canonicalChatId", type: "string", description: "Ravi canonical chat id for the conversation." },
+        { path: "sessionKey", type: "string", required: true, description: "Created Ravi session key." },
+        { path: "sessionName", type: "string", required: true, description: "Created Ravi session name." },
+        { path: "agentId", type: "string", required: true, description: "Agent selected by routing." },
+        { path: "routePattern", type: "string", description: "Route pattern that matched the inbound message." },
+        { path: "createdAt", type: "number", description: "Local timestamp when the event was emitted." },
+      ],
+    },
+    examples: [
+      'ravi triggers add "Slack session bootstrap" --topic "ravi.inbound.session.created" --filter \'data.provider == "slack"\' --message "..."',
+      'ravi triggers add "Configure new channel session" --topic "ravi.inbound.session.created" --filter \'data.provider == "slack" && !(data.threadTs != "")\' --message "..."',
+    ],
+    filters: [
+      'data.provider == "slack"',
+      'data.provider == "slack" && data.channelId == "C123"',
+      'data.provider == "slack" && data.agentId == "ravi-hil"',
+    ],
+    notes: [
+      "Emitted once per newly created channel session, including root-channel and thread sessions.",
+      "The thread-specific ravi.inbound.thread.created remains available for thread-only automations.",
+      "Use sessionKey/sessionName/canonicalChatId to recover durable state instead of parsing provider timestamps.",
+    ],
+  },
+  {
     id: "inbound.interaction",
     category: "inbound",
     pattern: "ravi.inbound.interaction",
@@ -322,6 +381,43 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
     examples: ['ravi triggers add "Approval requested" --topic "ravi.approval.request" --message "..."'],
   },
   {
+    id: "approval.exit",
+    category: "approval",
+    pattern: "ravi.approval.exit",
+    title: "Plan or spec exit",
+    description:
+      "How the exit of a plan or spec ended: asked of the owner, refused, passed with no chat, or failed. Never carries the text or a person's words.",
+    payload: "{ type, outcome, reason?, sessionName, agentId, textSha256, ownerContactId?, decidedBy?, timestamp }",
+    schema: {
+      version: 1,
+      fields: [
+        { path: "type", type: "string", required: true, description: "`plan` or `spec`." },
+        {
+          path: "outcome",
+          type: "string",
+          required: true,
+          description:
+            "`approved`, `rejected` (the owner decided), `expired`, `undeliverable`, `refused`, `auto_approved` or `failed`.",
+        },
+        {
+          path: "reason",
+          type: "string",
+          description:
+            "Closed cause: `not_owner`, `owner_unreachable`, `no_source`, `owner_rejected`, `timeout`, `delivery_failed`, `caller_ended`, `wait_failed`.",
+        },
+        { path: "sessionName", type: "string", required: true, description: "Session that asked to leave the mode." },
+        { path: "agentId", type: "string", required: true, description: "Agent that asked." },
+        { path: "textSha256", type: "string", required: true, description: "SHA-256 of the plan or spec text." },
+        { path: "ownerContactId", type: "string", description: "The owner it was asked of, when it was asked." },
+        { path: "decidedBy", type: "string", description: "Platform id of who decided, when somebody did." },
+        { path: "timestamp", type: "number", description: "Event timestamp." },
+      ],
+    },
+    examples: [
+      'ravi triggers add "Plan exit refused" --topic "ravi.approval.exit" --filter \'data.outcome == "refused"\' --message "..."',
+    ],
+  },
+  {
     id: "approval.response",
     category: "approval",
     pattern: "ravi.approval.response",
@@ -358,7 +454,13 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
         { path: "type", type: "string", required: true, description: "Audit event type." },
         { path: "agentId", type: "string", required: true, description: "Agent denied by policy." },
         { path: "denied", type: "string", required: true, description: "Denied capability or resource facts." },
-        { path: "reason", type: "string", required: true, description: "Policy denial reason." },
+        {
+          path: "reason",
+          type: "string",
+          required: true,
+          description:
+            "Policy denial reason, published and stored redacted as content ([REDACTED:content length=N]) because it can carry paths and command text. blockType says why.",
+        },
         {
           path: "dedupeKey",
           type: "string",
@@ -375,7 +477,8 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
         {
           path: "blockType",
           type: "string",
-          description: "Optional normalized denial category, e.g. agent_identity_effective_capabilities_empty.",
+          description:
+            "Denial category Ravi writes, a snake_case code and never text from the refused call, e.g. bash_executable_missing_grant. Always present on a denial recorded in the ledger (denialId), which keeps it as detail.blockType.",
         },
         {
           path: "missingPrincipals",
@@ -403,6 +506,58 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
       ],
     },
     examples: ['ravi triggers add "Permission alert" --topic "ravi.audit.denied" --message "..."'],
+  },
+  {
+    id: "audit.permission_grant",
+    category: "audit",
+    pattern: "ravi.audit.permission_grant",
+    title: "Permission granted",
+    description: "Provider-owned permission grant applied from an approval card.",
+    payload:
+      "{ type, agentId, requestId, denialId?, capability, intent, scope, clicker, profile, capabilities, agentCeiling, changed, replay, applied, resolvedDenials, operations, error?, timestamp }",
+    schema: {
+      version: 1,
+      fields: [
+        { path: "type", type: "string", required: true, description: "Audit event type." },
+        { path: "agentId", type: "string", required: true, description: "Agent whose call was denied." },
+        { path: "requestId", type: "string", required: true, description: "Approval request the click belongs to." },
+        { path: "denialId", type: "number", description: "Optional permission_denials ledger id." },
+        { path: "capability", type: "string", required: true, description: "Capability the grant covers." },
+        {
+          path: "intent",
+          type: "string",
+          required: true,
+          description: "full-access or exact, as chosen on the card.",
+        },
+        {
+          path: "scope",
+          type: "string",
+          required: true,
+          description: "Validated scope: chat, contact, chat-tag:<slug>, or agent.",
+        },
+        {
+          path: "clicker",
+          type: "object",
+          required: true,
+          description: "Who clicked: channel, Slack user id and resolved actor id. Never a context key.",
+        },
+        {
+          path: "profile",
+          type: ["string", "null"],
+          description: "Provider-owned profile applied; null when the grant was not applied.",
+        },
+        { path: "capabilities", type: "array", description: "Capabilities the profile carries." },
+        { path: "agentCeiling", type: "object", description: "Executor agent ceiling change: agentId and changed." },
+        { path: "changed", type: "boolean", description: "Whether anything was written." },
+        { path: "replay", type: "boolean", description: "True when an idempotent replay returned a stored result." },
+        { path: "applied", type: "boolean", description: "False when the grant failed and nothing was written." },
+        { path: "resolvedDenials", type: "number", description: "Open denial rows closed by this grant." },
+        { path: "operations", type: "array", description: "Applied/unchanged provider-owned operations." },
+        { path: "error", type: "string", description: "Failure reason when applied is false." },
+        { path: "timestamp", type: "string", description: "Event timestamp." },
+      ],
+    },
+    examples: ['ravi triggers add "Permission grants" --topic "ravi.audit.permission_grant" --message "..."'],
   },
   {
     id: "contacts.pending",
@@ -443,6 +598,34 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
       ],
     },
     examples: ['ravi triggers add "Pending chat" --topic "ravi.chats.pending" --message "..."'],
+  },
+  {
+    id: "chats.created",
+    category: "approval",
+    pattern: "ravi.chats.created",
+    title: "Chat created",
+    description:
+      "A group, room or channel chat was created for the first time by the daemon or the channel runner, on any channel, whatever its route or group policy. Not emitted for DMs or thread chats, nor for chats created by a CLI process (for example `ravi group create`); announcing those is backlog.",
+    payload: '{ type: "chat", chatId, channel, instanceId, platformChatId, chatType, title? }',
+    schema: {
+      version: 1,
+      fields: [
+        { path: "type", type: "string", required: true, description: 'Always "chat".' },
+        { path: "chatId", type: "string", required: true, description: "Canonical chat id (chat_<hex>)." },
+        { path: "channel", type: "string", required: true, description: "Channel type." },
+        { path: "instanceId", type: "string", required: true, description: "Channel account or instance id." },
+        { path: "platformChatId", type: "string", required: true, description: "The provider's id of the chat." },
+        { path: "chatType", type: "string", required: true, description: "group, room or channel." },
+        { path: "title", type: "string", description: "Group/chat title when known at creation." },
+      ],
+    },
+    examples: [
+      'ravi triggers add "New group" --topic "ravi.chats.created" --filter \'data.chatType == "group"\' --message "..."',
+    ],
+    notes: [
+      "Emitted once per chat, when the daemon or the channel runner first inserts the canonical chat row; a repeated or concurrent upsert announces nothing. Best effort: a crash or NATS outage between the insert and the emit loses the event. Unlike ravi.chats.pending it does not depend on the instance group policy.",
+      "`title` is text written by a third party (the group creator). In the prompt's Data/Events block it is fenced as data (angle brackets escaped), never an instruction. Paths that bypass that block do not fence it: `{{data.title}}` in the message inserts the raw value, and `{{data}}` inserts the full event JSON (the last event in a batch). Do not template `title` into an instruction.",
+    ],
   },
   {
     id: "instances.unregistered",
@@ -666,22 +849,73 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
     category: "watch",
     pattern: "ravi.console.inbox.item",
     title: "Console inbox item",
-    description: "Delivered Console inbox item, including watch events.",
-    payload: "{ eventId, eventType, source, payload, links, occurredAt, createdAt, ... }",
+    description: "Delivered Console inbox item, including watch events and Bases events (category bases).",
+    payload: "{ eventId, eventType, category, actor, source, payload, links, occurredAt, createdAt, ... }",
     schema: {
       version: 1,
       fields: [
         { path: "eventId", type: "string", required: true, description: "Console event id." },
         { path: "eventType", type: "string", required: true, description: "Console event type." },
+        { path: "category", type: "string", description: "Console category, e.g. bases." },
+        {
+          path: "actor",
+          type: "object",
+          description: "Who caused the event: { type, id } (Bases: user, cli, system).",
+        },
         { path: "source", type: "object", description: "Console source metadata." },
         { path: "payload", type: "object", description: "Console-delivered payload." },
+        {
+          path: "payload.baseId",
+          type: "string",
+          description: "Bases: base id (also baseSlug, projectId, rowId, version, surface).",
+        },
+        {
+          path: "payload.propertyId",
+          type: "string",
+          description: "Bases approval.* and agent.*: the approval or agent property.",
+        },
+        {
+          path: "payload.state",
+          type: "string",
+          description: "Bases approval.*: pending, approved or rejected (never the note).",
+        },
+        { path: "payload.inputsHash", type: "string", description: "Bases agent.requested: hash of the agent inputs." },
+        {
+          path: "payload.subscriptionId",
+          type: "string",
+          description: "Bases: present only for a filtered subscription (bases subscribe --view/--props/--events).",
+        },
+        {
+          path: "payload.row",
+          type: "object",
+          description:
+            "Bases items about one row: { rowId, version, values, archivedAt } read locally at delivery (no body).",
+        },
+        {
+          path: "payload.rowEnrichment",
+          type: "object",
+          description: "Bases: { status: ok } or { status: failed, code } when the local row read failed.",
+        },
         { path: "links", type: "object", description: "Console link metadata." },
         { path: "occurredAt", type: "string", description: "ISO occurrence timestamp." },
         { path: "createdAt", type: "string", description: "ISO creation timestamp." },
       ],
     },
-    examples: ['ravi triggers add "Console watch item" --topic "ravi.console.inbox.item" --message "..."'],
-    notes: ["For local email, listen to ravi.inbox.mail.received instead."],
+    examples: [
+      'ravi triggers add "Console watch item" --topic "ravi.console.inbox.item" --message "..."',
+      "ravi bases subscribe <base> --events approval.requested --trigger --agent <agentId> --session <name>",
+    ],
+    filters: [
+      'data.category == "bases" && data.payload.baseSlug == "<base>" && data.actor.type == "user"',
+      'data.category == "bases" && data.eventType == "bases.approval.decided"',
+      'data.category == "bases" && data.eventType == "bases.agent.requested" && data.payload.subscriptionId == "<subscription>"',
+    ],
+    notes: [
+      "For local email, listen to ravi.inbox.mail.received instead.",
+      "Bases event types: bases.row.created, bases.row.updated, bases.row.archived, bases.row.restored, bases.rows.bulk_changed, bases.approval.requested, bases.approval.decided, bases.agent.requested, bases.agent.backfill.",
+      "Bases items about one row (row.*, approval.*, agent.requested) carry payload.row; bulk_changed and agent.backfill name no row.",
+      "Turn delivery on per base with ravi bases subscribe; --trigger also creates this trigger (a disabled draft from an agent session).",
+    ],
   },
   {
     id: "watch.console.bug.status",
@@ -711,6 +945,147 @@ const TOPICS: readonly TriggerTopicCatalogEntry[] = [
       "Console push delivery eventType is watch.console.bug.status. Local NATS after the delivery bridge is ravi.watch.console.bug.status.",
       "Subscribe with POST /api/cli/bugs/:id/subscribe (installation identity in the body) so only this CLI installation receives that bugId.",
       "Always filter by this bugId. Do not create a broad all-my-bugs trigger.",
+    ],
+  },
+  {
+    id: "page.comment.created",
+    category: "watch",
+    pattern: PAGE_COMMENT_CREATED_TOPIC,
+    title: "Page comment created",
+    description:
+      "Normalized watch event after Console delivers page.comment.created through the Agent Inbox for a shipped page.",
+    payload:
+      "{ version, eventId, connector, eventType, subject, payload: { pageId, siteId, routePath, path, orgId, projectId, commentId, parentId, body, url, author, target: { text, tag, selector }, routeId, releaseId }, pageId, routePath, orgId, projectId, occurredAt }",
+    schema: {
+      version: 1,
+      fields: [
+        { path: "eventType", type: "string", required: true, description: "Always page.comment.created." },
+        { path: "connector", type: "string", required: true, description: "Always console." },
+        {
+          path: "payload.pageId",
+          type: "string",
+          required: true,
+          description: "Stable page id. Pages ship binds this to the site id Console returned.",
+        },
+        { path: "payload.siteId", type: "string", description: "Site id when Console sends it beside pageId." },
+        {
+          path: "payload.routePath",
+          type: "string",
+          description:
+            "Path of the published route the comment is on, e.g. / or /weekly. Pages ship binds one trigger per route.",
+        },
+        { path: "payload.path", type: "string", description: "Page path the comment was left on (under routePath)." },
+        { path: "payload.commentId", type: "string", description: "Console comment id." },
+        { path: "payload.parentId", type: ["string", "null"], description: "Parent comment id when this is a reply." },
+        { path: "payload.author.displayName", type: ["string", "null"], description: "Who commented." },
+        { path: "payload.author.id", type: "string", description: "Console user id of who commented." },
+        {
+          path: "payload.target.text",
+          type: ["string", "null"],
+          description: "Text of the page element the comment is anchored to (what the reader marked).",
+        },
+        { path: "payload.target.tag", type: ["string", "null"], description: "HTML tag of the anchored element." },
+        {
+          path: "payload.target.selector",
+          type: ["string", "null"],
+          description: "CSS selector of the anchored element. Absent when the comment is on the page as a whole.",
+        },
+        { path: "payload.routeId", type: "string", description: "Console route id." },
+        { path: "payload.releaseId", type: "string", description: "Console release id of the commented version." },
+        { path: "payload.orgId", type: "string", description: "Console organization id." },
+        { path: "payload.organizationId", type: "string", description: "Organization id when Console uses that name." },
+        { path: "payload.projectId", type: "string", description: "Console project id. Slugs are not project ids." },
+        { path: "payload.body", type: "string", description: "Comment text. Inbox text/comment.body is copied here." },
+        {
+          path: "payload.url",
+          type: "string",
+          description:
+            "Page URL. Console payload.url when set; otherwise the Page link, else the first http(s) link, else the Console link.",
+        },
+        { path: "pageId", type: "string", description: "pageId hoisted to the event root for filters." },
+        { path: "routePath", type: "string", description: "routePath hoisted to the event root for filters." },
+        { path: "orgId", type: "string", description: "orgId hoisted to the event root for filters." },
+        { path: "projectId", type: "string", description: "projectId hoisted to the event root for filters." },
+      ],
+    },
+    messageTemplate: {
+      id: PAGE_COMMENT_CREATED_TEMPLATE_ID,
+      description: "Default agent-facing notice for a new page comment.",
+      template: PAGE_COMMENT_CREATED_MESSAGE,
+      variables: [
+        "data.payload.routePath",
+        "data.payload.body",
+        "data.payload.url",
+        "data.payload.author.displayName",
+        "data.payload.target.text",
+        "data.payload.target.tag",
+        "data.payload.target.selector",
+        "data.payload.parentId",
+        "data.payload.commentId",
+        "data.payload.path",
+      ],
+    },
+    examples: [
+      `ravi triggers add "Page comment" --topic "${PAGE_COMMENT_CREATED_TOPIC}" --filter '(data.payload.pageId == "<pageId>" || data.pageId == "<pageId>" || data.payload.siteId == "<pageId>" || data.siteId == "<pageId>") && (data.payload.routePath == "/" || data.routePath == "/") && (data.payload.orgId == "<orgId>" || data.orgId == "<orgId>") && (data.payload.projectId == "<projectId>" || data.projectId == "<projectId>")' --session main --cooldown 0s`,
+    ],
+    filters: [
+      'data.payload.pageId == "<pageId>"',
+      'data.pageId == "<pageId>"',
+      'data.payload.siteId == "<pageId>"',
+      'data.siteId == "<pageId>"',
+      'data.payload.routePath == "/weekly"',
+      'data.routePath == "/weekly"',
+      'data.payload.orgId == "<orgId>"',
+      'data.orgId == "<orgId>"',
+      'data.payload.projectId == "<projectId>"',
+      'data.projectId == "<projectId>"',
+    ],
+    notes: [
+      "Console Agent Inbox eventType is page.comment.created. Local NATS after the inbox bridge is ravi.watch.console.page.comment.created.",
+      "pages ship creates or reuses one trigger per shipped route (site id + route path) that wakes the session that shipped it last. Console sends the event only to the installation that published the commented version. Fanout and history stay in Console.",
+      "Always filter by this page id. Do not create a broad all-pages trigger. Invalid filters fail closed and are not saved.",
+      "payload.url comes from Console when present. Older inbox items only have links; the bridge copies Page, else the first http(s) link, else Console.",
+      "The default notice is rebuilt from the event at fire time (src/watch/page-comment.ts renderPageCommentNotice): comment, author, anchor (payload.target text, tag and selector), reply parent id, comment id, page URL and a `ravi pages read` line. Console sends only the parent id of a reply, not the earlier messages of the thread. A comment written by the creator still wakes that agent.",
+    ],
+  },
+  {
+    id: "page.comment.resolved",
+    category: "watch",
+    pattern: PAGE_COMMENT_RESOLVED_TOPIC,
+    title: "Page comment resolved",
+    description:
+      "Reserved normalized watch event after Console delivers page.comment.resolved through the Agent Inbox. v0 ship does not arm this topic.",
+    payload:
+      "{ version, eventId, connector, eventType, subject, payload: { pageId, siteId, routePath, path, orgId, projectId, commentId, parentId, body, url, author }, pageId, routePath, orgId, projectId, occurredAt }",
+    schema: {
+      version: 1,
+      fields: [
+        { path: "eventType", type: "string", required: true, description: "Always page.comment.resolved." },
+        { path: "connector", type: "string", required: true, description: "Always console." },
+        { path: "payload.pageId", type: "string", required: true, description: "Stable page id." },
+        { path: "payload.body", type: "string", description: "Resolved comment text." },
+        {
+          path: "payload.url",
+          type: "string",
+          description:
+            "Page URL. Console payload.url when set; otherwise the Page link, else the first http(s) link, else the Console link.",
+        },
+        { path: "pageId", type: "string", description: "pageId hoisted to the event root for filters." },
+        { path: "routePath", type: "string", description: "routePath hoisted to the event root for filters." },
+      ],
+    },
+    messageTemplate: {
+      id: PAGE_COMMENT_RESOLVED_TEMPLATE_ID,
+      description: "Default agent-facing notice for a resolved page comment.",
+      template: PAGE_COMMENT_RESOLVED_MESSAGE,
+      variables: ["data.payload.pageId", "data.payload.body", "data.payload.url"],
+    },
+    examples: [
+      `ravi triggers add "Page comment resolved" --topic "${PAGE_COMMENT_RESOLVED_TOPIC}" --filter 'data.payload.pageId == "<pageId>" || data.pageId == "<pageId>"' --session main --cooldown 30s`,
+    ],
+    filters: ['data.payload.pageId == "<pageId>"', 'data.pageId == "<pageId>"'],
+    notes: [
+      "Reserved. The inbox bridge publishes this subject when Console sends page.comment.resolved. pages ship does not create a trigger for it in v0.",
     ],
   },
   {

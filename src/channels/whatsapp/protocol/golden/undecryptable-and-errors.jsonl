@@ -1,0 +1,8 @@
+{"v":1,"t":"evt","eventId":"e40","key":"undecryptable:5511900000002@s.whatsapp.net:3EB0CCCC0001","ev":"undecryptable","at":1796070400000,"ack":true,"data":{"chat":"5511900000002@s.whatsapp.net","messageId":"3EB0CCCC0001","sender":{"jid":"5511900000002@s.whatsapp.net"},"isGroup":false,"isUnavailable":false,"failureMode":"hide","counters":{"lastHour":3,"total":41}}}
+{"v":1,"t":"ack","eventId":"e40","status":"retry","reason":"backend unavailable"}
+{"v":1,"t":"req","id":"x1","op":"sendMedia","args":{"to":"5511900000002@s.whatsapp.net","kind":"image","path":"/state/media/a.jpg","mimeType":"image/jpeg"}}
+{"v":1,"t":"res","id":"x1","op":"sendMedia","ok":false,"error":{"code":"unsupported","message":"sendMedia is not implemented in sidecar 0.1.0","retryable":false}}
+{"v":1,"t":"res","id":"x2","op":"sendText","ok":false,"error":{"code":"not_connected","message":"client is not connected","retryable":true}}
+{"v":1,"t":"evt","eventId":"e41","ev":"connection","at":1796070410000,"ack":false,"data":{"state":"reconnecting","reason":"websocket closed"}}
+{"v":1,"t":"fatal","error":{"code":"protocol_version","message":"host selected version 2, sidecar supports [1]","retryable":false}}
+{"v":1,"t":"res","id":"x3","op":"sendText","ok":false,"error":{"code":"rate_limited","message":"this chat already has 256 requests waiting; retry later","retryable":true}}

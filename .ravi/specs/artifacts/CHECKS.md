@@ -86,3 +86,26 @@ Expected:
 - status becomes `failed`
 - error reason is persisted in artifact events
 - requesting session receives or can retrieve the failure status
+
+## Stale Worker Regression
+
+Create an image artifact as `pending` (or `running`) and leave it without a worker for longer than its deadline
+(5 min pending, 45 min running).
+
+Expected:
+- the next daemon sweep marks it `failed` with a readable cause in the artifact events
+- the owner session (the key the runtime stamped, not the free `--session` label) receives one notification; a second
+  sweep sends nothing
+- an artifact created with `--session <another session>` and no stamped key is closed and nobody is notified
+- an artifact older than 24 hours is closed and nobody is notified
+- an artifact a worker updated after the sweep listed it stays as the worker left it
+- completed, failed, `active` artifacts and artifacts of other kinds are not touched
+
+## Output Folder Regression
+
+Run `ravi image generate ... --output <folder that does not exist>`.
+
+Expected:
+- the folder is created before the provider is called
+- when it cannot be created, the command fails before the provider with a message that says no image was requested
+

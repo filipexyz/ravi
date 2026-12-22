@@ -1,3 +1,4 @@
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 /**
  * Artifacts Commands - generic Ravi artifact ledger.
  */
@@ -5,7 +6,7 @@
 import "reflect-metadata";
 import { file as bunFile } from "bun";
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
-import { basename, isAbsolute, resolve } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { ZodError } from "zod";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import {
@@ -16,9 +17,16 @@ import {
   sanitizePublicContractMessage,
   suggestSimilar,
 } from "../agent-contract.js";
-import { resolveCallerPath } from "../caller-cwd.js";
+import {
+  assertHeldTurnMayPublishArtifact,
+  heldTurnArtifactScope,
+  isArtifactHiddenFromHeldTurn,
+} from "../../permissions/source/artifact-publish.js";
+import { assertCallerFileAccess, resolveCallerPath } from "../caller-cwd.js";
 import { fail, getContext } from "../context.js";
+import { CliExpectedError } from "../expected-error.js";
 import { buildCliOffsetPagination, parseCliListLimit, parseCliListOffset } from "../pagination.js";
+import { redactAbsolutePathsInText } from "../payload-error-message.js";
 import {
   artifactCreateReturnSchema,
   artifactDetailsReturnSchema,
@@ -42,6 +50,7 @@ import {
   createArtifactPackage,
   createArtifactVersion,
   getArtifactVersion,
+  getArtifact,
   getArtifactDetails,
   inspectArtifactPublishStateReadOnly,
   listArtifactEvents,
@@ -288,23 +297,29 @@ function displayArtifactPath(path: string): string {
 
 function failArtifactInput(op: string, message: string, issues: ArtifactInputIssue[], asJson?: boolean): never {
   contractFail(op, "USAGE_ERROR", message, {
-    asJson,
-    exitCode: 2,
-    details: {
-      suggestedAction: `Correct the command input and retry '${op}'.`,
-      ...(issues.length > 0 ? { issues } : {}),
+    ...{
+      asJson,
+      exitCode: 2,
+      details: {
+        suggestedAction: `Correct the command input and retry '${op}'.`,
+        ...(issues.length > 0 ? { issues } : {}),
+      },
     },
+    diagnostic: errorDiagnostic(message, { operation: op }),
   });
 }
 
 function failArtifactPath(op: string, code: string, message: string, asJson?: boolean): never {
   contractFail(op, "USAGE_ERROR", message, {
-    asJson,
-    exitCode: 2,
-    details: {
-      suggestedAction: `Pass an existing, readable local path to --path; relative paths resolve against the caller working directory. Then retry '${op}'.`,
-      issues: [{ path: ["path"], code, message }],
+    ...{
+      asJson,
+      exitCode: 2,
+      details: {
+        suggestedAction: `Pass an existing, readable local path to --path; relative paths resolve against the caller working directory. Then retry '${op}'.`,
+        issues: [{ path: ["path"], code, message }],
+      },
     },
+    diagnostic: errorDiagnostic(message, { operation: op }),
   });
 }
 
@@ -391,7 +406,9 @@ function failOnArtifactInputError(op: string, error: unknown, asJson?: boolean):
     failArtifactInput(op, message, issues, asJson);
   }
   if (error instanceof ArtifactInputError) {
-    const message = sanitizePublicContractMessage(error.message) ?? "Artifact input was invalid.";
+    const message = redactAbsolutePathsInText(
+      sanitizePublicContractMessage(error.message) ?? "Artifact input was invalid.",
+    );
     failArtifactInput(op, message, [{ path: error.field ? [error.field] : [], code: "invalid", message }], asJson);
   }
 }
@@ -408,9 +425,12 @@ function withArtifactInputContract<T>(op: string, asJson: boolean | undefined, r
 
 function failArtifactUsage(op: string, message: string, asJson?: boolean): never {
   contractFail(op, "USAGE_ERROR", message, {
-    asJson,
-    exitCode: 2,
-    details: { suggestedAction: `Inspect the command input and retry '${op}'.` },
+    ...{
+      asJson,
+      exitCode: 2,
+      details: { suggestedAction: `Inspect the command input and retry '${op}'.` },
+    },
+    diagnostic: errorDiagnostic(message, { operation: op }),
   });
 }
 
@@ -423,6 +443,7 @@ function validateLocalPublishTarget(
   if (!reference) failArtifactUsage("artifacts publish", "target is required.", asJson);
 
   if (reference.startsWith("art_")) {
+    failIfHiddenFromHeldTurn("artifacts publish", reference, asJson);
     const inspection = inspectArtifactPublishStateReadOnly(reference, artifactVersion);
     if (!inspection.artifactExists) {
       failArtifactNotFound("artifacts publish", reference, asJson, inspection.candidates);
@@ -430,12 +451,19 @@ function validateLocalPublishTarget(
     if (artifactVersion !== undefined && inspection.versionExists !== true) {
       failArtifactVersionNotFound("artifacts publish", reference, artifactVersion, asJson);
     }
+    // A turn held below the agent publishes only the artifacts its OWN session made: the ledger entry points at a
+    // file or a blob the daemon uploads with its own authority, so another session's artifact is another person's
+    // file. The path the entry points at is checked as it is now (a link swapped since the artifact was made).
+    if (inspection.artifact) {
+      assertHeldTurnMayPublishArtifact(inspection.artifact, getContext()?.context);
+      if (inspection.artifact.filePath) assertCallerFileAccess(inspection.artifact.filePath, "read");
+    }
     return { kind: "artifact", artifactId: reference };
   }
 
   let stat: ReturnType<typeof statSync>;
   try {
-    stat = statSync(resolve(reference));
+    stat = statSync(resolveCallerPath(reference, "read"));
   } catch {
     failArtifactUsage("artifacts publish", "Local publish target was not found.", asJson);
   }
@@ -453,6 +481,7 @@ function validateLocalReleaseActivation(
   asJson?: boolean,
 ): void {
   if (!id.trim()) failArtifactUsage("artifacts release activate", "id is required.", asJson);
+  failIfHiddenFromHeldTurn("artifacts release activate", id, asJson);
   const inspection = inspectArtifactPublishStateReadOnly(id, artifactVersion);
   if (!inspection.artifactExists) {
     failArtifactNotFound("artifacts release activate", id, asJson, inspection.candidates);
@@ -460,6 +489,9 @@ function validateLocalReleaseActivation(
   if (artifactVersion !== undefined && inspection.versionExists !== true) {
     failArtifactVersionNotFound("artifacts release activate", id, artifactVersion, asJson);
   }
+  // Activating a release makes another session's artifact live on the hosted site: a turn held below the agent
+  // does it only for the artifacts its OWN session made.
+  if (inspection.artifact) assertHeldTurnMayPublishArtifact(inspection.artifact, getContext()?.context);
   if (artifactVersion === undefined && !release?.trim()) {
     failArtifactUsage(
       "artifacts release activate",
@@ -492,16 +524,66 @@ function validateLocalReleaseActivation(
 // 1 not-found/provider · 2 usage · 3 policy (write brake / dry-run).
 // ============================================================
 
+/**
+ * A turn held below the agent sees only the artifacts its OWN session made. Another session's artifact answers
+ * exactly like one that does not exist (same error, no suggestions), so the turn learns neither its content nor
+ * whether the id exists. The operator and a turn with break-glass are not narrowed.
+ */
+function failIfHiddenFromHeldTurn(op: string, id: string, asJson?: boolean): void {
+  const context = getContext()?.context;
+  if (!heldTurnArtifactScope(context)) return;
+  const artifact = getArtifact(id);
+  // An unknown id answers the same as another session's: the turn cannot tell them apart, so this runs BEFORE any
+  // argument validation (a missing --version, an unreadable --file) that would otherwise answer differently.
+  if (!artifact || isArtifactHiddenFromHeldTurn(artifact, context)) failArtifactNotFound(op, id, asJson);
+}
+
+const ARTIFACT_ID_IN_TEXT = /art_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*/g;
+
+/** For a held turn: replace every artifact id of ANOTHER session found inside a value (strings, arrays, objects). */
+function redactForeignArtifactIds<T>(value: T, ownId: string): T {
+  const context = getContext()?.context;
+  if (!heldTurnArtifactScope(context)) return value;
+  const verdict = new Map<string, boolean>();
+  const hidden = (artifactId: string): boolean => {
+    if (artifactId === ownId) return false;
+    let known = verdict.get(artifactId);
+    if (known === undefined) {
+      const record = getArtifact(artifactId);
+      known = Boolean(record && isArtifactHiddenFromHeldTurn(record, context));
+      verdict.set(artifactId, known);
+    }
+    return known;
+  };
+  const walk = (node: unknown): unknown => {
+    if (typeof node === "string") {
+      return node.replace(ARTIFACT_ID_IN_TEXT, (match) => (hidden(match) ? "art_[hidden]" : match));
+    }
+    if (Array.isArray(node)) return node.map(walk);
+    if (node && typeof node === "object") {
+      return Object.fromEntries(Object.entries(node).map(([key, entry]) => [key, walk(entry)]));
+    }
+    return node;
+  };
+  return walk(value) as T;
+}
+
 function failArtifactNotFound(op: string, artifactRef: string, asJson?: boolean, readOnlyCandidates?: string[]): never {
   // Artifact ids from the cheap local SQLite ledger feed suggestions without
-  // exposing artifact titles or content.
-  const candidates = readOnlyCandidates ?? listArtifactsPage({ limit: 40 }).items.map((artifact) => artifact.id);
+  // exposing artifact titles or content. A held turn gets none: the ids of other sessions' artifacts are not its.
+  const held = heldTurnArtifactScope(getContext()?.context);
+  const candidates = held
+    ? []
+    : (readOnlyCandidates ?? listArtifactsPage({ limit: 40 }).items.map((artifact) => artifact.id));
   contractFail(op, "ARTIFACT_NOT_FOUND", `Artifact not found: ${artifactRef}`, {
-    asJson,
-    details: {
-      suggestedAction: "Check the artifact id (see suggestions; list with: ravi artifacts list --json)",
-      suggestions: suggestSimilar(artifactRef, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: "Check the artifact id (see suggestions; list with: ravi artifacts list --json)",
+        suggestions: suggestSimilar(artifactRef, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`Artifact not found: ${artifactRef}`, { operation: op }),
   });
 }
 
@@ -518,8 +600,14 @@ function failArtifactVersionNotFound(
     "ARTIFACT_VERSION_NOT_FOUND",
     `Artifact version not found: ${artifactRef}${versionNumber !== undefined ? ` v${versionNumber}` : ""}`,
     {
-      asJson,
-      details: { suggestedAction: `List versions with: ravi artifacts versions ${artifactRef} --json` },
+      ...{
+        asJson,
+        details: { suggestedAction: `List versions with: ravi artifacts versions ${artifactRef} --json` },
+      },
+      diagnostic: errorDiagnostic(
+        `Artifact version not found: ${artifactRef}${versionNumber !== undefined ? ` v${versionNumber}` : ""}`,
+        { operation: op },
+      ),
     },
   );
 }
@@ -607,7 +695,10 @@ export class ArtifactsCommands {
       ...(prompt !== undefined ? { prompt } : {}),
       ...(command?.trim() ? { command } : {}),
       ...(session?.trim() ? { sessionName: session } : {}),
-      ...(ctx.sessionKey && !session ? { sessionKey: ctx.sessionKey } : {}),
+      // a held turn always stamps its own session key (--session stays a label): it must see what it creates
+      ...(ctx.sessionKey && (!session || heldTurnArtifactScope(getContext()?.context))
+        ? { sessionKey: ctx.sessionKey }
+        : {}),
       ...(ctx.sessionName && !session ? { sessionName: ctx.sessionName } : {}),
       ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
       ...(taskId?.trim() ? { taskId } : {}),
@@ -698,6 +789,8 @@ export class ArtifactsCommands {
     })
     fields?: string,
   ) {
+    // A turn held below the agent lists only its OWN session's artifacts, whatever --session says.
+    const ownScope = heldTurnArtifactScope(getContext()?.context);
     if (rich) {
       const normalizedLifecycle = lifecycle?.trim() ? normalizeLifecycle(lifecycle.trim()) : null;
       if (lifecycle?.trim() && !normalizedLifecycle) {
@@ -713,6 +806,7 @@ export class ArtifactsCommands {
         ...(taskId?.trim() ? { taskId: taskId.trim() } : {}),
         ...(session?.trim() ? { sessionId: session.trim() } : {}),
         ...(agentId?.trim() ? { agentId: agentId.trim() } : {}),
+        ...(ownScope ? { sessionKey: ownScope.sessionKey } : {}),
       });
       printJson(payload);
       return payload;
@@ -724,6 +818,7 @@ export class ArtifactsCommands {
     const filterOptions = {
       ...(kind?.trim() ? { kind: kind.trim() } : {}),
       ...(session?.trim() ? { session: session.trim() } : {}),
+      ...(ownScope ? { sessionKey: ownScope.sessionKey } : {}),
       ...(taskId?.trim() ? { taskId: taskId.trim() } : {}),
       ...(tag?.trim() ? { tag: tag.trim() } : {}),
       ...(parsedOrderBy ? { orderBy: parsedOrderBy } : {}),
@@ -790,8 +885,12 @@ export class ArtifactsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     const details = getArtifactDetails(id);
-    if (!details) failArtifactNotFound("artifacts show", id, asJson);
-    const payload = { ...details };
+    if (!details || isArtifactHiddenFromHeldTurn(details.artifact, getContext()?.context)) {
+      failArtifactNotFound("artifacts show", id, asJson);
+    }
+    // A held turn sees its own artifact, but links, events and lineage can name artifacts of other sessions (a derived
+    // image, a package source): those ids are replaced, so the id of someone else's artifact is not learned here either.
+    const payload = redactForeignArtifactIds({ ...details }, id);
     if (asJson) {
       printJson(payload);
     } else {
@@ -822,6 +921,8 @@ export class ArtifactsCommands {
     @Option({ flags: "--metadata <json>", description: "Version metadata JSON object" }) metadata?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts snapshot", id, asJson);
     const ctx = contextDefaults();
     const version = withArtifactContract("artifacts snapshot", id, asJson, () =>
       createArtifactVersion(id, {
@@ -850,7 +951,11 @@ export class ArtifactsCommands {
     @Arg("id", { description: "Artifact id" }) id: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
-    const versions = withArtifactContract("artifacts versions", id, asJson, () => listArtifactVersions(id));
+    failIfHiddenFromHeldTurn("artifacts versions", id, asJson);
+    const versions = redactForeignArtifactIds(
+      withArtifactContract("artifacts versions", id, asJson, () => listArtifactVersions(id)),
+      id,
+    );
     const payload = {
       artifactId: id,
       total: versions.length,
@@ -877,7 +982,11 @@ export class ArtifactsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     const parsedVersion = versionNumber ? parseInteger(versionNumber, "--version") : undefined;
-    const version = withArtifactContract("artifacts version", id, asJson, () => getArtifactVersion(id, parsedVersion));
+    failIfHiddenFromHeldTurn("artifacts version", id, asJson);
+    const version = redactForeignArtifactIds(
+      withArtifactContract("artifacts version", id, asJson, () => getArtifactVersion(id, parsedVersion)),
+      id,
+    );
     if (!version) failArtifactVersionNotFound("artifacts version", id, parsedVersion, asJson);
     const payload = { artifactId: id, version: summarizeVersion(version) };
     if (asJson) {
@@ -900,6 +1009,8 @@ export class ArtifactsCommands {
     @Option({ flags: "--message <text>", description: "Event message for the restore" }) message?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts restore", id, asJson);
     if (!versionNumber?.trim()) fail("--version is required.");
     const parsedVersion = parseInteger(versionNumber, "--version");
     if (parsedVersion === undefined) fail("--version is required.");
@@ -960,6 +1071,8 @@ export class ArtifactsCommands {
     @Option({ flags: "--tags <csv>", description: "Replace tags" }) tags?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts update", id, asJson);
     const source = filePath?.trim()
       ? resolveArtifactSourcePath("artifacts update", filePath, { allowDirectory: false, asJson })
       : undefined;
@@ -1015,6 +1128,8 @@ export class ArtifactsCommands {
     @Option({ flags: "--metadata <json>", description: "Link metadata JSON object" }) metadata?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts attach", id, asJson);
     const link = withArtifactContract("artifacts attach", id, asJson, () =>
       attachArtifact(id, targetType, targetId, relation?.trim() || "related", parseJsonObject(metadata, "--metadata")),
     );
@@ -1034,6 +1149,8 @@ export class ArtifactsCommands {
     @Arg("id", { description: "Artifact id" }) id: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts archive", id, asJson);
     // Declared UNBRAKED (Manual v2): archive is a reversible soft-delete — the
     // artifact stays consultable with --include-deleted and its content stays
     // recoverable through `artifacts restore` — so no --execute brake applies.
@@ -1061,6 +1178,8 @@ export class ArtifactsCommands {
     @Option({ flags: "--payload <json>", description: "Structured event payload JSON object" }) payload?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
+    // A turn held below the agent changes only the artifacts its OWN session made: another session's answers as not found.
+    failIfHiddenFromHeldTurn("artifacts event", id, asJson);
     const ctx = contextDefaults();
     const { artifact, event } = withArtifactContract("artifacts event", id, asJson, () => ({
       artifact: status?.trim() ? updateArtifact(id, { status }, { actor: ctx.agentId }) : undefined,
@@ -1090,7 +1209,11 @@ export class ArtifactsCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
     try {
-      const events = withArtifactContract("artifacts events", id, asJson, () => listArtifactEvents(id));
+      failIfHiddenFromHeldTurn("artifacts events", id, asJson);
+      const events = redactForeignArtifactIds(
+        withArtifactContract("artifacts events", id, asJson, () => listArtifactEvents(id)),
+        id,
+      );
       const payload = { artifactId: id, total: events.length, events: events.map(summarizeEvent) };
       if (asJson) {
         printJson(payload);
@@ -1161,7 +1284,10 @@ export class ArtifactsCommands {
     execute?: boolean,
   ) {
     const parsedArtifactVersion = artifactVersion ? parseInteger(artifactVersion, "--artifact-version") : undefined;
-    const targetPlan = validateLocalPublishTarget(target, parsedArtifactVersion, asJson);
+    // The caller's file authority comes FIRST: before the plan or the "not found" answer, which would tell a caller
+    // without Read whether a file exists. The daemon reads the bytes of a local target with its own authority.
+    const publishSource = target.trim().startsWith("art_") ? target : resolveCallerPath(target, "read");
+    const targetPlan = validateLocalPublishTarget(publishSource, parsedArtifactVersion, asJson);
     if (execute !== true) {
       // Write brake (Manual v2 7.8): publish uploads local bytes to Console
       // and (unless --no-activate) exposes them on a hosted Pages URL —
@@ -1186,7 +1312,7 @@ export class ArtifactsCommands {
       );
     }
     try {
-      const result = await publishArtifactToConsole(target, {
+      const result = await publishArtifactToConsole(publishSource, {
         project,
         site,
         route,
@@ -1216,7 +1342,7 @@ export class ArtifactsCommands {
       // Manual v2: contractFail/contractDryRun already emitted their envelope
       // and carry the exit taxonomy — never let the CloudAuthError funnel
       // swallow them (model: mail.ts).
-      if (error instanceof ContractError) throw error;
+      if (error instanceof ContractError || error instanceof CliExpectedError) throw error;
       throw cloudAuthErrorFromUnknown(error);
     }
   }
@@ -1225,7 +1351,16 @@ export class ArtifactsCommands {
   @CommandAccess({ kind: "read", resource: "artifacts", action: "blob", risk: "low" })
   @Returns.binary()
   async blob(@Arg("id", { description: "Artifact id" }) id: string): Promise<Response> {
-    const result = await resolveArtifactBlob({ artifactId: id });
+    // A turn held below the agent reads the bytes of its own session's artifacts only; another session's artifact is
+    // answered as not found (the same 404 as an unknown id).
+    const heldContext = getContext()?.context;
+    const result = await resolveArtifactBlob({
+      artifactId: id,
+      getArtifact: (artifactId) => {
+        const record = getArtifact(artifactId);
+        return record && isArtifactHiddenFromHeldTurn(record, heldContext) ? null : record;
+      },
+    });
     if (!result.ok) {
       return Response.json({ ok: false, error: result.error, code: result.code }, { status: result.status });
     }

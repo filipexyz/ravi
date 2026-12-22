@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./person-failure-sentence.js";
 import type { Database, Statement } from "bun:sqlite";
 import { isSqliteCapacityError } from "../db/write-retry.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
@@ -492,9 +493,7 @@ describe("session goals", () => {
       expect(thrown).toBeInstanceOf(Error);
       expect(isSqliteCapacityError(thrown)).toBe(true);
       // ...but chat delivery never sees the raw engine text.
-      expect(formatUserFacingTurnFailure(thrown)).toBe(
-        "Error: The agent could not complete this request because of an internal runtime error. Please try again.",
-      );
+      expect(formatUserFacingTurnFailure(thrown)).toBe(`${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.internal}`);
 
       const output = stderr.lines.join("");
       expect(output).toContain("willRetry=false");

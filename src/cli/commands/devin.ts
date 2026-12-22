@@ -1,8 +1,10 @@
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { readFileSync } from "node:fs";
 import { contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { Arg, Command, CommandAccess, Group, Option } from "../decorators.js";
 import { fail, getContext } from "../context.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { buildCliOffsetPagination, paginateCliItems, parseCliListOffset } from "../pagination.js";
 import {
   declareCommandReturns,
@@ -81,7 +83,7 @@ function parseJsonObject(value: string | undefined, label: string): Record<strin
 function readPrompt(prompt?: string, promptFile?: string): string {
   if (prompt?.trim() && promptFile?.trim()) fail("Use either --prompt or --prompt-file, not both.");
   if (prompt?.trim()) return prompt;
-  if (promptFile?.trim()) return readFileSync(promptFile, "utf8");
+  if (promptFile?.trim()) return readFileSync(resolveCallerPath(promptFile, "read"), "utf8");
   fail("--prompt or --prompt-file is required.");
 }
 
@@ -222,11 +224,15 @@ function failDevinSessionNotFound(op: string, identifier: string, asJson?: boole
     session.title ?? "",
   ]);
   contractFail(op, "DEVIN_SESSION_NOT_FOUND", `Unknown Devin session: ${identifier}`, {
-    asJson,
-    details: {
-      suggestedAction: "List known sessions with `ravi devin sessions list --json` (add --remote to refresh the cache)",
-      suggestions: suggestSimilar(identifier, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction:
+          "List known sessions with `ravi devin sessions list --json` (add --remote to refresh the cache)",
+        suggestions: suggestSimilar(identifier, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`Unknown Devin session: ${identifier}`, { operation: op }),
   });
 }
 

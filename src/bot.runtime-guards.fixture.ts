@@ -1,4 +1,17 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, setDefaultTimeout } from "bun:test";
+import type { RuntimePromptMessage } from "./runtime/types.js";
+import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./runtime/person-failure-sentence.js";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  setDefaultTimeout,
+  spyOn,
+} from "bun:test";
 import type { ApprovalServiceDependencies } from "./approval/service.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "./test/ravi-state.js";
 
@@ -330,6 +343,7 @@ function getOrCreateSessionState(
   return created;
 }
 
+let intakeTransport: object | undefined;
 mock.module("./nats.js", () => ({
   nats: {
     emit: mock(async (topic: string, data: any) => {
@@ -342,7 +356,7 @@ mock.module("./nats.js", () => ({
   subscribe: mock(async function* () {}),
   connectNats: mock(async () => {}),
   closeNats: mock(async () => {}),
-  getNats: mock(() => ({})),
+  getNats: mock(() => intakeTransport ?? {}),
 }));
 
 mock.module("./db.js", () => ({
@@ -429,6 +443,7 @@ mock.module("./router/index.js", () => ({
   dbInsertCostEvent: dbInsertCostEventMock,
 }));
 
+let bridgeDebounceMs = 0;
 mock.module("./config-store.js", () => ({
   configStore: {
     getConfig: () => ({
@@ -436,14 +451,15 @@ mock.module("./config-store.js", () => ({
         main: {
           id: "main",
           cwd: "/tmp/ravi-test-bot/main",
+          debounceMs: bridgeDebounceMs,
           provider: activeProvider,
-          model: "test-model",
+          model: "sonnet-test-model",
         },
         secondary: {
           id: "secondary",
           cwd: "/tmp/ravi-test-bot/secondary",
           provider: activeProvider,
-          model: "test-model",
+          model: "sonnet-test-model",
         },
       },
       routes: [],
@@ -500,6 +516,10 @@ mock.module("./heartbeat/index.js", () => ({
 }));
 
 mock.module("./bash/index.js", () => ({
+  buildPreToolUseDenyResult: (reason: string) => ({
+    hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason },
+  }),
+  canExecuteArbitraryShell: () => false,
   checkDangerousPatterns: () => ({ safe: true }),
   createBashPermissionHook: () => ({
     matcher: "Bash",
@@ -510,6 +530,7 @@ mock.module("./bash/index.js", () => ({
   }),
   emitBashDeniedAudit: mock(() => {}),
   evaluateBashPermission: () => ({ allowed: true }),
+  extractRaviTarget: () => null,
   parseBashCommand: () => ({ success: true, executables: [] }),
   UNCONDITIONAL_BLOCKS: new Set(["bash", "sh", "zsh"]),
 }));
@@ -520,10 +541,6 @@ mock.module("./hooks/index.js", () => ({
 
 mock.module("./hooks/sanitize-bash.js", () => ({
   SANITIZED_ENV_VARS: ["RAVI_SECRET"],
-  createSanitizeBashHook: () => ({
-    matcher: "Bash",
-    hooks: [async () => ({})],
-  }),
 }));
 
 mock.module("./costs/pricing-catalog.js", () => ({
@@ -536,6 +553,7 @@ mock.module("./plugins/index.js", () => ({
 }));
 
 mock.module("./spec/server.js", () => ({
+  SPEC_MCP_SERVER_NAME: "spec",
   createSpecServer: () => null,
   isSpecModeActive: () => false,
   getSpecState: () => undefined,
@@ -574,25 +592,6 @@ mock.module("./runtime/runtime-context-store.js", () => ({
     contextId: "ctx_test_runtime",
     contextKey: "rctx_test_runtime",
     kind: input.kind ?? "runtime",
-    agentId: input.agentId,
-    sessionKey: input.sessionKey,
-    sessionName: input.sessionName,
-    source: input.source,
-    capabilities: input.capabilities ?? [],
-    metadata: input.metadata,
-    createdAt: Date.now(),
-  }),
-  getOrCreateAgentRuntimeContext: (input: {
-    agentId?: string;
-    sessionKey?: string;
-    sessionName?: string;
-    source?: { channel: string; accountId: string; chatId: string; threadId?: string };
-    capabilities?: Array<{ permission: string; objectType: string; objectId: string; source?: string }>;
-    metadata?: Record<string, unknown>;
-  }) => ({
-    contextId: "ctx_test_runtime",
-    contextKey: "rctx_test_runtime",
-    kind: "agent-runtime",
     agentId: input.agentId,
     sessionKey: input.sessionKey,
     sessionName: input.sessionName,
@@ -750,7 +749,7 @@ afterAll(async () => {
 function createBot(options: { startCrashRecovery?: boolean } = {}) {
   const bot = new RaviBot({
     config: {
-      model: "test-model",
+      model: "sonnet-test-model",
       logLevel: "error",
       apiKey: "fake",
     } as any,
@@ -774,8 +773,11 @@ type TestPromptSource = {
 
 const WHATSAPP_SURFACE_HINT = "[session surface] This turn came from a WhatsApp chat. A normal reply returns there.";
 
+// A contact's WhatsApp turn is not the operator's: the Knowledge line says so.
+const KNOWLEDGE_NONE_LINE = "[knowledge] audience=none: ravi knowledge will refuse on this turn (exit 3).";
+
 function withWhatsAppSurfaceHint(text: string): string {
-  return `${WHATSAPP_SURFACE_HINT}\n${text}`;
+  return `${WHATSAPP_SURFACE_HINT}\n${KNOWLEDGE_NONE_LINE}\n${text}`;
 }
 
 function makePrompt(
@@ -950,7 +952,7 @@ describe("RaviBot runtime guards", () => {
     delete process.env.RAVI_BIN;
     activeProvider = "claude";
     resetRuntimeDoubles();
-    saveMessageImpl = () => {};
+    saveMessageImpl = () => true;
     agentCanImpl = () => true;
     dbInsertCostEventMock.mockClear();
     calculateCostImpl = () => null;
@@ -964,6 +966,26 @@ describe("RaviBot runtime guards", () => {
       capabilities.some(
         (cap) => cap.permission === permission && cap.objectType === objectType && cap.objectId === objectId,
       );
+  });
+
+  it("dispatches each bridge turn immediately even with a live debounce window", async () => {
+    const bot = createBot();
+    const dispatcher = (bot as any).sessionDispatcher;
+    const immediate = spyOn(dispatcher, "handlePromptImmediate").mockImplementation(async () => {});
+    const name = "console-debounce";
+    bridgeDebounceMs = 60000;
+    dispatcher.streamingSessions.set(name, {});
+    try {
+      for (const id of ["one", "two"]) {
+        await bot.submitBridgePrompt(name, { ...makePrompt(id), _bridgeTurnId: id });
+        expect(immediate).toHaveBeenCalledWith(name, expect.objectContaining({ _bridgeTurnId: id }));
+      }
+      expect(dispatcher.debounceStates.size).toBe(0);
+    } finally {
+      dispatcher.streamingSessions.delete(name);
+      bridgeDebounceMs = 0;
+      immediate.mockRestore();
+    }
   });
 
   it("starts Codex without resuming a leftover Claude id when last-used is unset", async () => {
@@ -1068,8 +1090,7 @@ describe("RaviBot runtime guards", () => {
       emittedEvents.some(
         (entry) =>
           entry.topic === `ravi.session.${sessionKey}.response` &&
-          entry.data?.response ===
-            "Error: The agent could not complete this request because of an internal runtime error. Please try again.",
+          entry.data?.response === `${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.internal}`,
       ),
     ).toBe(true);
   });
@@ -1106,9 +1127,7 @@ describe("RaviBot runtime guards", () => {
 
     const response = emittedEvents.find((entry) => entry.topic === `ravi.session.${sessionKey}.response`)?.data
       ?.response;
-    expect(response).toBe(
-      "Error: The agent could not complete this request because of an internal runtime error. Please try again.",
-    );
+    expect(response).toBe(`${PERSON_FAILURE_PREFIX}${PERSON_FAILURE_SENTENCES.internal}`);
     expect(String(response)).not.toContain("TypeError");
     expect(String(response).length).toBeLessThanOrEqual(340);
   });
@@ -1148,6 +1167,7 @@ describe("RaviBot runtime guards", () => {
     await firstPrompt;
     await new Promise((resolve) => setTimeout(resolve, 20));
 
+    // The surface hint and the Knowledge line are shared: one of each per turn.
     expect(combinedPrompt).toBe(withWhatsAppSurfaceHint("first\n\nsecond"));
   });
 
@@ -1435,12 +1455,12 @@ describe("RaviBot runtime guards", () => {
       name: sessionKey,
       agentId: "main",
       agentCwd: "/tmp/ravi-test-bot/main",
-      modelOverride: "session-model",
+      modelOverride: "sonnet-session-model",
     });
     const dispatched = createDispatchedTaskForSession(sessionKey, {
       profileId: "task-doc-none",
       taskRuntimeOverride: {
-        model: "task-model",
+        model: "sonnet-task-model",
         effort: "xhigh",
       },
     });
@@ -1453,60 +1473,68 @@ describe("RaviBot runtime guards", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(runtimeStartCalls).toHaveLength(1);
-    expect(runtimeStartCalls[0]?.model).toBe("task-model");
+    expect(runtimeStartCalls[0]?.model).toBe("sonnet-task-model");
     expect(runtimeStartCalls[0]?.effort).toBe("xhigh");
-    expect(sessions.get(sessionKey)?.modelOverride).toBe("session-model");
+    expect(sessions.get(sessionKey)?.modelOverride).toBe("sonnet-session-model");
 
     completeTaskForSession(dispatched.task.id, sessionKey);
     await (bot as any).handlePromptImmediate(sessionKey, makePrompt("normal turn"));
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(runtimeStartCalls).toHaveLength(2);
-    expect(runtimeStartCalls[1]?.model).toBe("session-model");
+    expect(runtimeStartCalls[1]?.model).toBe("sonnet-session-model");
     expect(runtimeStartCalls[1]?.effort).toBe("xhigh");
     expect(runtimeStartCalls[1]?.env?.RAVI_TASK_ID).toBeUndefined();
   });
 
-  it("restarts when leaving a task context even if the live runtime can update models in place", async () => {
+  it("enters and leaves a task context on the live runtime, with per-turn task env, model and effort", async () => {
     const sessionKey = "agent:main:task-runtime-context-exit";
     sessions.set(sessionKey, {
       sessionKey,
       name: sessionKey,
       agentId: "main",
       agentCwd: "/tmp/ravi-test-bot/main",
-      modelOverride: "test-model",
+      modelOverride: "sonnet-test-model",
     });
     const dispatched = createDispatchedTaskForSession(sessionKey, {
       profileId: "task-doc-none",
       taskRuntimeOverride: {
-        model: "test-model",
+        model: "sonnet-task-model",
+        effort: "low",
       },
     });
     const setModelCalls: string[] = [];
-    const releaseRuntimes: Array<() => void> = [];
-    runtimeStartImpl = (providerId, request) => {
-      const lifetime = new Promise<void>((resolve) => {
-        releaseRuntimes.push(resolve);
-      });
-      return {
-        provider: providerId,
-        events: (async function* () {
-          await request.prompt.next();
+    const turns: Array<{ taskId?: string; model?: string; effort?: string }> = [];
+    let releaseRuntime: () => void = () => {};
+    const lifetime = new Promise<void>((resolve) => {
+      releaseRuntime = resolve;
+    });
+    runtimeStartImpl = (providerId, request) => ({
+      provider: providerId,
+      events: (async function* () {
+        while (turns.length < 2) {
+          const next = await request.prompt.next();
+          if (next.done) return;
+          turns.push({
+            taskId: request.env?.RAVI_TASK_ID,
+            model: (next.value as RuntimePromptMessage).runtimeOptions?.model,
+            effort: (next.value as RuntimePromptMessage).runtimeOptions?.effort,
+          });
           yield {
             type: "turn.complete",
             providerSessionId: `${providerId}-session`,
             usage: { inputTokens: 1, outputTokens: 1 },
           };
-          await lifetime;
-        })(),
-        interrupt: async () => {
-          releaseRuntimes.shift()?.();
-        },
-        setModel: async (model: string) => {
-          setModelCalls.push(model);
-        },
-      };
-    };
+        }
+        await lifetime;
+      })(),
+      interrupt: async () => {
+        releaseRuntime();
+      },
+      setModel: async (model: string) => {
+        setModelCalls.push(model);
+      },
+    });
 
     const bot = createBot();
     await (bot as any).handlePromptImmediate(sessionKey, {
@@ -1519,14 +1547,15 @@ describe("RaviBot runtime guards", () => {
     await (bot as any).handlePromptImmediate(sessionKey, makePrompt("normal turn"));
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(runtimeStartCalls).toHaveLength(2);
+    expect(runtimeStartCalls).toHaveLength(1);
     expect(setModelCalls).toEqual([]);
-    expect(runtimeStartCalls[0]?.env?.RAVI_TASK_ID).toBe(dispatched.task.id);
-    expect(runtimeStartCalls[1]?.env?.RAVI_TASK_ID).toBeUndefined();
+    expect(turns).toEqual([
+      { taskId: dispatched.task.id, model: "sonnet-task-model", effort: "low" },
+      // Leaving the task drops its model and effort overrides back to the session's.
+      { taskId: undefined, model: "sonnet-test-model", effort: "xhigh" },
+    ]);
 
-    for (const release of releaseRuntimes.splice(0)) {
-      release();
-    }
+    releaseRuntime();
     await bot.stop();
   });
 
@@ -1535,10 +1564,10 @@ describe("RaviBot runtime guards", () => {
     const dispatched = createDispatchedTaskForSession(sessionKey, {
       profileId: "task-doc-none",
       taskRuntimeOverride: {
-        model: "task-model",
+        model: "sonnet-task-model",
       },
       dispatchRuntimeOverride: {
-        model: "dispatch-model",
+        model: "sonnet-dispatch-model",
         thinking: "verbose",
       },
     });
@@ -1550,7 +1579,7 @@ describe("RaviBot runtime guards", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    expect(runtimeStartCalls[0]?.model).toBe("dispatch-model");
+    expect(runtimeStartCalls[0]?.model).toBe("sonnet-dispatch-model");
     expect(runtimeStartCalls[0]?.thinking).toBe("verbose");
   });
 
@@ -1654,7 +1683,7 @@ describe("RaviBot runtime guards", () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
 
     expect(runtimeStartCalls).toHaveLength(1);
-    expect(runtimeStartCalls[0]?.model).toBe("test-model");
+    expect(runtimeStartCalls[0]?.model).toBe("sonnet-test-model");
     expect(interrupt).not.toHaveBeenCalled();
     expect(seenPrompts).toEqual([
       { provider: "codex", prompt: withWhatsAppSurfaceHint("first via codex") },
@@ -1688,12 +1717,12 @@ describe("RaviBot runtime guards", () => {
     await (bot as any).handlePromptImmediate(sessionKey, makePrompt("hello"));
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    const status = await (bot as any).applySessionModelChange(sessionKey, "test-model-2");
+    const status = await (bot as any).applySessionModelChange(sessionKey, "sonnet-test-model-2");
     const streaming = (bot as any).streamingSessions.get(sessionKey);
 
     expect(status).toBe("applied");
-    expect(setModelCalls).toEqual(["test-model-2"]);
-    expect(streaming?.currentModel).toBe("test-model-2");
+    expect(setModelCalls).toEqual(["sonnet-test-model-2"]);
+    expect(streaming?.currentModel).toBe("sonnet-test-model-2");
 
     releaseRuntime?.();
     await bot.stop();
@@ -1835,110 +1864,366 @@ describe("RaviBot runtime guards", () => {
     expect(interrupt).toHaveBeenCalledTimes(1);
   });
 
-  it("suppresses recoverable abort failures and retries the successor after prompt interruption", async () => {
-    const sessionKey = "agent:main:interrupted-abort-no-outbound";
-    let releaseAfterTool: (() => void) | undefined;
-    const afterTool = new Promise<void>((resolve) => {
-      releaseAfterTool = resolve;
-    });
-    let releaseInterrupted: (() => void) | undefined;
-    const interrupted = new Promise<void>((resolve) => {
-      releaseInterrupted = resolve;
-    });
-    let releaseFirstFailure: (() => void) | undefined;
-    const firstFailureSeen = new Promise<void>((resolve) => {
-      releaseFirstFailure = resolve;
-    });
-    let releaseRetryPrompt: (() => void) | undefined;
-    const retryPromptSeen = new Promise<void>((resolve) => {
-      releaseRetryPrompt = resolve;
-    });
-    const interrupt = mock(async () => {
-      releaseInterrupted?.();
-    });
+  // The same chat named both ways the channel can name it: by its canonical id, and by its transport address
+  // only (channel, account, instance, platform id). Both must reach the cut chat's notice.
+  for (const naming of ["canonical", "transport"] as const)
+    it(`suppresses recoverable abort failures and retries the successor after prompt interruption (${naming})`, async () => {
+      const sessionKey = `agent:main:interrupted-abort-no-outbound-${naming}`;
+      let releaseAfterTool: (() => void) | undefined;
+      const afterTool = new Promise<void>((resolve) => {
+        releaseAfterTool = resolve;
+      });
+      let releaseInterrupted: (() => void) | undefined;
+      const interrupted = new Promise<void>((resolve) => {
+        releaseInterrupted = resolve;
+      });
+      let releaseFirstFailure: (() => void) | undefined;
+      const firstFailureSeen = new Promise<void>((resolve) => {
+        releaseFirstFailure = resolve;
+      });
+      let releaseRetryPrompt: (() => void) | undefined;
+      const retryPromptSeen = new Promise<void>((resolve) => {
+        releaseRetryPrompt = resolve;
+      });
+      const interrupt = mock(async () => {
+        releaseInterrupted?.();
+      });
 
-    runtimeStartImpl = (providerId, request) => {
-      if (runtimeStartCalls.length === 1) {
+      runtimeStartImpl = (providerId, request) => {
+        if (runtimeStartCalls.length === 1) {
+          return {
+            provider: providerId,
+            events: (async function* () {
+              const first = await request.prompt.next();
+              expect(first.value?.message.content).toBe(withWhatsAppSurfaceHint("first"));
+              yield {
+                type: "tool.started",
+                toolUse: { id: "tool-read", name: "Read", input: { file_path: "/tmp/a" } },
+              };
+              yield {
+                type: "tool.completed",
+                toolUseId: "tool-read",
+                content: "ok",
+                isError: false,
+              };
+              releaseAfterTool?.();
+              await interrupted;
+              releaseFirstFailure?.();
+              yield {
+                type: "turn.failed",
+                error: "[ede_diagnostic] stop_reason=tool_use; Error: Request was aborted.",
+                recoverable: true,
+                rawEvent: {
+                  type: "result",
+                  subtype: "error_during_execution",
+                  errors: ["[ede_diagnostic] stop_reason=tool_use", "Error: Request was aborted."],
+                },
+              };
+            })(),
+            interrupt,
+          };
+        }
+
         return {
           provider: providerId,
           events: (async function* () {
-            const first = await request.prompt.next();
-            expect(first.value?.message.content).toBe(withWhatsAppSurfaceHint("first"));
+            const retry = await request.prompt.next();
+            // The runtime cut the first turn to deliver "second": the model is told nobody refused it.
+            const retried = String(retry.value?.message.content ?? "");
+            expect(retried.startsWith(`${withWhatsAppSurfaceHint("second")}\n\n`)).toBe(true);
+            expect(retried).toContain("[Runtime] Ninguém recusou nada");
+            expect(retried).toContain("a ferramenta que estava rodando foi interrompida pelo runtime");
+            releaseRetryPrompt?.();
             yield {
-              type: "tool.started",
-              toolUse: { id: "tool-read", name: "Read", input: { file_path: "/tmp/a" } },
+              type: "assistant.message",
+              text: "handled retry",
             };
             yield {
-              type: "tool.completed",
-              toolUseId: "tool-read",
-              content: "ok",
-              isError: false,
-            };
-            releaseAfterTool?.();
-            await interrupted;
-            releaseFirstFailure?.();
-            yield {
-              type: "turn.failed",
-              error: "[ede_diagnostic] stop_reason=tool_use; Error: Request was aborted.",
-              recoverable: true,
-              rawEvent: {
-                type: "result",
-                subtype: "error_during_execution",
-                errors: ["[ede_diagnostic] stop_reason=tool_use", "Error: Request was aborted."],
-              },
+              type: "turn.complete",
+              providerSessionId: `${providerId}-session`,
+              usage: { inputTokens: 1, outputTokens: 1 },
             };
           })(),
-          interrupt,
+          interrupt: async () => {},
         };
-      }
+      };
 
+      const bot = createBot();
+      const attached = attachOutputForSession(sessionKey);
+      const { canonicalChatId: _canonical, ...transportOnly } = attached;
+      const source = naming === "canonical" ? attached : transportOnly;
+      await (bot as any).handlePromptImmediate(sessionKey, makePrompt("first", source));
+      await afterTool;
+      await (bot as any).handlePromptImmediate(sessionKey, makePrompt("second", source));
+      await firstFailureSeen;
+      await waitFor(() =>
+        emittedEvents.some(
+          (entry) => entry.topic === `ravi.session.${sessionKey}.runtime` && entry.data?.type === "turn.interrupted",
+        ),
+      );
+      await retryPromptSeen;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      expect(runtimeStartCalls).toHaveLength(2);
+      const responses = emittedEvents
+        .filter((entry) => entry.topic === `ravi.session.${sessionKey}.response`)
+        .map((entry) => String(entry.data?.response ?? ""));
+      expect(responses).toContain("handled retry");
+      expect(responses.some((response) => response.includes("Request was aborted"))).toBe(false);
+      expect(responses.some((response) => response.startsWith("Error: [ede_diagnostic]"))).toBe(false);
+      expect(responses.some((response) => response.includes("stop_reason=null"))).toBe(false);
+
+      const runtimeEvents = emittedEvents.filter((entry) => entry.topic === `ravi.session.${sessionKey}.runtime`);
+      expect(runtimeEvents.some((entry) => entry.data?.type === "turn.failed")).toBe(false);
+      expect(runtimeEvents.filter((entry) => entry.data?.type === "turn.interrupted")).toHaveLength(1);
+    });
+
+  it("drops a waiting restart notice when the session resets itself because its context overflowed", async () => {
+    const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+    const sessionKey = "agent:main:restart-notice-auto-reset";
+    const chatA = attachOutputForSession(sessionKey);
+    const chatB = { ...chatA, canonicalChatId: undefined, chatId: "restart-notice-b" };
+    const bot = createBot();
+    const host = (bot as any).sessionDispatcher;
+    const prompts: string[] = [];
+    runtimeStartImpl = (providerId, request) => ({
+      provider: providerId,
+      interrupt: async () => {},
+      events: (async function* () {
+        const { value } = await request.prompt.next();
+        prompts.push(String(value?.message.content ?? ""));
+        yield { type: "assistant.message", text: prompts.length === 1 ? "Prompt is too long" : "ok" };
+        yield { type: "turn.complete", providerSessionId: "auto-reset", usage: { inputTokens: 2, outputTokens: 1 } };
+      })(),
+    });
+    // Chat A was cut; chat B's turn runs first and overflows the context, so the session resets itself.
+    host.stashedMessages.set(sessionKey, [
+      createQueuedRuntimeUserMessage({ ...makePrompt("B antes do reset", chatB), _agentId: "main" }),
+    ]);
+    await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", { cutSource: chatA });
+    await waitFor(() => emittedEvents.some((entry) => String(entry.data?.text ?? "").includes("Sessão resetada")));
+    await waitFor(() => !host.streamingSessions.has(sessionKey));
+    expect(prompts[0]).toContain("B antes do reset");
+    expect(prompts[0]).not.toContain("[Runtime] Ninguém recusou nada");
+    expect(host.restartNotices.has(sessionKey)).toBe(false);
+    // The first prompt of the new history does not describe a cut of the history that was erased.
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A depois do reset", chatA));
+    await waitFor(() => prompts.length === 2);
+    expect(prompts[1]).toContain("A depois do reset");
+    expect(prompts[1]).not.toContain("[Runtime] Ninguém recusou nada");
+  });
+
+  it("keeps a restart notice for its chat through other chats' turns and a provider that fails before taking the turn", async () => {
+    const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+    const sessionKey = "agent:main:restart-notice-host";
+    const chatA = attachOutputForSession(sessionKey);
+    const other = (index: number) => ({
+      ...chatA,
+      canonicalChatId: undefined,
+      chatId: `restart-notice-other-${index}`,
+    });
+    const bot = createBot();
+    const host = (bot as any).sessionDispatcher;
+    const prompts: string[] = [];
+    let failBeforeTaking = 0;
+    runtimeStartImpl = (providerId, request) => ({
+      provider: providerId,
+      interrupt: async () => {},
+      events: (async function* () {
+        const { value } = await request.prompt.next();
+        prompts.push(String(value?.message.content ?? ""));
+        if (failBeforeTaking > 0) {
+          // What an adapter does when the provider does not take the prompt: the Grok adapter reports the turn
+          // started locally before its prompt RPC, then the RPC is rejected; nothing ran.
+          failBeforeTaking--;
+          yield { type: "turn.started", turn: { id: "local", status: "running" } };
+          yield { type: "turn.failed", error: "transport offline", recoverable: false, failureKind: "transport" };
+          return;
+        }
+        yield { type: "assistant.message", text: "ok" };
+        yield { type: "turn.complete", providerSessionId: "host", usage: { inputTokens: 2, outputTokens: 1 } };
+      })(),
+    });
+    const settled = async (count: number) => {
+      await waitFor(() => prompts.length === count && !host.streamingSessions.has(sessionKey));
+    };
+    // Nine chats are cut in turn, A first; each restart delivers another chat's waiting message.
+    for (let index = 0; index < 9; index++) {
+      host.stashedMessages.set(sessionKey, [
+        createQueuedRuntimeUserMessage({ ...makePrompt(`outro chat ${index}`, other(index + 100)), _agentId: "main" }),
+      ]);
+      await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", {
+        cutSource: index === 0 ? chatA : other(index),
+      });
+      await settled(index + 1);
+      expect(prompts[index]).not.toContain("[Runtime] Ninguém recusou nada");
+    }
+    // A comes back; its provider fails before taking the turn: the notice was written but not consumed.
+    failBeforeTaking = 1;
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A voltou", chatA));
+    await settled(10);
+    expect(prompts[9]).toContain("[Runtime] Ninguém recusou nada");
+    // The next turn the provider takes carries it, once; the one after does not.
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A de novo", chatA));
+    await settled(11);
+    expect(prompts[10]).toContain("A de novo");
+    expect(prompts[10].split("[Runtime] Ninguém recusou nada").length - 1).toBe(1);
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A outra vez", chatA));
+    await settled(12);
+    expect(prompts[11]).not.toContain("[Runtime] Ninguém recusou nada");
+  });
+
+  // B10: the TUI's /reset and the CLI's reset drop the waiting notice, so the first turn of the new history gets
+  // no notice of a cut in the old one (the automatic reset has its own test); a plain runtime-side abort keeps it.
+  for (const mode of [
+    "tui reset",
+    "tui reset by key",
+    "cli reset",
+    "tui stop",
+    "cli delete",
+    "message edit",
+    "plain abort",
+  ] as const)
+    it(`restart notice after a waiting cut and a ${mode}`, async () => {
+      const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+      const sessionKey = `agent:main:restart-notice-${mode.replace(" ", "-")}`;
+      const chatA = attachOutputForSession(sessionKey);
+      const chatB = { ...chatA, canonicalChatId: undefined, chatId: "restart-notice-reset-b" };
+      const bot = createBot();
+      const host = (bot as any).sessionDispatcher;
+      const prompts: string[] = [];
+      runtimeStartImpl = (providerId, request) => ({
+        provider: providerId,
+        interrupt: async () => {},
+        events: (async function* () {
+          const { value } = await request.prompt.next();
+          prompts.push(String(value?.message.content ?? ""));
+          yield { type: "assistant.message", text: "ok" };
+          yield { type: "turn.complete", providerSessionId: "history-1", usage: { inputTokens: 1, outputTokens: 1 } };
+        })(),
+      });
+      host.stashedMessages.set(sessionKey, [
+        createQueuedRuntimeUserMessage({ ...makePrompt("B espera", chatB), _agentId: "main" }),
+      ]);
+      await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", { cutSource: chatA });
+      await waitFor(() => prompts.length === 1 && !host.streamingSessions.has(sessionKey));
+      expect(host.restartNotices.has(sessionKey)).toBe(true);
+      const resetHistory = () => {
+        // What resetSession does to the session row: the provider history is gone.
+        const session = sessions.get(sessionKey)!;
+        session.providerSessionId = undefined;
+        session.sdkSessionId = undefined;
+        session.runtimeSessionParams = undefined;
+        session.runtimeSessionDisplayId = undefined;
+      };
+      if (mode === "tui reset") {
+        bot.abortSession(sessionKey, { source: "tui", action: "reset", reason: "tui_reset" });
+        resetHistory();
+      } else if (mode === "cli reset") {
+        bot.abortSession(sessionKey, { source: "cli", action: "reset", reason: "cli_session_reset" });
+        resetHistory();
+      } else if (mode === "tui stop") {
+        // The operator's stop from the TUI: the provider writes the same cut results a runtime cut does.
+        bot.abortSession(sessionKey, { source: "tui", action: "abort", reason: "tui_abort", actor: "operator" });
+      } else if (mode === "tui reset by key") {
+        // An abort on the bus that names only the session key, after the runtime is gone.
+        host.abortSession({ sessionKey }, { source: "tui", action: "reset", reason: "tui_reset" });
+        resetHistory();
+      } else if (mode === "message edit") {
+        // A contact edits a message: the channel aborts the session and resets it (inbound-dispatch.ts).
+        bot.abortSession(sessionKey, { source: "omni", action: "message.edited", reason: "message_edited_restart" });
+        resetHistory();
+      } else if (mode === "cli delete") {
+        bot.abortSession(sessionKey, { source: "cli", action: "delete", reason: "cli_session_delete" });
+        resetHistory();
+      } else {
+        bot.abortSession(sessionKey, { source: "task_event", reason: "task_terminal_release" });
+      }
+      await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A volta", chatA));
+      await waitFor(() => prompts.length === 2);
+      expect(prompts[1]).toContain("A volta");
+      expect(prompts[1].split("[Runtime] Ninguém recusou nada").length - 1).toBe(mode === "plain abort" ? 1 : 0);
+    });
+
+  // B8: the Pi adapter reports a status while it prepares the send, then the prompt is rejected. The provider
+  // never took the turn, so the notice waits for the next turn of the cut chat.
+  it("keeps a restart notice when the Pi adapter reports status and then has the prompt rejected", async () => {
+    const { createQueuedRuntimeUserMessage } = await import("./runtime/delivery-queue.js");
+    const { createPiRuntimeProvider } = await import("./runtime/pi-provider.js");
+    const { createPiPermissionHooksReadyEvent } = await import("./runtime/pi-tool-permissions.js");
+    const sessionKey = "agent:main:restart-notice-pi-preflight";
+    const chatA = attachOutputForSession(sessionKey);
+    const chatB = { ...chatA, canonicalChatId: undefined, chatId: "restart-notice-pi-b" };
+    const bot = createBot();
+    const host = (bot as any).sessionDispatcher;
+    const prompts: string[] = [];
+    const rpc: string[] = [];
+    const waitingAtPromptRpc: boolean[] = [];
+    let usePi = false;
+    runtimeStartImpl = (providerId, request) => {
+      if (usePi) {
+        usePi = false;
+        return createPiRuntimeProvider({
+          transport: {
+            async start() {},
+            async close() {},
+            async writeMessage() {},
+            events: (async function* () {
+              yield createPiPermissionHooksReadyEvent();
+            })(),
+            async send(command: { type: string }) {
+              rpc.push(command.type);
+              if (command.type === "prompt") {
+                waitingAtPromptRpc.push(host.restartNotices.has(sessionKey));
+                return { type: "response", command: command.type, success: false, error: "rejected before acceptance" };
+              }
+              return {
+                type: "response",
+                command: command.type,
+                success: true,
+                // 87% of the context: the adapter reports a status before it sends the prompt.
+                data:
+                  command.type === "get_session_stats"
+                    ? { contextUsage: { tokens: 870000, contextWindow: 1000000, percent: 87 } }
+                    : {},
+              };
+            },
+          },
+        } as any).startSession(request as any) as any;
+      }
       return {
         provider: providerId,
+        interrupt: async () => {},
         events: (async function* () {
-          const retry = await request.prompt.next();
-          expect(retry.value?.message.content).toBe(withWhatsAppSurfaceHint("second"));
-          releaseRetryPrompt?.();
-          yield {
-            type: "assistant.message",
-            text: "handled retry",
-          };
+          const { value } = await request.prompt.next();
+          prompts.push(String(value?.message.content ?? ""));
+          yield { type: "assistant.message", text: "ok" };
           yield {
             type: "turn.complete",
-            providerSessionId: `${providerId}-session`,
+            providerSessionId: "pi-preflight",
             usage: { inputTokens: 1, outputTokens: 1 },
           };
         })(),
-        interrupt: async () => {},
       };
     };
-
-    const bot = createBot();
-    const source = attachOutputForSession(sessionKey);
-    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("first", source));
-    await afterTool;
-    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("second", source));
-    await firstFailureSeen;
-    await waitFor(() =>
-      emittedEvents.some(
-        (entry) => entry.topic === `ravi.session.${sessionKey}.runtime` && entry.data?.type === "turn.interrupted",
-      ),
-    );
-    await retryPromptSeen;
-    await new Promise((resolve) => setTimeout(resolve, 20));
-
-    expect(interrupt).toHaveBeenCalledTimes(1);
-    expect(runtimeStartCalls).toHaveLength(2);
-    const responses = emittedEvents
-      .filter((entry) => entry.topic === `ravi.session.${sessionKey}.response`)
-      .map((entry) => String(entry.data?.response ?? ""));
-    expect(responses).toContain("handled retry");
-    expect(responses.some((response) => response.includes("Request was aborted"))).toBe(false);
-    expect(responses.some((response) => response.startsWith("Error: [ede_diagnostic]"))).toBe(false);
-    expect(responses.some((response) => response.includes("stop_reason=null"))).toBe(false);
-
-    const runtimeEvents = emittedEvents.filter((entry) => entry.topic === `ravi.session.${sessionKey}.runtime`);
-    expect(runtimeEvents.some((entry) => entry.data?.type === "turn.failed")).toBe(false);
-    expect(runtimeEvents.filter((entry) => entry.data?.type === "turn.interrupted")).toHaveLength(1);
+    host.stashedMessages.set(sessionKey, [
+      createQueuedRuntimeUserMessage({ ...makePrompt("B espera", chatB), _agentId: "main" }),
+    ]);
+    await host.restartStashedSession(sessionKey, "recoverable_interrupt_failure", { cutSource: chatA });
+    await waitFor(() => prompts.length === 1 && !host.streamingSessions.has(sessionKey));
+    usePi = true;
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A para o Pi", chatA));
+    await waitFor(() => rpc.includes("prompt"));
+    expect(waitingAtPromptRpc).toEqual([true]);
+    bot.abortSession(sessionKey, { source: "task_event", reason: "task_terminal_release" });
+    await waitFor(() => !host.streamingSessions.has(sessionKey));
+    expect(host.restartNotices.has(sessionKey)).toBe(true);
+    await (bot as any).handlePromptImmediate(sessionKey, makePrompt("A depois do Pi", chatA));
+    await waitFor(() => prompts.length === 2 && !host.streamingSessions.has(sessionKey));
+    expect(prompts[1]).toContain("A depois do Pi");
+    expect(prompts[1].split("[Runtime] Ninguém recusou nada").length - 1).toBe(1);
+    expect(host.restartNotices.has(sessionKey)).toBe(false);
   });
 
   it("suppresses recoverable abort failures from explicit internal aborts", async () => {
@@ -2221,7 +2506,7 @@ describe("RaviBot streaming session lifecycle", () => {
     clearProviderSession.mockClear();
     activeProvider = "claude";
     resetRuntimeDoubles();
-    saveMessageImpl = () => {};
+    saveMessageImpl = () => true;
     agentCanImpl = () => true;
     canWithCapabilitiesImpl = (
       capabilities: Array<{ permission: string; objectType: string; objectId: string }>,
@@ -2247,6 +2532,122 @@ describe("RaviBot streaming session lifecycle", () => {
 
     await bot.stop();
     expect((bot as any).crashRecovery.boot).toMatchObject({ status: "graceful_stopped" });
+    createdBots.splice(createdBots.indexOf(bot), 1);
+  });
+
+  it("closes the host once when prompt admission detects a clock rollback before the timer", async () => {
+    const bot = createBot({ startCrashRecovery: false });
+    await bot.start();
+    const { crashRecovery, promptSubscription } = bot as any;
+    const heartbeatAt = crashRecovery.boot.lastHeartbeatAt;
+    crashRecovery.now = () => heartbeatAt - 1;
+    expect(promptSubscription.options.canAcceptPrompt("desk")).toBe(false);
+    crashRecovery.now = () => heartbeatAt;
+    expect(promptSubscription.options.canAcceptPrompt("desk")).toBe(false);
+    expect(crashRecovery.ownershipFailure.message).toContain("clock moved behind");
+    await Promise.resolve();
+    expect(fatalRuntimeErrors).toEqual([crashRecovery.ownershipFailure]);
+    expect(promptSubscription.healthTimer).toBeNull();
+    await bot.stop();
+    createdBots.splice(createdBots.indexOf(bot), 1);
+  });
+
+  it.each(["confirmed", "stalled"])("fences at intake and bounds the NAK flush before fatal exit, %s", async (mode) => {
+    const bot = createBot();
+    const host = bot as any;
+    host.running = true;
+    const { crashRecovery, promptSubscription } = host;
+    const order: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const message = {
+      subject: "ravi.session.desk.prompt",
+      data: new TextEncoder().encode(JSON.stringify({ prompt: "not admitted" })),
+      nak: (ms: number) => order.push("nak:" + ms),
+      ack: () => order.push("ack"),
+    };
+    const consumer = { consume: async () => [message] };
+    intakeTransport = {
+      jetstream: () => ({ consumers: { get: async () => consumer } }),
+      flush: async () => {
+        order.push("flush");
+        await gate;
+        order.push("confirmed");
+      },
+    };
+    promptSubscription.options.ensurePromptInfrastructure = async () => {};
+    crashRecovery.now = () => crashRecovery.boot.lastHeartbeatAt - 1;
+    host.onFatalRuntimeError = () => order.push("exit");
+    try {
+      const pull = promptSubscription.run();
+      await waitFor(() => order.includes("flush"));
+      expect(crashRecovery.acceptingDeliveries).toBeFalse();
+      expect(host.running).toBeFalse();
+      expect(order).toEqual(["nak:5000", "flush"]);
+      if (mode === "confirmed") release();
+      await pull;
+      await waitFor(() => order.includes("exit"));
+      expect(order).toEqual(
+        mode === "confirmed" ? ["nak:5000", "flush", "confirmed", "exit"] : ["nak:5000", "flush", "exit"],
+      );
+    } finally {
+      release();
+      intakeTransport = undefined;
+      await bot.stop();
+      createdBots.splice(createdBots.indexOf(bot), 1);
+    }
+  });
+
+  it.each(["before", "after"])(
+    "fences rollback %s the held claim write before shutdown outside the transaction",
+    async (phase) => {
+      const { applyWorkControl, holdPausedInput } = await import("./runtime/work-pause.js");
+      const bot = createBot({ startCrashRecovery: false });
+      await bot.start();
+      const { crashRecovery, promptSubscription, sessionDispatcher } = bot as any;
+      const db = actualRouterDbModule.getDb();
+      const key = "agent:main:held-clock-" + phase;
+      attachOutputForSession(key);
+      const pause = applyWorkControl(key, "owner", "pause-" + phase, "!pause");
+      expect(holdPausedInput(key, { prompt: "held" }, { receipt: "held-clock-" + phase })).toBeTrue();
+      applyWorkControl(key, "owner", "resume-" + phase, `!resume ${pause.id}`);
+      const shutdown = sessionDispatcher.shutdownAll.bind(sessionDispatcher);
+      const shutdownInTransaction: boolean[] = [];
+      sessionDispatcher.shutdownAll = () => {
+        shutdownInTransaction.push(db.inTransaction);
+        shutdown();
+      };
+      const heartbeat = crashRecovery.boot.lastHeartbeatAt;
+      const observations: boolean[] = [];
+      crashRecovery.now = () => {
+        observations.push(db.inTransaction);
+        if (phase === "after" && observations.length === 1) return heartbeat;
+        return heartbeat - 1;
+      };
+      await promptSubscription.drainReleased();
+      crashRecovery.now = () => heartbeat;
+      await promptSubscription.drainReleased();
+      expect(observations).toEqual(phase === "after" ? [true, true] : [true]);
+      expect(shutdownInTransaction).toEqual([false]);
+      expect(fatalRuntimeErrors).toEqual([crashRecovery.ownershipFailure]);
+      expect(crashRecovery.admitDelivery()).toBeFalse();
+      expect(db.query("SELECT state FROM work_pause_inputs WHERE session_key=?").all(key)).toEqual([
+        { state: "waiting" },
+      ]);
+      await bot.stop();
+      createdBots.splice(createdBots.indexOf(bot), 1);
+    },
+  );
+
+  it("refuses a prompt while stopped even when the boot lease is live", async () => {
+    const bot = createBot();
+    const { crashRecovery, promptSubscription } = bot as any;
+    expect(crashRecovery.acceptingDeliveries).toBeTrue();
+    expect(promptSubscription.options.canAcceptPrompt("desk")).toBeFalse();
+    expect(promptSubscription.options.isHostStopping()).toBeTrue();
+    await bot.stop();
     createdBots.splice(createdBots.indexOf(bot), 1);
   });
 
@@ -2284,7 +2685,7 @@ describe("RaviBot streaming session lifecycle", () => {
       sessionName,
       agentId: "main",
       provider: "claude",
-      model: "test-model",
+      model: "sonnet-test-model",
       requestBlobSha256: "sha-expired-boot-stop",
       originKind: "human",
       deliveryBarrier: "after_response",
@@ -2716,6 +3117,7 @@ describe("RaviBot streaming session lifecycle", () => {
 
   it("emits generated media on a native Slack backend turn without duplicating the backend-owned text", async () => {
     const sessionKey = "agent:main:generated-media-slack-backend";
+    const sessionName = "generated-media-slack-backend";
     const whatsappDefault = makeRuntimeGuardChat({
       suffix: "generated-media-backend-whatsapp-default",
       channel: "whatsapp",
@@ -2730,10 +3132,48 @@ describe("RaviBot streaming session lifecycle", () => {
       chatType: "thread",
     });
     attachMultiSurfaceOutputForSession({ sessionKey, defaultChat: whatsappDefault, sourceChat: slackSource });
+    actualRouterIndexModule.updateSessionName(sessionKey, sessionName);
+    getOrCreateSessionState(sessionKey, "main", "/tmp/ravi-test-bot/main", { name: sessionName });
     streamGeneratedImageTurn("texto do backend");
 
+    const target = {
+      channelKind: "slack",
+      connectionId: "slack-main",
+      conversationId: "CBACKEND~1781576000.010449",
+    };
+    const providerMessageId = "1781576000.010450";
+    const message = actualRouterDbModule.dbUpsertChatMessage({
+      chatId: slackSource.id,
+      channel: "slack",
+      instanceId: "slack-main",
+      providerMessageId,
+      rawChatId: "CBACKEND",
+      actorType: "unknown",
+      rawProvenance: { source: "slack.socket_mode", senderKind: "user" },
+    });
+    // Native backend metadata must refer to an accepted canonical human input.
+    const ingress = actualRouterDbModule.dbAcceptChannelBackendIngress({
+      channelInstanceId: "slack-main",
+      idempotencyKey: "generated-media-slack-backend",
+      requestFingerprint: "generated-media-slack-backend-fingerprint",
+      requestId: "request-generated-media-slack-backend",
+      localActorId: "slack-human",
+      agentId: "main",
+      clientMessageId: providerMessageId,
+      sessionKey,
+      sessionName,
+      turnId: "turn-generated-media-slack-backend",
+      external: { ...target, senderId: "UHUMAN", messageId: providerMessageId },
+      canonical: { chatId: slackSource.id, messageId: message.canonicalMessageId },
+      content: { text: "gera imagem no backend slack" },
+      receivedAt: Date.now(),
+    });
+    expect(ingress.status).toBe("accepted");
+    if (ingress.status === "conflict") throw new Error("Fixture ingress conflicted");
+    const receipt = ingress.receipt;
+
     const bot = createBot();
-    await (bot as any).handlePromptImmediate(sessionKey, {
+    await (bot as any).handlePromptImmediate(sessionName, {
       ...promptForChat("gera imagem no backend slack", slackSource),
       _channelBackend: {
         protocol: "ravi.channel.backend",
@@ -2741,23 +3181,19 @@ describe("RaviBot streaming session lifecycle", () => {
         ingressRequestId: "request-generated-media-slack-backend",
         correlationId: "correlation-generated-media-slack-backend",
         binding: {
-          channelInstanceId: "slack-main",
-          agentId: "main",
-          chatId: slackSource.id,
-          messageId: "message-generated-media-slack-backend",
-          sessionId: sessionKey,
-          turnId: "turn-generated-media-slack-backend",
+          channelInstanceId: receipt.channelInstanceId,
+          agentId: receipt.agentId,
+          chatId: receipt.chatId,
+          messageId: receipt.messageId,
+          sessionId: receipt.sessionName,
+          turnId: receipt.turnId,
         },
-        target: {
-          channelKind: "slack",
-          connectionId: "slack-main",
-          conversationId: "CBACKEND",
-        },
+        target,
       },
     });
-    await waitFor(() => emittedEvents.some((entry) => entry.topic === `ravi.session.${sessionKey}.response`));
+    await waitFor(() => emittedEvents.some((entry) => entry.topic === `ravi.session.${sessionName}.response`));
 
-    const responses = emittedEvents.filter((entry) => entry.topic === `ravi.session.${sessionKey}.response`);
+    const responses = emittedEvents.filter((entry) => entry.topic === `ravi.session.${sessionName}.response`);
     expect(responses).toHaveLength(1);
     expect(responses[0]?.data).toMatchObject({
       response: "",
@@ -2923,5 +3359,35 @@ describe("RaviBot streaming session lifecycle", () => {
     expect(generatorWoken).toBe(true);
     expect(turnSignalWoken).toBe(true);
     expect((bot as any).streamingSessions.size).toBe(0);
+  });
+});
+
+describe("RaviBot live voice calls", () => {
+  it("holds the runtime of a session with a live call, and only that one's", async () => {
+    const { insertVoiceCall, updateVoiceCall } = await import("./voice/store.js");
+    const { emptyVoiceUsage } = await import("./voice/types.js");
+    const bot = createBot();
+    const held = (name: string) => Boolean((bot as any).sessionDispatcher.options.isRuntimeSessionHeld?.(name));
+    const now = Date.now();
+    const call = insertVoiceCall({
+      id: `vc_bot_${Math.random().toString(36).slice(2, 10)}`,
+      sessionKey: "agent:main:on-a-call",
+      sessionName: "on-a-call",
+      mode: "live",
+      engine: "live",
+      profileId: "default",
+      state: "active",
+      agentState: "listening",
+      speaker: { kind: "operator", id: "operator" },
+      connectionKind: "none",
+      usage: emptyVoiceUsage(),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    expect(held("on-a-call")).toBe(true);
+    expect(held("someone-else")).toBe(false);
+    updateVoiceCall(call.id, { state: "ended", endedReason: "ended", endedAt: Date.now() });
+    expect(held("on-a-call")).toBe(false);
   });
 });

@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { getDb } from "../router/router-db.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   dbCreateCronJob,
+  dbDeferShellJobForOwner,
   dbGetCronJob,
   dbMarkJobDispatched,
   dbRecordJobOutcome,
@@ -9,13 +11,15 @@ import {
   dbUpdateJobState,
 } from "./cron-db.js";
 
-const createdJobIds: string[] = [];
+let stateDir: string | null = null;
 
-afterEach(() => {
-  const db = getDb();
-  for (const id of createdJobIds.splice(0)) {
-    db.prepare("DELETE FROM cron_jobs WHERE id = ?").run(id);
-  }
+beforeEach(async () => {
+  stateDir = await createIsolatedRaviState("ravi-cron-db-test-");
+});
+
+afterEach(async () => {
+  await cleanupIsolatedRaviState(stateDir);
+  stateDir = null;
 });
 
 describe("dbUpdateCronJob", () => {
@@ -30,7 +34,6 @@ describe("dbUpdateCronJob", () => {
       shellEnvFile: "/tmp/job.env",
       onError: "notify-session:ops",
     });
-    createdJobIds.push(created.id);
 
     const reloaded = dbGetCronJob(created.id);
     expect(reloaded).toMatchObject({
@@ -54,7 +57,6 @@ describe("dbUpdateCronJob", () => {
       replySession: "agent:main:main",
       sessionTarget: "main",
     });
-    createdJobIds.push(created.id);
 
     const updated = dbUpdateCronJob(created.id, {
       accountId: undefined,
@@ -85,6 +87,43 @@ describe("dbUpdateCronJob", () => {
   });
 });
 
+describe("cron owner principal", () => {
+  it("persists the owner set at creation and leaves legacy jobs NULL", () => {
+    const owned = dbCreateCronJob({
+      name: `test-owner-cron-${Date.now()}`,
+      schedule: { type: "every", every: 60_000 },
+      message: "noop",
+      ownerPrincipal: "operator",
+    });
+    const legacy = dbCreateCronJob({
+      name: `test-owner-legacy-${Date.now()}`,
+      schedule: { type: "every", every: 60_000 },
+      message: "noop",
+    });
+
+    expect(dbGetCronJob(owned.id)?.ownerPrincipal).toBe("operator");
+    expect(dbGetCronJob(legacy.id)?.ownerPrincipal).toBeUndefined();
+    const raw = getDb().prepare("SELECT owner_principal FROM cron_jobs WHERE id = ?").get(legacy.id) as {
+      owner_principal: string | null;
+    };
+    expect(raw.owner_principal).toBeNull();
+  });
+
+  it("updates the owner when the job is re-owned", () => {
+    const created = dbCreateCronJob({
+      name: `test-owner-update-${Date.now()}`,
+      schedule: { type: "every", every: 60_000 },
+      message: "noop",
+      ownerPrincipal: "operator",
+    });
+
+    const updated = dbUpdateCronJob(created.id, { ownerPrincipal: "contact:c_bob" });
+
+    expect(updated.ownerPrincipal).toBe("contact:c_bob");
+    expect(dbGetCronJob(created.id)?.ownerPrincipal).toBe("contact:c_bob");
+  });
+});
+
 describe("agent job dispatch and outcome state", () => {
   it("dbMarkJobDispatched advances the schedule and clears the previous outcome", () => {
     const created = dbCreateCronJob({
@@ -92,7 +131,6 @@ describe("agent job dispatch and outcome state", () => {
       schedule: { type: "every", every: 60_000 },
       message: "noop",
     });
-    createdJobIds.push(created.id);
 
     dbUpdateJobState(created.id, {
       lastRunAt: 1_000,
@@ -119,7 +157,6 @@ describe("agent job dispatch and outcome state", () => {
       schedule: { type: "every", every: 60_000 },
       message: "noop",
     });
-    createdJobIds.push(created.id);
 
     dbMarkJobDispatched(created.id, { lastRunAt: 5_000, nextRunAt: 65_000 });
 
@@ -149,5 +186,50 @@ describe("agent job dispatch and outcome state", () => {
 
   it("dbRecordJobOutcome reports false for jobs that no longer exist", () => {
     expect(dbRecordJobOutcome("missing-job", { lastStatus: "ok" })).toBe(false);
+  });
+});
+
+describe("dbDeferShellJobForOwner", () => {
+  const shellJob = (ownerPrincipal: string, enabled = true) => {
+    const job = dbCreateCronJob({
+      name: `defer-${Math.random().toString(36).slice(2)}`,
+      schedule: { type: "every", every: 600_000 },
+      message: "",
+      executionType: "shell",
+      shellCommand: "true",
+      ownerPrincipal,
+    });
+    dbUpdateJobState(job.id, { lastRunAt: 123, lastStatus: "ok", nextRunAt: 1_000 });
+    if (!enabled) dbUpdateCronJob(job.id, { enabled: false });
+    return dbGetCronJob(job.id)!;
+  };
+
+  it("pushes a due enabled shell job back without recording a run or disabling it", () => {
+    const job = shellJob("contact:c_luis");
+    expect(dbDeferShellJobForOwner(job, 5_000)).toBe(true);
+    const after = dbGetCronJob(job.id)!;
+    expect(after.nextRunAt).toBe(5_000);
+    expect(after.enabled).toBe(true);
+    expect(after.lastRunAt).toBe(123);
+    expect(after.lastStatus).toBe("ok");
+  });
+
+  it("only moves the next run later", () => {
+    const job = shellJob("contact:c_luis");
+    expect(dbDeferShellJobForOwner(job, 1_000)).toBe(false);
+    expect(dbDeferShellJobForOwner(job, 500)).toBe(false);
+    expect(dbGetCronJob(job.id)?.nextRunAt).toBe(1_000);
+  });
+
+  it("does nothing when the owner changed since it was read", () => {
+    const job = shellJob("contact:c_luis");
+    dbUpdateCronJob(job.id, { ownerPrincipal: "operator" });
+    expect(dbDeferShellJobForOwner(job, 5_000)).toBe(false);
+    expect(dbGetCronJob(job.id)?.nextRunAt).toBe(1_000);
+  });
+
+  it("does nothing to a disabled job", () => {
+    const job = shellJob("contact:c_luis", false);
+    expect(dbDeferShellJobForOwner(job, 5_000)).toBe(false);
   });
 });

@@ -1,11 +1,20 @@
+import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { describe, expect, it } from "bun:test";
 import { AppsCommands } from "./commands/apps.js";
+import { BasesCommands } from "./commands/bases.js";
+import { toolInvokeReturnSchema } from "./commands/operational-return-schemas.js";
 import type { ContextRecord } from "../router/router-db.js";
 import { ContractError, contractDryRun, contractFail } from "./agent-contract.js";
 import { fail, runWithContext } from "./context.js";
 import { CliOnly, Command, CommandAccess, Group, Option, Returns } from "./decorators.js";
 import { extractTools } from "./tools-export.js";
+import { createHash } from "node:crypto";
+import { recordTurnRead } from "../knowledge/store/turn-reads.js";
+import { setWriteAfterReadDefaultsForTests } from "../knowledge/safety/write-after-read.js";
+import { createRuntimeContext } from "../runtime/context-registry.js";
+import { buildSessionRelayTurnOrigin } from "../runtime/turn-origin.js";
+import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 
 @Group({ name: "negated", description: "Negated option fixture", scope: "open" })
 class NegatedToolCommands {
@@ -13,6 +22,19 @@ class NegatedToolCommands {
   @CommandAccess({ kind: "read", resource: "negated", action: "run", risk: "low", input: ["noCache"] })
   run(@Option({ flags: "--no-cache", description: "Disable cache" }) noCache = false) {
     console.log(JSON.stringify({ noCache }));
+  }
+}
+
+@Group({ name: "negated", description: "Local option in the middle of a signature", scope: "open" })
+class MixedOptionsCommands {
+  @Command({ name: "run", description: "Preserve later option bindings" })
+  @CommandAccess({ kind: "read", resource: "negated", action: "run", risk: "low" })
+  run(
+    @Option({ flags: "--first <text>" }) first: string,
+    @Option({ flags: "--host-only", localOnly: true }) hostOnly = false,
+    @Option({ flags: "--last <text>" }) last?: string,
+  ) {
+    console.log(JSON.stringify({ first, hostOnly, last }));
   }
 }
 
@@ -45,13 +67,13 @@ class ContractToolCommands {
   @Command({ name: "boom", description: "Throw an unexpected internal error" })
   @CommandAccess({ kind: "read", resource: "contract", action: "boom", risk: "low" })
   boom() {
-    throw new Error("private provider detail");
+    throw new Error("HTTP 503: transcription service unavailable; token=fixture-token");
   }
 
   @Command({ name: "legacy", description: "Throw a legacy expected failure" })
   @CommandAccess({ kind: "read", resource: "contract", action: "legacy", risk: "low" })
   legacy() {
-    fail("PRIVATE_LEGACY_VALIDATION_8K2R");
+    fail("Audio format is invalid; api_key=fixture-token");
   }
 
   @Command({ name: "legacy-safe", description: "Throw a safe legacy expected failure" })
@@ -64,9 +86,12 @@ class ContractToolCommands {
   @CommandAccess({ kind: "read", resource: "contract", action: "emitted", risk: "low" })
   emitted() {
     contractFail("contract emitted", "USAGE_ERROR", "invalid tool input", {
-      asJson: true,
-      exitCode: 2,
-      details: { acceptedFlags: ["--json"] },
+      ...{
+        asJson: true,
+        exitCode: 2,
+        details: { acceptedFlags: ["--json"] },
+      },
+      diagnostic: errorDiagnostic("invalid tool input", { operation: "contract emitted" }),
     });
   }
 
@@ -74,7 +99,10 @@ class ContractToolCommands {
   @CommandAccess({ kind: "read", resource: "contract", action: "silent", risk: "low" })
   silent() {
     throw new ContractError("contract silent", "WRITE_REQUIRES_EXECUTE", "confirmation required", 3, {
-      dryRun: true,
+      ...errorDiagnostic("confirmation required", { operation: "contract silent" }),
+      ...{
+        dryRun: true,
+      },
     });
   }
 
@@ -171,6 +199,28 @@ describe("tools export negated options", () => {
 });
 
 describe("tools export surface", () => {
+  it("keeps a gated tool's skillGate (with ruleId) inside the tools invoke return contract", () => {
+    const tool = extractTools([BasesCommands]).find((candidate) => candidate.name === "bases_list");
+    expect(tool?.metadata.skillGate).toMatchObject({ skill: "ravi-system-bases", ruleId: "bases" });
+    const payload = {
+      mode: "executed",
+      executed: true,
+      tool: { name: tool!.name, description: tool!.description, metadata: tool!.metadata },
+      args: {},
+      result: { isError: false, content: [{ type: "text", text: "ok" }] },
+    };
+    expect(toolInvokeReturnSchema.safeParse(payload).success).toBe(true);
+  });
+
+  it("keeps the method slot of a hidden option between two public options", async () => {
+    const [tool] = extractTools([MixedOptionsCommands]);
+    expect(tool.metadata.options.map((opt) => opt.index).sort()).toEqual([0, 2]);
+    const result = await runWithContext({ agentId: context.agentId, context }, () =>
+      tool.handler({ first: "left", last: "right" }),
+    );
+    expect(JSON.parse(result.content[0].text)).toEqual({ first: "left", hostOnly: false, last: "right" });
+  });
+
   it("never exports commands marked @CliOnly", () => {
     expect(extractTools([CliOnlyToolCommands]).map((tool) => tool.name)).toEqual(["terminal_status"]);
   });
@@ -274,12 +324,18 @@ describe("tools export contract errors", () => {
 
     expect(result).toMatchObject({ isError: true, outcome: "failed", exitCode: 1 });
     const text = result.content[0]?.text ?? "{}";
-    expect(text).not.toContain("private provider detail");
+    expect(JSON.parse(text).error.cause).toBe("HTTP 503: transcription service unavailable; token=[redacted:token]");
+    expect(text).not.toContain("fixture-token");
     expect(JSON.parse(text)).toMatchObject({
       success: false,
       op: "contract boom",
-      error: { code: "UNHANDLED_ERROR", message: "Command failed unexpectedly." },
+      error: {
+        code: "UNHANDLED_ERROR",
+        message: "contract boom failed: HTTP 503: transcription service unavailable; token=[redacted:token]",
+        retryable: false,
+      },
     });
+    expect(text).not.toContain("requestId");
   });
 
   it("converts a legacy expected failure into one canonical envelope", async () => {
@@ -295,9 +351,9 @@ describe("tools export contract errors", () => {
     expect(JSON.parse(text)).toMatchObject({
       success: false,
       op: "contract legacy",
-      error: { code: "COMMAND_FAILED", message: "Command could not be completed." },
+      error: { code: "COMMAND_FAILED", message: "Audio format is invalid; api_key=[redacted:api_key]" },
     });
-    expect(text).not.toContain("PRIVATE_LEGACY_VALIDATION_8K2R");
+    expect(text).not.toContain("Audio format is invalid; api_key=fixture-token");
   });
 
   it("preserves a safe legacy expected failure message in the canonical envelope", async () => {
@@ -393,5 +449,60 @@ describe("tools export contract errors", () => {
         },
       },
     });
+  });
+});
+
+@Group({ name: "sessions", description: "Write-after-read fixture", scope: "open" })
+class SessionsRelayFixtureCommands {
+  @Command({ name: "send", description: "Send to a session" })
+  @CommandAccess({ kind: "mutate", resource: "sessions", action: "send", risk: "medium" })
+  send(@Option({ flags: "--to <session>", description: "Session" }) _to?: string) {
+    console.log(JSON.stringify({ sent: true }));
+  }
+}
+
+describe("tools export knowledge write-after-read", () => {
+  it("blocks a relay from a turn that read unapproved content, and allows it before the read", async () => {
+    const stateDir = await createIsolatedRaviState("tools-write-after-read-");
+    const cards: unknown[] = [];
+    setWriteAfterReadDefaultsForTests({
+      ownerTarget: () => ({ channel: "whatsapp", accountId: "wa-main", to: "o", chatId: "o", contactId: "c_owner" }),
+      requestApproval: ((...args: unknown[]) => {
+        cards.push(args);
+        return new Promise(() => {});
+      }) as never,
+    });
+    try {
+      const turn = createRuntimeContext({
+        kind: "turn-runtime",
+        agentId: "main",
+        sessionName: "main-session",
+        capabilities: [{ permission: "execute", objectType: "group", objectId: "sessions", source: "test" }],
+        metadata: {
+          actorPrincipal: "automation:operator:local",
+          actorResolution: "resolved",
+          executorAgentId: "main",
+          agentIdentityCompartment: "workspace:default",
+          turnOrigin: buildSessionRelayTurnOrigin("send", undefined),
+          turnReplyTarget: { kind: "none" },
+        },
+      });
+      const tool = extractTools([SessionsRelayFixtureCommands]).find((entry) => entry.name === "sessions_send");
+      const run = () => runWithContext({ agentId: "main", context: turn }, () => tool!.handler({ to: "x" }));
+
+      expect((await run()).isError).not.toBe(true);
+
+      recordTurnRead(createHash("sha256").update(turn.contextId).digest("hex"), "said");
+      const blocked = await run();
+      expect(blocked.isError).toBe(true);
+      expect(blocked.outcome).toBe("blocked");
+      expect(blocked.exitCode).toBe(3);
+      expect(blocked.content[0]?.text).toContain("KNOWLEDGE_WRITE_AFTER_READ");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(cards).toHaveLength(1);
+    } finally {
+      setWriteAfterReadDefaultsForTests(null);
+      await cleanupIsolatedRaviState(stateDir);
+    }
   });
 });

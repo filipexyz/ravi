@@ -1,7 +1,19 @@
 import { describe, expect, it, mock } from "bun:test";
-import { ConsoleApiClient, getMeWithAutoRefresh, normalizeConsoleUrl, refreshCredentialsForStore } from "./client.js";
-import { CloudAuthError } from "./errors.js";
+import { existsSync } from "node:fs";
+import { installRefreshLockProbe } from "../test/cloud-auth-state.js";
+import {
+  ConsoleApiClient,
+  credentialsFromConsoleResponse,
+  getMeWithAutoRefresh,
+  normalizeConsoleUrl,
+  refreshCredentialsForStore,
+} from "./client.js";
+import { cloudAgentsErrorToContract } from "../cli/cloud-agents-contract.js";
+import { CloudAuthError, isRetryableCloudAuthError } from "./errors.js";
+import { cloudLoginLostPath } from "./login-lost.js";
 import type { CloudCredentials } from "./types.js";
+
+const expectRefreshLock = installRefreshLockProbe();
 
 interface FetchCall {
   url: string;
@@ -391,6 +403,296 @@ describe("ConsoleApiClient", () => {
     }
   });
 
+  it("exposes Retry-After seconds on RATE_LIMITED exchange errors", async () => {
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      fetch: async () =>
+        jsonResponse({ error: { code: "RATE_LIMITED", message: "slow down" } }, 429, { "Retry-After": "15" }),
+    });
+
+    await expect(client.exchange({ installationId: "ins_123", deviceCode: "device-secret" })).rejects.toMatchObject({
+      code: "RATE_LIMITED",
+      status: 429,
+      retryAfterMs: 15_000,
+    });
+  });
+
+  const MARKER_402 = "REMOTE_BODY_MARKER_402_X7Q";
+  const LOCAL_402_MESSAGE = "The Console refused the request with HTTP 402 (a plan, payment or project limit).";
+
+  it("types an HTTP 402 from the Console as a payment or limit refusal and reads nothing from its body", async () => {
+    const bodies: Array<[string, Response]> = [
+      ["plain text", new Response(`${MARKER_402} billing`, { status: 402 })],
+      ["empty", new Response("", { status: 402 })],
+      [
+        "a message, a requestId and a Retry-After",
+        jsonResponse({ message: `${MARKER_402} message`, requestId: `${MARKER_402} id` }, 402, { "Retry-After": "2" }),
+      ],
+      [
+        "issues and a description",
+        jsonResponse(
+          {
+            error: "billing",
+            error_description: `${MARKER_402} description`,
+            issues: [{ path: ["site"], code: "invalid", message: `${MARKER_402} issue` }],
+          },
+          402,
+        ),
+      ],
+      ["PAYLOAD_INVALID in the body", jsonResponse({ error: { code: "PAYLOAD_INVALID", message: MARKER_402 } }, 402)],
+      ["RATE_LIMITED in the body", jsonResponse({ error: { code: "RATE_LIMITED", message: MARKER_402 } }, 402)],
+    ];
+    for (const [label, response] of bodies) {
+      const client = new ConsoleApiClient({ consoleUrl: "https://console.example", fetch: async () => response });
+      const error = await client.exchange({ installationId: "ins_123", deviceCode: "device-secret" }).then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError,
+      );
+      expect(error, label).toBeInstanceOf(CloudAuthError);
+      expect(error?.code, label).toBe("CONSOLE_PAYMENT_REQUIRED");
+      expect(error?.status, label).toBe(402);
+      expect(error?.message, label).toBe(LOCAL_402_MESSAGE);
+      expect(error?.issues, label).toBeUndefined();
+      expect(error?.requestId, label).toBeUndefined();
+      expect(error?.retryAfterMs, label).toBeUndefined();
+      expect(error?.consoleCode, label).toBeUndefined();
+      expect(JSON.stringify(error?.toJSON()), label).not.toContain(MARKER_402);
+      expect(error ? isRetryableCloudAuthError(error) : true, label).toBe(false);
+    }
+  });
+
+  it("keeps the Console's typed credits refusal as a token: ravi cloud still reads CLOUD_CREDITS_INSUFFICIENT", async () => {
+    const forms: Array<[string, Record<string, unknown>]> = [
+      ["CLI envelope", { error: { code: "cloud_credits_insufficient", message: `${MARKER_402} prose` } }],
+      ["operations form", { error: "cloud_credits_insufficient", reason: `${MARKER_402} reason` }],
+    ];
+    for (const [label, body] of forms) {
+      const client = new ConsoleApiClient({
+        consoleUrl: "https://console.example",
+        fetch: async () => jsonResponse(body, 402),
+      });
+      const error = await client.exchange({ installationId: "ins_123", deviceCode: "device-secret" }).then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError,
+      );
+      expect(error?.code, label).toBe("CONSOLE_PAYMENT_REQUIRED");
+      expect(error?.consoleCode, label).toBe("CLOUD_CREDITS_INSUFFICIENT");
+      expect(error?.message, label).toBe(LOCAL_402_MESSAGE);
+      const contract = cloudAgentsErrorToContract("cloud runs start", error as CloudAuthError);
+      expect(contract.code, label).toBe("CLOUD_CREDITS_INSUFFICIENT");
+      expect(contract.exitCode, label).toBe(3);
+      expect(JSON.stringify(contract.envelope()), label).not.toContain(MARKER_402);
+    }
+    // Any other value in the code slot is prose (or a lookalike of the listed token) and is ignored: exact equality only.
+    const variants: unknown[] = [
+      `${MARKER_402}_code`,
+      " cloud_credits_insufficient ",
+      "CLOUD_CREDITS_INSUFFICIENT",
+      "cLoUd_CrEdItS_iNsUfFiCiEnT",
+      "cloud_credits_insufficient_x",
+      "x_cloud_credits_insufficient",
+      "cloud_credits_insufficient\n",
+      42,
+      { nested: "cloud_credits_insufficient" },
+      ["cloud_credits_insufficient"],
+    ];
+    for (const variant of variants) {
+      const other = new ConsoleApiClient({
+        consoleUrl: "https://console.example",
+        fetch: async () => jsonResponse({ error: { code: variant } }, 402),
+      });
+      const error = await other.exchange({ installationId: "ins_123", deviceCode: "device-secret" }).then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError,
+      );
+      expect(error?.consoleCode, JSON.stringify(variant)).toBeUndefined();
+      expect(error?.code, JSON.stringify(variant)).toBe("CONSOLE_PAYMENT_REQUIRED");
+      const contract = cloudAgentsErrorToContract("cloud runs start", error as CloudAuthError);
+      expect(contract.code, JSON.stringify(variant)).toBe("CONSOLE_PAYMENT_REQUIRED");
+      expect(contract.exitCode, JSON.stringify(variant)).toBe(1);
+      expect(JSON.stringify(contract.envelope()), JSON.stringify(variant)).not.toContain("topup");
+    }
+  });
+
+  it("decides a 402 before the body is read: a body cut after the headers changes nothing, on every path", async () => {
+    const cut = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error(`${MARKER_402} transfer cut`));
+          },
+        }),
+        { status: 402 },
+      );
+    const client = new ConsoleApiClient({ consoleUrl: "https://console.example", fetch: async () => cut() });
+    const attempts: Array<[string, () => Promise<unknown>]> = [
+      ["json", () => client.exchange({ installationId: "ins_123", deviceCode: "device-secret" })],
+      ["bytes", () => client.requestBytes("/api/cli/files/x", "access-secret")],
+      [
+        "oauth device",
+        () =>
+          client.pollDeviceToken(
+            {
+              configured: true,
+              clientId: "client_123",
+              endpoints: { token: "https://api.workos.com/user_management/authenticate" },
+            },
+            "device-secret",
+          ),
+      ],
+    ];
+    for (const [label, run] of attempts) {
+      const error = await run().then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError,
+      );
+      expect(error, label).toBeInstanceOf(CloudAuthError);
+      expect(error?.code, label).toBe("CONSOLE_PAYMENT_REQUIRED");
+      expect(error?.status, label).toBe(402);
+      expect(error?.message, label).toBe(LOCAL_402_MESSAGE);
+    }
+  });
+
+  it("ignores CONSOLE_PAYMENT_REQUIRED named by a body whose status is not 402: the status decides", async () => {
+    const cases: Array<[number, CloudAuthError["code"], boolean]> = [
+      [429, "RATE_LIMITED", true],
+      [503, "SERVER_UNAVAILABLE", true],
+      [400, "PAYLOAD_INVALID", false],
+      [403, "ORG_ACCESS_DENIED", false],
+    ];
+    for (const [status, code, retryable] of cases) {
+      const client = new ConsoleApiClient({
+        consoleUrl: "https://console.example",
+        fetch: async () => jsonResponse({ error: { code: "CONSOLE_PAYMENT_REQUIRED", message: "limit" } }, status),
+      });
+      const error = await client.exchange({ installationId: "ins_123", deviceCode: "device-secret" }).then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError,
+      );
+      expect(error?.code, String(status)).toBe(code);
+      expect(error ? isRetryableCloudAuthError(error) : null, String(status)).toBe(retryable);
+    }
+  });
+
+  it("types a 402 from the OAuth device endpoint the same way, with no text from its body", async () => {
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      fetch: async () => jsonResponse({ error: "billing", error_description: `${MARKER_402} oauth` }, 402),
+    });
+
+    const error = await client
+      .pollDeviceToken(
+        {
+          configured: true,
+          clientId: "client_123",
+          endpoints: { token: "https://api.workos.com/user_management/authenticate" },
+        },
+        "device-secret",
+      )
+      .then(
+        () => null,
+        (caught: unknown) => caught as CloudAuthError,
+      );
+    expect(error?.code).toBe("CONSOLE_PAYMENT_REQUIRED");
+    expect(error?.message).toBe(LOCAL_402_MESSAGE);
+    expect(JSON.stringify(error?.toJSON())).not.toContain(MARKER_402);
+  });
+
+  it("keeps the login when a refresh meets a 402: it is not stale credentials", async () => {
+    let deleted = false;
+    let lost = 0;
+    const client = new ConsoleApiClient({
+      actorContact: () => null,
+      consoleUrl: "https://console.example",
+      fetch: async () => jsonResponse({ message: "billing" }, 402),
+    });
+
+    const error = await refreshCredentialsForStore({
+      client,
+      credentials: makeCredentials(),
+      read: () => makeCredentials(),
+      write: () => {},
+      delete: () => {
+        deleted = true;
+      },
+      onLoginLost: () => {
+        lost += 1;
+      },
+    }).then(
+      () => null,
+      (caught: unknown) => caught as CloudAuthError,
+    );
+
+    expect(error?.code).toBe("CONSOLE_PAYMENT_REQUIRED");
+    expect(deleted).toBe(false);
+    expect(lost).toBe(0);
+  });
+
+  it("keeps a 400 from the Console as invalid input", async () => {
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      fetch: async () => jsonResponse({ message: "bad input" }, 400),
+    });
+
+    await expect(client.exchange({ installationId: "ins_123", deviceCode: "device-secret" })).rejects.toMatchObject({
+      code: "PAYLOAD_INVALID",
+      status: 400,
+    });
+  });
+
+  it("prefers the Retry-After header over a body retry_after hint", async () => {
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      fetch: async () =>
+        jsonResponse({ error: { code: "SERVER_UNAVAILABLE", retry_after: 30 } }, 503, { "Retry-After": "2" }),
+    });
+
+    await expect(client.exchange({ installationId: "ins_123", deviceCode: "device-secret" })).rejects.toMatchObject({
+      code: "SERVER_UNAVAILABLE",
+      status: 503,
+      retryAfterMs: 2_000,
+    });
+  });
+
+  it("reads retry_after seconds from the error body when the header is absent", async () => {
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      fetch: async () => jsonResponse({ error: { code: "RATE_LIMITED", retry_after: 15 } }, 429),
+    });
+
+    await expect(client.exchange({ installationId: "ins_123", deviceCode: "device-secret" })).rejects.toMatchObject({
+      code: "RATE_LIMITED",
+      retryAfterMs: 15_000,
+    });
+  });
+
+  it("parses an HTTP-date Retry-After on the device token endpoint", async () => {
+    const retryAt = Date.now() + 20_000;
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      fetch: async () =>
+        jsonResponse({ error: "too_many_requests" }, 429, { "Retry-After": new Date(retryAt).toUTCString() }),
+    });
+
+    try {
+      await client.pollDeviceToken(
+        {
+          configured: true,
+          clientId: "client_123",
+          endpoints: { token: "https://api.workos.com/user_management/authenticate" },
+        },
+        "device-secret",
+      );
+      throw new Error("Expected pollDeviceToken to fail");
+    } catch (error) {
+      expect(error).toBeInstanceOf(CloudAuthError);
+      const retryAfterMs = (error as CloudAuthError).retryAfterMs ?? -1;
+      expect((error as CloudAuthError).code).toBe("RATE_LIMITED");
+      expect(retryAfterMs).toBeGreaterThan(15_000);
+      expect(retryAfterMs).toBeLessThanOrEqual(21_000);
+    }
+  });
+
   it("maps OAuth device authorization pending responses", async () => {
     const client = new ConsoleApiClient({
       consoleUrl: "https://console.example",
@@ -427,6 +729,7 @@ describe("ConsoleApiClient", () => {
     let written: CloudCredentials | null = null;
     let deleted = false;
     const client = new ConsoleApiClient({
+      actorContact: () => null,
       consoleUrl: "https://console.example",
       fetch: async (url, init) => {
         calls.push(recordFetchCall(url, init));
@@ -487,16 +790,24 @@ describe("ConsoleApiClient", () => {
 
   it("deletes local credentials when refresh is revoked", async () => {
     let deleted = false;
+    const onLoginLost = mock((_error: CloudAuthError, _credentials: CloudCredentials) => {});
     let wrote = false;
     const client = new ConsoleApiClient({
+      actorContact: () => null,
       consoleUrl: "https://console.example",
-      fetch: async () => jsonResponse({ error: { code: "INSTALLATION_REVOKED", message: "revoked" } }, 403),
+      fetch: async () => {
+        expectRefreshLock();
+        return jsonResponse({ error: { code: "INSTALLATION_REVOKED", message: "revoked" } }, 403);
+      },
     });
 
     try {
       await refreshCredentialsForStore({
         client,
+        onLoginLost,
         credentials: makeCredentials(),
+        // The store still holds the refused login, so the refusal removes it.
+        read: () => makeCredentials(),
         write: () => {
           wrote = true;
         },
@@ -512,134 +823,202 @@ describe("ConsoleApiClient", () => {
 
     expect(wrote).toBe(false);
     expect(deleted).toBe(true);
+    expect(existsSync(cloudLoginLostPath())).toBe(false);
+    expect(onLoginLost).toHaveBeenCalledTimes(1);
+    expect(onLoginLost.mock.calls[0]?.[0].code).toBe("INSTALLATION_REVOKED");
   });
 
-  it("calls the merged Console /api/cli/link contract", async () => {
+  it("deletes local credentials when refresh returns 404 NOT_FOUND", async () => {
+    let deleted = false;
+    const onLoginLost = mock((_error: CloudAuthError, _credentials: CloudCredentials) => {});
+    const client = new ConsoleApiClient({
+      actorContact: () => null,
+      consoleUrl: "https://console.example",
+      fetch: async () => {
+        expectRefreshLock();
+        return jsonResponse({ error: { code: "NOT_FOUND", message: "unknown installation" } }, 404);
+      },
+    });
+
+    try {
+      await refreshCredentialsForStore({
+        client,
+        onLoginLost,
+        credentials: makeCredentials(),
+        read: () => makeCredentials(),
+        write: () => {},
+        delete: () => {
+          deleted = true;
+        },
+      });
+      throw new Error("Expected refreshCredentialsForStore to fail");
+    } catch (error) {
+      expect(error).toBeInstanceOf(CloudAuthError);
+      expect((error as CloudAuthError).code).toBe("CREDENTIALS_INVALID");
+    }
+
+    expect(deleted).toBe(true);
+    expect(existsSync(cloudLoginLostPath())).toBe(false);
+    expect(onLoginLost).toHaveBeenCalledTimes(1);
+    expect(onLoginLost.mock.calls[0]?.[0].code).toBe("CREDENTIALS_INVALID");
+  });
+
+  it("creates, polls and cancels link requests without sending installation ids", async () => {
     const calls: FetchCall[] = [];
+    const request = { id: "lr_1", status: "pending" as const, expiresAt: "2026-09-16T14:10:00.000Z" };
     const client = new ConsoleApiClient({
       consoleUrl: "https://console.example",
       fetch: mock(async (url: string, init?: RequestInit) => {
         calls.push(recordFetchCall(url, init));
         const path = new URL(url).pathname;
-        if (path === "/api/cli/link" && init?.method === "POST") {
+        if (path === "/api/cli/link/requests" && init?.method === "POST") {
           return jsonResponse(
-            {
-              version: 1,
-              created: true,
-              binding: {
-                id: "bind_1",
-                contactId: "luis",
-                consoleUserId: "user_alice",
-                organizationId: "org_123",
-                installationId: "ins_123",
-                platformIdentities: { channel: "whatsapp", platformIdentityId: "wa:5511" },
-                status: "active",
-              },
-            },
+            { version: 1, status: "pending", request, approveUrl: "https://console.example/link/ravi_lr_token" },
             201,
           );
         }
-        if (path === "/api/cli/link" && init?.method === "GET") {
+        if (path === "/api/cli/link/requests/lr_1" && init?.method === "GET") {
           return jsonResponse({
             version: 1,
+            request: { ...request, status: "approved", approvedAt: "2026-09-16T14:02:00.000Z" },
             binding: {
+              id: "bind_1",
               contactId: "luis",
               consoleUserId: "user_alice",
               organizationId: "org_123",
-              installationId: "ins_123",
+              installationId: "ins_console",
+              platformIdentities: { channel: "slack", platformUserId: "U123" },
               status: "active",
             },
           });
         }
+        if (path === "/api/cli/link/requests/lr_1" && init?.method === "DELETE") {
+          return jsonResponse({ version: 1, request: { ...request, status: "cancelled" } });
+        }
+        if (path === "/api/cli/link" && init?.method === "GET") {
+          return jsonResponse({ version: 1, binding: null });
+        }
         if (path === "/api/cli/link/unlink" && init?.method === "POST") {
-          return jsonResponse({
-            version: 1,
-            binding: {
-              contactId: "luis",
-              consoleUserId: "user_alice",
-              organizationId: "org_123",
-              installationId: "ins_123",
-              status: "revoked",
-            },
-          });
+          return jsonResponse({ version: 1, binding: null });
         }
         return jsonResponse({ error: { code: "SERVER_UNAVAILABLE" } }, 500);
       }),
     });
 
-    const upserted = await client.upsertActorBinding(
+    const created = await client.createLinkRequest(
       {
         contactId: "luis",
-        installationId: "ins_123",
-        organizationId: "org_123",
-        platformIdentities: { channel: "whatsapp", platformIdentityId: "wa:5511" },
+        platformIdentities: { channel: "slack", accountId: "acme", platformUserId: "U123" },
+        requester: { displayName: " Luís Filipe " },
+        expectedEmail: "luis@example.com",
       },
       "access-secret",
     );
-    const resolved = await client.resolveActorBinding(
-      { contactId: "luis", installationId: "ins_123" },
-      "access-secret",
-    );
-    await client.unlinkActorBinding({ contactId: "luis", installationId: "ins_123" }, "access-secret");
+    const polled = await client.getLinkRequest("lr_1", "access-secret");
+    const cancelled = await client.cancelLinkRequest("lr_1", "access-secret");
+    await client.resolveActorBinding({ contactId: "luis" }, "access-secret");
+    await client.unlinkActorBinding({ contactId: "luis" }, "access-secret");
 
-    expect(upserted.created).toBe(true);
-    expect(upserted.binding.consoleUserId).toBe("user_alice");
-    expect(upserted.binding.platformIdentity).toEqual({
-      channel: "whatsapp",
-      platformIdentityId: "wa:5511",
+    expect(created).toEqual({
+      status: "pending",
+      request,
+      approveUrl: "https://console.example/link/ravi_lr_token",
     });
-    expect(resolved?.contactId).toBe("luis");
+    expect(polled.request).toMatchObject({ id: "lr_1", status: "approved" });
+    expect(polled.binding).toMatchObject({
+      contactId: "luis",
+      consoleUserId: "user_alice",
+      installationId: "ins_console",
+    });
+    expect(cancelled.status).toBe("cancelled");
     expect(calls.map((call) => `${call.method} ${new URL(call.url).pathname}`)).toEqual([
-      "POST /api/cli/link",
+      "POST /api/cli/link/requests",
+      "GET /api/cli/link/requests/lr_1",
+      "DELETE /api/cli/link/requests/lr_1",
       "GET /api/cli/link",
       "POST /api/cli/link/unlink",
     ]);
     expect(calls[0]?.body).toEqual({
       contactId: "luis",
-      installationId: "ins_123",
-      organizationId: "org_123",
-      platformIdentities: { channel: "whatsapp", platformIdentityId: "wa:5511" },
+      platformIdentities: { channel: "slack", accountId: "acme", platformUserId: "U123" },
+      requester: { displayName: "Luís Filipe" },
+      expectedEmail: "luis@example.com",
     });
+    expect(new URL(calls[3]!.url).search).toBe("?contactId=luis");
+    expect(calls[4]?.body).toEqual({ contactId: "luis" });
   });
 
-  it("maps Console link error codes onto existing CLI codes", async () => {
+  it("returns an existing binding without a link when the contact is already linked", async () => {
     const client = new ConsoleApiClient({
       consoleUrl: "https://console.example",
-      fetch: mock(async (url: string) => {
-        const path = new URL(url).pathname;
-        if (path === "/api/cli/link") {
-          return jsonResponse({ error: { code: "CONFLICT", message: "already bound" } }, 409);
-        }
-        return jsonResponse({ error: { code: "SERVER_UNAVAILABLE" } }, 500);
-      }),
+      fetch: mock(async () =>
+        jsonResponse({
+          version: 1,
+          status: "already_linked",
+          binding: {
+            contactId: "luis",
+            consoleUserId: "user_alice",
+            organizationId: "org_123",
+            installationId: "ins_console",
+            status: "active",
+          },
+        }),
+      ),
     });
 
-    await expect(
-      client.upsertActorBinding({ contactId: "luis", organizationId: "org_123" }, "access-secret"),
-    ).rejects.toMatchObject({
-      code: "ACTOR_BINDING_CONFLICT",
-      status: 409,
-    });
+    const result = await client.createLinkRequest({ contactId: "luis" }, "access-secret");
+    expect(result).toMatchObject({ status: "already_linked", binding: { consoleUserId: "user_alice" } });
+    expect("approveUrl" in result).toBe(false);
   });
 
-  it("maps NOT_MEMBER and INSTALLATION_ORG_MISMATCH to ORG_ACCESS_DENIED", async () => {
+  it("maps Console link error codes onto CLI codes", async () => {
     const responses = [
+      jsonResponse({ error: { code: "CONFLICT", message: "already bound" } }, 409),
       jsonResponse({ error: { code: "NOT_MEMBER" } }, 403),
       jsonResponse({ error: { code: "INSTALLATION_ORG_MISMATCH" } }, 409),
+      jsonResponse({ error: { code: "LOCAL_INSTALLATION_MISSING" } }, 404),
+      jsonResponse({ error: { code: "INSTALLATION_MISMATCH" } }, 403),
+      new Response("<html>Not found</html>", { status: 404, headers: { "Content-Type": "text/html" } }),
     ];
     const client = new ConsoleApiClient({
       consoleUrl: "https://console.example",
       fetch: mock(async () => responses.shift() ?? jsonResponse({ error: { code: "SERVER_UNAVAILABLE" } }, 500)),
     });
+    const create = () => client.createLinkRequest({ contactId: "luis" }, "access-secret");
 
-    await expect(client.upsertActorBinding({ contactId: "luis" }, "access-secret")).rejects.toMatchObject({
-      code: "ORG_ACCESS_DENIED",
-      status: 403,
+    await expect(create()).rejects.toMatchObject({ code: "ACTOR_BINDING_CONFLICT", status: 409 });
+    await expect(create()).rejects.toMatchObject({ code: "ORG_ACCESS_DENIED", status: 403 });
+    await expect(create()).rejects.toMatchObject({ code: "ORG_ACCESS_DENIED", status: 409 });
+    await expect(create()).rejects.toMatchObject({ code: "LOCAL_INSTALLATION_MISSING", status: 404 });
+    await expect(create()).rejects.toMatchObject({ code: "INSTALLATION_MISMATCH", status: 403 });
+    await expect(create()).rejects.toMatchObject({ code: "LINK_REQUESTS_UNAVAILABLE", status: 404 });
+  });
+
+  it("surfaces resolve failures instead of reporting the contact as unlinked", async () => {
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      fetch: mock(async () => jsonResponse({ error: { code: "LOCAL_INSTALLATION_MISSING" } }, 404)),
     });
-    await expect(client.upsertActorBinding({ contactId: "luis" }, "access-secret")).rejects.toMatchObject({
-      code: "ORG_ACCESS_DENIED",
-      status: 409,
+
+    await expect(client.resolveActorBinding({ contactId: "luis" }, "access-secret")).rejects.toMatchObject({
+      code: "LOCAL_INSTALLATION_MISSING",
     });
+  });
+
+  it("stores the Console's localInstallation id from exchange responses", () => {
+    const credentials = credentialsFromConsoleResponse(
+      {
+        accessToken: "access-secret",
+        refreshToken: "refresh-secret",
+        localInstallation: { id: "ins_console", name: "luis-mac" },
+        user: { id: "user_alice" },
+        organization: { id: "org_123" },
+      },
+      "https://console.example",
+      "local-random-uuid",
+    );
+
+    expect(credentials.installationId).toBe("ins_console");
   });
 
   it("treats a null Console binding as unresolved", async () => {
@@ -650,12 +1029,101 @@ describe("ConsoleApiClient", () => {
 
     await expect(client.resolveActorBinding({ contactId: "missing" }, "access-secret")).resolves.toBeNull();
   });
+
+  it("names the turn's author on authenticated calls, never on session calls", async () => {
+    const calls: FetchCall[] = [];
+    const actorContact = mock(() => "c_ana");
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      actorContact,
+      fetch: mock(async (url: string, init?: RequestInit) => {
+        calls.push(recordFetchCall(url, init));
+        return jsonResponse({ ok: true });
+      }),
+    });
+
+    await client.requestJson("POST", "/api/cli/artifacts/publish", { releaseId: "r" }, "access-secret");
+    await client.requestJson("GET", "/api/cli/projects/p/bases/b/rows", undefined, "access-secret");
+    await client.requestJson("GET", "/api/cli/me", undefined, "access-secret");
+    await client.requestJson("POST", "/api/cli/auth/logout", {}, "access-secret");
+    await client.requestJson("GET", "/api/cli/auth/config");
+
+    expect(calls.map((call): string | null => call.headers["x-ravi-actor-contact"] ?? null)).toEqual([
+      "c_ana",
+      "c_ana",
+      null,
+      null,
+      null,
+    ]);
+    expect(actorContact).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no author when the turn is the operator's or cannot be read", async () => {
+    for (const actorContact of [() => null, () => Promise.reject(new Error("gateway down"))]) {
+      const calls: FetchCall[] = [];
+      const client = new ConsoleApiClient({
+        consoleUrl: "https://console.example",
+        actorContact,
+        fetch: mock(async (url: string, init?: RequestInit) => {
+          calls.push(recordFetchCall(url, init));
+          return jsonResponse({ ok: true });
+        }),
+      });
+      await client.requestJson("POST", "/api/cli/artifacts/publish", {}, "access-secret");
+      expect(calls[0]?.headers["x-ravi-actor-contact"]).toBeUndefined();
+    }
+  });
 });
 
-function jsonResponse(payload: unknown, status = 200): Response {
+describe("ConsoleApiClient person without a link", () => {
+  const notLinked = () =>
+    jsonResponse(
+      { error: { code: "ACTOR_NOT_LINKED", message: "The person asking has not linked their Ravi account here." } },
+      403,
+    );
+
+  it("starts the person's link and says what was set in motion", async () => {
+    const startActorLink = mock(async () => "awaiting_dm" as const);
+    const client = new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      actorContact: () => "c_ana",
+      startActorLink,
+      fetch: mock(async () => notLinked()),
+    });
+
+    const error = await client
+      .requestJson("POST", "/api/cli/artifacts/publish", {}, "access-secret")
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(CloudAuthError);
+    expect((error as CloudAuthError).code).toBe("ACTOR_NOT_LINKED");
+    expect((error as CloudAuthError).details?.linkFlow).toBe("awaiting_dm");
+    expect(startActorLink).toHaveBeenCalledWith("c_ana");
+  });
+
+  it("starts nothing for the operator's own calls or ravi link's own calls", async () => {
+    const startActorLink = mock(async () => "dm_sent" as const);
+    for (const [actorContact, path] of [
+      [() => null, "/api/cli/artifacts/publish"],
+      [() => "c_ana", "/api/cli/link/requests"],
+    ] as const) {
+      const client = new ConsoleApiClient({
+        consoleUrl: "https://console.example",
+        actorContact,
+        startActorLink,
+        fetch: mock(async () => notLinked()),
+      });
+      const error = await client.requestJson("POST", path, {}, "access-secret").catch((caught: unknown) => caught);
+      expect((error as CloudAuthError).details?.linkFlow).toBeUndefined();
+    }
+    expect(startActorLink).not.toHaveBeenCalled();
+  });
+});
+
+function jsonResponse(payload: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
   });
 }
 

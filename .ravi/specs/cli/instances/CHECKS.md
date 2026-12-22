@@ -33,3 +33,26 @@
   behavior and MUST NOT emit `INSTANCE_NOT_FOUND`.
 - `bun test src/cli/commands/routes.test.ts` SHOULD pass after any change to
   the instances/routes contract surface.
+- `bun test src/cli/commands/instances-pending.test.ts` MUST verify that a Slack
+  pending group retains its complete lowercase id in the listed and approved
+  pattern; raw ids, lowercase ids and the listed `group:` pattern select the
+  same entry. Approval must persist a route that the real resolver matches,
+  satisfy Slack's explicit-route predicate and report `verified: true` through
+  `routes explain`.
+- Two Slack ids sharing all digits MUST remain distinct during pending lookup.
+  An id without digits and a pending entry without `chatId` MUST still work.
+- Repeated explicit approval MUST be idempotent. Approval after a legacy
+  truncated route consumed the pending entry MUST create the full route
+  without silently renaming or removing the old numeric route.
+- WhatsApp numeric groups, group JIDs (including hyphens), prefixed groups and
+  formatted phone approvals MUST retain their normalization and review kind.
+- `bun test src/cli/commands/instances-connect.test.ts` MUST verify that
+  `instances connect` on an existing `closed/closed` instance keeps both
+  policies, intake mode, dmScope, enabled flag, defaults and default tags,
+  keeps the agent when none is given, and creates a new instance with the
+  schema defaults.
+- A `lid:<id>` route MUST match a LID DM that resolved to a phone (`src/router/resolver.test.ts` "matches a lid: route through phoneAliases", `src/omni/consumer-context.test.ts` "keeps a lid: route matching a LID DM whose sender resolved to a phone"); an alias MUST NOT outrank a higher-priority route on the primary identity.
+- `routes add --session <name>` on a DM pattern with a `main`-scoped agent and no `--dm-scope` MUST fail (`src/cli/commands/routes.test.ts` "refuses a forced session on a DM route"); `--dm-scope per-peer|main`, groups and threads MUST pass.
+- `renameSessionName` MUST return `routePatternsUpdated` for every route that followed the rename (`src/router/sessions.rename.test.ts`).
+- `renameSessionName` MUST NOT repoint a route whose resolved key is another session and MUST list it in `routePatternsSkipped` (`src/router/sessions.rename.test.ts`); `routes set agent|dmScope -` MUST refuse a forced session that would rename the main session (`src/cli/commands/routes.test.ts`).
+- A `lid:` route and its phone route that force the same per-peer session MUST move together on rename (`src/router/sessions.rename.test.ts`, contact-linked lid).

@@ -26,6 +26,9 @@ export interface TurnProvenance {
   /** True when an automated producer, rather than a human message, caused the turn. */
   automationOriginated: boolean;
   automationId?: string;
+  /** Topic of the event that fired a `trigger` turn, when the runner recorded it. */
+  triggerTopic?: string;
+  cronRunId?: string;
   /** Stable, machine-readable explanation of the strongest signal used. */
   reason: string;
 }
@@ -39,6 +42,13 @@ export interface TurnProvenanceInput {
   prompt?: Partial<RuntimeLaunchPrompt> | null;
   source?: TurnProvenanceSource | null;
 }
+
+/**
+ * Reason recorded for a cloud result informed to a session (`prompt._cloudDeliveryItemId` on a system source).
+ * The origin stays `system`; start admission and the Slack thread rules read this reason to keep the result
+ * on the interactive lane and out of the delegated-work rules, as before cloud results were marked system.
+ */
+export const CLOUD_RESULT_PROVENANCE_REASON = "prompt._cloudDeliveryItemId";
 
 const AUTOMATION_ORIGINS = new Set<TurnOrigin>([
   "cron",
@@ -139,9 +149,20 @@ export function classifyTurnProvenance(input: TurnProvenanceInput = {}): TurnPro
   if (prompt?._observation) {
     return result("observer", "prompt._observation", `observer:${prompt._observation.bindingId}`);
   }
-  if (prompt?._cron) return result("cron", "prompt._cron", prompt._jobId ? `cron:${prompt._jobId}` : undefined);
+  if (prompt?._observationNotice) {
+    return result("observer", "prompt._observationNotice", `observer:${prompt._observationNotice.bindingId}`);
+  }
+  if (prompt?._cron)
+    return {
+      ...result("cron", "prompt._cron", prompt._jobId ? `cron:${prompt._jobId}` : undefined),
+      ...(prompt._cronRunId ? { cronRunId: prompt._cronRunId } : {}),
+    };
   if (prompt?._trigger) {
-    return result("trigger", "prompt._trigger", prompt._triggerId ? `trigger:${prompt._triggerId}` : undefined);
+    const triggerTopic = cleanString(prompt._triggerTopic);
+    return {
+      ...result("trigger", "prompt._trigger", prompt._triggerId ? `trigger:${prompt._triggerId}` : undefined),
+      ...(triggerTopic ? { triggerTopic } : {}),
+    };
   }
   if (prompt?._sessionFollowup) {
     return result(
@@ -151,6 +172,18 @@ export function classifyTurnProvenance(input: TurnProvenanceInput = {}): TurnPro
     );
   }
   if (prompt?._heartbeat) return result("heartbeat", "prompt._heartbeat", "heartbeat");
+  // The runtime's own wake about a native background task (finished or lost with the provider's process).
+  // Without this it read as `unknown`, which the thread rules take for a person talking, so a thread whose
+  // last turn was such a wake was never rechecked again (#1089 sat 6 days on a CI wait, 28/11 → 04/12).
+  if (prompt?._backgroundTask && typeof prompt._backgroundTask === "object") {
+    const kind = prompt._backgroundTask.kind === "native_task_lost" ? "native_task_lost" : "native_task_finished";
+    return result("background", "prompt._backgroundTask", `background-task:${kind}`);
+  }
+  // The jobs runner's wake about a detached job of the session: the same kind of runtime wake, and no person.
+  if (prompt?._jobOutcome && typeof prompt._jobOutcome === "object") {
+    const jobId = cleanString(prompt._jobOutcome.jobId);
+    return result("background", "prompt._jobOutcome", jobId ? `job:${jobId}` : "job-outcome");
+  }
   const taskId = cleanString(prompt?.taskBarrierTaskId);
   if (taskId) return result("task", "prompt.taskBarrierTaskId", `task:${taskId}`);
   if (prompt?._daemonRestartResume) {
@@ -170,6 +203,9 @@ export function classifyTurnProvenance(input: TurnProvenanceInput = {}): TurnPro
 
   if (source?.suppressPresence === true) return result("background", "source.suppressPresence", automationId);
   if (source?.actorType === "agent") return result("agent", "source.actorType=agent");
+  if (source?.actorType === "system" && cleanString(prompt?._cloudDeliveryItemId)) {
+    return result("system", CLOUD_RESULT_PROVENANCE_REASON);
+  }
   if (source?.actorType === "system") return result("system", "source.actorType=system");
   if (source?.actorType === "contact") return result("human", "source.actorType=contact");
 
@@ -178,4 +214,15 @@ export function classifyTurnProvenance(input: TurnProvenanceInput = {}): TurnPro
 
 export function isBackgroundTurn(input: TurnProvenanceInput = {}): boolean {
   return classifyTurnProvenance(input).background;
+}
+
+/**
+ * Anti-loop guard for the Observation Plane.
+ *
+ * A turn whose provenance is `observer` was caused by an observation delivery. Observing it again
+ * closes a loop (observer -> source session -> observer) that only stops when the receiving session
+ * goes silent, so such turns must never produce new observation events.
+ */
+export function isObserverOriginated(provenance: TurnProvenance | null | undefined): boolean {
+  return provenance?.origin === "observer";
 }

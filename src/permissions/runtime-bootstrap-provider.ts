@@ -1,5 +1,5 @@
 import type { ContextCapability } from "../router/router-db.js";
-import { isChatOnlyAgent } from "./agent-default-capabilities-provider.js";
+import { suppressesRuntimeBootstrap } from "./agent-default-capabilities-provider.js";
 import type {
   PermissionProvider,
   PermissionProviderCapabilityOptions,
@@ -16,11 +16,40 @@ const TRUSTED_BOOTSTRAP_SUBJECT_TYPES = new Set(["agent", "automation"]);
  *    (runtime/allowed-skills.ts) e também aparecem como skill no contexto.
  *  - Fabric de operação (self/doctor): introspecção e saúde. NÃO têm skill associada no
  *    mapa de gates, então habilitam rodar o comando SEM poluir o índice de skills.
+ *  - identity (`ravi link`/`ravi unlink`): só age sobre o autor da mensagem do turno e o
+ *    vínculo só existe depois que a própria pessoa aprova no Console.
  * Domínio/admin (cron, crm, whatsapp, db, service…) continuam opt-in por `execute:group:<grupo>`.
  */
-const BASELINE_COMMAND_GROUPS = ["sessions", "tasks", "specs", "skills", "self", "doctor"] as const;
-const SAFE_EXECUTABLES = [
+const BASELINE_COMMAND_GROUPS = ["sessions", "tasks", "specs", "skills", "self", "doctor", "identity"] as const;
+
+/**
+ * Bases reads through views (B4): `read:<resource>:<action>` exactly as the
+ * `@CommandAccess` of `bases list|show`, `bases views list|show|query` and
+ * `bases charts list|show|data` ask. The Console still decides what each view
+ * shows to the caller; direct reads (`bases rows`, `aggregate`) and every write
+ * stay opt-in.
+ */
+export const BASELINE_BASES_READ_ACTIONS = [
+  ["bases", "list"],
+  ["bases", "show"],
+  ["bases.views", "list"],
+  ["bases.views", "show"],
+  ["bases.views", "query"],
+  ["bases.charts", "list"],
+  ["bases.charts", "show"],
+  ["bases.charts", "data"],
+] as const;
+/**
+ * Executables every bootstrap agent holds for its own work. `node` sits next
+ * to `bun`: both run arbitrary JavaScript, so allowing one and refusing the
+ * other protects nothing. A person's turn does not reach them: the shell tool
+ * is withheld from it like break-glass unless the person holds it
+ * (`SHELL_TOOL_CAPABILITY`, spec permissions/agent-identity), so a script a
+ * contact's turn used to run (Convit, 29/11) needs the owner to grant it.
+ */
+export const SAFE_EXECUTABLES: readonly string[] = [
   "bun",
+  "node",
   "cat",
   "date",
   "find",
@@ -38,6 +67,41 @@ const SAFE_EXECUTABLES = [
   "wc",
   "xargs",
 ];
+
+/**
+ * The MCP CLI pair (spec mcp, CLI Pair): `ravi mcp tools` and `ravi mcp call`
+ * exactly as their `@CommandAccess` asks. The command grant only opens the
+ * door; every listing and call still passes `authorizeMcpUse` (a server the
+ * operator attached to the agent, its audience, and
+ * `use:tool:mcp__<server>__<tool>`), the same check a Claude turn passes for
+ * the same tool. `ravi mcp skills read` is in the floor too (spec mcp,
+ * Remote Skills): the stub of a pinned remote skill tells the model to run
+ * it, and the read still needs the operator's pin of that skill to that
+ * agent, the per-turn Library gate and `authorizeMcpUse` (surface `skill`).
+ * `ravi mcp calls list` and `ravi mcp calls cancel` are in the floor too
+ * (spec mcp, Background Calls): the handle of a detached call tells the model
+ * to follow and cancel it with them. The daemon limits a turn that is not the
+ * operator's own to background calls of its own agent and session whose
+ * server and tool that turn may use (`authorizeMcpUse`, the same check as
+ * making the call), plus, on a call's delivery turn, that one call.
+ * No other `ravi mcp` command is in the floor.
+ */
+export const BASELINE_MCP_CLI_PAIR_ACTIONS = [
+  ["read", "mcp.tools", "list"],
+  ["mutate", "mcp.tools", "call"],
+  ["read", "mcp.skills", "read"],
+  ["read", "mcp.calls", "list"],
+  ["mutate", "mcp.calls", "cancel"],
+] as const;
+
+export const BASELINE_SIGNAL_ACTIONS = [
+  ["read", "signals", "list"],
+  ["read", "signals", "show"],
+  ["read", "signals", "explain"],
+  ["read", "signals", "budget"],
+  ["mutate", "signals", "raise"],
+  ["mutate", "signals", "ack"],
+] as const;
 
 /**
  * Temporary explicit bootstrap materializer for the provider-runtime era.
@@ -73,15 +137,15 @@ function shouldSuppressRuntimeBootstrap(
   subjectId: string,
   options?: PermissionProviderCapabilityOptions,
 ): boolean {
-  if (subjectType === "agent") return isChatOnlyAgent(subjectId);
+  if (subjectType === "agent") return suppressesRuntimeBootstrap(subjectId);
   if (subjectType === "automation") {
     const executorAgentId = options?.executorAgentId?.trim();
-    return executorAgentId ? isChatOnlyAgent(executorAgentId) : false;
+    return executorAgentId ? suppressesRuntimeBootstrap(executorAgentId) : false;
   }
   return false;
 }
 
-function bootstrapCapabilitiesFor(subjectType: string): ContextCapability[] {
+export function bootstrapCapabilitiesFor(subjectType: string): ContextCapability[] {
   const source = `runtime-bootstrap:${subjectType}`;
   return [
     { permission: "use", objectType: "tool", objectId: "*", source },
@@ -98,6 +162,24 @@ function bootstrapCapabilitiesFor(subjectType: string): ContextCapability[] {
     ...BASELINE_COMMAND_GROUPS.map((objectId) => ({
       permission: "execute" as const,
       objectType: "group" as const,
+      objectId,
+      source,
+    })),
+    ...BASELINE_BASES_READ_ACTIONS.map(([objectType, objectId]) => ({
+      permission: "read" as const,
+      objectType,
+      objectId,
+      source,
+    })),
+    ...BASELINE_SIGNAL_ACTIONS.map(([permission, objectType, objectId]) => ({
+      permission: permission as "read" | "mutate",
+      objectType,
+      objectId,
+      source,
+    })),
+    ...BASELINE_MCP_CLI_PAIR_ACTIONS.map(([permission, objectType, objectId]) => ({
+      permission: permission as "read" | "mutate",
+      objectType,
       objectId,
       source,
     })),

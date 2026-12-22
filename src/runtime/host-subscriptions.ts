@@ -8,11 +8,14 @@ import { logger } from "../utils/logger.js";
 import {
   handleRuntimeControlRequest as handleRuntimeControl,
   replyRuntimeControlError,
+  resolveRuntimeControlSession,
   type RuntimeControlNatsRequest,
 } from "./control-host.js";
 import type { RuntimeSafeEmit } from "./host-event-loop.js";
 import type { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import { isTaskRuntimeSessionName } from "../tasks/session-retention.js";
+import { SESSION_QUEUE_SNAPSHOT_TOPIC } from "./session-queue-state.js";
+import { buildSessionQueueLiveSnapshot, routerKeyForName } from "./session-queue-snapshot.js";
 
 const log = logger.child("runtime:host-subscriptions");
 
@@ -38,12 +41,15 @@ interface RuntimeTaskEventPayload {
 const TASK_RUNTIME_RELEASE_EVENTS = new Set(["task.done", "task.failed", "task.blocked"]);
 
 export class RuntimeHostSubscriptions {
+  private readonly runtimeControlLanes = new Map<string, Promise<void>>();
+
   constructor(private readonly options: RuntimeHostSubscriptionsOptions) {}
 
   startAll(): void {
     void this.subscribeToSessionAborts();
     void this.subscribeToSessionModelChanges();
     void this.subscribeToRuntimeControls();
+    void this.subscribeToSessionQueueSnapshots();
     void this.subscribeToTaskEvents();
   }
 
@@ -200,24 +206,82 @@ export class RuntimeHostSubscriptions {
     }
   }
 
+  /**
+   * One lane per session: controls for the same session keep their order, and
+   * a provider that never answers holds only its own lane, not the subscription.
+   */
+  private enqueueRuntimeControl(data: RuntimeControlNatsRequest): void {
+    // Canonicalize so a name and a key for the same live session share one lane.
+    const resolved = resolveRuntimeControlSession(
+      this.options.dispatcher.streamingSessions,
+      data?.sessionName,
+      data?.sessionKey,
+    );
+    const lane = resolved?.name ?? data?.sessionName ?? data?.sessionKey ?? "";
+    const previous = this.runtimeControlLanes.get(lane) ?? Promise.resolve();
+    const next = previous.then(() => this.runRuntimeControl(data));
+    this.runtimeControlLanes.set(lane, next);
+    void next.finally(() => {
+      if (this.runtimeControlLanes.get(lane) === next) this.runtimeControlLanes.delete(lane);
+    });
+  }
+
+  private async runRuntimeControl(data: RuntimeControlNatsRequest): Promise<void> {
+    try {
+      await this.handleRuntimeControlRequest(data);
+    } catch (error) {
+      await this.replyRuntimeControlError(
+        data?.replyTopic,
+        error instanceof Error ? error.message : String(error),
+      ).catch((replyError) => log.warn("Failed to reply to runtime control request", { error: replyError }));
+    }
+  }
+
   private async subscribeToRuntimeControls(): Promise<void> {
     while (this.options.isRunning()) {
       try {
         for await (const event of nats.subscribe("ravi.session.runtime.control")) {
           if (!this.options.isRunning()) break;
-          try {
-            await this.handleRuntimeControlRequest(event.data as RuntimeControlNatsRequest);
-          } catch (error) {
-            const data = event.data as RuntimeControlNatsRequest;
-            await this.replyRuntimeControlError(
-              data?.replyTopic,
-              error instanceof Error ? error.message : String(error),
-            );
-          }
+          this.enqueueRuntimeControl(event.data as RuntimeControlNatsRequest);
         }
       } catch (err) {
         if (!this.options.isRunning()) break;
         log.warn("Runtime control subscription error, reconnecting in 2s", { error: err });
+        await delay(2000);
+      }
+    }
+  }
+
+  /**
+   * Read-only: answers `ravi sessions queue` with the live part of the queue state (pool, starts waiting
+   * for a slot, credential holds, messages held behind a turn). Plain values only; the CLI filters names
+   * by what the caller may see.
+   */
+  answerSessionQueueSnapshot(replyTopic: unknown): Promise<void> {
+    if (typeof replyTopic !== "string" || !replyTopic.startsWith("ravi._reply.")) return Promise.resolve();
+    const dispatcher = this.options.dispatcher;
+    const snapshot = buildSessionQueueLiveSnapshot({
+      streamingSessions: dispatcher.streamingSessions,
+      pendingStarts: dispatcher.pendingStarts,
+      credentialHolds: () => dispatcher.credentialWaiter.snapshot(),
+      pool: () => dispatcher.getRuntimeSessionPoolSnapshot(),
+      keyForName: routerKeyForName,
+    });
+    return Promise.resolve(this.options.safeEmit(replyTopic, { snapshot })).catch((error) => {
+      log.warn("Failed to answer session queue snapshot", { error });
+    });
+  }
+
+  private async subscribeToSessionQueueSnapshots(): Promise<void> {
+    while (this.options.isRunning()) {
+      try {
+        for await (const event of nats.subscribe(SESSION_QUEUE_SNAPSHOT_TOPIC)) {
+          if (!this.options.isRunning()) break;
+          void this.answerSessionQueueSnapshot((event.data as { replyTopic?: unknown } | undefined)?.replyTopic);
+        }
+      } catch (err) {
+        if (!this.options.isRunning()) break;
+        log.warn("Session queue snapshot subscription error, reconnecting in 2s", { error: err });
         await delay(2000);
       }
     }

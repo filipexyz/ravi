@@ -7,6 +7,8 @@ dist/
 # Generated files
 src/cli/commands/index.ts
 src/plugins/internal-registry.ts
+# Written by bun scripts/error-cause-scan.ts; CI uploads it as an artifact.
+design/error-cause-inventory.md
 
 # Environment
 .env

@@ -1,12 +1,14 @@
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { Arg, Command, CommandAccess, Group, Option } from "../decorators.js";
-import { ContractError, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
+import { CONTRACT_EXIT_USAGE, ContractError, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail, getContext } from "../context.js";
 import {
   declareCommandReturns,
   tagDetachReturnSchema,
   tagMutationReturnSchema,
   tagShowReturnSchema,
+  tagsDoctorReturnSchema,
   tagsListReturnSchema,
   tagsSearchReturnSchema,
 } from "./operational-return-schemas.js";
@@ -27,6 +29,22 @@ import {
   dbUpdateTagDefinition,
 } from "../../tags/index.js";
 import { attachTagToSelector, detachTagFromSelector, resolveTagTarget } from "../../tags/service.js";
+import { buildTagDoctorReport, type TagDoctorReport } from "../../tags/doctor.js";
+import {
+  formatContactGrantScope,
+  listContactScopedProfileGrants,
+  materializeContactPolicyCapabilities,
+} from "../../permissions/contact-policy-permissions-provider.js";
+import { getScopeContext, scopeHasCapability } from "../../permissions/scope.js";
+import { getDb } from "../../router/router-db.js";
+import { listContactIdsWithPolicyTags } from "../../contacts.js";
+import { assertOrgInternalTagWriteAllowed } from "../../decisions/org-tag.js";
+import {
+  assertBreakGlassTagWriteAllowed,
+  assertPermissionDefinitionWithoutBreakGlass,
+  assertProviderOwnedTagWriteAuthority,
+} from "../../permissions/privileged-contact-writes.js";
+import { isPermissionProfileDefinition } from "../../permissions/break-glass.js";
 import { hasTagTargetSelector, type TagTargetSelectorInput } from "../../tags/targets.js";
 import type {
   TagAssetType,
@@ -332,11 +350,14 @@ function printJson(payload: unknown): void {
 function failTagNotFound(op: string, slug: string, asJson?: boolean): never {
   const candidates = dbListTagDefinitions({ limit: 40 }).flatMap((tag) => [tag.slug, tag.label]);
   contractFail(op, "TAG_NOT_FOUND", `Tag not found: ${slug}`, {
-    asJson,
-    details: {
-      suggestedAction: "Check the tag slug (see suggestions for similar tags, or run 'ravi tags list')",
-      suggestions: suggestSimilar(slug, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: "Check the tag slug (see suggestions for similar tags, or run 'ravi tags list')",
+        suggestions: suggestSimilar(slug, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`Tag not found: ${slug}`, { operation: op }),
   });
 }
 
@@ -351,6 +372,119 @@ function rethrowTagCommandError(op: string, slug: string, err: unknown, asJson?:
   const message = err instanceof Error ? err.message : String(err);
   if (/^tag not found:/i.test(message)) failTagNotFound(op, slug, asJson);
   fail(message);
+}
+
+/** Definitions the contact-policy provider reads as permission profiles. */
+function isPermissionDefinition(kind: string | null | undefined, source: string | null | undefined): boolean {
+  // Judged after the casing the tag store applies (normalizeTagSource lowercases).
+  return isPermissionProfileDefinition({ kind, source });
+}
+
+/** The power sections of `tags doctor` need the same admin capability that grants that power. */
+export function callerCanSeeTagPower(): boolean {
+  return scopeHasCapability(getScopeContext(), "admin", "system", "*");
+}
+
+function listChatGrantsForDoctor(): Array<{
+  contactId: string;
+  profile: string;
+  scope: string;
+  capabilities: string[];
+}> {
+  // The grant reader creates its table on first use; the doctor only reads, so
+  // an installation that never stored a chat grant has none to list.
+  const exists = getDb()
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'permission_contact_chat_grants'")
+    .get();
+  if (!exists) return [];
+  return listContactScopedProfileGrants().map((grant) => ({
+    contactId: grant.contactId,
+    profile: grant.profile,
+    scope: formatContactGrantScope(grant.scope),
+    capabilities: grant.capabilities,
+  }));
+}
+
+function parseDoctorLimit(value: string | undefined, asJson?: boolean): number {
+  if (value === undefined) return 50;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_TAG_LIST_LIMIT) {
+    const message = `--limit must be an integer between 1 and ${MAX_TAG_LIST_LIMIT}.`;
+    contractFail("tags doctor", "USAGE_ERROR", message, {
+      ...{
+        asJson,
+        exitCode: CONTRACT_EXIT_USAGE,
+        details: { suggestedAction: `Pass --limit between 1 and ${MAX_TAG_LIST_LIMIT} (default 50).` },
+      },
+      diagnostic: errorDiagnostic(message, { operation: "tags doctor" }),
+    });
+  }
+  return parsed;
+}
+
+function printTagDoctorReport(report: TagDoctorReport): void {
+  const s = report.summary;
+  console.log("Tag doctor (read-only)");
+  console.log(`Definitions: ${s.definitions} (${s.unboundDefinitions} with no current binding)`);
+  console.log(`Bindings:    ${s.bindings} (${s.orphanBindings} orphan in checked types)`);
+  console.log(`Bound tags without a behavior consumer: ${s.boundTagsWithoutConsumer}`);
+  if (report.power === "included") {
+    console.log(
+      `Contacts with capabilities from tags: ${s.contactsWithCapabilities} (${s.contactsWithBreakGlass} break-glass)`,
+    );
+    console.log(
+      `Chat-scoped grants with capabilities: ${s.chatGrantsWithCapabilities} (${s.chatGrantsWithBreakGlass} break-glass)`,
+    );
+  } else {
+    console.log("Power sections withheld: they need admin:system:*");
+  }
+  console.log(`Bindings from legacy mirrors: ${s.legacyMirrorBindings}`);
+
+  console.log("\nBindings by asset type:");
+  for (const row of report.bindingsByAssetType) {
+    console.log(`  - ${row.assetType}: ${row.bindings} bindings, ${row.assets} assets, ${row.tags} tags`);
+  }
+  console.log("\nOrphan bindings:");
+  for (const row of report.orphanBindings.checked) {
+    const sample = row.sampleAssetIds.length > 0 ? ` e.g. ${row.sampleAssetIds.slice(0, 3).join(", ")}` : "";
+    console.log(`  - ${row.assetType}: ${row.orphans}/${row.bindings}${sample}`);
+  }
+  if (report.orphanBindings.uncheckedAssetTypes.length > 0) {
+    console.log(`  (not checked: ${report.orphanBindings.uncheckedAssetTypes.join(", ")})`);
+  }
+  if (report.power === "included") {
+    console.log(`\nContacts with capabilities from tags (top ${report.limit}, break-glass first):`);
+    if (report.powerTags.length === 0) console.log("  - none");
+    for (const row of report.powerTags) {
+      const flag = row.breakGlass.length > 0 ? ` BREAK-GLASS ${row.breakGlass.join(",")}` : "";
+      console.log(`  - contact:${row.contactId} -> ${row.capabilities.join(", ")}${flag}`);
+    }
+    console.log(`\nChat-scoped grants with capabilities (top ${report.limit}, break-glass first):`);
+    if (report.chatGrantPower.length === 0) console.log("  - none");
+    for (const row of report.chatGrantPower) {
+      const flag = row.breakGlass.length > 0 ? ` BREAK-GLASS ${row.breakGlass.join(",")}` : "";
+      console.log(
+        `  - contact:${row.contactId} ${row.profile} @ ${row.scope} -> ${row.capabilities.join(", ")}${flag}`,
+      );
+    }
+  }
+  console.log(`\nBound tags without consumer (top ${report.limit}):`);
+  for (const row of report.tagsWithoutConsumer) {
+    console.log(`  - ${row.slug}: ${row.bindings} (${row.assetTypes.join(",")})`);
+  }
+  console.log(`\nDefinitions with no current binding (first ${report.limit}):`);
+  for (const row of report.unboundDefinitions) {
+    console.log(`  - ${row.slug} [${row.kind}/${row.source}]`);
+  }
+  console.log("\nLegacy mirrors:");
+  if (report.legacyMirrors.length === 0) console.log("  - none");
+  for (const row of report.legacyMirrors) {
+    console.log(`  - ${row.source}: ${row.bindings} bindings, ${row.rewrites} rewrites`);
+  }
+  if (report.tagRuleErrors.length > 0) {
+    console.log("\nTag rule files that failed to load:");
+    for (const row of report.tagRuleErrors) console.log(`  - ${row.source}: ${row.error}`);
+  }
 }
 
 @Group({
@@ -389,11 +523,22 @@ export class TagCommands {
     @Option({ flags: "--json", description: "Print raw JSON result" })
     asJson?: boolean,
   ) {
+    const requestedKind = requireTagKind(kind);
+    assertProviderOwnedTagWriteAuthority(
+      "tags create",
+      normalizeSlug(slug),
+      isPermissionDefinition(requestedKind, source?.trim()),
+    );
+    assertPermissionDefinitionWithoutBreakGlass("tags create", normalizeSlug(slug), {
+      kind: requestedKind,
+      source: source?.trim(),
+      metadata: parseMetadata(metadataJson),
+    } as Parameters<typeof assertPermissionDefinitionWithoutBreakGlass>[2]);
     const tag = dbCreateTagDefinition({
       slug: normalizeSlug(slug),
       label: label?.trim() || normalizeSlug(slug),
       ...(description?.trim() ? { description: description.trim() } : {}),
-      kind: requireTagKind(kind),
+      kind: requestedKind,
       ...(source?.trim() ? { source: source.trim() } : {}),
       ...(parseMetadata(metadataJson) ? { metadata: parseMetadata(metadataJson) } : {}),
       createdBy: resolveTagActor(),
@@ -536,6 +681,24 @@ export class TagCommands {
   ) {
     const normalizedSlug = normalizeSlug(slug);
     const normalizedKey = key.trim();
+    const existing = dbGetTagDefinition(normalizedSlug);
+    assertProviderOwnedTagWriteAuthority(
+      "tags set",
+      normalizedSlug,
+      isPermissionDefinition(existing?.kind, existing?.source) ||
+        isPermissionDefinition(
+          normalizedKey === "kind" ? value.trim().toLowerCase() : existing?.kind,
+          normalizedKey === "source" ? value.trim() : existing?.source,
+        ),
+    );
+    if (existing && ["kind", "source", "metadata", "meta"].includes(normalizedKey)) {
+      assertPermissionDefinitionWithoutBreakGlass("tags set", normalizedSlug, {
+        kind: normalizedKey === "kind" ? (value.trim().toLowerCase() as typeof existing.kind) : existing.kind,
+        source: normalizedKey === "source" ? value.trim() : existing.source,
+        metadata:
+          normalizedKey === "metadata" || normalizedKey === "meta" ? (parseMetadata(value) ?? {}) : existing.metadata,
+      });
+    }
     const base = { slug: normalizedSlug, updatedBy: resolveTagActor() };
     const tag = (() => {
       try {
@@ -685,6 +848,17 @@ export class TagCommands {
   ) {
     const metadata = parseMetadata(metadataJson);
     const normalizedSlug = normalizeSlug(slug);
+    assertOrgInternalTagWriteAllowed("tags attach", normalizedSlug);
+    const attachedDefinition = dbGetTagDefinition(normalizedSlug);
+    assertProviderOwnedTagWriteAuthority(
+      "tags attach",
+      normalizedSlug,
+      isPermissionDefinition(attachedDefinition?.kind, attachedDefinition?.source),
+    );
+    // Only a contact binding confers authority; a task or chat binding does not.
+    if (contactId || targetSelector?.trim().toLowerCase().startsWith("contact:")) {
+      assertBreakGlassTagWriteAllowed("tags attach", [normalizedSlug]);
+    }
     const { binding } = (() => {
       try {
         return attachTagToSelector({
@@ -821,6 +995,13 @@ export class TagCommands {
     asJson?: boolean,
   ) {
     const normalizedSlug = normalizeSlug(slug);
+    assertOrgInternalTagWriteAllowed("tags detach", normalizedSlug);
+    const detachedDefinition = dbGetTagDefinition(normalizedSlug);
+    assertProviderOwnedTagWriteAuthority(
+      "tags detach",
+      normalizedSlug,
+      isPermissionDefinition(detachedDefinition?.kind, detachedDefinition?.source),
+    );
     const { target, removed } = (() => {
       try {
         return detachTagFromSelector({
@@ -887,6 +1068,34 @@ export class TagCommands {
       console.log(`\n✓ Detached ${normalizedSlug} from ${target.assetType}:${target.assetId}`);
     }
     return payload;
+  }
+
+  @Command({
+    name: "doctor",
+    description: "Read-only health report: unused tags, orphan bindings, tags without consumer, tags that grant power",
+  })
+  @CommandAccess({ kind: "read", resource: "tags", action: "doctor", risk: "low" })
+  doctor(
+    @Option({ flags: "--limit <n>", description: "Max items per list section (default: 50, max: 500)" })
+    limit?: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" })
+    asJson?: boolean,
+  ) {
+    const parsedLimit = parseDoctorLimit(limit, asJson);
+    const report = buildTagDoctorReport({
+      limit: parsedLimit,
+      materializeContact: materializeContactPolicyCapabilities,
+      listPolicyContactIds: listContactIdsWithPolicyTags,
+      listChatGrants: listChatGrantsForDoctor,
+      // Who holds which power is admin information: read:tags alone does not show it.
+      includePower: callerCanSeeTagPower(),
+    });
+    if (asJson) {
+      printJson(report);
+    } else {
+      printTagDoctorReport(report);
+    }
+    return report;
   }
 
   @Command({ name: "search", description: "Search bindings by tag or asset" })
@@ -1117,6 +1326,7 @@ declareCommandReturns(TagCommands, {
   attach: tagMutationReturnSchema,
   create: tagMutationReturnSchema,
   detach: tagDetachReturnSchema,
+  doctor: tagsDoctorReturnSchema,
   list: tagsListReturnSchema,
   search: tagsSearchReturnSchema,
   set: tagMutationReturnSchema,

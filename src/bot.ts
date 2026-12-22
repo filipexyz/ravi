@@ -1,3 +1,5 @@
+import { getSlackThreadLifecycle } from "./channels/slack/thread-lifecycle-store.js";
+import { slackReviewThreadStart, slackThreadRequestIdForKey } from "./channels/slack/thread-request-identity.js";
 import { logger } from "./utils/logger.js";
 import type { Config } from "./utils/config.js";
 import { close as closeDb } from "./db.js";
@@ -11,7 +13,9 @@ import {
 import type { RuntimeHostStreamingSession } from "./runtime/host-session.js";
 import type { PromptMessage } from "./runtime/message-types.js";
 import { RuntimeHostSubscriptions } from "./runtime/host-subscriptions.js";
-import { RuntimePromptSubscription } from "./runtime/prompt-subscription.js";
+import { threadBootstrapState } from "./channels/slack/thread-bootstrap-state.js";
+import { releaseDebounce } from "./runtime/debounce-store.js";
+import { type DeferredPromptDelivery, RuntimePromptSubscription } from "./runtime/prompt-subscription.js";
 import { notifyRuntimeRecoveryExhausted } from "./runtime/runtime-recovery-alert.js";
 import { safeEmit } from "./runtime/safe-emit.js";
 import { RuntimeSessionDispatcher, type RuntimeAbortProvenance } from "./runtime/session-dispatcher.js";
@@ -25,6 +29,7 @@ export type {
   PromptMessage,
   ResponseMessage,
 } from "./runtime/message-types.js";
+import { sessionHasLiveVoiceCall } from "./voice/store.js";
 
 const log = logger.child("bot");
 
@@ -79,9 +84,17 @@ export class RaviBot {
     });
     this.sessionDispatcher = new RuntimeSessionDispatcher({
       instanceId: this.instanceId,
+      bootstrapState: threadBootstrapState,
+      // A session with a live voice call keeps its runtime between turns: the person is waiting on the line.
+      isRuntimeSessionHeld: (sessionName) => sessionHasLiveVoiceCall(sessionName),
       maxConcurrentSessions,
       interactiveReservedSessions,
       safeEmit,
+      reviewResume: {
+        threadStart: slackReviewThreadStart,
+        readThread: getSlackThreadLifecycle,
+        requestIdForKey: slackThreadRequestIdForKey,
+      },
       notifyRuntimeRecoveryExhausted: async (input) => {
         await notifyRuntimeRecoveryExhausted(input);
       },
@@ -95,11 +108,22 @@ export class RaviBot {
     });
     this.promptSubscription = new RuntimePromptSubscription({
       isRunning: () => this.running,
-      canAcceptPrompt: () => this.crashRecovery.acceptingDeliveries,
+      canAcceptPrompt: () => this.running && this.crashRecovery.admitDelivery(),
+      isHostStopping: () => !this.running && !this.crashRecovery.ownershipFailure,
+      bootstrapState: threadBootstrapState,
+      bootstrapHeldInput: (name, prompt) => this.sessionDispatcher.heldBootstrapInput(name, prompt),
+      bootstrapRunId: (name, key) => {
+        const live = this.streamingSessions.get(name);
+        return live?.sessionKey === key && !live.starting && !live.done ? live.traceRunId : undefined;
+      },
       getStreamingSessionCount: () => this.streamingSessions.size,
       getRuntimeSessionPoolSnapshot: () => this.sessionDispatcher.getRuntimeSessionPoolSnapshot(),
       markConsumerReady: () => this.markConsumerReady(),
-      handlePrompt: (sessionName, prompt) => this.handlePrompt(sessionName, prompt),
+      stopPausedWork: (keys) => this.sessionDispatcher.stopPausedWork(keys),
+      retryPausedSuccessors: () => this.sessionDispatcher.retryPausedSuccessors(),
+      // Preserve the exact admitted task envelope. Only the runtime copy carries transport metadata.
+      handlePrompt: (sessionName, prompt, receipt, supplement, defer) =>
+        this.handlePrompt(sessionName, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement, defer),
     });
   }
 
@@ -141,6 +165,12 @@ export class RaviBot {
         error: shutdownError,
       });
     }
+    const flushed = this.promptSubscription.fencePending();
+    if (flushed) void flushed.then(() => this.notifyFatalOwnershipLoss(error));
+    else this.notifyFatalOwnershipLoss(error);
+  }
+
+  private notifyFatalOwnershipLoss(error: RuntimeCrashRecoveryOwnershipLostError): void {
     try {
       this.onFatalRuntimeError(error);
     } catch (fatalHandlerError) {
@@ -154,6 +184,8 @@ export class RaviBot {
   async start(): Promise<void> {
     log.info("Starting Ravi bot...", { pid: process.pid, instanceId: this.instanceId });
     this.crashRecovery.start();
+    releaseDebounce();
+    this.promptSubscription.recoverPendingRestarts();
     this.running = true;
     this.promptSubscription.subscribe();
     this.hostSubscriptions.startAll();
@@ -166,6 +198,11 @@ export class RaviBot {
     });
   }
 
+  /** This process's crash-recovery boot epoch; null before start or after a failed boot. */
+  get crashRecoveryBootEpoch(): string | null {
+    return this.crashRecovery.bootEpoch;
+  }
+
   async stop(options: RaviBotStopOptions = {}): Promise<void> {
     log.info("Stopping Ravi bot...");
     this.running = false;
@@ -176,6 +213,16 @@ export class RaviBot {
     const ownershipFailureBeforeStop = this.crashRecovery.ownershipFailure;
     this.stopping = true;
     let shutdownError: unknown;
+    if (!ownershipFailureBeforeStop) {
+      try {
+        if (options.restart) await this.promptSubscription.finishRestartWakes();
+        if (this.crashRecovery.ownershipFailure) throw this.crashRecovery.ownershipFailure;
+        this.promptSubscription.retryPendingRestarts(true);
+      } catch (error) {
+        shutdownError = error;
+        log.error("Failed to preserve paused restart transfers at shutdown", { error });
+      }
+    }
     if (options.restart) {
       try {
         this.sessionDispatcher.recordDaemonRestartSnapshot({
@@ -184,7 +231,7 @@ export class RaviBot {
           stoppedAt: Date.now(),
         });
       } catch (error) {
-        shutdownError = error;
+        shutdownError ??= error;
         log.error("Failed to persist daemon restart recovery snapshot", { error });
       }
     }
@@ -237,6 +284,11 @@ export class RaviBot {
     return this.sessionDispatcher.abortSession(sessionName, provenance);
   }
 
+  public async submitBridgePrompt(sessionName: string, prompt: PromptMessage): Promise<void> {
+    if (!sessionName.startsWith("console-") || !prompt._bridgeTurnId) throw new Error("Invalid bridge dispatch");
+    await this.sessionDispatcher.handlePrompt(sessionName, prompt);
+  }
+
   public isRuntimeSessionActive(sessionName: string): boolean {
     const session = this.streamingSessions.get(sessionName);
     if (!session) return false;
@@ -246,6 +298,17 @@ export class RaviBot {
 
   public canAcceptRuntimePrompt(sessionName?: string): boolean {
     return this.sessionDispatcher.canAcceptRuntimePrompt(sessionName);
+  }
+
+  public getSessionRuntimeState(sessionName: string): { turnActive: boolean; pendingCount: number } {
+    const session = this.streamingSessions.get(sessionName);
+    if (!session || session.done) {
+      return { turnActive: false, pendingCount: 0 };
+    }
+    return {
+      turnActive: session.turnActive,
+      pendingCount: session.pendingMessages?.length ?? 0,
+    };
   }
 
   private async handleRuntimeControlRequest(data: RuntimeControlNatsRequest): Promise<void> {
@@ -267,8 +330,13 @@ export class RaviBot {
     this.sessionDispatcher.wakeStreamingSessionIfDeliverable(sessionName);
   }
 
-  private async handlePrompt(sessionName: string, prompt: PromptMessage): Promise<void> {
-    await this.sessionDispatcher.handlePrompt(sessionName, prompt);
+  private async handlePrompt(
+    sessionName: string,
+    prompt: PromptMessage,
+    supplement?: string,
+    defer?: () => DeferredPromptDelivery,
+  ): Promise<void> {
+    await this.sessionDispatcher.handlePrompt(sessionName, prompt, supplement, defer);
   }
 
   private async handlePromptImmediate(sessionName: string, prompt: PromptMessage): Promise<void> {

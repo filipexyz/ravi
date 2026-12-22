@@ -1,486 +1,72 @@
-# Ravi Bot
+# Ravi
 
-The daemon that gives Claude a life. Ravi runs local agent sessions, native Slack channels, and legacy transport bridges with embedded NATS JetStream.
+Ravi is a local-first, multi-provider runtime for long-lived AI agents. Running under PM2, it takes messages from native Slack, from WhatsApp, Telegram and Discord through the Omni bridge, and from cron, triggers, heartbeats and the CLI, routes each one to an agent session, runs the turn with a runtime provider (Claude Code, Codex, Pi or Grok Build; the built-in default is `codex`) and delivers the reply. Pages, Bases and cloud auth go through the hosted Ravi Console.
+
+This file is for coding agents working in this repository. User docs: [docs.ravi.bot](https://docs.ravi.bot) (source in `docs/`). Contributor workflow: `CONTRIBUTING.md`. `CLAUDE.md` is a generated bridge that imports this file; edit `AGENTS.md`.
 
 ## Architecture
 
 ```
-ravi daemon start
-  ├── nats-server :4222 (JetStream)
-  ├── legacy channel bridge :8882 (child process bun)
-  │     ├── WhatsApp (Baileys)
-  │     ├── Telegram
-  │     └── Discord
-  └── ravi bot
-        ├── Native Slack adapter → Socket Mode, Web API, Canvas, files, threads
-        ├── Channel consumer      → JetStream pull consumer (message.received.>)
-        ├── Claude Agent SDK (sessions, tools)
-        ├── Channel sender        → native Slack delivery + bridge delivery
-        └── Runners (cron, heartbeat, triggers)
+PM2 process     what it is
+ravi            the daemon (`ravi daemon start`, src/daemon.ts): Omni consumer, RaviBot (sessions
+                and providers), gateway, cron/heartbeat/trigger/job runners, and the HTTP
+                gateway when RAVI_HTTP_PORT is set
+ravi-channels   native channel runner, Slack Socket Mode (`ravi channels start`)
+omni-nats       NATS with JetStream on :4222, installed by `ravi setup` through Omni
+omni-api        Omni API on :8882 (WhatsApp, Telegram, Discord)
 ```
 
-**Infrastructure:** nats-server starts automatically for local eventing. Slack runs through the native Ravi Slack adapter. Legacy transport bridges may also start as child processes for channels that have not moved to native adapters yet.
+- The daemon spawns no child processes, except the stdio MCP servers registered with `ravi mcp add` (superadmin, `--execute`): its MCP gateway (src/mcp/gateway.ts) starts each one on first use, with PATH, that server's declared env keys and the automation marker (`RAVI_AUTOMATION_PRINCIPAL=automation:mcp-server:<name>`, so a `ravi` command behind the command gate that it runs is refused, never run as the local operator) only, and stops it when idle or on shutdown. It connects to NATS at `NATS_URL` (default `nats://127.0.0.1:4222`) and to Omni via `OMNI_API_URL`/`OMNI_API_KEY` or `~/.omni/config.json`; without Omni only native channels deliver. `ravi daemon start` does not start `ravi-channels`, and `ravi daemon status` reports both processes, their boot versions and file freshness.
+- Inbound messages (Omni and Slack) become prompts on `ravi.session.<name>.prompt` (stream `SESSION_PROMPTS`). Slack replies go out on `ravi.channel.outbound.*` (stream `CHANNEL_OUTBOUND`), consumed by `ravi-channels`. Omni's subjects (`message.received.{channelType}.{instanceId}`, `reaction.received.*`, `instance.*`) never carry Slack.
+- State is SQLite under `RAVI_STATE_DIR` (default `~/.ravi`); `ravi.db` holds agents, instances, routes, sessions, contacts, triggers and settings. The daemon loads `~/.ravi/.env` over the process environment; the CLI loads it without overriding. Logs are PM2's (`ravi daemon logs --path`). Each agent's `cwd` holds its `AGENTS.md` and optional `HEARTBEAT.md`.
 
-## Quick Start
+## Repository map
+
+```
+src/cli/commands/   one decorated class per command group; `bun run gen:commands` writes index.ts
+src/cli/            decorators, registry, agent-contract.ts (exit codes, dry-run), command-access.ts
+src/runtime/        provider adapters (claude, codex, pi, grok), dispatcher, event loop, recovery
+src/router/         ravi.db schema and queries (router-db.ts), routes, resolver, session keys
+src/channels/       native channel runner; Slack in src/channels/slack/
+src/omni/           Omni bridge: JetStream consumer, sender, session prompt stream
+src/permissions/    provider chain, runtime profiles, contact policies; src/approval/ for approvals
+src/triggers/ cron/ heartbeat/ watch/ jobs/ hooks/   automation
+src/pages/ bases/ cloud-auth/ console-scope/          Console-backed features
+src/sdk/            HTTP gateway, OpenAPI, SDK codegen; packages/ holds the generated SDKs
+src/plugins/internal/ravi-system/skills/   system skills (SKILL.md + references/), shipped on npm
+src/plugins/internal/ravi-dev/skills/      skills for developing Ravi itself
+.ravi/specs/        normative specs (SPEC.md + WHY, CHECKS, RUNBOOK); repo-only, not shipped
+docs/               Mintlify source of docs.ravi.bot (docs.json is the navigation)
+design/             internal design notes and contracts; repo-only, not published
+bin/ravi            wrapper; rebuilds dist/bundle when src/ or package.json is newer
+```
+
+Read the governing spec before changing an area (`./bin/ravi specs get <id> --mode rules`) and run `./bin/ravi specs sync --json` after editing `.ravi/specs/**`. Shipped skills must not send users to `.ravi/specs` or other repo-only files: `ravi specs get` only reads `<cwd>/.ravi/specs`.
+
+## Build, test, restart
 
 ```bash
-# 1. Install dependencies
-bun install
-
-# 2. Run setup wizard (downloads nats-server, configures auth, creates agent)
-ravi setup
-
-# 3. Configure channel credentials in the Ravi credential broker / ~/.ravi/.env
-
-# 4. Start daemon (nats-server + bot + gateway + configured channel adapters)
-ravi daemon start
-
-# 5. Connect WhatsApp
-ravi whatsapp connect
-
-# 6. Check status
-ravi daemon status
-ravi daemon logs
+bun install          # also points git at .githooks/
+bun run build        # gen:commands, bundle CLI (dist/bundle) and TUI (dist/tui), gen:plugins
+make quality         # biome check src/ + tsc --noEmit
+bun run test         # the CI suite, including SDK, OpenAPI, Swift and Dart drift checks
+bun test <path>      # one focused suite
 ```
 
-## Ravi Pages Publishing
+- Pre-commit runs Biome on staged files. Ordinary pre-push runs SDK/build/typecheck/full tests on development machines. On production hosts run focused checks in isolated state and use `ravi pr publish --repo filipexyz/ravi --base dev --title "..." --body-file <file>` (preview), then `--execute`; see CONTRIBUTING.md. Full validation remains mandatory in PR CI. Never disable hooks or use `--no-verify`.
+- Publication, including preview, runs with the installed `ravi`: in a publishing Ravi session through the gateway/agent, or in the operator's terminal with `--reply-session <session>` (the session whose chat receives the CI follow; a destination, not authority). A checkout or worktree CLI cannot publish; never bypass the journal.
+- After publishing through the Git Data API, create or update the ready PR from the publishing Ravi session and register its standard CI follow. Verify the uploaded tree/SHA and record the literal publication commands in the PR. Do not claim persistent follow-up before the watcher exists.
+- Changing a command's flags or return schema changes the generated SDKs and `openapi.json`/`docs/openapi.json`; `CONTRIBUTING.md` lists the regenerate commands.
+- `src/cli/execute-consumers.test.ts` checks exact command strings in `README.md`, `AGENTS.md`, skills and docs. When a command gains or loses its `--execute` brake, update that test and those files.
+- Try source commands with isolated `RAVI_STATE_DIR="$(mktemp -d)"`; avoid the auto-building wrapper on production hosts. Real-state schema initialization belongs only to the installed PM2 daemon by process identity; channels validates the same-release schema before serving and never migrates; CLI/build/tests/worktrees must select isolated state explicitly and cannot opt in to real state. No new launcher flag is needed. All new writable SQLite constructors must use `openStateDatabase` from `src/db/state-boundary.ts`.
 
-Load the Pages skill first:
+Review statically by default, including resumed reviews. Changes to the launcher, any preload or `bunfig.toml` always require static review. Disposable NATS isolates only the service. Use only static evidence and report any gap if reviewer context is present or any prerequisite is missing. Require trusted code, verified external isolation, an exclusive broker and tools from a trusted `origin/dev` checkout outside the PR tree. Require the review preload and pass the separate clean target root and independently verified full PR head to the launcher. Never run the installed CLI as a test subject. See CONTRIBUTING.md.
 
-```bash
-ravi skills show pages
-```
+For source runtime testing, use an isolated foreground daemon only on a dedicated development machine/container without live credentials and with a separate NATS/JetStream server. See CONTRIBUTING.md for that flow. An isolated state directory does not isolate shared PM2 names or broker consumers. Do not use checkout `daemon start`, `daemon restart`, `daemon dev` or `channels restart`, and do not link the checkout over the installed CLI.
 
-Happy path is one command — `ravi pages ship`. Do not choreograph `create` + `publish`.
+Installed service lifecycle is separate: use the installed CLI matching the live daemon bundle and verify package/process identity before an authorized restart. A checkout restart re-registers its own bundle before that process can refuse real-state access; it can therefore replace the live service even with the state guard enabled. Repository changes do not authorize deployment or restart. CLI config writes (agents, instances, routes, triggers, cron) emit refresh events and need no restart.
 
-```bash
-ravi pages ship --title "Weekly report" --body "<h1>OK</h1>" --json
-```
-
-`create` is host-only compatibility. `publish` is the advanced upload primitive
-(including an existing local `art_*`). They stay available; the agent happy
-path is `ravi pages ship`, not `artifacts publish`.
-
-```bash
-ravi pages create <project-ref> <site-slug> --visibility public
-ravi pages publish <project-ref> <site-slug> <artifact-id> --route / --visibility public
-```
-
-`ship`, `create` and `publish` execute immediately. Leftover `--execute` on
-those ops is ignored. Domain binding, password changes, and switching a site
-to public visibility are dry-run by default (exit 3): re-run with `--execute`.
-
-Change who can reach an already-published route without re-uploading files:
-
-```bash
-ravi pages visibility <site-slug> public --execute
-ravi pages visibility <site-slug> public --route / --execute
-```
-
-Without `--route`, only site `defaultVisibility` changes. With `--route /`
-(or `/foo`), only that route's policy changes. Success output reports the
-effective visibility.
-
-Protect an active route with a password without republishing its bytes:
-
-```bash
-ravi pages password set <project-ref> <site-slug> --route / --execute
-ravi pages password status <project-ref> <site-slug> --route / --json
-ravi pages password remove <project-ref> <site-slug> --route / --visibility private --execute
-```
-
-`password set` prompts invisibly and confirms by default. Non-interactive
-automation must use `--stdin` with redirected input. Never put the password in
-an argument, environment variable, log, or JSON payload outside the command's
-authenticated HTTPS request body.
-
-## Topics
-
-For full topic reference with payloads, see the **events** skill (`src/plugins/internal/ravi-system/skills/events/SKILL.md`).
-
-**Legacy bridge NATS subjects (JetStream stream: MESSAGE):**
-- `message.received.{channelType}.{instanceId}` — inbound message
-- `reaction.received.{channelType}.{instanceId}` — inbound reaction
-- `instance.connected.{channelType}.{instanceId}` — account connected
-- `instance.qr_code.{channelType}.{instanceId}` — QR code for pairing
-
-## Session Keys
-
-```
-agent:main:main                       # Shared session (all DMs + CLI)
-agent:main:dm:5511999999999           # Per-peer DM session
-agent:jarvis:main                     # Different agent
-agent:main:whatsapp:group:123456      # WhatsApp group session
-agent:main:trigger:a1b2c3d4           # Event trigger session (isolated)
-agent:main:cron:abc123                # Cron job session (isolated)
-```
-
-## Message Queue
-
-When a new message arrives while a session is active:
-
-- **Tool running**: Message queued, waits for tool to finish, then interrupts
-- **No tool**: Interrupts immediately
-
-Multiple messages from different users can queue up. After interrupt, all queued messages are processed in order.
-
-## Debounce
-
-Group messages arriving within a time window:
-
-```bash
-ravi agents debounce main 2000   # 2 second window
-ravi agents debounce main 0      # Disable
-```
-
-Messages within the window are combined with `\n\n` before processing.
-
-## Heartbeat
-
-Proactive agent runs that check pending tasks in `HEARTBEAT.md`:
-
-```bash
-# Enable heartbeat (runs every 30 minutes)
-ravi heartbeat enable main 30m
-
-# Disable
-ravi heartbeat disable main
-
-# Configure
-ravi heartbeat set main interval 1h           # Change interval
-ravi heartbeat set main model haiku           # Use cheaper model
-ravi heartbeat set main active-hours 09:00-22:00  # Only run during these hours
-
-# Manual trigger
-ravi heartbeat trigger main --execute
-
-# Status
-ravi heartbeat status   # All agents
-ravi heartbeat show main
-```
-
-**How it works:**
-1. Timer fires at configured interval
-2. Reads `~/ravi/{agent}/HEARTBEAT.md`
-3. Sends prompt to agent session
-4. If agent responds with only `HEARTBEAT_OK`, message is suppressed
-5. Otherwise, response is routed to the channel
-
-**HEARTBEAT.md example:**
-```markdown
-# Tarefas Pendentes
-
-- Lembre o Luis sobre a reunião às 15h
-- Verifique o status do deploy
-```
-
-**Triggers:**
-- `interval` - Timer-based (configurable)
-- `tool-complete` - After agent finishes using a tool (with 30s cooldown)
-- `manual` - Via `ravi heartbeat trigger <id> --execute` when work is pending
-
-## Cron Jobs
-
-Scheduled jobs that send prompts to agents at specified times:
-
-```bash
-# List all jobs
-ravi cron list
-
-# Add job with cron expression (runs daily at 9am)
-ravi cron add "Daily Report" --cron "0 9 * * *" --message "Generate daily summary"
-
-# Add job with interval (runs every 30 minutes)
-ravi cron add "Check emails" --every 30m --message "Check for new emails"
-
-# Add one-shot job (runs once at specific time)
-ravi cron add "Reminder" --at "2025-02-01T15:00" --message "Meeting in 10 min"
-
-# Show job details
-ravi cron show <id>
-
-# Enable/disable
-ravi cron enable <id>
-ravi cron disable <id>
-
-# Edit job properties
-ravi cron set <id> name "New Name"
-ravi cron set <id> message "New message"
-ravi cron set <id> cron "0 10 * * *"
-ravi cron set <id> every 1h
-ravi cron set <id> tz America/Sao_Paulo
-ravi cron set <id> agent jarvis
-ravi cron set <id> session isolated
-ravi cron set <id> delete-after true
-
-# Manual run (ignores schedule)
-ravi cron run <id> --execute
-
-# Delete
-ravi cron rm <id> --execute
-```
-
-**Schedule Types:**
-- `--cron "0 9 * * *"` - Standard cron expression (with optional `--tz` for timezone)
-- `--every 30m` - Interval (supports: `30s`, `5m`, `1h`, `2d`)
-- `--at "2025-02-01T15:00"` - One-shot at specific ISO datetime
-
-**Options:**
-- `--message <text>` - Prompt to send (required)
-- `--agent <id>` - Target agent (default: default agent)
-- `--isolated` - Run in isolated session instead of main
-- `--delete-after` - Delete job after first successful run
-- `--description <text>` - Job description
-- `--tz <timezone>` - Timezone for cron expressions (default: from settings)
-
-**Session Targets:**
-- `main` - Shared session (default)
-- `isolated` - Dedicated session per job (`agent:{agentId}:cron:{jobId}`)
-
-**How it works:**
-1. Daemon arms a timer for the next due job
-2. When timer fires, job's message is emitted to the agent session
-3. For isolated sessions, agent can use `cross_send` to deliver responses
-4. Next run time is calculated (with anti-drift for intervals)
-5. One-shot jobs (`--at`) are deleted after execution
-6. `lastStatus`/`lastError` are recorded from the agent turn outcome (`turn.complete` → `ok`, `turn.failed`/`turn.interrupted` → `error`), not from the prompt dispatch
-
-## Event Triggers
-
-Event-driven triggers that subscribe to any NATS topic and fire agent prompts when events occur:
-
-```bash
-# List all triggers
-ravi triggers list
-
-# Add trigger: notify when contacts change
-ravi triggers add "Contato alterado" \
-  --topic "ravi.*.cli.contacts.*" \
-  --message "Um contato foi alterado. Notifica o grupo do Slack e atualiza o CRM." \
-  --agent main \
-  --cooldown 30s
-
-# Add trigger: alert on permission denials
-ravi triggers add "Permission Alert" \
-  --topic "ravi.audit.denied" \
-  --message "Uma permissão foi negada. Analise o que aconteceu e me avise se precisa de ação." \
-  --agent main \
-  --cooldown 1m
-
-# Add trigger: log all contact changes
-ravi triggers add "Contact Audit" \
-  --topic "ravi.*.cli.contacts.*" \
-  --message "Um contato foi modificado. Registre a mudança no log de auditoria." \
-  --agent main \
-  --session isolated
-
-# Show trigger details
-ravi triggers show <id>
-
-# Enable/disable
-ravi triggers enable <id>
-ravi triggers disable <id>
-
-# Update properties
-ravi triggers set <id> name "New Name"
-ravi triggers set <id> message "Nova instrução"
-ravi triggers set <id> topic "ravi.*.cli.contacts.*"
-ravi triggers set <id> agent jarvis
-ravi triggers set <id> session main          # main or isolated
-ravi triggers set <id> cooldown 30s          # supports: 5s, 30s, 1m, 5m, 1h
-
-# Test trigger (fires with fake event data)
-ravi triggers test <id> --execute
-
-# Delete
-ravi triggers rm <id> --execute
-```
-
-**Topic Catalog:**
-- `ravi triggers topics` - Inspect built-in topic templates, payload schemas, examples, and notes
-- `ravi.*.cli.{group}.{command}` - CLI command audit events emitted from an agent session
-- `ravi._cli.cli.{group}.{command}` - CLI command audit events emitted outside an agent session
-- `ravi.inbound.reaction` - Normalized emoji reactions
-- `ravi.audit.denied` - Permission or policy denial events
-- The catalog is hints/templates, not a whitelist. Custom publisher subjects are allowed when emitted by local code or another NATS publisher.
-
-**Topic Warnings:**
-- Unknown topics are accepted, but the CLI may warn when they are not in the built-in templates.
-- `ravi.session.*` topics are accepted by the CLI, but the trigger runner skips internal session subscriptions to prevent loops.
-
-**Options:**
-- `--topic <pattern>` - NATS topic pattern to subscribe to (required)
-- `--message <text>` - Prompt to send when event fires (required)
-- `--agent <id>` - Target agent (default: default agent)
-- `--cooldown <duration>` - Minimum time between fires (default: 5s)
-- `--session <type>` - `main` or `isolated` (default: isolated)
-
-**Prompt Format (injected into agent):**
-```
-[Trigger: Contato alterado]
-Topic: ravi.agent:main:main.cli.contacts.add
-Data: {
-  "event": "end",
-  "tool": "contacts_add",
-  "output": "✓ Contact added: abc123"
-}
-
-Um contato foi alterado. Notifica o grupo do Slack e atualiza o CRM.
-```
-
-**Session Keys:**
-- `isolated` (default): `agent:{agentId}:trigger:{triggerId}`
-- `main`: `agent:{agentId}:main`
-
-**Anti-Loop Protection:**
-1. Internal session topics: `ravi.session.*` can be configured, but the runner skips those subscriptions to prevent loops
-2. Session filter: events from trigger sessions (`:trigger:` in topic) are skipped
-3. Data flag: events with `_trigger: true` are skipped
-4. Cooldown: per-trigger cooldown (default 5s) prevents rapid re-firing
-
-**How it works:**
-1. Daemon starts TriggerRunner, which subscribes to all enabled trigger topics
-2. When an event fires on a matching topic, runner builds a prompt with event data
-3. Prompt is emitted to `ravi.{sessionKey}.prompt`
-4. Agent processes normally (can use `cross_send`, CLI tools, etc.)
-5. CLI mutations emit `ravi.triggers.refresh` to hot-reload subscriptions
-
-All CLI commands are available as tools (`triggers_list`, `triggers_add`, etc.), so agents can self-configure triggers via conversation.
-
-## Router (`~/.ravi/ravi.db`)
-
-Configuration is stored in SQLite and managed via CLI:
-
-```bash
-# Agents
-ravi agents list
-ravi agents set main dmScope main
-ravi agents debounce main 2000
-
-# Routes
-ravi routes list
-ravi routes add "+5511*" main
-
-# Settings
-ravi settings set defaultAgent main
-ravi settings set defaultDmScope per-peer
-ravi settings set defaultTimezone America/Sao_Paulo
-```
-
-**Agent Config:**
-- `cwd` - Working directory (`AGENTS.md`, tools, optional `CLAUDE.md` compatibility bridge)
-- `model` - Model override (default: sonnet)
-- `mode` - Operating mode: `active` (responds) or `sentinel` (observes silently)
-- `dmScope` - Session grouping for DMs
-- `debounceMs` - Message grouping window
-- `contactScope` - Contact visibility: `own`, `tagged:<tag>`, `all`
-
-**DM Scopes:**
-- `main` - All DMs share one session
-- `per-peer` - Isolated by contact
-- `per-channel-peer` - Isolated by channel+contact
-- `per-account-channel-peer` - Full isolation
-
-**Permission Provider Runtime:**
-
-Runtime permissions for agents are configured through provider-owned agent
-defaults:
-
-```bash
-ravi agents permissions dev             # Show runtime profile
-ravi agents permissions dev full-access --execute # Full Ravi permissions (sem --execute e dry-run, exit 3)
-ravi agents permissions dev chat-only             # Reception agent: conversation only, no tools/shell/CLI groups
-ravi agents permissions dev none                  # Reset to bootstrap minimum immediately (not zero-authority)
-```
-
-The legacy relation ledger remains available for audit/migration:
-
-```bash
-ravi permissions grant agent:dev use tool:Bash
-ravi permissions grant agent:dev execute executable:git
-ravi permissions grant agent:dev execute group:contacts
-ravi permissions grant agent:dev access session:dev-*
-ravi permissions revoke agent:dev use tool:Bash
-ravi permissions check agent:dev execute group:contacts
-ravi permissions list --subject agent:dev
-ravi permissions init agent:dev sdk-tools        # Template: SDK tools only
-ravi permissions init agent:dev safe-executables # Template: safe CLIs only
-ravi permissions sync                            # Re-sync from config
-ravi permissions clear                           # Clear manual relations
-```
-
-**Relations:** `admin`, `use` (tools), `execute` (executables/CLI groups), `access`/`modify` (sessions), `write_contacts`, `read_own_contacts`, `read_tagged_contacts`, `read_contact`
-
-**Entity types:** `agent`, `system`, `group`, `session`, `contact`, `tool`, `executable`, `cron`, `trigger`, `team`
-
-**Enforcement:** New agents start with bootstrap runtime permissions. Denied actions emit audit events to `ravi.audit.denied`.
-
-**Global Settings:**
-- `defaultAgent` - Default agent when no route matches
-- `defaultDmScope` - Default DM scope for new agents
-- `defaultTimezone` - Default timezone for cron jobs (e.g., `America/Sao_Paulo`)
-- `whatsapp.groupPolicy` - Group policy: `open`, `allowlist`, `closed`
-- `whatsapp.dmPolicy` - DM policy: `open`, `pairing`, `closed`
-- `announceCompaction` - Post compacting/compacted notices to the conversation channel (`true` / `false`, default: `false`)
-
-**Agent Resolution:**
-
-Messages are routed to agents in this priority order:
-1. Account-agent mapping (from `account.<id>.agent` setting)
-2. Route match (from routes table, scoped to account)
-3. Default agent (only for default account)
-
-The account-agent mapping is set via `ravi whatsapp connect --agent <id>` or `ravi whatsapp set --account <id> --agent <id>`.
-
-**Multi-Account:**
-
-Connect multiple accounts (WhatsApp, Telegram), each mapped to a different agent:
-
-```bash
-ravi whatsapp connect --account vendas --agent vendas --mode active
-ravi whatsapp connect --account suporte --agent suporte --mode sentinel
-```
-
-**Sentinel Mode:** Agents in sentinel mode observe messages silently without auto-replying. Useful for monitoring accounts where an agent only acts when instructed.
-
-**Contact Fields:**
-- `phone` - Normalized phone number (primary key)
-- `name` - Contact name
-- `email` - Email address
-- `status` - allowed, pending, blocked, discovered
-- `agent_id` - Assigned agent
-- `reply_mode` - auto (default) or mention
-- `tags` - JSON array of tags (e.g., `["lead", "vip"]`)
-- `notes` - JSON object for custom data (e.g., `{"company": "Acme"}`)
-- `opt_out` - Whether contact opted out
-- `interaction_count` - Total interactions
-- `last_inbound_at` - Last message received
-- `last_outbound_at` - Last message sent
-
-## Storage
-
-```
-~/ravi/
-└── main/            # Agent CWD
-    ├── AGENTS.md    # Canonical agent instructions
-    ├── CLAUDE.md    # Claude compatibility bridge (when needed)
-    ├── HEARTBEAT.md # Pending tasks for heartbeat (optional)
-    └── SPEC_INSTRUCTIONS.md  # Custom spec mode instructions (optional)
-
-~/.ravi/
-├── ravi.db          # Config and sessions (SQLite)
-├── .env             # Environment variables (loaded by daemon)
-├── omni-api-key     # Auto-generated legacy bridge API key
-├── jetstream/       # NATS JetStream storage
-├── bin/
-│   └── nats-server  # nats-server binary (auto-downloaded)
-└── logs/
-    └── daemon.log   # Daemon logs
-```
-
-## CLI
-
-### CLI Runtime Hierarchy
+## CLI Runtime Hierarchy
 
 The CLI is only trustworthy when it is targeting the same runtime and database as the live daemon.
 
@@ -508,399 +94,186 @@ This keeps three truths aligned:
 2. the instance you think you changed
 3. the live routing winner the daemon will actually use
 
-```bash
-# Setup
-ravi setup             # Interactive setup wizard
+## Agent-first CLI contract
 
-# Daemon (recommended)
-ravi daemon start      # Start nats + bot + gateway + configured channel adapters
-ravi daemon stop       # Stop daemon
-ravi daemon restart    # Restart daemon
-ravi daemon status     # Show status
-ravi daemon logs       # Show last 50 lines
-ravi daemon logs -f    # Follow mode (tail -f)
-ravi daemon logs -t 100  # Show last 100 lines
-ravi daemon logs --clear --execute # Clear logs (dry-run without --execute)
-ravi daemon env        # Edit ~/.ravi/.env
-
-# WhatsApp
-ravi whatsapp connect                # Connect account (QR code)
-ravi whatsapp connect --account <id> --agent <id> --mode sentinel
-ravi whatsapp status                 # Show connection status
-ravi whatsapp set --account <id> --agent <id>
-ravi whatsapp disconnect             # Disconnect account
-
-# Agents
-ravi agents list                    # List agents
-ravi agents show <id>               # Show agent details
-ravi agents create <id> <cwd>       # Create agent
-ravi agents set <id> <key> <value>  # Set property
-ravi agents debounce <id> <ms>      # Set debounce
-ravi agents run <id> "prompt"       # Send prompt and stream response
-ravi agents chat <id>               # Interactive chat mode (/reset, /session, /exit)
-ravi agents session <id>            # Check session status
-ravi agents reset <id> --execute              # Reset main session (sem --execute e dry-run, exit 3)
-ravi agents reset <id> <sessionKey> --execute # Reset specific session
-ravi agents reset <id> all --execute          # Reset ALL sessions for agent
-
-# Contacts
-ravi contacts list                   # List contacts
-ravi contacts add <phone> [name]     # Add/allow a contact
-ravi contacts pending                # Pending approvals
-ravi contacts check <phone>          # Show contact details
-ravi contacts tag <phone> <tag>      # Add tag
-ravi contacts untag <phone> <tag>    # Remove tag
-ravi contacts find <query>           # Search by name/phone
-ravi contacts find <tag> --tag       # Find by tag
-ravi contacts set <phone> email <email>
-ravi contacts set <phone> tags '["lead","vip"]'
-ravi contacts set <phone> notes '{"company":"Acme"}'
-ravi contacts set <phone> opt-out true
-
-# Cross-session messaging
-ravi sessions send <session> "prompt"   # Send context/prompt to session (fire-and-forget)
-ravi sessions send <session> "prompt" -w # Wait and stream response
-ravi sessions send <session> -i         # Interactive mode
-ravi sessions execute <session> "task"  # Execute task
-ravi sessions ask <session> "question"  # Ask another session
-ravi sessions answer <session> "reply"  # Reply to a previous ask
-ravi sessions inform <session> "info"   # Send context info
-
-# Tasks
-ravi tasks create "Title" --instructions "..."  # Create tracked work
-ravi tasks dispatch <task-id> --agent <id> --execute # Dispatch to an agent/session
-ravi tasks watch [task-id]                      # Watch live task events
-ravi tasks report <task-id>                     # Read progress + progress_note from TASK.md
-ravi tasks report <task-id> --progress 30 --message "..."  # Report concrete progress
-ravi tasks done <task-id> --summary "..."      # Mark task done
-ravi tasks block <task-id> --reason "..."      # Mark task blocked
-ravi tasks fail <task-id> --reason "..."       # Mark task failed
-
-# Eval
-ravi eval run <spec.json>        # Run reproducible eval
-ravi eval run <spec.json> --json # Emit machine-readable result
-
-# Heartbeat
-ravi heartbeat status                # Show all agents
-ravi heartbeat show <id>             # Show config
-ravi heartbeat enable <id> [interval]  # Enable (e.g., 30m, 1h)
-ravi heartbeat disable <id>          # Disable
-ravi heartbeat set <id> <key> <value>  # Set property
-ravi heartbeat trigger <id> --execute # Manual trigger (dry-run when work is pending)
-
-# Cron jobs
-ravi cron list                       # List all jobs
-ravi cron show <id>                  # Show job details
-ravi cron add <name> [options]       # Add new job
-ravi cron enable <id>                # Enable job
-ravi cron disable <id>               # Disable job
-ravi cron set <id> <key> <value>     # Set property
-ravi cron run <id> --execute         # Manual trigger (dry-run sem --execute)
-ravi cron rm <id> --execute          # Delete job (dry-run sem --execute)
-
-# Event triggers
-ravi triggers list                   # List all triggers
-ravi triggers add <name> [options]   # Add new trigger
-ravi triggers show <id>              # Show trigger details
-ravi triggers enable <id>            # Enable trigger
-ravi triggers disable <id>           # Disable trigger
-ravi triggers set <id> <key> <value> # Set property
-ravi triggers test <id> --execute    # Test with fake event (dry-run without --execute)
-ravi triggers rm <id> --execute      # Delete trigger (dry-run sem --execute)
-
-# Permissions (REBAC)
-ravi permissions grant <subject> <relation> <object>
-ravi permissions revoke <subject> <relation> <object>
-ravi permissions check <subject> <permission> <object>
-ravi permissions list                # List all relations
-ravi permissions init <subject> <template>  # Apply template
-ravi permissions sync                # Re-sync from config
-ravi permissions clear               # Clear manual relations
-
-# Reactions
-ravi react send <messageId> <emoji>  # Send emoji reaction
-```
-
-## Testing Agents
-
-Use the CLI to interact with agents directly (daemon must be running):
+Every command follows `.ravi/specs/cli/SPEC.md` (helpers in `src/cli/agent-contract.ts`). Exit codes: `0` success, `1` execution or not-found error, `2` usage error, `3` blocked by policy. Exit 3 is the write brake, not a failure: commands with external, irreversible or triggered effects dry-run by default, print the plan and exit 3, and act only with `--execute`. Reversible local writes and changes that only reduce authority run immediately; do not add `--execute` to them. `--json` gives machine output, and failures print `{success:false, op, error:{code, message, ...}}`. A command without `@CommandAccess` is denied.
 
 ```bash
-# Send a single prompt
-ravi agents run main "lista os agentes"
-ravi agents run main "oi, tudo bem?"
-
-# Interactive chat mode
-ravi agents chat main
-# Commands: /reset, /session, /exit
-
-# Check session status
-ravi agents session main
-
-# Reset session (clear context)
-ravi agents reset main --execute                    # Reset main session (dry-run sem --execute)
-ravi agents reset main <sessionKey> --execute       # Reset specific session
-ravi agents reset main all --execute                # Reset ALL sessions for agent
+ravi triggers test <id> --execute          # braked: emits a synthetic event only with --execute
+ravi heartbeat trigger <id> --execute      # braked when HEARTBEAT.md has pending work
+ravi agents permissions dev full-access --execute   # expanding a ceiling is braked
+ravi agents permissions dev none           # reduces to the bootstrap floor: applies immediately
 ```
 
-### CLI Tools
+## Session Keys
 
-Agents can use CLI commands as tools via Bash. Tool naming convention:
+The CLI addresses sessions by name (`ravi sessions list`); the key is the database identity (`src/router/session-key.ts`):
 
 ```
-agents_list      # ravi agents list
-agents_show      # ravi agents show <id>
-contacts_list    # ravi contacts list
+agent:main:main                                       # dmScope main: all DMs in one session
+agent:main:dm:5511999999999                           # per-peer (default)
+agent:main:whatsapp:dm:5511999999999                  # per-channel-peer
+agent:main:whatsapp:wa-main:dm:5511999999999          # per-account-channel-peer
+agent:main:whatsapp:wa-main:group:120363012345678901  # group, with the instance
+agent:main:slack:slack-main:group:C0ABC123:thread:1712345678.123456
+agent:main:cron:<jobId>                               # cron --isolated
+agent:main:trigger:<triggerId>[:key:<hash>]           # legacy isolated / named or template session
 ```
 
-Tool and executable access is controlled via REBAC permissions:
+## Message Queue
+
+A message for a busy session is queued with a delivery barrier (`src/delivery-barriers.ts`, `design/ravi-delivery-barriers-v0.md`). Chat messages default to `after_tool`: they wait for the running tool, then steer the turn. `>>message` waits for the current reply and `!!message` is recorded without a turn. A quote-reply that answers a question Ravi asked that person and still waits on (an MCP server's question on WhatsApp, Telegram or Discord) is recorded the same way. Cron, hooks and `[System] Inform/Ask/Answer` wait for the reply; triggers, heartbeats and `[System] Execute` wait for the task. `ravi sessions send --barrier followup|steer|p0|p1|p2|p3` sets it explicitly.
+
+## Ravi Pages Publishing
+
+Load the Pages skill first:
 
 ```bash
-ravi permissions grant agent:main use tool:Bash          # Allow SDK tool
-ravi permissions grant agent:main execute executable:git  # Allow CLI executable
-ravi permissions grant agent:main execute group:contacts  # Allow CLI command group
-ravi agents permissions main full-access --execute        # Full Ravi runtime profile (dry-run sem --execute)
-ravi agents permissions main chat-only                    # Reception agent (conversation only)
-ravi agents permissions main none                         # Reset overlay to bootstrap minimum
+ravi skills show pages
 ```
 
-## Emoji Reactions
-
-Agents can send emoji reactions to messages. Message envelopes include `[mid:ID]` tags:
-
-```
-[+5511999 mid:ABC123XYZ 30/01/2026, 14:30] João: Bom dia!
-```
-
-From CLI or agent tools:
+Happy path is one command — `ravi pages ship`. Do not choreograph `create` + `publish`.
+One project owns one default host (`<orgSlug>-<projectSlug>.ravi.page`). Pages are
+routes on that host. `--title` is the page title and does not create a host.
+List routes before choosing `--route`. Do not create one site per page.
+Prefixes `ravi` and `ravi-*` are reserved and are not user-creatable.
 
 ```bash
-ravi react send ABC123XYZ 👍
+ravi pages published --project <project> --json
+ravi pages ship --project <project> --title "Weekly report" --route /weekly --body "<h1>OK</h1>" --json
+ravi pages ship --title "Weekly report" --body "<h1>OK</h1>" --json
 ```
 
-## Message Formatting
+The command without `--route` publishes the project home `/` on the default host.
+A positional slug is a legacy extra host, not the happy path.
 
-### Reply Context
-
-When a message replies to another, the quoted message is included:
-
-```
-[Replying to João id:ABC123]
-Texto da mensagem original
-[/Replying]
-
-[Grupo id:123@g.us 30/01/2026, 14:30] Maria: Minha resposta
-```
-
-### Audio Transcription
-
-Voice messages and audio files are automatically transcribed using OpenAI Whisper:
-
-```
-[+5511999 30/01/2026, 14:30]
-[Audio]
-Transcript:
-O texto transcrito do áudio aparece aqui
-```
-
-Requires `OPENAI_API_KEY` in environment.
-
-### Media Downloads
-
-Images, videos, documents, and stickers are downloaded to `/tmp/ravi-media/` and the local path is included in the prompt:
-
-```
-[+5511999 30/01/2026, 14:30]
-[Image: /tmp/ravi-media/1706619000000-ABC123.jpg]
-```
-
-- Max file size: 20MB (larger files are skipped with a note)
-- Supported types: images, videos, PDFs, documents, stickers
-- Files are named: `{timestamp}-{messageId}.{ext}`
-
-## Environment (~/.ravi/.env)
+`create` is host-only compatibility. `publish` is the advanced upload primitive
+(including an existing local `art_*`). They stay available; the agent happy
+path is `ravi pages ship`, not `artifacts publish`.
 
 ```bash
-# Required (one of these)
-CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-xxx
-ANTHROPIC_API_KEY=sk-ant-xxx
-
-# Legacy transport bridge (only for channels still using the bridge)
-OMNI_DIR=/path/to/omni-v2
-DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/omni
-OMNI_API_PORT=8882          # Default
-
-# Optional
-OPENAI_API_KEY=sk-xxx       # For audio transcription
-GEMINI_API_KEY=AIza...      # For video analysis
-RAVI_MODEL=sonnet
-RAVI_LOG_LEVEL=info         # debug | info | warn | error
-NATS_PORT=4222              # Default
+ravi pages create <project-ref> <site-slug> --visibility public
+ravi pages publish <project-ref> <site-slug> <artifact-id> --route / --visibility public
 ```
 
-## Operational Triangle
+Read a Page link with `ravi pages read <url>`, never a browser or fetch: it reads
+private Pages through Console (on the operator's own turns, or for a person linked
+with `ravi link` with their own access; a turn with no person gets public routes
+only, exit 3). The default Markdown is text without the page's design; use
+`--format html`, or `--format zip|files --out <path>` for every published file, to
+see or reuse the style.
 
-Use the three surfaces for different jobs:
-
-- `ravi sessions ...` = communication between sessions. Ask, inform, answer, or send lightweight prompts/context.
-- `ravi tasks ...` = tracked execution. Clear owner, dedicated work session, progress, blocked/done/failed.
-- `ravi eval ...` = measurement. Reproducible runs, artifacts, diff, and rubric for regression/benchmark.
-
-Rule of thumb:
-
-- If it only needs message passing or short coordination, use `sessions`.
-- If it needs `watch/report/done/block/fail`, use `tasks`.
-- If you changed behavior and need evidence, use `eval` after the change.
-
-### Cross-Session Messaging
-
-Agents can send typed messages to other sessions using CLI tools. This is the communication layer, not the task runtime:
+To show a private page to one person, share it by email; never make it public or
+add a password for that. To bring someone into the organization, invite them. When
+a page is denied, ask its managers (the printed approval link may be forwarded;
+only the page's managers approve). Chat turns from someone else act for that
+person through their `ravi link`. Without one, writes (and Bases reads) fail with `ACTOR_NOT_LINKED`
+and Ravi starts the link itself: relay the error's `chatLinePt` (on WhatsApp,
+"me chama na DM"; Ravi answers their private message with the approval link).
 
 ```bash
-ravi sessions send agent:main:dm:5511999 "Lembrete: reunião em 10 minutos"
+ravi pages share <url> --with <email> --execute
+ravi pages access <url>
+ravi pages unshare <url> --with <email>
+ravi invites create --email <email> --role developer --execute
+ravi access request <url> --message "..." --execute
 ```
 
-**Message Types:**
+`ship` executes immediately. Leftover `--execute` on `ship` is ignored.
+`create`, `publish`, domain binding, password changes, and switching a site
+to public visibility are dry-run by default (exit 3): re-run with `--execute`.
 
-| CLI | Injected prompt | Intended use |
-|-----|-----------------|--------------|
-| `ravi sessions send` | `[System] Inform: [from: <origin>] ...` | Default fire-and-forget send. Use `-w` to wait for a response or `-i` for interactive mode. |
-| `ravi sessions inform` | `[System] Inform: ...` | Fire-and-forget context with no tracked work item. |
-| `ravi sessions execute` | `[System] Execute: ...` | Ask another session to execute something operationally. |
-| `ravi sessions ask` | `[System] Ask: [from: <session>] ...` | Structured question that can be relayed back over time. |
-| `ravi sessions answer` | `[System] Answer: [from: <session>] ...` | Deliver an answer back to the origin session. |
-
-There is no separate `[System] Send:` or `contextualize` contract in the current CLI surface.
-
-**Ask/Answer flow:**
-1. Agent A: `ravi sessions ask sessionB "qual o status do deploy?"`
-2. Agent B receives `[System] Ask: [from: sessionA] qual o status do deploy?`
-3. Agent B: `ravi sessions answer sessionA "deploy concluído com sucesso"`
-4. Agent A receives `[System] Answer: [from: sessionB] deploy concluído com sucesso` and can keep working normally
-
-## NATS JetStream Debugging
-
-NATS runs on `:4222`. Use the `nats` CLI (`brew install nats-io/nats-tools/nats`) to inspect streams and replay messages.
-
-### Connection shortcut
+Change who can reach an already-published route without re-uploading files:
 
 ```bash
-alias nats-local='nats --server nats://127.0.0.1:4222'
+ravi pages visibility <site-slug> public --execute
+ravi pages visibility <site-slug> public --route / --execute
 ```
 
-### Streams overview
+Without `--route`, only site `defaultVisibility` changes. With `--route /`
+(or `/foo`), only that route's policy changes. Success output reports the
+effective visibility. A `public` route on a site whose default is `private`
+stays private.
+
+Protect an active route with a password without republishing its bytes:
 
 ```bash
-nats stream ls --server nats://127.0.0.1:4222
+ravi pages password set <project-ref> <site-slug> --route / --execute
+ravi pages password status <project-ref> <site-slug> --route / --json
+ravi pages password remove <project-ref> <site-slug> --route / --visibility private --execute
 ```
 
-Legacy bridge streams: `MESSAGE`, `INSTANCE`, `REACTION`, `MEDIA`, `ACCESS`, `IDENTITY`, `CUSTOM`, `SYSTEM`.
+`password set` prompts invisibly and confirms by default. Non-interactive
+automation must use `--stdin` with redirected input. Never put the password in
+an argument, environment variable, log, or JSON payload outside the command's
+authenticated HTTPS request body.
 
-### Inspect a stream
+## Bases and Pages
+
+Bases are typed tables of a Console project (`ravi bases`); the screen over them
+is a Ravi Page that reads a view. To build a solution (a screen, intake from a
+channel, an approval, an automation), start with the `solucoes` skill; syntax
+lives in the `bases` and `pages` skills.
 
 ```bash
-nats stream info MESSAGE --server nats://127.0.0.1:4222
-# Shows: subjects, retention, message count, consumer count, first/last seq
+ravi skills show solucoes   # who sees what, the six-verb sheet, the eight rules
+ravi skills show bases      # schema, views as access contracts, rows, approvals, agent columns, events
+ravi skills show pages      # ship, per-route --uses, data pages
 ```
 
-### Read messages from stream
+- Live data pages are for signed-in org members, on `private` or `protected_link` routes. Outsiders use a channel and get messages or snapshots. `ravi pages ship` refuses `ravi.bases.*` in `--uses` on a public route unless `--members-best-effort` is passed on purpose.
+- Each ship declares in `--uses` the ids its own route calls; the host allows the union over its active routes, so shipping one route never removes another route's ids.
+- Base events (rows, approvals, agent columns) arrive as `ravi.console.inbox.item` (`category: "bases"`) after `ravi bases subscribe <base>`; `--events`, `--props` and `--view` filter them, and `--trigger --agent <id>` also creates the trigger (a disabled draft when run from an agent turn). A trigger whose agent writes the same base filters `data.actor.type == "user"`.
+- Agents read Bases through views and charts by default (`bases list|show`, `bases views list|show|query`, `bases charts list|show|data`); writes, `rows query` and `aggregate` stay opt-in. In a linked person's turn, Bases reads and writes act as that person; in an unlinked person's turn both fail with `ACTOR_NOT_LINKED` (relay `chatLinePt`), and a turn Ravi cannot attribute (another agent's turn, an unknown speaker) is refused locally with `ACTOR_UNKNOWN` (exit 3); neither falls back to the operator.
+- Org themes and widgets are Library items (`ravi themes`, `ravi widgets`); `pages ship` applies the active theme and turns `<ravi-view>`, `<ravi-widget>` and `<ravi-form>` tags into pages. Agents read `ravi skills show pages --file references/widgets.md` and `--file references/theme.md`, propose (`ravi widgets propose <dir> --scope org --execute`) and never publish or run `themes use`.
+
+## Cloud Sandbox Tasks (E2B)
+
+Run one task in a disposable E2B microVM: boot from a snapshot (NATS already up),
+clone a repo, run the task with a Claude worker agent, save `TASK.md`,
+`task.json`, `changes.patch` and `daemon.log` locally, then destroy the machine.
+Nothing is pushed; apply the patch yourself.
 
 ```bash
-# Last message on a subject pattern
-nats stream get MESSAGE --server nats://127.0.0.1:4222 --last-for "message.received.>"
+# Once (and whenever the Ravi baked into the template should be updated)
+ravi sandbox template build                    # [name] --ref dev --cpu 2 --memory 4096
 
-# Specific sequence number
-nats stream get MESSAGE --server nats://127.0.0.1:4222 --seq 5
-
-# Pretty-print the JSON payload
-nats stream get MESSAGE --server nats://127.0.0.1:4222 --seq 5 | python3 -c "
-import sys, json
-raw = sys.stdin.read()
-start = raw.find('{')
-if start >= 0:
-    d = json.loads(raw[start:])
-    print('METADATA:', json.dumps(d.get('metadata', {}), indent=2))
-    print('PAYLOAD:', json.dumps(d.get('payload', {}), indent=2))
-"
+# Per task
+ravi sandbox run --repo https://github.com/owner/repo.git --task "..." \
+  [--branch b] [--title t] [--model sonnet] [--timeout-min 55] [--keep] [--output dir] [--json]
 ```
 
-### List / inspect consumers
+- Credentials come from the environment: `E2B_API_KEY`, plus `CLAUDE_CODE_OAUTH_TOKEN` or
+  `ANTHROPIC_API_KEY` (the `RAVI_`-prefixed names also work, for hosts that hide the standard ones).
+  `GITHUB_TOKEN` is used only to clone private repos, and only for `https://github.com/...` URLs.
+- Outputs default to `~/.ravi/sandbox-runs/<sandbox-id>/`. Exit code is 1 unless the task ends `done`.
+- `changes.patch` holds everything the task changed, committed or not, minus the `AGENTS.md`/`CLAUDE.md`
+  scaffolding Ravi adds to the worker's cwd. Apply it with `git apply`.
+- `--keep` pauses the sandbox instead of killing it. Ctrl-C kills (or, with `--keep`, pauses) it too.
+- Both commands are CLI-only (not exposed through the gateway/SDK): they run for minutes and use host paths.
 
-```bash
-# All consumers with their positions (ack floor = last processed seq)
-nats consumer report MESSAGE --server nats://127.0.0.1:4222
+## Where everything else lives
 
-# Ravi consumers
-nats consumer report MESSAGE --server nats://127.0.0.1:4222 | grep ravi
-nats consumer report INSTANCE --server nats://127.0.0.1:4222 | grep ravi
-```
+Operating Ravi is documented in the system skills (`ravi skills show <skill>`) and on [docs.ravi.bot](https://docs.ravi.bot); the paths below are relative to `https://docs.ravi.bot/`. Read the skill before working in an area; `ravi <group> <command> --help` is the final word on flags.
 
-**Ravi consumer names:** `ravi-messages` (MESSAGE stream), `ravi-instances` (INSTANCE stream).
+| Topic | Skills | docs.ravi.bot path |
+|---|---|---|
+| Install, provider, owner, permission profiles, approvals | `agents`, `settings`, `permissions` | `start/install`, `start/owner`, `guides/permissions` |
+| Slack: credentials, channel config, runner, operations | `channels`, `slack` | `channels/slack` |
+| WhatsApp through Omni, groups and DMs | `instances`, `whatsapp` | `channels/whatsapp` |
+| Instances, policies, routes, pending, DM scopes | `instances`, `routes` | `guides/routing` |
+| Agent keys, settings, `~/.ravi/.env`, files, PM2 | `agents`, `settings`, `daemon` | `reference/configuration` |
+| Contacts and sessions (send, ask, inform, reset, trace) | `contacts`, `sessions` | `guides/contacts`, `guides/sessions` |
+| Voice calls on sessions: push-to-talk, live, hands-free, paired devices | `voice` | `guides/voice` |
+| Knowledge: search with sources, contact memory, proposals | `knowledge` | `guides/knowledge` |
+| Cron, triggers, heartbeat | `cron`, `triggers`, `heartbeat` | `guides/cron-jobs`, `guides/triggers`, `guides/heartbeat` |
+| Logs, doctor, events, JetStream | `daemon`, `events` | `guides/troubleshooting`, `reference/nats-events` |
+| Console login, Pages | `pages` | `console/login`, `console/pages` |
+| Calendar, meeting briefings and follow-ups | `agenda`, `meetings` | `console/calendar`, `console/meetings` |
+| Bases and data pages | `solucoes`, `bases` | `console/bases` |
+| Cloud agents: Library agents on Anthropic managed agents, runs, approvals, schedules | `cloud-agents` | `console/cloud-agents` |
+| Media, artifacts, skills | `audio`, `image`, `video`, `artifacts`, `skills` | `reference/media`, `reference/artifacts`, `reference/skills` |
+| MCP servers: register, attach, call, background calls, remote skills, file uploads | `mcp`, `permissions` | `guides/mcp`, `console/mcp` |
+| Tasks, CLI conventions, SDK and HTTP gateway | `tasks` | `cli/overview`, `guides/sdk` |
 
-### Replay messages to ravi (debug)
-
-Create a **temporary ephemeral consumer** that delivers from a specific sequence — useful to re-inject a message into the stream and watch ravi process it:
-
-```bash
-# Subscribe and receive all messages from seq 20 onwards (prints to terminal)
-nats consumer sub MESSAGE \
-  --server nats://127.0.0.1:4222 \
-  --filter "message.received.>" \
-  --deliver-start-sequence 20 \
-  --ack
-
-# Or deliver all messages from beginning
-nats consumer sub MESSAGE \
-  --server nats://127.0.0.1:4222 \
-  --filter "message.received.>" \
-  --deliver-all \
-  --ack
-```
-
-To force ravi to **reprocess** a specific message, bump the ravi consumer's ack floor back:
-
-```bash
-# Delete ravi-messages consumer (ravi recreates it with DeliverPolicy.New on restart)
-# WARNING: ravi won't get new messages until daemon restarts
-nats consumer rm MESSAGE ravi-messages --server nats://127.0.0.1:4222
-ravi daemon restart
-```
-
-### Live subscribe (plain pub/sub — no JetStream)
-
-Watch legacy bridge events in real time:
-
-```bash
-# All message events
-nats sub "message.received.>" --server nats://127.0.0.1:4222
-
-# Specific instance
-nats sub "message.received.whatsapp-baileys.d1458eb9-eec8-49b2-a7ad-d5f2ced8a280" \
-  --server nats://127.0.0.1:4222
-
-# Instance events (connect, disconnect, qr_code)
-nats sub "instance.>" --server nats://127.0.0.1:4222
-```
-
-### Check if ingestMode is set correctly
-
-After the history-sync fix, new messages should have `ingestMode: "realtime"` in metadata. History-sync messages get `ingestMode: "history-sync"` and are skipped by ravi.
-
-```bash
-# Inspect metadata of last received message
-nats stream get MESSAGE --server nats://127.0.0.1:4222 --last-for "message.received.>" | \
-  python3 -c "import sys,json; raw=sys.stdin.read(); d=json.loads(raw[raw.find('{'):]); print(d['metadata'].get('ingestMode','NOT SET'))"
-```
-
-## Development
-
-```bash
-bun run build     # Compile TypeScript
-bun run dev       # Watch mode
-bun link          # Make `ravi` available globally
-make quality      # Run lint + typecheck
-```
-
-### When to restart the daemon
-
-- **Restart required**: After `bun run build` (code changes need the new bundle)
+The docs describe the `dev` branch, published as `ravi.bot@next`. `ravi.bot@latest` (branch `main`) lacks `ravi bases`, `ravi sandbox`, the `explicit-only` profile and the one-command `pages ship`.

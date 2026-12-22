@@ -1,0 +1,313 @@
+---
+title: Configuration
+description: Every place Ravi reads configuration from, the environment variables it uses, the settings and agent keys you can change, and where its files and processes live.
+icon: settings
+---
+
+By the end of this page you will know which file or command controls each part of Ravi, which `~/.ravi/.env` variables the code actually reads, how to change settings and agent properties, and where Ravi keeps its data and processes.
+
+## Where configuration lives
+
+| What | Where | How you change it |
+|---|---|---|
+| Secrets and process environment | `~/.ravi/.env` | `ravi daemon env`, `ravi runtime env set`, or any editor |
+| Agents, instances, routes, channels, global settings | `~/.ravi/ravi.db` | `ravi agents`, `ravi instances`, `ravi channels`, `ravi settings` |
+| Slack tokens and other provider credentials | The credential broker (macOS Keychain or Vault) | `ravi credentials` |
+| Agent instructions | `AGENTS.md` in the agent's working directory | Any editor |
+| Omni (WhatsApp bridge and NATS) | `~/.omni/` | `omni` CLI |
+
+Changes made with `ravi agents`, `ravi instances` and `ravi settings` apply to the running daemon without a restart. Changes to `.env`, and to a Slack channel's credentials or defaults, need a restart of the process that reads them.
+
+## The `.env` file
+
+### How it is loaded
+
+The daemon and the CLI both read `~/.ravi/.env`, but not the same way:
+
+- **The daemon** (`ravi` under PM2) loads the file at start and **overrides** any value already in its environment. The file wins.
+- **The CLI** (`ravi` in your shell) loads the file but **only fills keys that are not already set**. A variable exported in your shell wins over the file.
+- **The channel runner** (`ravi-channels`) runs the CLI, so it reads the file the CLI way. It also inherits the environment of the shell that ran `ravi channels start` or `ravi channels restart`, so a variable exported in that shell wins over the file.
+
+Apply a change with:
+
+```bash
+ravi daemon restart -m "env change"   # -m (the restart reason) is required
+ravi channels restart                 # only if the change is for Slack
+```
+
+To edit the file:
+
+```bash
+ravi daemon env      # creates a commented template if missing, then opens $EDITOR (default nano)
+```
+
+To set a provider credential without an editor or TTY, use the allowlisted writer. It writes atomically with mode `0600` and never prints the value:
+
+```bash
+printf '%s' "sk-ant-oat01-..." | ravi runtime env set CLAUDE_CODE_OAUTH_TOKEN --stdin
+ravi runtime env get CLAUDE_CODE_OAUTH_TOKEN     # shows whether it is set, value redacted
+ravi runtime env unset ANTHROPIC_API_KEY
+```
+
+`ravi runtime env set` accepts only `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CODEX_HOME`, `GROK_HOME` and `GROK_DISABLE_AUTOUPDATER`.
+
+<Warning>
+`RAVI_STATE_DIR` moves Ravi's databases and state, and `ravi runtime env set` then writes to `$RAVI_STATE_DIR/.env`. The daemon and the CLI still read `~/.ravi/.env`. If you set `RAVI_STATE_DIR`, edit `~/.ravi/.env` directly so the daemon sees your change.
+</Warning>
+
+<Note>
+Slack tokens never come from `.env`. The Slack runner reads them only from the credential broker. See [Slack](/channels/slack).
+</Note>
+
+### Model providers
+
+| Variable | Used for |
+|---|---|
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude provider, subscription token (`sk-ant-oat01-...`, from `claude setup-token`). |
+| `ANTHROPIC_API_KEY` | Claude provider, API key (`sk-ant-api...`). Use this or the OAuth token. |
+| `CODEX_HOME` | Codex provider state directory. `ravi runtime` device login uses `~/.ravi/codex` by default. |
+| `XAI_API_KEY` | Grok provider. You can use `grok login` instead. |
+| `RAVI_PI_COMMAND` | Command used to run the `pi` provider. Default `pi`. |
+| `RAVI_GROK_COMMAND` | Command used to run the `grok` provider. Default `grok`. |
+| `RAVI_MODEL` | Fallback model when the `runtime.defaultModel` setting is unset. Built-in default `sonnet`. |
+
+The Codex provider always runs `codex` from `PATH`.
+
+### Infrastructure
+
+| Variable | Default | Used for |
+|---|---|---|
+| `NATS_URL` | `nats://127.0.0.1:4222` | The NATS JetStream server. The daemon retries for about a minute at start, then fails. |
+| `OMNI_API_URL` | from `~/.omni/config.json` | Omni API base URL. Set it together with `OMNI_API_KEY`. |
+| `OMNI_API_KEY` | from `~/.omni/config.json` | Omni API key. If either Omni variable is missing, Ravi reads both from Omni's config file. |
+| `OMNI_CLI_PATH` | looked up | Absolute path of the `omni` binary that `ravi media send` runs. Without it Ravi looks on the PATH, then in `$BUN_INSTALL/bin`, `~/.bun/bin` and the directory of the runtime. |
+| `RAVI_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+| `RAVI_STATE_DIR` | `~/.ravi` | Where databases and state live. See the warning above. |
+
+### HTTP gateway and SDK
+
+The HTTP server is off unless `RAVI_HTTP_PORT` is set. See [SDKs and HTTP gateway](/guides/sdk).
+
+| Variable | Default | Used for |
+|---|---|---|
+| `RAVI_HTTP_PORT` | unset (off) | Port for the HTTP server. The `.env` template suggests `4211`. `RAVI_WEBHOOK_PORT` is an alias. |
+| `RAVI_HTTP_HOST` | `127.0.0.1` | Bind address. |
+| `RAVI_GATEWAY_NETWORK_AUTHORIZED` | unset | Must be `1` to bind a non-loopback host. Without it the daemon refuses to start. |
+| `RAVI_SDK_GATEWAY_DISABLE` | unset | Set to `1` to serve webhooks but not the SDK API (`/api/v1/*`). |
+| `RAVI_CORS_ORIGINS` | unset | Exact browser origins allowed to call the gateway, comma-separated. |
+| `RAVI_CORS_LOCALHOST` | unset | `1` allows `http://localhost:<port>` and `http://127.0.0.1:<port>`. |
+| `ELEVENLABS_WEBHOOK_SECRET` | unset | Verifies ElevenLabs webhooks on the HTTP server. |
+
+Boolean variables accept `1`, `true` or `yes`. The gateway never answers with `Access-Control-Allow-Origin: *`; `chrome-extension://` origins are always allowed.
+
+### Media
+
+| Variable | Used for |
+|---|---|
+| `GROQ_API_KEY` | Audio transcription (preferred, Whisper large v3 turbo). |
+| `OPENAI_API_KEY` | Transcription fallback (whisper-1) and OpenAI image generation. |
+| `GEMINI_API_KEY` | Video analysis and Gemini image generation. |
+| `ELEVENLABS_API_KEY` | Text to speech. |
+| `ELEVENLABS_VOICE_ID` | Default voice for text to speech. |
+| `RAVI_IMAGE_PROVIDER` | Last-resort image provider (`gemini` or `openai`). |
+| `RAVI_IMAGE_MODEL` | Last-resort image model. |
+
+The image provider is chosen by, in order: the command flag, the agent's `image_provider` default, the instance's default, the `image.provider` setting, then `RAVI_IMAGE_PROVIDER`. See [Media](/reference/media).
+
+### Slack runner
+
+These are read by the `ravi-channels` runner. Apply them with `ravi channels restart`.
+
+| Variable | Default | Values or effect |
+|---|---|---|
+| `RAVI_SLACK_SUBSCRIPTION_SCOPE` | `thread` | `thread`, `chat`, `chat_and_thread` |
+| `RAVI_SLACK_THREAD_REPLY_MODE` | `same_thread` | `same_thread`, `channel_root`, `policy_default` |
+| `RAVI_SLACK_ROOT_REPLY_MODE` | `channel_root` | `channel_root`, `new_thread`, `policy_default` |
+| `RAVI_SLACK_ASSISTANT_STATUS` | on | `off`, `0`, `false` or `no` turns off the "is working..." thread status and uses a reaction instead. |
+| `RAVI_SLACK_ASSISTANT_STATUS_TEXT` | `is working...` | Text of the thread status. |
+| `RAVI_SLACK_REACTION_PRESENCE` | `off` | `always` adds the working reaction even when the thread status is on. |
+| `RAVI_SLACK_WORKING_REACTION` | `hourglass_flowing_sand` | Emoji name used as the working reaction. |
+
+A Slack channel's own `defaults` win over these variables, per channel:
+
+```bash
+ravi channels set slack-main defaults '{"subscriptionScope":"chat_and_thread","threadReplyMode":"same_thread"}'
+ravi channels restart
+```
+
+`defaults` takes the whole JSON object; pass every key you want to keep.
+
+<Note>
+`ravi channels restart` keeps the previous value of `RAVI_SLACK_SUBSCRIPTION_SCOPE`, `RAVI_SLACK_THREAD_REPLY_MODE`, `RAVI_SLACK_ROOT_REPLY_MODE` and `RAVI_SLACK_WORKING_REACTION` when your shell no longer sets them. To drop a value, remove it, then run `ravi channels stop` and `ravi channels start`.
+</Note>
+
+### Credentials and sandbox
+
+| Variable | Used for |
+|---|---|
+| `VAULT_ADDR`, `VAULT_TOKEN` | The Vault backend of the credential broker (`ravi credentials connections add ... --backend vault`). |
+| `E2B_API_KEY` | `ravi sandbox run`. |
+| `GITHUB_TOKEN` | `ravi sandbox run`, only to clone private `https://github.com/...` repos. |
+
+### What agents inherit
+
+Agent runtimes (Claude Code, Codex, Pi and Grok), every command an agent runs, the runtime probe, shell triggers and every `ravi jobs run` job begin from an allowlisted copy of the daemon environment, not from the whole `.env`. There is no exception, not even for a job you start from your own terminal: the daemon cannot tell who asked for a job, so it never hands a job its own secrets.
+
+A job or a shell trigger that needs a secret gets it on purpose: by listing the variable in `RAVI_AGENT_ENV_PASSTHROUGH` (below) or, for a shell trigger, from its `--env-file`.
+
+- **Passed:** system and toolchain variables (`PATH`, `HOME`, `LANG`, proxies without credentials, `SSH_AUTH_SOCK`, `PM2_HOME`, `IS_SANDBOX` (set `IS_SANDBOX=1` when Ravi runs as root; only `1` counts), `GIT_*`, `NODE_*` and similar), a fixed list of Ravi variables (state dir, gateway endpoint, logging, jobs, PM2), and each provider's own config and login: `CLAUDE_*`/`ANTHROPIC_*` to Claude, `CODEX_*` to Codex, `PI_*` to Pi, `GROK_*` to Grok.
+- **Not passed:** other providers' keys, `RAVI_ADMIN_TOKEN`, webhook secrets, third-party API keys, database URLs, git config injected through `GIT_CONFIG_*`, any name that looks like a secret (`TOKEN`, `SECRET`, `PASSWORD`, `_KEY`, `_PAT`, `HEADERS`) and any value that looks like a token.
+
+To give agents a variable on purpose, list it in `RAVI_AGENT_ENV_PASSTHROUGH` and restart the daemon:
+
+```bash
+RAVI_AGENT_ENV_PASSTHROUGH="MAX_THINKING_TOKENS,BASH_DEFAULT_TIMEOUT_MS"
+```
+
+A provider's own config still reaches only that provider, even when listed, and never a job or a shell trigger: names starting with `CLAUDE_`, `ANTHROPIC_`, `CODEX_`, `PI_` or `GROK_` belong to the agent runtime, so listing `CLAUDE_CODE_OAUTH_TOKEN` does not hand it to a job, while an unprefixed name such as `DEVIN_API_KEY` does reach it. Naming `GIT_CONFIG_COUNT` passes the whole `GIT_CONFIG_*` set.
+
+A shell trigger runs only when its owner is the operator, like a shell cron (`TRIGGER_SHELL_NOT_OPERATOR`). It is created and changed only from a request the daemon verifies: from your own chat with Ravi, not from a local `ravi` in the terminal. Only its owner changes it, turns it on or off. Its `--env-file` may not sit inside the Ravi state dir (`TRIGGER_SHELL_ENV_FILE_IN_STATE_DIR`), which holds the daemon's own secrets, and must be a regular file (`TRIGGER_SHELL_ENV_FILE_NOT_REGULAR`, no FIFO, device or directory) with a single hard link (`TRIGGER_SHELL_ENV_FILE_HARD_LINK`). An env file over 1 MiB is refused (`TRIGGER_SHELL_ENV_FILE_TOO_LARGE`). It must also belong to the OS user Ravi runs as (`TRIGGER_SHELL_ENV_FILE_NOT_OWNED`), and its group and other users must not be able to write it (`TRIGGER_SHELL_ENV_FILE_WRITABLE_BY_OTHERS`; `chmod 600` fixes it), because whoever can write an env file decides what the command runs. Shell crons follow the same owner and mode rule when their env file is loaded. An env file Ravi cannot check, because of a symlink loop or a path it may not search or read, is refused as well (`TRIGGER_SHELL_ENV_FILE_UNVERIFIABLE`). Known limit: on macOS an ACL entry (`chmod +a "user:<name> allow write" <file>`) gives another user write access without changing the mode bits, so the check does not see it. `ls -le <file>` shows ACLs and `chmod -N <file>` removes them. On Linux, a POSIX ACL that grants write shows in the group bits and is refused. The location rules are a path check when the trigger is saved and when it fires, not an access boundary: the file can change between the check and the read, and anything that runs as your OS user can still read the state dir.
+
+<Warning>
+Upgrading from a version before the agent env allowlist: Claude Code settings without a `CLAUDE_` or `ANTHROPIC_` prefix no longer reach agents. That includes `DISABLE_TELEMETRY`, `DISABLE_AUTOUPDATER`, `DISABLE_ERROR_REPORTING`, `MAX_THINKING_TOKENS`, `BASH_DEFAULT_TIMEOUT_MS`, `BASH_MAX_TIMEOUT_MS`, `MCP_TIMEOUT` and `USE_BUILTIN_RIPGREP`, and any other tool setting whose name is not on the list. If you set one in `~/.ravi/.env` for your agents, add it to `RAVI_AGENT_ENV_PASSTHROUGH`.
+
+`ravi jobs run` now starts from the allowlisted environment, also when you run it from your terminal, and so does a shell trigger. A job that relied on a secret from `~/.ravi/.env` gets it through `RAVI_AGENT_ENV_PASSTHROUGH`. A shell trigger created before this change with no owner is turned off on its next event, and you get one direct message about it; recreate it from your own chat with Ravi. A shell trigger whose `--env-file` points inside `~/.ravi` (the daemon's `.env`, for example), at a hard link, at anything that is not a regular file, at a file over 1 MiB, or at a path Ravi cannot check (a symlink loop, a file it may not read) is turned off on its next event, with one direct message to its owner (to you, when nobody owns it); give it a regular file of its own outside the state dir and turn it back on from your own chat with Ravi. A shell trigger or a shell cron whose `--env-file` belongs to another user, or that its group or others can write (`0664`, which a umask of `002` gives, for example), stops running: the trigger is turned off on its next event with one direct message to its owner, and each cron run fails with the reason. Run `chmod go-w <file>` (or `chmod 600`) and, for a trigger, turn it back on from your own chat with Ravi.
+</Warning>
+
+### Not used
+
+Older docs list `OMNI_DIR`, `DATABASE_URL`, `OMNI_API_PORT` and `NATS_PORT`. Ravi does not read them. Omni's database and ports are Omni's configuration; Ravi reaches NATS through `NATS_URL`.
+
+## Global settings
+
+Settings live in `ravi.db` and apply immediately.
+
+```bash
+ravi settings list                    # every known key, its value and what it does
+ravi settings get defaultTimezone
+ravi settings set defaultTimezone America/Sao_Paulo
+ravi settings delete defaultTimezone --execute   # braked: dry-run without --execute
+```
+
+| Key | Default | What it does |
+|---|---|---|
+| `runtime.defaultProvider` | `codex` | Provider for agents and sessions that set none: `claude`, `codex`, `pi` or `grok`. |
+| `runtime.defaultModel` | `sonnet` | Model for agents and sessions that set none. `RAVI_MODEL` is used only when this is unset. |
+| `runtime.defaultEffort` | `xhigh` | Effort for agents and sessions that set none. |
+| `defaultAgent` | `main` | Agent that answers when no route matches. |
+| `defaultDmScope` | `per-peer` | DM scope for agents that set none. See [DM scopes](#dm-scopes). |
+| `defaultTimezone` | unset | Timezone for cron expressions. |
+| `announceCompaction` | `false` | Post a notice in the chat when a session's context is compacted. |
+| `image.provider`, `image.model`, `image.mode`, `image.quality`, `image.format` | `image.mode` is `fast` | Image generation defaults. |
+| `tasks.sessionTtl` | `1d` | How long task work sessions are kept (`12h`, `1d`, `off`). |
+
+`ravi settings list` also shows `runtime.model_broker.required`, the superadmin-only `permissions.*` keys and `tasks.sessionTtl.knowledgeEngineer`.
+
+<Warning>
+`whatsapp.dmPolicy` and `whatsapp.groupPolicy` are listed and written by `ravi setup`, but nothing reads them at runtime. Set policies on the instance instead:
+
+```bash
+ravi instances set wa-main dmPolicy pairing       # open | pairing | closed
+ravi instances set wa-main groupPolicy allowlist  # open | allowlist | closed
+```
+
+See [Routing](/guides/routing).
+</Warning>
+
+## Agent properties
+
+```bash
+ravi agents show main
+ravi agents set main provider claude
+ravi agents set main model sonnet
+ravi agents debounce main 2000       # debounce has its own command
+```
+
+| Key | Value |
+|---|---|
+| `name` | Display name. |
+| `cwd` | Working directory (holds `AGENTS.md`). |
+| `provider` | `claude`, `codex`, `pi` or `grok`. |
+| `model` | Model selector for the provider. |
+| `modelPreset` | A runtime model preset (`ravi runtime presets`). Clear it before setting a provider that does not match. |
+| `effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, or `clear`. |
+| `mode` | `active` (replies) or `sentinel` (observes without replying). |
+| `dmScope` | DM scope for this agent. See [DM scopes](#dm-scopes). |
+| `groupDebounceMs` | Debounce for group messages, in ms (`0` to disable). Falls back to the agent's debounce. |
+| `systemPromptAppend` | Text appended to the system prompt. |
+| `settingSources` | JSON array of `user` and `project` (Claude provider settings sources). |
+| `defaults` | JSON object of per-agent defaults, for example `{"image_mode":"fast"}`. |
+| `remote` | Run turns on a remote host: a VM id, a host, or `worker:<id>`. |
+| `remoteUser` | Unix user for `remote`. |
+| `matrixAccount` | Matrix account bound to the agent. |
+
+When you change `provider`, `model` or `modelPreset`, sessions without their own override switch on their next turn. Sessions pinned with `ravi sessions set-provider` or `ravi sessions set-model` keep their pin; add `--force` to clear those pins too.
+
+## DM scopes
+
+The DM scope decides which direct messages share a session.
+
+| Scope | Session key | Effect |
+|---|---|---|
+| `main` | `agent:main:main` | Every DM on every channel shares one session. |
+| `per-peer` (default) | `agent:main:dm:<peer>` | One session per person, across channels. |
+| `per-channel-peer` | `agent:main:<channel>:dm:<peer>` | One session per person per channel. |
+| `per-account-channel-peer` | `agent:main:<channel>:<account>:dm:<peer>` | One session per person per channel account. |
+
+Groups always get their own session, `agent:main:<channel>:<account>:group:<id>`, with `:thread:<id>` added for threads.
+
+The scope is chosen by: the matching route's `dmScope`, then the agent's `dmScope`, then the `defaultDmScope` setting.
+
+<Note>
+`ravi instances set <name> dmScope <scope>` is accepted and stored, but routing does not use it. Set the scope on the route or the agent.
+</Note>
+
+## Files on disk
+
+| Path | Contents |
+|---|---|
+| `~/.ravi/.env` | Process environment, read by the daemon and the CLI. |
+| `~/.ravi/ravi.db` | Agents, instances, routes, channels, sessions, settings, cron jobs, triggers, chats and more (SQLite). |
+| `~/.ravi/chat.db` | Contacts, platform identities, contact policies and messages. |
+| `~/.ravi/credentials.db` | Credential broker metadata. The secrets themselves live in the Keychain or Vault. |
+| `~/.ravi/credentials.json` | Runtime context keys (`rctx_...`) for the SDK, mode `0600`. |
+| `~/.ravi/cloud-auth/` | Console login. |
+| `~/.ravi/codex/` | Codex provider state from `ravi runtime` device login. |
+| `~/.ravi/artifacts/` | Artifact blobs. |
+| `~/.ravi/tasks/`, `~/.ravi/jobs/` | Task work files and background job logs. |
+| `~/.ravi/sandbox-runs/` | Output of `ravi sandbox run`. |
+| `~/.ravi/cli-gateway.sock` | Local socket that sandboxed provider CLIs use to call `ravi`. |
+| `~/ravi/<agent>/` | Agent working directory. The `main` agent uses `~/ravi/main`; `ravi agents create <id> <cwd>` uses the path you give. |
+| `<agent cwd>/attachments/` | Media received on Slack and WhatsApp, named `<timestamp>-<messageId>.<ext>`, up to 20 MB each. |
+| `~/.omni/` | Omni's config, data and logs. |
+
+Ravi's logs are PM2's logs:
+
+```bash
+ravi daemon logs -t 100     # last 100 lines of the ravi daemon
+ravi daemon logs -f         # follow
+ravi daemon logs --path     # print the PM2 log file paths
+ravi channels logs          # the ravi-channels runner
+```
+
+## PM2 processes
+
+| Process | What it runs | Started by |
+|---|---|---|
+| `ravi` | The daemon: sessions, routing, cron, triggers, gateway | `ravi daemon start` (also run by `ravi setup`) |
+| `ravi-channels` | The native channel runner (Slack) | `ravi channels start` |
+| `omni-api` | Omni API on port 8882 (WhatsApp bridge) | `omni install` / `omni start` |
+| `omni-nats` | NATS with JetStream on port 4222 | `omni install` / `omni start` |
+
+If you run NATS yourself instead of through Omni, it is your own PM2 process (for example `nats`). See [Install](/start/install).
+
+`ravi daemon start` starts only `ravi`. `ravi daemon status` shows `ravi`, `omni-nats` and `omni-api`; check the runner with `ravi channels status` or `pm2 ls`. `ravi update` restarts only the processes that were online before it ran, so `ravi-channels` is restarted only if the runner was already running; it warns when native channels are enabled and the runner is not online.
+
+To bring everything back after a reboot:
+
+```bash
+pm2 startup   # prints a command; run it once
+pm2 save      # run again whenever PM2 gets a new process
+```
+
+`ravi daemon install` saves the PM2 process list and suggests the startup command.

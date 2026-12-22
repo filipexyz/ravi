@@ -1,18 +1,24 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
+  APPROVAL_REFUSAL_REASON,
   emitApprovalResponseOnce,
   requestCascadingApproval,
   requestPollAnswer,
   type ApprovalTarget,
 } from "../approval/service.js";
-import { createBashPermissionHook, createToolPermissionHook } from "../bash/index.js";
+import { buildPreToolUseDenyResult, createBashPermissionHook, createToolPermissionHook } from "../bash/index.js";
+import { getToolNameEquivalents } from "../cli/tool-registry.js";
 import { createPreCompactHook } from "../hooks/index.js";
 import { createRtkRewriteHook } from "../hooks/rtk-rewrite.js";
 import { createJobPromotionHook } from "../hooks/jobs-promote.js";
-import { createSanitizeBashHook } from "../hooks/sanitize-bash.js";
+import { createPagesLinkGuardHook } from "../hooks/pages-link-guard.js";
+import { createAppToolBeforePreToolUseHook } from "./app-tool-before-hook.js";
 import { nats } from "../nats.js";
 import type { AgentConfig } from "../router/index.js";
+import { hasPausedWork, blockingPause } from "./work-pause.js";
+import { ownerContactOfTurn, personContactOfTurn } from "../permissions/source/issued-marks.js";
+import type { ContextRecord } from "../router/router-db.js";
 import { getSpecState, isSpecModeActive } from "../spec/server.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
@@ -37,7 +43,11 @@ export interface RuntimeHostHookApprovalServices {
 }
 
 interface RuntimeHostHookAttemptSafety {
-  streamingSession: Pick<RuntimeHostStreamingSession, "currentCrashRecoveryAttemptId" | "currentTurnToolStarted">;
+  streamingSession: Pick<RuntimeHostStreamingSession, "currentCrashRecoveryAttemptId" | "currentTurnToolStarted"> & {
+    sessionKey?: string;
+    currentTurnPendingIds?: string[];
+    pendingMessages?: RuntimeHostStreamingSession["pendingMessages"];
+  };
   crashRecovery: Pick<RuntimeCrashRecoveryCoordinator, "markTurnAttemptSafety">;
 }
 
@@ -57,6 +67,19 @@ export interface RuntimeHostHooksOptions {
   streamingSession: RuntimeHostHookAttemptSafety["streamingSession"];
   crashRecovery: RuntimeHostHookAttemptSafety["crashRecovery"];
   approvalServices?: RuntimeHostHookApprovalServices;
+  /**
+   * The turn's own context, read when a plan or spec exit asks: who the turn acts for is a fact of the issued context,
+   * never of the chat or the text. Without it nobody is the owner and a plan or spec exit asked in a chat is refused.
+   */
+  getTurnContext?: () => ContextRecord | null | undefined;
+  /** In-process MCP servers this session attaches itself; see `createToolPermissionHook`. */
+  hostMcpServers?: readonly string[];
+  /**
+   * Gateway facades this session attaches (spec mcp): forwarding servers, never
+   * host servers. Their tools are checked by name; see `createToolPermissionHook`.
+   * A function is read on every call (the Claude facades are rebuilt per turn).
+   */
+  gatewayMcpServers?: readonly string[] | (() => readonly string[]);
 }
 
 export function createRuntimeHostHooks({
@@ -73,6 +96,9 @@ export function createRuntimeHostHooks({
     requestPollAnswer,
     emitApprovalEvent: (topic, payload) => nats.emit(topic, payload),
   },
+  hostMcpServers,
+  gatewayMcpServers,
+  getTurnContext,
 }: RuntimeHostHooksOptions): Record<string, RuntimeHookMatcher[]> {
   if (!runtimeCapabilities.supportsHostSessionHooks) {
     return {};
@@ -80,14 +106,35 @@ export function createRuntimeHostHooks({
 
   const attemptSafety = { streamingSession, crashRecovery };
   const hookOpts = { getAgentId: () => agent.id };
+  // Ravi's own checks, also run again by the app tool-before hook over an input an app changed.
+  const raviChecks: RuntimeHookMatcher[] = [
+    // Ravi Page links go to `ravi pages read`, not a browser or fetch.
+    createPagesLinkGuardHook(),
+    createToolPermissionHook({ ...hookOpts, hostMcpServers, gatewayMcpServers }),
+    createBashPermissionHook(hookOpts),
+  ];
   const hooks: Record<string, RuntimeHookMatcher[]> = {
     PreToolUse: [
-      createToolPermissionHook(hookOpts),
-      createBashPermissionHook(hookOpts),
-      createSanitizeBashHook(),
-      createRtkRewriteHook(),
+      ...raviChecks,
+      // No secret-stripping hook here: rewriting the command cannot remove
+      // secrets (hooks' updatedInput does not compose, and the parent env stays
+      // readable with `ps -E`). The provider process env is filtered at spawn,
+      // in buildRuntimeEnv (see runtime/agent-env-policy.ts).
+      createRtkRewriteHook({ getAgentId: () => agent.id }),
       // Comando que se declara longo vira job em background em vez de prender o turno.
       createJobPromotionHook({ sessionName, agentId: agent.id, cwd: sessionCwd }),
+      // App tool-before hooks (spec apps/hooks), after Ravi's own: the chain of the apps on for this agent. While an
+      // app wants the tool, the two rewrites above stand down and run inside this hook (RTK before the app, the job
+      // promotion with the `ravi pr publish` hold after it), so the app never takes any of Ravi's off.
+      createAppToolBeforePreToolUseHook({
+        getAgentId: () => agent.id,
+        sessionName,
+        recheck: raviChecks,
+        rewrites: {
+          before: [createRtkRewriteHook({ getAgentId: () => agent.id, composedByAppHook: true })],
+          after: [createJobPromotionHook({ sessionName, agentId: agent.id, cwd: sessionCwd, composedByAppHook: true })],
+        },
+      }),
     ],
     PermissionRequest: [
       {
@@ -132,41 +179,52 @@ export function createRuntimeHostHooks({
     {
       matcher: "mcp__spec__exit_spec_mode",
       hooks: [
-        createExitSpecHook({
-          sessionName,
-          agent,
-          resolvedSource,
-          approvalSource,
-          attemptSafety,
-          approvalServices,
-        }),
+        failClosedApproval(
+          "spec",
+          createExitSpecHook({
+            sessionName,
+            agent,
+            resolvedSource,
+            approvalSource,
+            attemptSafety,
+            approvalServices,
+            getTurnContext,
+          }),
+        ),
       ],
     },
     {
       matcher: "ExitPlanMode",
       hooks: [
-        createExitPlanHook({
-          sessionName,
-          sessionCwd,
-          agent,
-          resolvedSource,
-          approvalSource,
-          attemptSafety,
-          approvalServices,
-        }),
+        failClosedApproval(
+          "plan",
+          createExitPlanHook({
+            sessionName,
+            sessionCwd,
+            agent,
+            resolvedSource,
+            approvalSource,
+            attemptSafety,
+            approvalServices,
+            getTurnContext,
+          }),
+        ),
       ],
     },
     {
       matcher: "AskUserQuestion",
       hooks: [
-        createAskUserQuestionHook({
-          sessionName,
-          agent,
-          resolvedSource,
-          approvalSource,
-          attemptSafety,
-          approvalServices,
-        }),
+        failClosedApproval(
+          "question",
+          createAskUserQuestionHook({
+            sessionName,
+            agent,
+            resolvedSource,
+            approvalSource,
+            attemptSafety,
+            approvalServices,
+          }),
+        ),
       ],
     },
     // This catch-all is the final synchronous boundary before Claude may
@@ -190,7 +248,16 @@ function createRuntimeHostHookAttemptFence(
   const attemptId = safety.streamingSession.currentCrashRecoveryAttemptId;
   if (!attemptId) return undefined;
 
-  const ownsAttempt = () => safety.streamingSession.currentCrashRecoveryAttemptId === attemptId;
+  const ownsAttempt = () => {
+    const session = safety.streamingSession;
+    if (session.currentCrashRecoveryAttemptId !== attemptId) return false;
+    if (!session.sessionKey || !hasPausedWork(session.sessionKey)) return true;
+    const key = session.sessionKey;
+    const current = session.pendingMessages?.filter(
+      (m) => m.pendingId && session.currentTurnPendingIds?.includes(m.pendingId),
+    );
+    return !!current?.length && current.every((m) => m.launchPrompt && !blockingPause(key, m.launchPrompt));
+  };
   const assertOwnership = () => {
     if (!ownsAttempt()) {
       throw new RuntimeCrashRecoveryHookOwnershipChangedError();
@@ -255,6 +322,42 @@ function isRuntimeCrashRecoveryHookOwnershipChanged(error: unknown): boolean {
   return error instanceof RuntimeCrashRecoveryHookOwnershipChangedError;
 }
 
+type ApprovalHookKind = "spec" | "plan" | "question";
+
+const APPROVAL_HOOK_FAILURE_REASONS: Record<ApprovalHookKind, string> = {
+  spec: "Permission denied: Ravi could not ask for approval of this spec because the approval request failed.",
+  plan: "Permission denied: Ravi could not ask for approval of this plan because the approval request failed.",
+  question: "Permission denied: Ravi could not ask this question because the approval request failed.",
+};
+
+/**
+ * The Claude runtime ignores a PreToolUse hook that throws and runs the tool.
+ * A hook that asks a person for approval therefore turns its own failure
+ * (the approval request, a fence marker, reading the plan) into a denial,
+ * like `failClosed` in src/bash/hook.ts. A lost attempt keeps its own denial.
+ * The error is logged, never put in the reason the model reads.
+ */
+function failClosedApproval<Input>(
+  kind: ApprovalHookKind,
+  hook: (input: Input) => Promise<Record<string, unknown>>,
+): (input: Input) => Promise<Record<string, unknown>> {
+  return async (input) => {
+    try {
+      return await hook(input);
+    } catch (error) {
+      if (isRuntimeCrashRecoveryHookOwnershipChanged(error)) {
+        return denyPreToolUseForOwnershipChange();
+      }
+      log.error("Approval hook failed; denying the tool call", {
+        hook: kind,
+        tool: (input as { tool_name?: unknown } | undefined)?.tool_name,
+        error,
+      });
+      return buildPreToolUseDenyResult(APPROVAL_HOOK_FAILURE_REASONS[kind]);
+    }
+  };
+}
+
 function createSpecBlockHook(sessionName: string) {
   return async (input: any) => {
     if (!isSpecModeActive(sessionName)) return {};
@@ -264,7 +367,8 @@ function createSpecBlockHook(sessionName: string) {
 
     if (typeof toolName === "string" && toolName.startsWith("mcp__spec__")) return {};
 
-    if (blockedInSpec.includes(toolName)) {
+    // The subagent tool is `Task` here and `Agent` in the current Claude Code: block it under both names.
+    if (typeof toolName === "string" && getToolNameEquivalents(toolName).some((name) => blockedInSpec.includes(name))) {
       log.info("Spec mode blocked tool", { sessionName, toolName });
       return {
         hookSpecificOutput: {
@@ -279,6 +383,16 @@ function createSpecBlockHook(sessionName: string) {
   };
 }
 
+/**
+ * The text a refused exit (not the owner's turn, owner unreachable) carries to the agent, as it is: it already says what
+ * was refused, why and the way on, so it does not wear the "rejected by the user" prefix of a decision someone made.
+ */
+function exitRefusalText(reason: string | undefined): string | undefined {
+  return reason === APPROVAL_REFUSAL_REASON.exitNotOwner || reason === APPROVAL_REFUSAL_REASON.exitOwnerUnreachable
+    ? reason
+    : undefined;
+}
+
 function createExitPlanHook(options: {
   sessionName: string;
   sessionCwd: string;
@@ -287,6 +401,7 @@ function createExitPlanHook(options: {
   approvalSource?: ApprovalTarget;
   attemptSafety: RuntimeHostHookAttemptSafety;
   approvalServices: RuntimeHostHookApprovalServices;
+  getTurnContext?: () => ContextRecord | null | undefined;
 }) {
   return async (input: any) => {
     const fence = createRuntimeHostHookAttemptFence(options.attemptSafety);
@@ -331,23 +446,18 @@ function createExitPlanHook(options: {
     }
     if (!planText) planText = "(plano vazio)";
 
-    let result: Awaited<ReturnType<typeof requestCascadingApproval>>;
-    try {
-      result = await options.approvalServices.requestCascadingApproval({
-        resolvedSource: options.resolvedSource,
-        approvalSource: options.approvalSource,
-        type: "plan",
-        sessionName: options.sessionName,
-        agentId: options.agent.id,
-        text: planText,
-        beforeExternalApproval: fence.beforeExternalApproval,
-      });
-    } catch (error) {
-      if (isRuntimeCrashRecoveryHookOwnershipChanged(error)) {
-        return denyPreToolUseForOwnershipChange();
-      }
-      throw error;
-    }
+    // A throw here (ownership change included) is answered by failClosedApproval.
+    const result = await options.approvalServices.requestCascadingApproval({
+      resolvedSource: options.resolvedSource,
+      approvalSource: options.approvalSource,
+      type: "plan",
+      sessionName: options.sessionName,
+      agentId: options.agent.id,
+      text: planText,
+      turnOwnerContactId: ownerContactOfTurn(options.getTurnContext?.()?.metadata),
+      turnPersonContactId: personContactOfTurn(options.getTurnContext?.()?.metadata),
+      beforeExternalApproval: fence.beforeExternalApproval,
+    });
 
     if (!fence.ownsAttempt()) return denyPreToolUseForOwnershipChange();
 
@@ -356,7 +466,9 @@ function createExitPlanHook(options: {
       return {};
     }
 
-    const reason = result.reason ? `Plano rejeitado: ${result.reason}` : "Plano rejeitado pelo usuário.";
+    const reason =
+      exitRefusalText(result.reason) ??
+      (result.reason ? `Plano rejeitado: ${result.reason}` : "Plano rejeitado pelo usuário.");
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
@@ -432,18 +544,11 @@ function createAskUserQuestionHook(options: {
       }
       pollName += "\n(responda a mensagem para outro)";
 
-      let result: Awaited<ReturnType<typeof requestPollAnswer>>;
-      try {
-        fence.beforeExternalApproval();
-        result = await options.approvalServices.requestPollAnswer(targetSource, pollName, optionLabels, {
-          selectableCount: q.multiSelect ? optionLabels.length : 1,
-        });
-      } catch (error) {
-        if (isRuntimeCrashRecoveryHookOwnershipChanged(error)) {
-          return denyPreToolUseForOwnershipChange();
-        }
-        throw error;
-      }
+      // A throw here (ownership change included) is answered by failClosedApproval.
+      fence.beforeExternalApproval();
+      const result = await options.approvalServices.requestPollAnswer(targetSource, pollName, optionLabels, {
+        selectableCount: q.multiSelect ? optionLabels.length : 1,
+      });
       if (!fence.ownsAttempt()) return denyPreToolUseForOwnershipChange();
 
       answers[q.question] = "selectedLabels" in result ? result.selectedLabels.join(", ") : result.freeText;
@@ -475,6 +580,7 @@ function createExitSpecHook(options: {
   approvalSource?: ApprovalTarget;
   attemptSafety: RuntimeHostHookAttemptSafety;
   approvalServices: RuntimeHostHookApprovalServices;
+  getTurnContext?: () => ContextRecord | null | undefined;
 }) {
   return async (input: any) => {
     const fence = createRuntimeHostHookAttemptFence(options.attemptSafety);
@@ -486,23 +592,18 @@ function createExitSpecHook(options: {
       return {};
     }
 
-    let result: Awaited<ReturnType<typeof requestCascadingApproval>>;
-    try {
-      result = await options.approvalServices.requestCascadingApproval({
-        resolvedSource: options.resolvedSource,
-        approvalSource: options.approvalSource,
-        type: "spec",
-        sessionName: options.sessionName,
-        agentId: options.agent.id,
-        text: spec,
-        beforeExternalApproval: fence.beforeExternalApproval,
-      });
-    } catch (error) {
-      if (isRuntimeCrashRecoveryHookOwnershipChanged(error)) {
-        return denyPreToolUseForOwnershipChange();
-      }
-      throw error;
-    }
+    // A throw here (ownership change included) is answered by failClosedApproval.
+    const result = await options.approvalServices.requestCascadingApproval({
+      resolvedSource: options.resolvedSource,
+      approvalSource: options.approvalSource,
+      type: "spec",
+      sessionName: options.sessionName,
+      agentId: options.agent.id,
+      text: spec,
+      turnOwnerContactId: ownerContactOfTurn(options.getTurnContext?.()?.metadata),
+      turnPersonContactId: personContactOfTurn(options.getTurnContext?.()?.metadata),
+      beforeExternalApproval: fence.beforeExternalApproval,
+    });
 
     if (!fence.ownsAttempt()) return denyPreToolUseForOwnershipChange();
 
@@ -513,7 +614,9 @@ function createExitSpecHook(options: {
       return {};
     }
 
-    const reason = result.reason ? `Spec rejeitada: ${result.reason}` : "Spec rejeitada pelo usuário.";
+    const reason =
+      exitRefusalText(result.reason) ??
+      (result.reason ? `Spec rejeitada: ${result.reason}` : "Spec rejeitada pelo usuário.");
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",

@@ -4,6 +4,7 @@
  * CRUD operations for cron jobs stored in SQLite.
  */
 
+import { assertAutomationStoreWrite } from "../permissions/user-overlay-automation.js";
 import { randomUUID } from "node:crypto";
 import { getDb, getDbChanges } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
@@ -43,12 +44,15 @@ interface CronJobRow {
 
   session_target: string;
   reply_session: string | null;
+  thread_visible?: number | null;
   execution_type: string | null;
   payload_text: string;
   shell_command: string | null;
   shell_timeout_ms: number | null;
   shell_env_file: string | null;
   on_error: string | null;
+  owner_principal: string | null;
+  creator_chat?: string | null;
 
   next_run_at: number | null;
   last_run_at: number | null;
@@ -92,10 +96,13 @@ function rowToJob(row: CronJobRow): CronJob {
   if (row.account_id !== null) job.accountId = row.account_id;
   if (row.description !== null) job.description = row.description;
   if (row.reply_session !== null) job.replySession = row.reply_session;
+  if (row.thread_visible) job.threadVisible = true;
   if (row.shell_command !== null) job.shellCommand = row.shell_command;
   if (row.shell_timeout_ms !== null) job.shellTimeoutMs = row.shell_timeout_ms;
   if (row.shell_env_file !== null) job.shellEnvFile = row.shell_env_file;
   if (row.on_error !== null) job.onError = row.on_error;
+  if (row.owner_principal !== null && row.owner_principal !== undefined) job.ownerPrincipal = row.owner_principal;
+  if (row.creator_chat) job.creatorChat = row.creator_chat;
   if (row.next_run_at !== null) job.nextRunAt = row.next_run_at;
   if (row.last_run_at !== null) job.lastRunAt = row.last_run_at;
   if (row.last_status !== null) job.lastStatus = row.last_status as JobStatus;
@@ -114,6 +121,7 @@ function rowToJob(row: CronJobRow): CronJob {
  * Create a new cron job.
  */
 export function dbCreateCronJob(input: CronJobInput): CronJob {
+  assertAutomationStoreWrite("cron job", { bindableToOverlayChat: Boolean(input.creatorChat) });
   const db = getDb();
   const id = randomUUID().slice(0, 8);
   const now = Date.now();
@@ -125,11 +133,11 @@ export function dbCreateCronJob(input: CronJobInput): CronJob {
     INSERT INTO cron_jobs (
       id, agent_id, account_id, name, description, enabled, delete_after_run,
       schedule_type, schedule_at, schedule_every, schedule_cron, schedule_timezone,
-      session_target, reply_session, execution_type, payload_text,
-      shell_command, shell_timeout_ms, shell_env_file, on_error,
+      session_target, reply_session, thread_visible, execution_type, payload_text,
+      shell_command, shell_timeout_ms, shell_env_file, on_error, owner_principal, creator_chat,
       next_run_at,
       created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   stmt.run(
@@ -147,12 +155,15 @@ export function dbCreateCronJob(input: CronJobInput): CronJob {
     input.schedule.timezone ?? null,
     input.sessionTarget ?? "main",
     input.replySession ?? null,
+    input.threadVisible ? 1 : 0,
     input.executionType ?? "agent",
     input.message,
     input.shellCommand ?? null,
     input.shellTimeoutMs ?? null,
     input.shellEnvFile ?? null,
     input.onError ?? null,
+    input.ownerPrincipal ?? null,
+    input.creatorChat ?? null,
     nextRunAt ?? null,
     now,
     now,
@@ -182,12 +193,45 @@ export function dbListCronJobs(): CronJob[] {
   return rows.map(rowToJob);
 }
 
+/** Claim the enabled -> disabled transition once, without recording a run. */
+export function dbDisableShellJobForOwner(job: CronJob): boolean {
+  const result = getDb()
+    .prepare(`UPDATE cron_jobs SET enabled = 0, next_run_at = NULL, updated_at = ?
+      WHERE id = ? AND enabled = 1 AND execution_type = 'shell' AND owner_principal IS ?`)
+    .run(Date.now(), job.id, job.ownerPrincipal ?? null);
+  return result.changes > 0;
+}
+
+/**
+ * Push a due shell job's next run back without disabling it and without
+ * recording a run: its owner could not be checked right now. Only a job still
+ * enabled with the same owner moves, and only to a later time.
+ */
+export function dbDeferShellJobForOwner(job: CronJob, nextRunAt: number): boolean {
+  const result = getDb()
+    .prepare(`UPDATE cron_jobs SET next_run_at = ?, updated_at = ?
+      WHERE id = ? AND enabled = 1 AND execution_type = 'shell' AND owner_principal IS ?
+        AND next_run_at IS NOT NULL AND next_run_at < ?`)
+    .run(nextRunAt, Date.now(), job.id, job.ownerPrincipal ?? null, nextRunAt);
+  return result.changes > 0;
+}
+
 /**
  * Update a cron job.
  */
 export function dbUpdateCronJob(id: string, updates: Partial<CronJob>): CronJob {
   const db = getDb();
   const existing = dbGetCronJob(id);
+  // Classify by SQL effect: a present `creatorChat` key rewrites the binding
+  // (undefined writes NULL), so it is never a no-op and never disable-only.
+  const touchesCreatorChat = Object.prototype.hasOwnProperty.call(updates, "creatorChat");
+  const disablesOnly = Object.entries(updates as Record<string, unknown>).every(
+    ([key, value]) => (key !== "creatorChat" && value === undefined) || (key === "enabled" && value === false),
+  );
+  assertAutomationStoreWrite("cron job", {
+    disablesOnly,
+    bindableToOverlayChat: Boolean(touchesCreatorChat ? updates.creatorChat : existing?.creatorChat),
+  });
 
   if (!existing) {
     throw new Error(`Cron job not found: ${id}`);
@@ -253,6 +297,10 @@ export function dbUpdateCronJob(id: string, updates: Partial<CronJob>): CronJob 
     fields.push("reply_session = ?");
     values.push(updates.replySession ?? null);
   }
+  if (updates.threadVisible !== undefined) {
+    fields.push("thread_visible = ?");
+    values.push(updates.threadVisible ? 1 : 0);
+  }
   if (updates.executionType !== undefined) {
     fields.push("execution_type = ?");
     values.push(updates.executionType);
@@ -276,6 +324,14 @@ export function dbUpdateCronJob(id: string, updates: Partial<CronJob>): CronJob 
   if (hasOwn("onError")) {
     fields.push("on_error = ?");
     values.push(updates.onError ?? null);
+  }
+  if (hasOwn("ownerPrincipal")) {
+    fields.push("owner_principal = ?");
+    values.push(updates.ownerPrincipal ?? null);
+  }
+  if (hasOwn("creatorChat")) {
+    fields.push("creator_chat = ?");
+    values.push(updates.creatorChat ?? null);
   }
 
   if (fields.length === 0) {
@@ -393,6 +449,13 @@ export function dbMarkJobDispatched(id: string, state: JobDispatchUpdate): void 
   `).run(state.lastRunAt, state.nextRunAt ?? null, now, id);
 
   log.debug("Marked job dispatched", { id });
+}
+
+/** Move a job to its next run without touching its last outcome (a run skipped on purpose). */
+export function dbSetJobNextRun(id: string, nextRunAt: number | undefined): void {
+  getDb()
+    .prepare("UPDATE cron_jobs SET next_run_at = ?, updated_at = ? WHERE id = ?")
+    .run(nextRunAt ?? null, Date.now(), id);
 }
 
 /**

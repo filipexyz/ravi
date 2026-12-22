@@ -1,3 +1,5 @@
+import { TrackedWorkDrain, type WorkDrainProof } from "../runtime/work-drain.js";
+import { PERSON_FAILURE_REASONS } from "../runtime/person-failure-sentence.js";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { publishSessionPrompt, type PublishSessionPromptOptions } from "../omni/session-stream.js";
@@ -14,7 +16,24 @@ import {
 import { getAgentCwd } from "../router/resolver.js";
 import { attachChatToSession, getOrCreateSession, getSession, updateSessionName } from "../router/sessions.js";
 import type { ChannelBackendPromptMetadata, MessageContext, MessageTarget } from "../runtime/message-types.js";
+import { traceAcceptedRaviCommand } from "../commands/inbound.js";
+import { isSqliteLockError } from "../db/write-retry.js";
 import { logger } from "../utils/logger.js";
+import { logRef } from "./log-ref.js";
+import {
+  CHANNEL_OUTPUT_HANDOFF_CAPABILITY,
+  CHANNEL_OUTPUT_HANDOFF_SCHEMA_VERSION,
+  ChannelOutputEmissionContextSchema,
+  ChannelOutputHandoffConfirmationSchema,
+  ChannelOutputHandoffError,
+  channelOutputHandoffConfirmationMatches,
+  channelOutputHandoffEvidenceMatches,
+  createChannelOutputHandoffIdentity,
+  getChannelOutputHandoffEvidence,
+  type ChannelOutputEmissionContext,
+  type ChannelOutputHandoffConfirmation,
+  type ChannelOutputHandoffEvidence,
+} from "./output-handoff.js";
 
 export const CHANNEL_BACKEND_PROTOCOL = "ravi.channel.backend" as const;
 export const CHANNEL_BACKEND_SCHEMA_VERSION = 1 as const;
@@ -59,6 +78,10 @@ export const ChannelSafeErrorSchema = z.object({
   retryable: z.boolean(),
   correlationId: ChannelBackendOpaqueIdSchema.optional(),
   retryAfterMs: z.number().int().positive().max(86_400_000).optional(),
+  // The reason a person reads and when the service comes back (epoch ms), computed in the core
+  // from the failure class; the provider's own text never crosses (person-failure-sentence.ts).
+  reason: z.enum(PERSON_FAILURE_REASONS).optional(),
+  retryAt: z.number().int().positive().optional(),
 });
 
 export const ChannelTextContentBlockSchema = z.object({
@@ -178,6 +201,7 @@ export const ExternalChannelTargetSchema = z.object({
 
 export const ChannelOutputEnvelopeSchema = z
   .object({
+    traceTurnId: ChannelBackendOpaqueIdSchema.optional(),
     protocol: z.literal(CHANNEL_BACKEND_PROTOCOL),
     schemaVersion: z.literal(CHANNEL_BACKEND_SCHEMA_VERSION),
     outputId: ChannelBackendOpaqueIdSchema,
@@ -218,7 +242,17 @@ export type ChannelIngressResult = z.infer<typeof ChannelIngressResultSchema>;
 export type ChannelOutputEnvelope = z.infer<typeof ChannelOutputEnvelopeSchema>;
 
 export interface ChannelOutputSink {
-  emit(envelope: ChannelOutputEnvelope): Promise<void>;
+  /** Opts into the exact durable Slack contract; this grants no authority. */
+  readonly handoffCapability?: typeof CHANNEL_OUTPUT_HANDOFF_CAPABILITY;
+  emit(
+    envelope: ChannelOutputEnvelope,
+    context?: ChannelOutputEmissionContext,
+  ): Promise<void> | Promise<ChannelOutputHandoffConfirmation | undefined>;
+}
+
+export interface ChannelOutputSinkEmission {
+  readonly emitted: boolean;
+  readonly confirmation?: ChannelOutputHandoffConfirmation;
 }
 
 export class ChannelOutputSinkRegistry {
@@ -237,24 +271,130 @@ export class ChannelOutputSinkRegistry {
     };
   }
 
-  async emit(input: ChannelOutputEnvelope): Promise<void> {
-    const envelope = ChannelOutputEnvelopeSchema.parse(input);
-    const sink = this.sinks.get(sinkKey(envelope.target.channelKind, envelope.target.connectionId));
-    if (!sink) {
-      throw new Error(
-        `Channel output sink is unavailable for ${envelope.target.channelKind}/${envelope.target.connectionId}`,
-      );
-    }
-    await sink.emit(envelope);
+  /** An untyped local sink has only its original post-commit send. An absent
+   * local sink routes to the remote protocol, which verifies its own evidence. */
+  isSingleAttemptSink(target: Pick<ExternalChannelIdentity, "channelKind" | "connectionId">): boolean {
+    const sink = this.sinks.get(sinkKey(target.channelKind, target.connectionId));
+    return sink !== undefined && sink.handoffCapability !== CHANNEL_OUTPUT_HANDOFF_CAPABILITY;
   }
 
-  async tryEmit(input: ChannelOutputEnvelope): Promise<boolean> {
-    const envelope = ChannelOutputEnvelopeSchema.parse(input);
-    const sink = this.sinks.get(sinkKey(envelope.target.channelKind, envelope.target.connectionId));
-    if (!sink) return false;
-    await sink.emit(envelope);
-    return true;
+  async emit(
+    input: ChannelOutputEnvelope,
+    context?: ChannelOutputEmissionContext,
+  ): Promise<ChannelOutputHandoffConfirmation | undefined> {
+    const envelope = freezeOutputValue(ChannelOutputEnvelopeSchema.parse(input));
+    const result = await this.tryEmitWithHandoff(envelope, context);
+    if (!result.emitted) {
+      throw new ChannelOutputHandoffError({
+        capability: CHANNEL_OUTPUT_HANDOFF_CAPABILITY,
+        schemaVersion: CHANNEL_OUTPUT_HANDOFF_SCHEMA_VERSION,
+        identity: createChannelOutputHandoffIdentity(envelope),
+        disposition: "not_started",
+        operationFinished: true,
+        code: "SINK_UNAVAILABLE",
+      });
+    }
+    return result.confirmation;
   }
+
+  /** Keeps the boolean API: true means invoked, not durably saved or delivered. */
+  async tryEmit(input: ChannelOutputEnvelope, context?: ChannelOutputEmissionContext): Promise<boolean> {
+    return (await this.tryEmitWithHandoff(input, context)).emitted;
+  }
+
+  /**
+   * Restrictions survive both entry points. An unsupported sink is refused
+   * before invocation; generic completion never becomes a durable confirmation.
+   */
+  async tryEmitWithHandoff(
+    input: ChannelOutputEnvelope,
+    context?: ChannelOutputEmissionContext,
+  ): Promise<ChannelOutputSinkEmission> {
+    const envelope = freezeOutputValue(ChannelOutputEnvelopeSchema.parse(input));
+    const restriction =
+      context === undefined ? undefined : Object.freeze(ChannelOutputEmissionContextSchema.parse(context));
+    const sink = this.sinks.get(sinkKey(envelope.target.channelKind, envelope.target.connectionId));
+    if (!sink) return { emitted: false };
+    const known = sink.handoffCapability === CHANNEL_OUTPUT_HANDOFF_CAPABILITY;
+    if (restriction && !known) {
+      throw new ChannelOutputHandoffError({
+        capability: CHANNEL_OUTPUT_HANDOFF_CAPABILITY,
+        schemaVersion: CHANNEL_OUTPUT_HANDOFF_SCHEMA_VERSION,
+        identity: createChannelOutputHandoffIdentity(envelope),
+        disposition: "not_started",
+        operationFinished: true,
+        code: "UNSUPPORTED_CAPABILITY",
+      });
+    }
+    let result: Awaited<ReturnType<ChannelOutputSink["emit"]>>;
+    try {
+      result = restriction === undefined ? await sink.emit(envelope) : await sink.emit(envelope, restriction);
+    } catch (error) {
+      const evidence = known ? matchingChannelOutputHandoffEvidence(error, envelope, restriction) : undefined;
+      if (evidence) throw new ChannelOutputHandoffError(evidence, { cause: error });
+      if (error instanceof Error && error.name === "ChannelOutputHandoffError") {
+        throw unclassifiedChannelOutputHandoff(envelope, "UNCLASSIFIED", error);
+      }
+      throw error;
+    }
+    if (result === undefined) return { emitted: true };
+    if (!known || !channelOutputHandoffConfirmationMatches(result, envelope, restriction?.expectedRequestFingerprint)) {
+      throw unclassifiedChannelOutputHandoff(envelope, "INVALID_CONFIRMATION");
+    }
+    return { emitted: true, confirmation: ChannelOutputHandoffConfirmationSchema.parse(result) };
+  }
+}
+
+/** Validates output identity without treating a pin conflict as proof of completion. */
+export function matchingChannelOutputHandoffEvidence(
+  error: unknown,
+  envelope: ChannelOutputEnvelope,
+  context?: ChannelOutputEmissionContext,
+): ChannelOutputHandoffEvidence | undefined {
+  const evidence = getChannelOutputHandoffEvidence(error);
+  if (!evidence || !channelOutputHandoffEvidenceMatches(evidence, envelope)) return undefined;
+  if (!channelOutputHandoffEvidenceMatches(evidence, envelope, context?.expectedRequestFingerprint)) {
+    // A changed fingerprint forbids replay but cannot certify an ongoing operation finished.
+    if (evidence.disposition === "unknown" && evidence.operationFinished === false) return evidence;
+    return {
+      capability: CHANNEL_OUTPUT_HANDOFF_CAPABILITY,
+      schemaVersion: CHANNEL_OUTPUT_HANDOFF_SCHEMA_VERSION,
+      identity: evidence.identity,
+      disposition: "conflict",
+      operationFinished: true,
+      code: "REQUEST_FINGERPRINT_CONFLICT",
+      ...("idempotencyKey" in evidence ? { idempotencyKey: evidence.idempotencyKey } : {}),
+      ...("requestFingerprint" in evidence ? { requestFingerprint: evidence.requestFingerprint } : {}),
+    };
+  }
+  return evidence;
+}
+
+function unclassifiedChannelOutputHandoff(
+  envelope: ChannelOutputEnvelope,
+  code: "UNCLASSIFIED" | "INVALID_CONFIRMATION" = "UNCLASSIFIED",
+  cause?: unknown,
+): ChannelOutputHandoffError {
+  return new ChannelOutputHandoffError(
+    {
+      capability: CHANNEL_OUTPUT_HANDOFF_CAPABILITY,
+      schemaVersion: CHANNEL_OUTPUT_HANDOFF_SCHEMA_VERSION,
+      identity: createChannelOutputHandoffIdentity(envelope),
+      disposition: "unknown",
+      operationFinished: true,
+      code,
+    },
+    { cause },
+  );
+}
+
+/** Freezes the parsed clone so a sink cannot change the identity being checked. */
+function freezeOutputValue<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) freezeOutputValue(child);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 export const channelOutputSinks = new ChannelOutputSinkRegistry();
@@ -300,6 +440,30 @@ async function acceptParsedChannelIngress(
     });
   }
 
+  if (resolved !== undefined) {
+    // Check the resolved session before saving a receipt: a receipt for a
+    // pair that can never run would also make the corrected retry an
+    // IDEMPOTENCY_CONFLICT (bug a2d9fc1c).
+    const session = getSession(resolved.session.key);
+    if (session === null || session.agentId !== request.agentId || session.name !== resolved.session.name) {
+      log.error("Channel ingress rejected: resolved session does not match the request agent", {
+        requestId: request.requestId,
+        channelInstanceId: request.channelInstanceId,
+        agentId: request.agentId,
+        sessionRef: logRef(resolved.session.key),
+        sessionName: resolved.session.name,
+        sessionAgentId: session?.agentId ?? null,
+        currentSessionName: session?.name ?? null,
+      });
+      return rejectedIngress(request, {
+        code: "INVALID_REQUEST",
+        category: "validation",
+        retryable: false,
+        correlationId: request.requestId,
+      });
+    }
+  }
+
   const derivedIdentity = deriveLocalIdentity(request);
   const identity =
     resolved === undefined
@@ -341,11 +505,18 @@ async function acceptParsedChannelIngress(
         correlationId: request.requestId,
       });
     }
-    log.error("Channel ingress persistence failed", {
-      requestId: request.requestId,
-      channelInstanceId: request.channelInstanceId,
-      errorKind: errorKind(error),
-    });
+    // The real error goes in `error` (message, code and cause chain, redacted by the logger) and its top frames go in a
+    // warn line: "Error object has no message or cause" was all an operator saw of the first native ingress failure.
+    logIngressFailure("Channel ingress persistence failed", request, error);
+    if (isSqliteLockError(error)) {
+      // A busy database is not the request's fault: the same request can succeed in a moment.
+      return rejectedIngress(request, {
+        code: "UNAVAILABLE",
+        category: "availability",
+        retryable: true,
+        correlationId: request.requestId,
+      });
+    }
     return rejectedIngress(request, {
       code: "INTERNAL",
       category: "internal",
@@ -373,7 +544,11 @@ async function acceptParsedChannelIngress(
     log.error("Channel ingress session binding failed", {
       requestId: request.requestId,
       receiptId: acceptance.receipt.id,
+      agentId: acceptance.receipt.agentId,
+      sessionRef: logRef(acceptance.receipt.sessionKey),
+      sessionName: acceptance.receipt.sessionName,
       errorKind: errorKind(error),
+      error: error instanceof Error ? error.message : String(error),
     });
     return rejectedIngress(request, {
       code: "INTERNAL",
@@ -460,8 +635,9 @@ export function startChannelBackendPublicationReconciler(
     publishPrompt?: ChannelBackendPromptPublisher;
     setInterval?: (callback: () => void, intervalMs: number) => ChannelBackendPublicationRetryTimer;
     clearInterval?: (timer: ChannelBackendPublicationRetryTimer) => void;
+    reconcile?: typeof resumePendingChannelIngressPublications;
   } = {},
-): () => void {
+): () => Promise<WorkDrainProof> {
   const intervalMs = options.intervalMs ?? CHANNEL_BACKEND_PUBLICATION_RETRY_INTERVAL_MS;
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1_000) {
     throw new Error("Channel backend publication retry interval must be at least 1000 milliseconds");
@@ -469,13 +645,19 @@ export function startChannelBackendPublicationReconciler(
   const scheduleInterval = options.setInterval ?? setInterval;
   const cancelInterval = options.clearInterval ?? clearInterval;
   let retrying = false;
+  let stopped = false;
+  const drain = new TrackedWorkDrain("channels.backend-publication-reconciliation");
   const retry = () => {
-    if (retrying) return;
+    if (stopped || retrying) return;
     retrying = true;
-    void resumePendingChannelIngressPublications({
-      ...(options.limit === undefined ? {} : { limit: options.limit }),
-      ...(options.publishPrompt === undefined ? {} : { publishPrompt: options.publishPrompt }),
-    })
+    void drain
+      .run("publication-reconciliation", async () => {
+        const result = await (options.reconcile ?? resumePendingChannelIngressPublications)({
+          ...(options.limit === undefined ? {} : { limit: options.limit }),
+          ...(options.publishPrompt === undefined ? {} : { publishPrompt: options.publishPrompt }),
+        });
+        if (result.failed > 0) drain.recordFailure("publication-reconciliation-record");
+      })
       .catch((error) => {
         log.warn("Channel ingress publication reconciliation failed", {
           errorKind: errorKind(error),
@@ -488,7 +670,11 @@ export function startChannelBackendPublicationReconciler(
   retry();
   const timer = scheduleInterval(retry, intervalMs);
   timer.unref?.();
-  return () => cancelInterval(timer);
+  return () => {
+    stopped = true;
+    cancelInterval(timer);
+    return drain.waitForDrain();
+  };
 }
 
 async function publishAcceptedChannelIngressReceipt(
@@ -498,6 +684,11 @@ async function publishAcceptedChannelIngressReceipt(
   status: "published" | "busy";
   receipt: ChannelBackendIngressReceiptRecord;
 }> {
+  // A command the turn carries is traced from its durable acceptance, here, before the claim: the intake that created
+  // the receipt, a repeat of it and the reconciler after a restart all pass this point. A trace that cannot be
+  // written FAILS this attempt before anything is claimed or published, so the receipt stays pending and the next
+  // attempt (the reconciler's included) writes it: a command that runs is a command that was traced.
+  traceAcceptedRaviCommand(receipt);
   const claimId = randomUUID();
   const claim = dbClaimChannelBackendIngressPublication({
     receiptId: receipt.id,
@@ -768,6 +959,37 @@ function isIdempotencyConflict(error: unknown): boolean {
 
 function errorKind(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
+}
+
+/** At most this many stack frames reach the log: enough to find the throw site, never a dump. */
+const INGRESS_FAILURE_FRAMES = 6;
+
+/** The frames of a stack, without the message line (which may repeat provider text) and with home paths redacted. */
+export function ingressFailureFrames(error: unknown): string[] {
+  if (!(error instanceof Error) || typeof error.stack !== "string") return [];
+  return error.stack
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("at "))
+    .slice(0, INGRESS_FAILURE_FRAMES)
+    .map((line) => line.replace(/\/(Users|home)\/[^/\s)]+/g, "/$1/[redacted:user]"));
+}
+
+function logIngressFailure(message: string, request: ChannelIngressRequest, error: unknown): void {
+  log.error(message, {
+    requestId: request.requestId,
+    channelInstanceId: request.channelInstanceId,
+    errorKind: errorKind(error),
+    error,
+  });
+  const frames = ingressFailureFrames(error);
+  if (frames.length > 0) {
+    log.warn(`${message}: throw site`, {
+      requestId: request.requestId,
+      errorKind: errorKind(error),
+      frames,
+    });
+  }
 }
 
 function sinkKey(channelKind: string, connectionId: string): string {

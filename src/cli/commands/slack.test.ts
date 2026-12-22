@@ -12,7 +12,11 @@
  *    ContractError instead of exiting the process.
  */
 import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CloudAuthError } from "../../cloud-auth/errors.js";
+import { CredentialBrokerError } from "../../credentials/errors.js";
+import { noopDecorators } from "../../test/noop-decorators.js";
 
 afterAll(() => {
   mock.restore();
@@ -27,19 +31,31 @@ const jsonFixturePath = fileURLToPath(import.meta.url);
 // ---------------------------------------------------------------------------
 
 const clientCalls: Array<{ method: string; args: unknown }> = [];
-const credentialResolutionCalls: Array<{ action?: string; channel?: string }> = [];
+const credentialResolutionCalls: Array<{ action?: string; channel?: string; destructive?: boolean }> = [];
 const replayEnvelopes: Array<Record<string, unknown>> = [];
 const interactionResponses: Array<Record<string, unknown>> = [];
 const createdArtifacts: Array<Record<string, unknown>> = [];
 const schemaInitializingArtifactCalls: string[] = [];
 const commandAccessMetadata = new Map<string, { redactions?: string[] }>();
+const channelAgentCalls: Array<{ fn: string; args: Record<string, unknown> }> = [];
+const knownAgents = new Set<string>(["existing-agent"]);
+let ensureChannelAgentError: Error | undefined;
+let routeChatToAgentError: Error | undefined;
 
 let conversationsListResult: Record<string, unknown> = { ok: true, channels: [] };
 let conversationsHistoryResult: Record<string, unknown> = { ok: true, messages: [] };
 let filesListResult: Record<string, unknown> = { ok: true, files: [] };
+let filesInfoResult: Record<string, unknown> = { ok: true, file: {} };
+let filesInfoError: unknown;
+let downloadFileResult: { buffer: Buffer; contentType?: string } = { buffer: Buffer.from("") };
+let downloadFileError: unknown;
 let credentialsAvailable = true;
+let credentialResolutionError: unknown;
+let authTestError: unknown;
 let credentialConnectionConfigured = true;
+let devSlackChannelConfigured = true;
 let clientConstructionCount = 0;
+let blocksValidateResult: Record<string, unknown> = { ok: true };
 
 function recordClientCall<T extends Record<string, unknown>>(method: string, args: unknown, result: T): T {
   clientCalls.push({ method, args });
@@ -55,6 +71,7 @@ function callsTo(method: string): Array<{ method: string; args: unknown }> {
 // ---------------------------------------------------------------------------
 
 mock.module("../decorators.js", () => ({
+  ...noopDecorators,
   Group: () => () => {},
   Command: () => () => {},
   CommandAccess: (options: { redactions?: string[] }) => (_target: object, propertyKey: string) => {
@@ -62,13 +79,17 @@ mock.module("../decorators.js", () => ({
   },
   Scope: () => () => {},
   CliOnly: () => () => {},
+  Entrypoint: () => () => {},
   Returns: Object.assign(() => () => {}, { binary: () => () => {} }),
   Arg: () => () => {},
   Option: () => () => {},
 }));
 
+// Gateway handlers carry the caller cwd in the request context.
+let mockContext: Record<string, unknown> | undefined;
+
 mock.module("../context.js", () => ({
-  getContext: () => undefined,
+  getContext: () => mockContext,
   // Real hasContext checks RAVI_* envs; the contract helpers use it to throw
   // ContractError instead of process.exit, which is what tests need.
   hasContext: () => true,
@@ -87,12 +108,16 @@ mock.module("../../config-store.js", () => ({
           name: "ravi-slack",
           ...(credentialConnectionConfigured ? { credentialConnection: "ravi-slack-secret" } : {}),
         },
-        dev: {
-          enabled: true,
-          provider: "slack",
-          name: "ravi-slack-dev",
-          credentialConnection: "ravi-slack-dev-secret",
-        },
+        ...(devSlackChannelConfigured
+          ? {
+              dev: {
+                enabled: true,
+                provider: "slack",
+                name: "ravi-slack-dev",
+                credentialConnection: "ravi-slack-dev-secret",
+              },
+            }
+          : {}),
         zap: { enabled: true, provider: "whatsapp", name: "zap" },
       },
     }),
@@ -104,12 +129,14 @@ mock.module("../../channels/slack/credentials.js", () => ({
     channel?.enabled !== false && channel?.provider === "slack" && channel?.defaults?.transport === "hub_gateway_v1",
   resolveSlackCredentialConfigFromEnv: async (
     _env: NodeJS.ProcessEnv,
-    options?: { action?: string; channel?: { name?: string; credentialConnection?: string } },
+    options?: { action?: string; destructive?: boolean; channel?: { name?: string; credentialConnection?: string } },
   ) => {
     credentialResolutionCalls.push({
       ...(options?.action ? { action: options.action } : {}),
+      ...(options?.destructive ? { destructive: true } : {}),
       ...(options?.channel?.name ? { channel: options.channel.name } : {}),
     });
+    if (credentialResolutionError !== undefined) throw credentialResolutionError;
     if (!credentialsAvailable || !options?.channel?.credentialConnection) return null;
     const name = options?.channel?.name ?? "ravi-slack";
     return {
@@ -132,6 +159,7 @@ mock.module("../../channels/slack/client.js", () => ({
     }
 
     async authTest() {
+      if (authTestError !== undefined) throw authTestError;
       return recordClientCall("authTest", {}, { ok: true, scopes: ["chat:write"] });
     }
     async conversationsList(args: Record<string, unknown>) {
@@ -164,8 +192,20 @@ mock.module("../../channels/slack/client.js", () => ({
     async filesList(args: Record<string, unknown>) {
       return recordClientCall("filesList", args, filesListResult);
     }
+    async filesInfo(args: Record<string, unknown>) {
+      if (filesInfoError !== undefined) {
+        clientCalls.push({ method: "filesInfo", args });
+        throw filesInfoError;
+      }
+      return recordClientCall("filesInfo", args, filesInfoResult);
+    }
+    async downloadFile(args: Record<string, unknown>) {
+      clientCalls.push({ method: "downloadFile", args });
+      if (downloadFileError !== undefined) throw downloadFileError;
+      return downloadFileResult;
+    }
     async blocksValidate(args: Record<string, unknown>) {
-      return recordClientCall("blocksValidate", args, { ok: true });
+      return recordClientCall("blocksValidate", args, blocksValidateResult);
     }
     async postMessage(args: Record<string, unknown>) {
       return recordClientCall("postMessage", args, {
@@ -287,18 +327,47 @@ mock.module("../../contacts.js", () => ({
   getContactDetails: () => null,
 }));
 
+mock.module("../channel-agent.js", () => ({
+  assertChannelAgentRequest: (agentId?: string, createIfMissing?: boolean) => {
+    if (!agentId && createIfMissing) throw new Error("--create-agent requires --agent <id>");
+    if (agentId && !createIfMissing && !knownAgents.has(agentId)) throw new Error(`Agent not found: ${agentId}`);
+  },
+  ensureChannelAgent: (args: Record<string, unknown>) => {
+    channelAgentCalls.push({ fn: "ensureChannelAgent", args });
+    if (ensureChannelAgentError) throw ensureChannelAgentError;
+    const agentId = String(args.agentId);
+    const status = knownAgents.has(agentId) ? "existing" : "created";
+    knownAgents.add(agentId);
+    return { status, agentId, cwd: `/tmp/${agentId}` };
+  },
+  routeChatToAgent: (args: Record<string, unknown>) => {
+    channelAgentCalls.push({ fn: "routeChatToAgent", args });
+    if (routeChatToAgentError) throw routeChatToAgentError;
+    return { status: "created", ...args, route: { id: 1 } };
+  },
+}));
+
 mock.module("../../router/router-db.js", () => ({
   dbCreateContext: () => null,
+  dbGetSetting: () => null,
   dbFindChat: () => null,
   dbFindChatMessage: () => null,
   dbGetAgent: () => null,
+  dbGetChat: () => null,
   dbGetContext: () => null,
   dbGetContextByKey: () => null,
   dbGetContextByKeyReadOnly: () => null,
+  dbGetThreadParentChat: () => null,
+  dbListActiveActorProjections: () => [],
+  dbListChatsByRef: () => [],
+  dbListChildContexts: () => [],
   dbListContexts: () => [],
   dbRevokeContextCascade: () => null,
   dbTouchContext: () => null,
   dbUpdateAgent: () => null,
+  dbUpdateContextMetadata: () => {
+    throw new Error("Context metadata writes are not expected in Slack command unit tests");
+  },
   dbUpdateContextRuntimeState: () => null,
   getDb: () => {
     throw new Error("router DB is not available in Slack command unit tests");
@@ -355,6 +424,8 @@ mock.module("../../artifacts/store.js", () => ({
 const slackModule = await import("./slack.js");
 const {
   SlackCommands,
+  buildSlackReplayEnvelope,
+  slackTopologyReturnSchema,
   buildSlackCanvasArtifactPublishMetadata,
   buildSlackCanvasShowcaseMarkdown,
   buildSlackCanvasEditChange,
@@ -368,7 +439,7 @@ const {
   slackViewMutationItem,
   validateSlackCanvasAccessLevelTargets,
 } = slackModule;
-const { ContractError } = await import("../agent-contract.js");
+const { ContractError, unexpectedErrorToContractError } = await import("../agent-contract.js");
 const { redactCommandAccessInput } = await import("../command-access.js");
 
 type ContractErrorInstance = InstanceType<typeof ContractError>;
@@ -412,6 +483,11 @@ async function expectContractError(
 
 beforeEach(() => {
   clientCalls.length = 0;
+  channelAgentCalls.length = 0;
+  knownAgents.clear();
+  knownAgents.add("existing-agent");
+  ensureChannelAgentError = undefined;
+  routeChatToAgentError = undefined;
   credentialResolutionCalls.length = 0;
   clientConstructionCount = 0;
   replayEnvelopes.length = 0;
@@ -420,8 +496,15 @@ beforeEach(() => {
   conversationsListResult = { ok: true, channels: [] };
   conversationsHistoryResult = { ok: true, messages: [] };
   filesListResult = { ok: true, files: [] };
+  filesInfoResult = { ok: true, file: {} };
+  filesInfoError = undefined;
+  downloadFileResult = { buffer: Buffer.from("") };
+  downloadFileError = undefined;
   credentialsAvailable = true;
+  credentialResolutionError = undefined;
+  authTestError = undefined;
   credentialConnectionConfigured = true;
+  devSlackChannelConfigured = true;
   schemaInitializingArtifactCalls.length = 0;
 });
 
@@ -877,6 +960,18 @@ describe("slack agent-first contract", () => {
     }
   });
 
+  // The gateway checks the result against the registered schema: `pagination` was not declared, so a
+  // valid topology read failed with RETURN_SHAPE_ERROR (error inventory E3, 02/12/2026). It proves the schema
+  // against what the command builds from a mocked conversations.list, not a field a real Slack response adds.
+  it("topology returns a result its registered return schema accepts", async () => {
+    conversationsListResult = { ok: true, channels: [], response_metadata: { next_cursor: "next-page" } };
+    const payload = await silenced(() =>
+      new SlackCommands().topology("ravi-slack", undefined, "50", undefined, undefined, true),
+    );
+    expect(payload.pagination).toMatchObject({ limit: 50, nextCursor: "next-page" });
+    expect(slackTopologyReturnSchema.safeParse(payload).error?.issues ?? []).toEqual([]);
+  });
+
   it("messages-send without --execute summarizes content without exposing request text", async () => {
     const commands = new SlackCommands();
     const error = await expectContractError(
@@ -1017,9 +1112,182 @@ describe("slack agent-first contract", () => {
     );
     expect(clientCalls).toHaveLength(0);
 
-    await silenced(() => commands.channelsCreate("novo-canal", "ravi-slack", undefined, true, true));
+    await silenced(() =>
+      commands.channelsCreate(
+        "novo-canal",
+        "ravi-slack",
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    );
     expect(callsTo("conversationsCreate")).toHaveLength(1);
     expect(callsTo("conversationsCreate")[0]?.args).toMatchObject({ name: "novo-canal" });
+  });
+
+  it("channels-create --agent creates the channel, invites, and routes it in one call", async () => {
+    const commands = new SlackCommands();
+    const payload = (await silenced(() =>
+      commands.channelsCreate(
+        "novo-canal",
+        "ravi-slack",
+        true,
+        true,
+        "U1,U2",
+        "new-agent",
+        true,
+        "/tmp/new-agent",
+        "claude",
+        "opus",
+        true,
+      ),
+    )) as Record<string, unknown>;
+    expect(callsTo("conversationsCreate")).toHaveLength(1);
+    expect(callsTo("conversationsInvite")[0]?.args).toMatchObject({ channel: "C_NEW", userIds: ["U1", "U2"] });
+    expect(channelAgentCalls.map((call) => call.fn)).toEqual(["ensureChannelAgent", "routeChatToAgent"]);
+    expect(channelAgentCalls[0]?.args).toMatchObject({ agentId: "new-agent", createIfMissing: true, model: "opus" });
+    expect(channelAgentCalls[1]?.args).toMatchObject({ pattern: "group:c_new", agent: "new-agent", channel: "slack" });
+    expect(payload.route).toMatchObject({ status: "created", agent: "new-agent" });
+    expect(payload.invite).toMatchObject({ status: "invited", count: 2 });
+  });
+
+  it("channels-create prepares the agent before calling Slack: a failed agent creation leaves no channel", async () => {
+    const commands = new SlackCommands();
+    ensureChannelAgentError = new Error("agent creation failed");
+    await expect(
+      commands.channelsCreate(
+        "novo-canal",
+        "ravi-slack",
+        true,
+        true,
+        undefined,
+        "new-agent",
+        true,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    ).rejects.toThrow("agent creation failed");
+    expect(callsTo("conversationsCreate")).toHaveLength(0);
+    expect(channelAgentCalls.map((call) => call.fn)).toEqual(["ensureChannelAgent"]);
+  });
+
+  it("channels-create reports a failed route with the channel id and the exact recovery command", async () => {
+    const commands = new SlackCommands();
+    routeChatToAgentError = new Error("route write failed");
+    const payload = (await silenced(() =>
+      commands.channelsCreate(
+        "novo-canal",
+        "ravi-slack",
+        true,
+        true,
+        undefined,
+        "existing-agent",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    )) as Record<string, unknown>;
+    expect(callsTo("conversationsCreate")).toHaveLength(1);
+    expect(payload.route).toMatchObject({
+      status: "failed",
+      pattern: "group:c_new",
+      agent: "existing-agent",
+      reason: "route write failed",
+    });
+    expect(String((payload.route as { recovery?: string }).recovery)).toContain(
+      "ravi instances routes add ravi-slack group:c_new existing-agent --channel slack",
+    );
+  });
+
+  it("channels-create refuses an unknown --agent before any Slack call, even with --execute", async () => {
+    const commands = new SlackCommands();
+    await expect(
+      commands.channelsCreate(
+        "novo-canal",
+        "ravi-slack",
+        true,
+        true,
+        undefined,
+        "ghost-agent",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    ).rejects.toThrow("Agent not found");
+    await expect(
+      commands.channelsCreate(
+        "novo-canal",
+        "ravi-slack",
+        true,
+        true,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    ).rejects.toThrow("--create-agent requires --agent");
+    expect(clientCalls).toHaveLength(0);
+    expect(channelAgentCalls).toHaveLength(0);
+  });
+
+  it("channels-create without --agent reports that no route was created", async () => {
+    const commands = new SlackCommands();
+    const payload = (await silenced(() =>
+      commands.channelsCreate(
+        "novo-canal",
+        "ravi-slack",
+        true,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      ),
+    )) as Record<string, unknown>;
+    expect(channelAgentCalls).toHaveLength(0);
+    expect(payload.route).toMatchObject({ status: "none" });
+  });
+
+  it("channels-create dry-run names the route agent without calling Slack or creating the agent", async () => {
+    const commands = new SlackCommands();
+    await expectContractError(
+      () =>
+        commands.channelsCreate(
+          "novo-canal",
+          "ravi-slack",
+          true,
+          true,
+          "U1",
+          "existing-agent",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+        ),
+      "WRITE_REQUIRES_EXECUTE",
+      3,
+    );
+    expect(clientCalls).toHaveLength(0);
+    expect(channelAgentCalls).toHaveLength(0);
   });
 
   it("channel and Canvas access dry-runs describe the material effect without serializing identifiers", async () => {
@@ -1177,6 +1445,35 @@ describe("slack agent-first contract", () => {
     expect(payload).toMatchObject({ ok: true, dryRun: false, method: "canvases.access.delete" });
   });
 
+  it("canvas-edit sends only the action to the credential resolver: Slack never asks, so no destructive mark", async () => {
+    const commands = new SlackCommands();
+    const edit = (operation: string, sectionId?: string, markdown?: string) =>
+      silenced(() =>
+        commands.canvasEdit(
+          "F123",
+          operation,
+          "ravi-slack",
+          sectionId,
+          markdown,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          true,
+        ),
+      );
+
+    await edit("delete", "S1");
+    await edit("replace", undefined, "# Whole body");
+    await edit("replace", "S1", "# Updated");
+    expect(credentialResolutionCalls).toEqual([
+      { action: "canvases.edit", channel: "ravi-slack" },
+      { action: "canvases.edit", channel: "ravi-slack" },
+      { action: "canvases.edit", channel: "ravi-slack" },
+    ]);
+  });
+
   it("canvas-access-set still validates the access level BEFORE the brake", async () => {
     const commands = new SlackCommands();
     await silenced(async () => {
@@ -1236,6 +1533,30 @@ describe("slack agent-first contract", () => {
     );
 
     expect(error.details.suggestions).toContain("ravi-slack");
+    expect(error.details.cause).toContain("local Ravi config store");
+    expect(error.details.context).toMatchObject({
+      provider: "slack",
+      code: "LOCAL_CHANNEL_CONFIG_NOT_FOUND",
+    });
+    expect(clientCalls).toHaveLength(0);
+  });
+
+  it("messages-send without a Ravi channel uses the only Slack channel config", async () => {
+    devSlackChannelConfigured = false;
+    const commands = new SlackCommands();
+    await silenced(() => commands.messagesSend("C0PRIVATE1", "olá", undefined, undefined, undefined, true, true));
+
+    expect(credentialResolutionCalls).toEqual([{ action: "chat.postMessage", channel: "ravi-slack" }]);
+    expect(callsTo("postMessage")[0]?.args).toMatchObject({ channel: "C0PRIVATE1", text: "olá" });
+  });
+
+  it("messages-send without a Ravi channel still fails when several Slack configs exist", async () => {
+    const commands = new SlackCommands();
+    await expectContractError(
+      () => commands.messagesSend("C0PRIVATE1", "olá", undefined, undefined, undefined, true, true),
+      "CHANNEL_NOT_FOUND",
+      1,
+    );
     expect(clientCalls).toHaveLength(0);
   });
 
@@ -1243,12 +1564,13 @@ describe("slack agent-first contract", () => {
     credentialConnectionConfigured = false;
     const commands = new SlackCommands();
 
-    await expectContractError(
+    const error = await expectContractError(
       () => commands.messagesSend("C123", "message", "ravi-slack", undefined, undefined, true, undefined),
       "CREDENTIALS_NOT_CONFIGURED",
       1,
     );
-
+    expect(error.details.cause).toContain("no credential connection assigned");
+    expect(error.details.context).toMatchObject({ code: "LOCAL_CREDENTIAL_CONNECTION_UNASSIGNED" });
     expect(credentialResolutionCalls).toEqual([]);
     expect(clientConstructionCount).toBe(0);
   });
@@ -1256,13 +1578,60 @@ describe("slack agent-first contract", () => {
   it("missing credentials exit 1 with CREDENTIALS_NOT_CONFIGURED", async () => {
     credentialsAvailable = false;
     const commands = new SlackCommands();
-    await expectContractError(
+    const error = await expectContractError(
       () => commands.channelsList("ravi-slack", undefined, undefined, undefined, undefined, undefined, true),
       "CREDENTIALS_NOT_CONFIGURED",
       1,
     );
+    expect(error.details.cause).toContain("broker returned no credentials");
+    expect(error.details.context).toMatchObject({ code: "SLACK_CREDENTIAL_CONNECTION_UNAVAILABLE" });
     expect(clientCalls).toHaveLength(0);
   });
+
+  for (const code of ["authorization_denied", "caller_invalid"] as const) {
+    it(`a ${code} credential refusal is PERMISSION_DENIED`, async () => {
+      credentialResolutionError = new CredentialBrokerError(
+        code,
+        `Credential operation failed (${code}): slack:ravi-slack`,
+      );
+      const error = await expectContractError(
+        () => new SlackCommands().permissionsList("ravi-slack", true),
+        "PERMISSION_DENIED",
+        1,
+      );
+      expect(error.message).toContain(code);
+      expect(error.details.context).toMatchObject({ provider: "slack", code });
+    });
+  }
+
+  for (const boundary of ["credential", "permissions"] as const) {
+    it(`preserves_slack_${boundary}_failure_cause_and_redacts_credential`, async () => {
+      const original = Object.assign(
+        new Error("Slack provider rejected auth.test: missing_scope; api_key=sk-abcdefghijklmnop"),
+        { code: "missing_scope", status: 403 },
+      );
+      if (boundary === "credential") credentialResolutionError = original;
+      else authTestError = original;
+      let caught: unknown;
+      try {
+        await silenced(() => new SlackCommands().permissionsList("ravi-slack", true));
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).cause).toBe(original);
+      const envelope = unexpectedErrorToContractError("slack permissions-list", caught).envelope();
+      expect(envelope.error.code).toBe("UNHANDLED_ERROR");
+      expect(envelope.error.cause).toContain("Slack provider rejected auth.test: missing_scope");
+      expect(envelope.error.context).toMatchObject({
+        operation: "slack permissions-list",
+        provider: "slack",
+        code: "missing_scope",
+        status: 403,
+      });
+      expect(JSON.stringify(envelope)).not.toContain("sk-abcdefghijklmnop");
+    });
+  }
 
   it("canvas-artifact-status on an unknown artifact exits 1 with ARTIFACT_NOT_FOUND and local suggestions", async () => {
     const commands = new SlackCommands();
@@ -1336,11 +1705,346 @@ describe("slack agent-first contract", () => {
     }
   });
 
+  describe("files-read (read one file or canvas by reference)", () => {
+    function slackRefusal(slackError: string): Error & { slackError: string } {
+      return Object.assign(new Error(`Slack files.info failed: ${slackError}`), { slackError });
+    }
+
+    it("reads a canvas by its canvas link: files.info on the parsed ID, then the HTML as plain text", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F0CRQ1S0422",
+          title: "Andy",
+          filetype: "quip",
+          url_private: "https://files.slack.com/files-pri/T1-F0CRQ1S0422/andy",
+        },
+      };
+      downloadFileResult = {
+        buffer: Buffer.from("<h1>Andy</h1><ul><li>Ler o &amp; resumir</li></ul>"),
+        contentType: "text/html",
+      };
+      const commands = new SlackCommands();
+      const payload = await silenced(() =>
+        // Built from segments: a literal canvas link path reads as a docs path to the docs-shard check.
+        commands.filesRead(
+          ["https://rbbt.slack.com", "docs", "T0B9FP1H2JE", "F0CRQ1S0422"].join("/"),
+          "ravi-slack",
+          undefined,
+          true,
+        ),
+      );
+
+      expect(callsTo("filesInfo")).toEqual([{ method: "filesInfo", args: { file: "F0CRQ1S0422" } }]);
+      expect(callsTo("downloadFile")[0]?.args).toMatchObject({
+        url: "https://files.slack.com/files-pri/T1-F0CRQ1S0422/andy",
+      });
+      expect(payload.item).toMatchObject({
+        id: "F0CRQ1S0422",
+        kind: "canvas",
+        content: "text",
+        contentTrust: "untrusted_data",
+        text: "Andy\n\n- Ler o & resumir",
+      });
+      expect(credentialResolutionCalls.at(-1)?.action).toBe("files.info");
+    });
+
+    it("returns a text file's content as is", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F1234567",
+          mimetype: "text/markdown",
+          filetype: "markdown",
+          size: 12,
+          url_private_download: "https://files.slack.com/d",
+        },
+      };
+      downloadFileResult = { buffer: Buffer.from("# <b>raw</b>"), contentType: "text/markdown" };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(payload.item).toMatchObject({ kind: "file", content: "text", text: "# <b>raw</b>" });
+    });
+
+    it("does not download a binary file: metadata only", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F1234567",
+          mimetype: "application/pdf",
+          filetype: "pdf",
+          url_private_download: "https://files.slack.com/d",
+        },
+      };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(payload.item).toMatchObject({ content: "omitted_binary" });
+      expect(callsTo("downloadFile")).toHaveLength(0);
+    });
+
+    it("does not download a text file larger than --max-bytes", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", size: 5000, url_private_download: "https://files.slack.com/d" },
+      };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", "100", true));
+      expect(payload.item).toMatchObject({ content: "omitted_too_large" });
+      expect(callsTo("downloadFile")).toHaveLength(0);
+    });
+
+    it("refuses an HTML sign-in page in place of a non-HTML file", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", url_private_download: "https://files.slack.com/d" },
+      };
+      downloadFileResult = { buffer: Buffer.from("<html>sign in</html>"), contentType: "text/html; charset=utf-8" };
+      const commands = new SlackCommands();
+      await expectContractError(
+        () => commands.filesRead("F1234567", "ravi-slack", undefined, true),
+        "SLACK_FILE_DOWNLOAD_REFUSED",
+        1,
+      );
+    });
+
+    it("explains missing_scope in Portuguese: which scope, and that the workspace admin installs it", async () => {
+      filesInfoError = slackRefusal("missing_scope");
+      const commands = new SlackCommands();
+      const error = await expectContractError(
+        () => commands.filesRead("F0CRQ1S0422", "ravi-slack", undefined, true),
+        "SLACK_MISSING_SCOPE",
+        1,
+      );
+      expect(error.message).toContain("files:read");
+      expect(error.message).toContain("canvases:read");
+      expect(JSON.stringify(error.details)).toContain("admin do workspace");
+    });
+
+    it("explains file_not_found as a file the bot cannot see", async () => {
+      filesInfoError = slackRefusal("file_not_found");
+      const commands = new SlackCommands();
+      await expectContractError(
+        () => commands.filesRead("F0CRQ1S0422", "ravi-slack", undefined, true),
+        "SLACK_FILE_NOT_FOUND",
+        1,
+      );
+    });
+
+    it("asks the download layer to keep the token on Slack's file host", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", size: 2, url_private_download: "https://files.slack.com/d" },
+      };
+      downloadFileResult = { buffer: Buffer.from("ok"), contentType: "text/plain" };
+      const commands = new SlackCommands();
+      await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(callsTo("downloadFile")[0]?.args).toMatchObject({ slackOriginOnly: true });
+    });
+
+    it("never downloads a remote file or a URL off Slack's file host: metadata only", async () => {
+      const commands = new SlackCommands();
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", is_external: true, url_private: "https://files.slack.com/d" },
+      };
+      const external = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(external.item).toMatchObject({ content: "omitted_external" });
+      filesInfoResult = {
+        ok: true,
+        file: { id: "F1234567", mimetype: "text/plain", url_private: "https://remote.example/file.txt" },
+      };
+      const offHost = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(offHost.item).toMatchObject({ content: "omitted_untrusted_origin" });
+      expect(callsTo("downloadFile")).toHaveLength(0);
+    });
+
+    it("keeps the metadata when the download stops at the limit or at a refused redirect", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F1234567",
+          title: "Notas",
+          mimetype: "text/plain",
+          url_private_download: "https://files.slack.com/d",
+        },
+      };
+      const commands = new SlackCommands();
+      downloadFileError = Object.assign(new Error("too large"), { code: "SLACK_FILE_TOO_LARGE" });
+      const large = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(large.item).toMatchObject({ title: "Notas", content: "omitted_too_large" });
+      expect(large.item).not.toHaveProperty("text");
+      downloadFileError = Object.assign(new Error("origin"), { code: "SLACK_FILE_ORIGIN_REFUSED" });
+      const redirected = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(redirected.item).toMatchObject({ title: "Notas", content: "omitted_untrusted_origin" });
+      downloadFileError = Object.assign(new Error("failed"), { code: "SLACK_FILE_DOWNLOAD_FAILED", status: 500 });
+      const failed = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(failed.item).toMatchObject({ title: "Notas", content: "omitted_download_failed" });
+      expect((failed.item as { contentNote?: string }).contentNote).toContain("HTTP 500");
+    });
+
+    it("caps --max-bytes at 10 MB", async () => {
+      filesInfoResult = {
+        ok: true,
+        file: {
+          id: "F1234567",
+          mimetype: "text/plain",
+          size: 10_000_001,
+          url_private_download: "https://files.slack.com/d",
+        },
+      };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", "99999999", true));
+      expect(payload.item).toMatchObject({ content: "omitted_too_large" });
+      expect(callsTo("downloadFile")).toHaveLength(0);
+    });
+
+    it("reports a text file without a download URL as omitted_no_download_url", async () => {
+      filesInfoResult = { ok: true, file: { id: "F1234567", mimetype: "text/plain" } };
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.filesRead("F1234567", "ravi-slack", undefined, true));
+      expect(payload.item).toMatchObject({ content: "omitted_no_download_url" });
+    });
+
+    it("refuses a malformed --max-bytes as a usage error before resolving credentials", async () => {
+      const commands = new SlackCommands();
+      for (const value of ["16x", "0", "-5", "1.5", ""]) {
+        await expectContractError(
+          () => commands.filesRead("F1234567", "ravi-slack", value, true),
+          "VALIDATION_ERROR",
+          2,
+        );
+      }
+      expect(credentialResolutionCalls).toHaveLength(0);
+      expect(callsTo("filesInfo")).toHaveLength(0);
+    });
+
+    it("rejects a reference that is not a Slack file ID or slack.com link before any Slack call", async () => {
+      const commands = new SlackCommands();
+      await expectContractError(
+        () =>
+          commands.filesRead(
+            ["https://evil.example", "docs", "T1", "F0CRQ1S0422"].join("/"),
+            "ravi-slack",
+            undefined,
+            true,
+          ),
+        "VALIDATION_ERROR",
+        2,
+      );
+      expect(callsTo("filesInfo")).toHaveLength(0);
+    });
+  });
+
   it("blocks-validate is declared UNBRAKED: the validation-only call runs without --execute", async () => {
     const commands = new SlackCommands();
     const payload = await silenced(() => commands.blocksValidate(jsonFixturePath, "ravi-slack", undefined, true));
 
     expect(callsTo("blocksValidate")).toHaveLength(1);
     expect(payload).toMatchObject({ ok: true });
+  });
+
+  it("blocks-validate reports Slack's invalid_message answer as valid:false with its errors", async () => {
+    const errors = [{ message: "unsupported block type", pointer: "/blocks/0/type" }];
+    blocksValidateResult = { ok: false, error: "invalid_message", errors };
+    try {
+      const commands = new SlackCommands();
+      const payload = await silenced(() => commands.blocksValidate(jsonFixturePath, "ravi-slack", "message", true));
+
+      expect(payload).toMatchObject({
+        ok: true,
+        item: { target: "message", valid: false, error: "invalid_message", errors },
+      });
+    } finally {
+      blocksValidateResult = { ok: true };
+    }
+  });
+});
+
+describe("slack Block Kit payload files over the gateway", () => {
+  const fixtureDir = dirname(jsonFixturePath);
+  const fixtureName = basename(jsonFixturePath);
+
+  beforeEach(() => {
+    clientCalls.length = 0;
+    blocksValidateResult = { ok: true };
+    mockContext = undefined;
+  });
+
+  afterAll(() => {
+    mockContext = undefined;
+  });
+
+  it("resolves a relative payload path against the caller cwd, not the daemon cwd", async () => {
+    mockContext = { cwd: fixtureDir };
+    const commands = new SlackCommands();
+    const payload = await silenced(() => commands.blocksValidate(fixtureName, "ravi-slack", undefined, true));
+
+    expect(callsTo("blocksValidate")).toHaveLength(1);
+    expect(payload).toMatchObject({ ok: true, item: { valid: true } });
+  });
+
+  it("reports an unreadable payload file as PAYLOAD_INVALID before calling Slack", async () => {
+    mockContext = { cwd: fixtureDir };
+    const commands = new SlackCommands();
+    const runs: Array<() => Promise<unknown>> = [
+      () => commands.blocksValidate("missing-payload.json", "ravi-slack", undefined, true),
+      () =>
+        commands.blocksSend(
+          "C123",
+          "missing-payload.json",
+          "ravi-slack",
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          true,
+        ),
+    ];
+    for (const run of runs) {
+      let caught: unknown;
+      try {
+        await silenced(run);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(CloudAuthError);
+      const error = caught as CloudAuthError;
+      expect(error.code).toBe("PAYLOAD_INVALID");
+      expect(error.exitCode).toBe(2);
+      expect(error.issues?.[0]).toMatchObject({ path: ["file"], code: "invalid" });
+    }
+    expect(callsTo("blocksValidate")).toHaveLength(0);
+    expect(callsTo("postMessage")).toHaveLength(0);
+  });
+
+  it("returns a structured invalid result when Slack rejects the blocks", async () => {
+    blocksValidateResult = { ok: false, error: "invalid_blocks", errors: ["must provide a type"] };
+    const commands = new SlackCommands();
+    const payload = await silenced(() => commands.blocksValidate(jsonFixturePath, "ravi-slack", undefined, true));
+
+    expect(payload).toMatchObject({ ok: true, item: { valid: false, error: "invalid_blocks" } });
+  });
+});
+
+describe("slack replay envelope", () => {
+  const message = { ts: "1713000000.000100", user: "U0PEER001", text: "oi", team: "T123" };
+
+  it("does not invent a conversation type for a history message: the adapter asks Slack, so a recovered DM is still guarded", () => {
+    const envelope = buildSlackReplayEnvelope({ connection: "slack-main", channel: "D0PEER", message });
+    const event = (envelope.payload as { event: Record<string, unknown> }).event;
+
+    expect(event.channel).toBe("D0PEER");
+    expect(Object.hasOwn(event, "channel_type")).toBe(false);
+  });
+
+  it("keeps a conversation type the message does carry", () => {
+    const envelope = buildSlackReplayEnvelope({
+      connection: "slack-main",
+      channel: "D0PEER",
+      message: { ...message, channel_type: "im" },
+    });
+
+    expect((envelope.payload as { event: Record<string, unknown> }).event.channel_type).toBe("im");
   });
 });

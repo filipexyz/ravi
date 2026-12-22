@@ -19,4 +19,4 @@ export {
   type GeneratedSdkFile,
   type SdkSourceComparison,
 } from "./emit-files.js";
-export { computeRegistryHash } from "./registry-hash.js";
+export { computeRegistryHash, UNSTAMPED_REGISTRY_HASH, UNSTAMPED_GIT_SHA } from "./registry-hash.js";

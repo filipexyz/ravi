@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,10 +11,12 @@ import {
 import { getOrCreateSession } from "../../router/index.js";
 import { dbCreateAgent, dbDeleteAgent, dbListSkillGrants, dbListSkillGrantsForAgent } from "../../router/router-db.js";
 import { resolveAgentSkills } from "../../runtime/allowed-skills.js";
+import { skillInspectReturnSchema } from "./operational-return-schemas.js";
 import { createRuntimeContext } from "../../runtime/context-registry.js";
 import { createRuntimeHostServices } from "../../runtime/host-services.js";
 import { authorizePiToolCall } from "../../runtime/pi-tool-permissions.js";
 import { formatSkillNotAuthorizedReason } from "../../runtime/skill-authorization.js";
+import { buildSkillVisibilitySnapshot, markLoadedFromRaviSkillToolCall } from "../../runtime/skill-visibility.js";
 import { contractErrorResponse } from "../../sdk/gateway/errors.js";
 import * as skillManager from "../../skills/manager.js";
 import type { ResolvedSkillSource } from "../../skills/manager.js";
@@ -75,6 +77,12 @@ function expectContractError(run: () => unknown): InstanceType<typeof ContractEr
  * internal `ravi-system` plugin, so it is always available in tests.
  */
 const KNOWN_CATALOG_SKILL = "agents-manager";
+
+/** `skills show` of a local skill answers synchronously; a Library skill returns a Promise. */
+function syncShow<T>(result: T | Promise<T>): T {
+  if (result instanceof Promise) throw new Error("expected a local (synchronous) skills show result");
+  return result;
+}
 
 describe("SkillsCommands — grant/revoke/who/inspect", () => {
   describe("grant", () => {
@@ -264,6 +272,15 @@ describe("SkillsCommands — grant/revoke/who/inspect", () => {
       // Baseline is always included.
       expect(payload.allowlist).toContain("ravi-system-tasks");
       expect(payload.provenance.baseline.length).toBeGreaterThan(0);
+    });
+
+    // The gateway checks the result against the registered schema: an undeclared key turned a valid
+    // inspect into RETURN_SHAPE_ERROR (error inventory E3, `provenance.fromPins`).
+    it("returns a result its registered return schema accepts", () => {
+      const commands = new SkillsCommands();
+      const payload = withoutLogs(() => runWithContext({}, () => commands.inspect("main", true)));
+      expect(payload.provenance.fromPins).toBeArray();
+      expect(skillInspectReturnSchema.safeParse(payload).error?.issues ?? []).toEqual([]);
     });
 
     it("reflects a fresh grant in the next inspect call", () => {
@@ -714,13 +731,16 @@ describe("skills agent-first contract", () => {
       .listCatalogSkills()
       .find(
         (skill) =>
-          skill.name !== KNOWN_CATALOG_SKILL && !["sessions", "tasks", "specs", "skill-creator"].includes(skill.name),
+          skill.name !== KNOWN_CATALOG_SKILL &&
+          !["sessions", "tasks", "specs", "skill-creator", "solucoes"].includes(skill.name),
       );
     expect(deniedSkill).toBeDefined();
 
-    const allowed = withoutLogs(() =>
-      runWithContext({ transport: "tool", agentId }, () =>
-        commands.show(KNOWN_CATALOG_SKILL, undefined, undefined, true),
+    const allowed = syncShow(
+      withoutLogs(() =>
+        runWithContext({ transport: "tool", agentId }, () =>
+          commands.show(KNOWN_CATALOG_SKILL, undefined, undefined, true),
+        ),
       ),
     );
     expect(allowed.skill.name).toBe(KNOWN_CATALOG_SKILL);
@@ -735,7 +755,9 @@ describe("skills agent-first contract", () => {
     expect(denied.code).toBe("SKILL_NOT_AUTHORIZED");
     expect(denied.message).toBe(`Skill '${deniedSkill!.name}' is not authorized for agent '${agentId}'.`);
     expect(String(denied.suggestedAction)).toContain(`ravi skills grant ${agentId} ${deniedSkill!.name}`);
-    expect(String(denied.suggestedAction)).toContain("ravi skills install --source <skill-dir>");
+    // Catalog skills ship with Ravi: the remediation is a grant, never an install.
+    expect(String(denied.suggestedAction)).toContain("nothing to install");
+    expect(String(denied.suggestedAction)).not.toContain("ravi skills install");
 
     expect(() =>
       withoutLogs(() => runWithContext({}, () => commands.show(deniedSkill!.name, undefined, undefined, true))),
@@ -775,6 +797,38 @@ describe("skills agent-first contract", () => {
     const payload = JSON.parse(logs) as { items: Array<Record<string, unknown>> };
     expect(payload.items.length).toBeGreaterThan(0);
     expect(Object.keys(payload.items[0] ?? {}).sort()).toEqual(["name", "source"]);
+  });
+
+  it("lists the whole catalog on the default page of skills list", () => {
+    const commands = new SkillsCommands();
+    const catalog = skillManager.listCatalogSkills();
+    expect(catalog.length).toBeGreaterThan(50);
+    const logs = captureLogs(() =>
+      runWithContext({}, () => commands.list(undefined, undefined, undefined, true, undefined, undefined, undefined)),
+    );
+    const payload = JSON.parse(logs) as {
+      total: number;
+      pagination: { nextCommand?: string | null };
+      items: Array<{ name: string }>;
+    };
+    expect(payload.total).toBe(catalog.length);
+    expect(payload.items.map((item) => item.name)).toEqual(catalog.map((skill) => skill.name));
+    expect(payload.pagination.nextCommand ?? null).toBeNull();
+  });
+
+  it("still pages skills list when --limit is passed", () => {
+    const commands = new SkillsCommands();
+    const logs = captureLogs(() =>
+      runWithContext({}, () => commands.list(undefined, undefined, undefined, true, undefined, "10", undefined)),
+    );
+    const payload = JSON.parse(logs) as {
+      total: number;
+      pagination: { nextCommand?: string | null };
+      items: unknown[];
+    };
+    expect(payload.items).toHaveLength(10);
+    expect(payload.total).toBeGreaterThan(10);
+    expect(payload.pagination.nextCommand).toContain("--offset 10");
   });
 
   it("supports --fields compact mode on skills who", () => {
@@ -945,6 +999,59 @@ describe("skills install --source for a single on-disk skill (bug 2b7fcc09)", ()
       },
     ]);
     expect(JSON.stringify(error.envelope())).not.toContain("SENTINEL_MISSING_SKILL_SOURCE");
+    expect(error.details.cause).toBe("Local skill source not found: [redacted:credential]");
+    expect(error.details.context).toMatchObject({ operation: "skills install", code: "SKILL_SOURCE_NOT_FOUND" });
+    expect(remote?.details.cause).toBe(error.details.cause);
+    expect(JSON.stringify(remote)).not.toContain("SENTINEL_MISSING_SKILL_SOURCE");
+  });
+
+  it("keeps a missing source's nested cause while hiding its private path", async () => {
+    const source = "/private/SENTINEL_NESTED_SKILL_SOURCE";
+    const sourceError = new skillManager.SkillSourceError(
+      "SKILL_SOURCE_NOT_FOUND",
+      `Local skill source not found: ${source}`,
+      {
+        publicMessage: "Local skill source not found.",
+      },
+    );
+    sourceError.cause = Object.assign(new Error("parent directory unavailable"), {
+      code: "ENOENT",
+      syscall: "scandir",
+    });
+    const spy = spyOn(skillManager, "resolveSkillSource").mockImplementation(() => {
+      throw sourceError;
+    });
+    try {
+      const error = expectContractError(() =>
+        runWithContext({}, () =>
+          new SkillsCommands().install(
+            undefined,
+            source,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            true,
+            true,
+            undefined,
+          ),
+        ),
+      );
+      expect(error.details.cause).toBe(
+        "Local skill source not found: [redacted:credential]\nCaused by: parent directory unavailable",
+      );
+      expect(error.details.context).toMatchObject({
+        operation: "skills install",
+        code: "SKILL_SOURCE_NOT_FOUND",
+        syscall: "scandir",
+      });
+      const { remote } = await throughRemoteGateway(error);
+      expect(remote?.details.cause).toBe(error.details.cause);
+      expect(JSON.stringify(error.envelope())).not.toContain("SENTINEL_NESTED_SKILL_SOURCE");
+      expect(JSON.stringify(remote)).not.toContain("SENTINEL_NESTED_SKILL_SOURCE");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("maps an already-installed skill to SKILL_ALREADY_INSTALLED pointing at grant", async () => {
@@ -1132,8 +1239,9 @@ describe("skills install --source for a single on-disk skill (bug 2b7fcc09)", ()
         approved: false,
         reason:
           "SKILL_NOT_AUTHORIZED: Skill 'other-skill' is not authorized for agent 'loop-agent'. " +
-          "Install it into Ravi if needed ('ravi skills install --source <skill-dir>'), then grant it " +
-          "('ravi skills grant loop-agent other-skill').",
+          "It is not in the Ravi catalog or installed: install it ('ravi skills install --source <skill-dir>'), " +
+          "then grant it ('ravi skills grant loop-agent other-skill'). Installing and granting need " +
+          "mutate:skills:install and mutate:skills:grant; if this agent cannot run them, ask an operator.",
       });
       const grantedRead = await services.authorizeCommandExecution({ command: `head -20 ${findSkillFile}`, input: {} });
       expect(String(grantedRead.reason ?? "")).not.toStartWith("SKILL_NOT_AUTHORIZED");
@@ -1192,5 +1300,185 @@ describe("skills install --source for a single on-disk skill (bug 2b7fcc09)", ()
     await expect(
       services.authorizeCommandExecution({ command: "cat ~/.agents/skills/find-skills/SKILL.md", input: {} }),
     ).resolves.toEqual({ approved: false, reason: formatSkillNotAuthorizedReason("find-skills", agentId) });
+  });
+});
+
+describe("skills show --file", () => {
+  const BASES_REFERENCE = "references/views-access-forms.md";
+
+  function catalogBases() {
+    const bases = skillManager.listCatalogSkills().find((skill) => skill.name === "bases");
+    expect(bases).toBeDefined();
+    return bases!;
+  }
+
+  it("prints one reference with the skill header first and the file list last", () => {
+    const reference = catalogBases().files!.find((file) => file.path === BASES_REFERENCE)!;
+    const output = captureLogs(() =>
+      runWithContext({}, () => new SkillsCommands().show("bases", undefined, undefined, false, BASES_REFERENCE)),
+    );
+    const lines = output.split("\n");
+    expect(lines.slice(0, 2)).toEqual(["# bases", `File: ${BASES_REFERENCE}`]);
+    expect(output).toContain(reference.content.trimEnd());
+    expect(output).not.toContain("name: bases");
+    const last = lines.at(-1)!;
+    expect(last).toStartWith("Files in this skill: SKILL.md, references/");
+    expect(last).toContain(BASES_REFERENCE);
+  });
+
+  it("prints only the file's bytes with --raw, so a skeleton can be copied with a redirect", () => {
+    const reference = catalogBases().files!.find((file) => file.path === BASES_REFERENCE)!;
+    const writes: string[] = [];
+    const originalWrite = process.stdout.write;
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      writes.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stdout.write;
+    let logs = "";
+    try {
+      logs = captureLogs(() =>
+        runWithContext({}, () =>
+          new SkillsCommands().show("bases", undefined, undefined, false, BASES_REFERENCE, true),
+        ),
+      );
+    } finally {
+      process.stdout.write = originalWrite;
+    }
+    expect(writes.join("")).toBe(reference.content);
+    expect(logs).toBe("");
+  });
+
+  it("adds files[] to --json and file{} with --file, keeping the skill record", () => {
+    const bases = catalogBases();
+    const plain = syncShow(
+      withoutLogs(() => runWithContext({}, () => new SkillsCommands().show("bases", undefined, undefined, true))),
+    );
+    expect(plain.skill.content).toBe(bases.content);
+    expect(plain.files[0]).toBe("SKILL.md");
+    expect(plain.files).toContain(BASES_REFERENCE);
+    expect(plain).not.toHaveProperty("file");
+
+    const payload = syncShow(
+      withoutLogs(() =>
+        runWithContext({}, () =>
+          new SkillsCommands().show("bases", undefined, undefined, true, `./${BASES_REFERENCE}`),
+        ),
+      ),
+    );
+    expect(payload.skill).toMatchObject({ name: "bases", content: bases.content });
+    expect(payload.files).toEqual(plain.files);
+    expect(payload.file).toEqual({
+      path: BASES_REFERENCE,
+      content: bases.files!.find((file) => file.path === BASES_REFERENCE)!.content,
+    });
+  });
+
+  it("rejects an unknown file and lists the skill's files, also through the remote gateway", async () => {
+    const error = expectContractError(() =>
+      runWithContext({}, () =>
+        new SkillsCommands().show("bases", undefined, undefined, true, "references/nao-existe.md"),
+      ),
+    );
+    expect(error).toMatchObject({ code: "SKILL_FILE_NOT_FOUND", exitCode: 1, op: "skills show" });
+    const envelope = error.envelope().error;
+    expect(envelope.message).toBe("File not found in skill bases: references/nao-existe.md");
+    expect(envelope.files).toContain(BASES_REFERENCE);
+    const issueMessages = (envelope.issues as Array<{ message: string }>).map((issue) => issue.message);
+    expect(issueMessages.some((message) => message.startsWith("Files in this skill: SKILL.md, "))).toBe(true);
+    expect(issueMessages.join(" ")).toContain(BASES_REFERENCE);
+
+    const { remote } = await throughRemoteGateway(error);
+    expect(remote?.message).toBe("file: File not found in skill bases: references/nao-existe.md");
+    const remoteIssues = (remote?.envelope().error.issues ?? []) as Array<{ message: string }>;
+    expect(remoteIssues.map((issue) => issue.message).join(" ")).toContain(BASES_REFERENCE);
+  });
+
+  it("rejects absolute and parent-relative paths as usage errors", () => {
+    for (const path of ["/etc/passwd", "../pages/SKILL.md", "references/../../pages/SKILL.md", "C:\\x.md"]) {
+      const error = expectContractError(() =>
+        runWithContext({}, () => new SkillsCommands().show("bases", undefined, undefined, true, path)),
+      );
+      expect(error).toMatchObject({ code: "SKILL_FILE_INVALID", exitCode: 2 });
+      expect(error.envelope().error.files).toContain("SKILL.md");
+    }
+  });
+
+  it("reads a source skill from disk without following links out of it", () => {
+    const root = mkdtempSync(join(tmpdir(), "skills-show-file-"));
+    try {
+      const dir = writeSkillDir(root, "demo-files", "Demo with references");
+      mkdirSync(join(dir, "references"), { recursive: true });
+      writeFileSync(join(dir, "references", "guia.md"), "# Guia\n\nconteudo\n");
+      writeFileSync(join(dir, ".env"), "SECRET=1\n");
+      writeFileSync(join(root, "outside.md"), "outside\n");
+      symlinkSync(join(root, "outside.md"), join(dir, "references", "fora.md"));
+
+      const payload = syncShow(
+        withoutLogs(() =>
+          runWithContext({}, () => new SkillsCommands().show("demo-files", dir, undefined, true, "references/guia.md")),
+        ),
+      );
+      expect(payload.files).toEqual(["SKILL.md", "references/guia.md"]);
+      expect(payload.file).toEqual({ path: "references/guia.md", content: "# Guia\n\nconteudo\n" });
+
+      for (const hidden of ["references/fora.md", ".env"]) {
+        const error = expectContractError(() =>
+          runWithContext({}, () => new SkillsCommands().show("demo-files", dir, undefined, true, hidden)),
+        );
+        expect(error).toMatchObject({ code: "SKILL_FILE_NOT_FOUND", exitCode: 1 });
+        expect(error.envelope().error.files).toEqual(["SKILL.md", "references/guia.md"]);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("checks the agent allowlist before reading a file", () => {
+    const agentId = "skills-show-file-agent";
+    dbCreateAgent({ id: agentId, cwd: "/tmp/skills-show-file-agent" });
+    withoutLogs(() =>
+      runWithContext({}, () => new SkillsCommands().grant(agentId, KNOWN_CATALOG_SKILL, undefined, true)),
+    );
+
+    // Not `bases`: the bootstrap floor reads Bases views, and whoever runs a
+    // bases command can read its skill.
+    const denied = expectContractError(() =>
+      runWithContext({ transport: "tool", agentId }, () =>
+        new SkillsCommands().show("cron", undefined, undefined, true, "references/nao-existe.md"),
+      ),
+    );
+    expect(denied.code).toBe("SKILL_NOT_AUTHORIZED");
+
+    const solucoes = syncShow(
+      withoutLogs(() =>
+        runWithContext({ transport: "tool", agentId }, () =>
+          new SkillsCommands().show("solucoes", undefined, undefined, true, "references/casos.md"),
+        ),
+      ),
+    );
+    expect(solucoes.file?.path).toBe("references/casos.md");
+  });
+
+  it("marks the skill loaded from a --file read, text or JSON", () => {
+    const command = `ravi skills show bases --file ${BASES_REFERENCE}`;
+    const text = captureLogs(() =>
+      runWithContext({}, () => new SkillsCommands().show("bases", undefined, undefined, false, BASES_REFERENCE)),
+    );
+    const json = withoutLogs(() =>
+      runWithContext({}, () => new SkillsCommands().show("bases", undefined, undefined, true, BASES_REFERENCE)),
+    );
+    for (const [toolInput, output] of [
+      [{ command }, text],
+      [{ command: `${command} --json` }, JSON.stringify(json)],
+    ] as const) {
+      const loaded = markLoadedFromRaviSkillToolCall(buildSkillVisibilitySnapshot([], 1), {
+        provider: "grok",
+        toolName: "Bash",
+        toolInput,
+        output,
+        now: 2,
+      });
+      expect(loaded.loadedSkills).toEqual(["bases"]);
+    }
   });
 });

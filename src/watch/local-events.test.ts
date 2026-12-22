@@ -1,5 +1,24 @@
 import { describe, expect, it } from "bun:test";
-import { deriveLocalGitHubEvents, type LocalWatchSnapshot } from "./local-events.js";
+import {
+  deriveLocalGitHubEvents,
+  PULL_REQUEST_COMMENT_EVENT,
+  type LocalCommentObservation,
+  type LocalWatchSnapshot,
+  WORKFLOW_CONCLUSIONS_WITH_OUTCOME_EVENT,
+} from "./local-events.js";
+
+function comment(overrides: Partial<LocalCommentObservation> = {}): LocalCommentObservation {
+  return {
+    key: "issue:9",
+    id: 9,
+    number: 1,
+    url: "https://github.com/o/r/pull/1#issuecomment-9",
+    body: "olha o CI",
+    author: "luis",
+    updatedAt: "2026-10-22T19:00:00Z",
+    ...overrides,
+  };
+}
 
 function snapshotWith(input: {
   pullRequests?: Array<{ number: number; title?: string; draft?: boolean; headSha?: string }>;
@@ -175,6 +194,64 @@ describe("local github watch events", () => {
     expect(second.events).toEqual([]);
   });
 
+  it("lists exactly the conclusions whose run emits an outcome event beside workflow_run.completed", () => {
+    // A consumer that listens to both event types hears these runs twice. It reads the
+    // list instead of copying it, so the two cannot drift apart.
+    const previous = snapshotWith({ workflowRuns: [{ id: 7, status: "in_progress", conclusion: null }] });
+    const conclusions = [
+      "success",
+      "failure",
+      "timed_out",
+      "startup_failure",
+      "cancelled",
+      "action_required",
+      "neutral",
+      "skipped",
+      "stale",
+    ];
+
+    for (const conclusion of conclusions) {
+      const current = snapshotWith({ workflowRuns: [{ id: 7, status: "completed", conclusion }] });
+      const types = deriveLocalGitHubEvents("o/r", { previous, current, departed: {} }).events.map(
+        (event) => event.eventType,
+      );
+      const hasOutcomeEvent = WORKFLOW_CONCLUSIONS_WITH_OUTCOME_EVENT.includes(conclusion);
+
+      expect(types).toContain("workflow_run.completed");
+      expect(types).toHaveLength(hasOutcomeEvent ? 2 : 1);
+    }
+    expect([...WORKFLOW_CONCLUSIONS_WITH_OUTCOME_EVENT].sort()).toEqual([
+      "cancelled",
+      "failure",
+      "startup_failure",
+      "success",
+      "timed_out",
+    ]);
+  });
+
+  it("carries the run's url and head commit, so the follow can link the CI result", () => {
+    const run = {
+      id: 9,
+      name: "CI",
+      status: "in_progress",
+      conclusion: null,
+      url: "https://github.com/o/r/actions/runs/9",
+      headSha: "abc123",
+    };
+    const previous: LocalWatchSnapshot = { version: 1, pullRequests: {}, workflowRuns: { "9": run } };
+    const current: LocalWatchSnapshot = {
+      version: 1,
+      pullRequests: {},
+      workflowRuns: { "9": { ...run, status: "completed", conclusion: "success" } },
+    };
+    const events = deriveLocalGitHubEvents("o/r", { previous, current, departed: {} }).events;
+    expect(events.length).toBeGreaterThan(0);
+    for (const event of events) {
+      expect(event.payload.url).toBe("https://github.com/o/r/actions/runs/9");
+      expect(event.payload.headSha).toBe("abc123");
+    }
+  });
+
   it("ignores workflow runs that are still in flight", () => {
     const result = deriveLocalGitHubEvents("o/r", {
       previous: snapshotWith({ workflowRuns: [] }),
@@ -183,5 +260,237 @@ describe("local github watch events", () => {
     });
 
     expect(result.events).toEqual([]);
+  });
+
+  it("emits a new PR comment once, with enough payload for the follow filter", () => {
+    const current = snapshotWith({ pullRequests: [{ number: 1 }] });
+    const observed = [comment()];
+
+    const first = deriveLocalGitHubEvents("o/r", {
+      previous: { ...current, comments: {} },
+      current,
+      departed: {},
+      comments: observed,
+    });
+    expect(first.events.map((event) => event.eventType)).toEqual([PULL_REQUEST_COMMENT_EVENT]);
+    // O filtro do follow casa por repository + number (ou pull_request.number).
+    expect(first.events[0]!.payload).toMatchObject({
+      repository: "o/r",
+      number: 1,
+      pull_request: { number: 1 },
+      commentId: 9,
+      author: "luis",
+      url: "https://github.com/o/r/pull/1#issuecomment-9",
+    });
+    // O estado guarda só a identidade: corpo de terceiro não vai pro snapshot.
+    expect(first.snapshot.comments).toEqual({ "issue:9": { updatedAt: "2026-10-22T19:00:00Z" } });
+
+    // Mesmo id de novo (edição/relido) não é comentário novo.
+    const second = deriveLocalGitHubEvents("o/r", {
+      previous: first.snapshot,
+      current,
+      departed: {},
+      comments: [comment({ updatedAt: "2026-10-22T20:00:00Z", body: "editado" })],
+    });
+    expect(second.events).toEqual([]);
+  });
+
+  it("treats a snapshot from before comment reading as baseline, not as a burst", () => {
+    const current = snapshotWith({ pullRequests: [{ number: 1 }] });
+    const legacyPrevious = snapshotWith({ pullRequests: [{ number: 1 }] });
+    delete legacyPrevious.comments;
+
+    const result = deriveLocalGitHubEvents("o/r", {
+      previous: legacyPrevious,
+      current,
+      departed: {},
+      comments: [comment(), comment({ key: "issue:10", id: 10 })],
+    });
+
+    // Sem isso, o primeiro tick depois do deploy despejaria os últimos 100
+    // comentários do repo como se todos tivessem acabado de acontecer.
+    expect(result.events).toEqual([]);
+    expect(Object.keys(result.snapshot.comments ?? {}).sort()).toEqual(["issue:10", "issue:9"]);
+  });
+
+  it("keeps the previous comment state when the tick could not read comments", () => {
+    const current = snapshotWith({ pullRequests: [{ number: 1 }] });
+    const previous: LocalWatchSnapshot = { ...current, comments: { "issue:9": { updatedAt: "x" } } };
+
+    const result = deriveLocalGitHubEvents("o/r", { previous, current, departed: {} });
+
+    expect(result.events).toEqual([]);
+    expect(result.snapshot.comments).toEqual({ "issue:9": { updatedAt: "x" } });
+  });
+
+  it("does not replay a comment that left the recent window and came back", () => {
+    const current = snapshotWith({ pullRequests: [{ number: 1 }] });
+    const baseline = deriveLocalGitHubEvents("o/r", {
+      previous: null,
+      current,
+      departed: {},
+      comments: [comment()],
+    });
+
+    // PR fecha: o comentário sai da janela recente e o próximo snapshot não o vê.
+    const withoutComments = deriveLocalGitHubEvents("o/r", {
+      previous: baseline.snapshot,
+      current,
+      departed: {},
+      comments: [],
+    });
+    expect(Object.keys(withoutComments.snapshot.comments ?? {})).toEqual(["issue:9"]);
+
+    // PR reabre e o mesmo comentário reaparece na janela: não é comentário novo.
+    const reopened = deriveLocalGitHubEvents("o/r", {
+      previous: withoutComments.snapshot,
+      current,
+      departed: {},
+      comments: [comment({ updatedAt: "2026-10-22T21:00:00Z" })],
+    });
+    expect(reopened.events).toEqual([]);
+  });
+
+  it("bounds the comment state by dropping the oldest entries", () => {
+    const current = snapshotWith({ pullRequests: [{ number: 1 }] });
+    const previous: LocalWatchSnapshot = {
+      ...current,
+      comments: Object.fromEntries(
+        Array.from({ length: 520 }, (_, index) => [
+          `issue:${1000 + index}`,
+          { updatedAt: `2026-10-22T00:00:${String(index % 60).padStart(2, "0")}Z` },
+        ]),
+      ),
+    };
+
+    const result = deriveLocalGitHubEvents("o/r", {
+      previous,
+      current,
+      departed: {},
+      comments: [comment({ updatedAt: "2026-10-22T23:00:00Z" })],
+    });
+
+    const keys = Object.keys(result.snapshot.comments ?? {});
+    expect(keys.length).toBe(500);
+    // O recém-visto sobrevive à poda.
+    expect(keys).toContain("issue:9");
+  });
+});
+
+describe("local github conflict events", () => {
+  type Mergeable = "MERGEABLE" | "CONFLICTING" | undefined;
+  function tracked(prs: Array<{ number: number; mergeable: Mergeable; headSha?: string }>): LocalWatchSnapshot {
+    return {
+      version: 1,
+      mergeableTracked: true,
+      pullRequests: Object.fromEntries(
+        prs.map((pr) => [
+          String(pr.number),
+          {
+            number: pr.number,
+            title: `PR ${pr.number}`,
+            url: `https://x/${pr.number}`,
+            draft: false,
+            baseRefName: "dev",
+            baseSha: "base1",
+            ...(pr.headSha ? { headSha: pr.headSha } : {}),
+            ...(pr.mergeable ? { mergeable: pr.mergeable } : {}),
+          },
+        ]),
+      ),
+      workflowRuns: {},
+    };
+  }
+
+  /** Runs readings through the derivation the way the poller does, feeding each snapshot into the next tick. */
+  function run(readings: LocalWatchSnapshot[]): string[][] {
+    let previous: LocalWatchSnapshot | null = null;
+    const perTick: string[][] = [];
+    for (const current of readings) {
+      const result = deriveLocalGitHubEvents("o/r", { previous, current, departed: {} });
+      perTick.push(result.events.map((event) => event.eventType));
+      previous = result.snapshot;
+    }
+    return perTick;
+  }
+
+  it("announces a PR that stops merging into its base, with what the owner needs to fix it", () => {
+    const result = deriveLocalGitHubEvents("o/r", {
+      previous: tracked([{ number: 7, mergeable: "MERGEABLE", headSha: "h1" }]),
+      current: tracked([{ number: 7, mergeable: "CONFLICTING", headSha: "h1" }]),
+      departed: {},
+    });
+    expect(result.events).toEqual([
+      {
+        eventType: "pull_request.conflict",
+        payload: {
+          repository: "o/r",
+          number: 7,
+          pull_request: { number: 7 },
+          title: "PR 7",
+          url: "https://x/7",
+          draft: false,
+          headSha: "h1",
+          mergeable: "CONFLICTING",
+          baseRefName: "dev",
+          baseSha: "base1",
+        },
+      },
+    ]);
+  });
+
+  it("announces one conflict while GitHub recomputes, and the resolution once it merges again", () => {
+    // UNKNOWN (GitHub still computing after a push) keeps the last known state.
+    expect(
+      run([
+        tracked([{ number: 7, mergeable: "MERGEABLE" }]),
+        tracked([{ number: 7, mergeable: "CONFLICTING" }]),
+        tracked([{ number: 7, mergeable: undefined }]),
+        tracked([{ number: 7, mergeable: "CONFLICTING" }]),
+        tracked([{ number: 7, mergeable: undefined }]),
+        tracked([{ number: 7, mergeable: "MERGEABLE" }]),
+        tracked([{ number: 7, mergeable: "MERGEABLE" }]),
+        tracked([{ number: 7, mergeable: "CONFLICTING" }]),
+      ]),
+    ).toEqual([
+      [],
+      ["pull_request.conflict"],
+      [],
+      [],
+      [],
+      ["pull_request.conflict_resolved"],
+      [],
+      ["pull_request.conflict"],
+    ]);
+  });
+
+  it("announces a conflict first known after a stretch of unknown readings", () => {
+    expect(
+      run([
+        tracked([{ number: 7, mergeable: undefined }]),
+        tracked([{ number: 7, mergeable: undefined }]),
+        tracked([{ number: 7, mergeable: "CONFLICTING" }]),
+      ]),
+    ).toEqual([[], [], ["pull_request.conflict"]]);
+  });
+
+  it("announces a PR that is already in conflict when it first appears", () => {
+    expect(run([tracked([]), tracked([{ number: 8, mergeable: "CONFLICTING" }])])).toEqual([
+      [],
+      ["pull_request.opened", "pull_request.conflict"],
+    ]);
+  });
+
+  it("treats a snapshot from before conflicts were tracked as a baseline", () => {
+    // Upgrading must not announce every PR already in conflict as if it had just happened.
+    const legacy = snapshotWith({ pullRequests: [{ number: 7 }] });
+    const result = deriveLocalGitHubEvents("o/r", {
+      previous: legacy,
+      current: tracked([{ number: 7, mergeable: "CONFLICTING" }]),
+      departed: {},
+    });
+    expect(result.events).toEqual([]);
+    expect(result.snapshot.mergeableTracked).toBe(true);
+    expect(result.snapshot.pullRequests["7"]?.mergeable).toBe("CONFLICTING");
   });
 });

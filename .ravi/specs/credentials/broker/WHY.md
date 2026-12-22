@@ -27,15 +27,17 @@ Reason:
 - An actor may be allowed to use a credential for one action but not destructive
   actions.
 
-## Why Approval Before Secret Resolution
+## Why Refuse Before Secret Resolution
 
-Sensitive actions request approval before resolving the secret.
+A sensitive action from an agent turn is refused before the secret is
+resolved, and nobody is asked in a chat (owner decision, 04/12/2026: "ou
+passa, ou falha"); from the operator's terminal it runs.
 
 Reason:
 
-- Approval should cover intent before secret material enters process scope.
-- Denied actions should never touch backend secret values.
-- Audit can distinguish denied intent from failed provider execution.
+- The decision is made before secret material enters process scope.
+- Refused actions never touch backend secret values.
+- Audit distinguishes refused intent (`refused_in_turn`) from failed provider execution.
 
 ## Why Provider Adapters
 

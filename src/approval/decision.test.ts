@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { evaluateApprovalInboundEvent } from "./decision.js";
-import { SLACK_APPROVAL_ACTION_APPROVE } from "./slack-blocks.js";
-import { attachApprovalRequestMessageId, createApprovalRequest } from "./store.js";
+import {
+  SLACK_APPROVAL_ACTION_APPROVE,
+  SLACK_PERMISSION_GRANT_ACTION_EXACT,
+  SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
+  SLACK_PERMISSION_GRANT_ACTION_IGNORE,
+  SLACK_PERMISSION_GRANT_ACTION_SCOPE,
+} from "./slack-blocks.js";
+import { attachApprovalRequestMessageId, createApprovalRequest, recordApprovalDeliveries } from "./store.js";
 import {
   APPROVAL_TEST_NOW_MS,
   APPROVAL_TEST_SLACK_OWNER_USER,
@@ -166,5 +172,94 @@ describe("approval inbound decision", () => {
         APPROVAL_TEST_NOW_MS + 1_000,
       ),
     ).toMatchObject({ kind: "ignore", reason: "unauthorized_grantor" });
+  });
+});
+
+describe("grant buttons on an approval request", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-approval-grant-decision-");
+    seedApprovalContact({
+      phone: APPROVAL_TEST_WA_OWNER_PHONE,
+      name: "Admin",
+      tags: ["permission.admin"],
+      slack: { userId: APPROVAL_TEST_SLACK_OWNER_USER, instanceId: "main" },
+    });
+    // A live approval request whose private card went to the admin, as a
+    // runtime denial card did before runtime turns stopped asking in the chat.
+    createApprovalRequest({
+      id: "req_grant",
+      type: "permission",
+      channel: "slack",
+      accountId: "main",
+      chatId: "C123",
+      instanceId: "main",
+      permission: "use",
+      objectType: "tool",
+      objectId: "Bash",
+      createdAt: APPROVAL_TEST_NOW_MS,
+      expiresAt: APPROVAL_TEST_NOW_MS + 9_000,
+    });
+    attachApprovalRequestMessageId("req_grant", "msg_grant");
+    recordApprovalDeliveries("req_grant", [
+      {
+        userId: APPROVAL_TEST_SLACK_OWNER_USER,
+        kind: "ephemeral",
+        chatId: "C123",
+        messageId: "eph_admin",
+        createdAt: APPROVAL_TEST_NOW_MS,
+      },
+    ]);
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  it("decides nothing: only the approve and reject buttons decide an approval request", () => {
+    for (const actionId of [
+      SLACK_PERMISSION_GRANT_ACTION_FULL_ACCESS,
+      SLACK_PERMISSION_GRANT_ACTION_EXACT,
+      SLACK_PERMISSION_GRANT_ACTION_SCOPE,
+      SLACK_PERMISSION_GRANT_ACTION_IGNORE,
+    ]) {
+      for (const value of ["req_grant", "req_grant|chat"]) {
+        const evaluation = evaluateApprovalInboundEvent(
+          {
+            topic: "ravi.inbound.interaction",
+            data: {
+              accountId: "main",
+              channelId: "C123",
+              messageTs: "eph_admin",
+              responseUrlId: "resp_grant",
+              userId: APPROVAL_TEST_SLACK_OWNER_USER,
+              actionId,
+              value,
+              selectedOption: value,
+            },
+          },
+          APPROVAL_TEST_NOW_MS + 1_000,
+        );
+        expect(evaluation, `${actionId} ${value}`).toEqual({ kind: "ignore", reason: "unrelated_event" });
+      }
+    }
+    // The same person's approve button still decides it.
+    expect(
+      evaluateApprovalInboundEvent(
+        {
+          topic: "ravi.inbound.interaction",
+          data: {
+            accountId: "main",
+            channelId: "C123",
+            messageTs: "eph_admin",
+            responseUrlId: "resp_grant",
+            userId: APPROVAL_TEST_SLACK_OWNER_USER,
+            actionId: SLACK_APPROVAL_ACTION_APPROVE,
+            value: "req_grant",
+          },
+        },
+        APPROVAL_TEST_NOW_MS + 1_000,
+      ),
+    ).toMatchObject({ kind: "decide", decision: "approved" });
   });
 });

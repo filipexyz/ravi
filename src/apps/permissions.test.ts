@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { runWithContext, type ToolContext } from "../cli/context.js";
+import { createRuntimeContext, issueRuntimeContext, revokeRuntimeContext } from "../runtime/context-registry.js";
 import type { ContextCapability, ContextRecord } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { receiptPath } from "./store/receipts.js";
 import {
   flushPermissionAuditEvents,
   listPermissionDenials,
@@ -47,6 +51,12 @@ function contextWith(capabilities: ContextCapability[]): ToolContext {
   return { agentId: "dev", context };
 }
 
+/** A context issued with no agent anywhere: not on the tool context and not on the record (the voice device key). */
+function contextWithNoAgent(capabilities: ContextCapability[]): ToolContext {
+  const { agentId: _recordAgent, ...record } = contextWith(capabilities).context as ContextRecord;
+  return { context: record as ContextRecord };
+}
+
 describe("app permission gate", () => {
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-app-permissions-test-");
@@ -76,11 +86,142 @@ describe("app permission gate", () => {
     expect(canExecuteApp("apps")).toBe(true);
   });
 
+  it("hides a store app from an agent that holds a wildcard grant, and not from a context with no agent", () => {
+    // An install receipt that cannot be read fails closed: the app stays hidden from agents (spec apps/store).
+    const path = receiptPath("blog");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "not a receipt");
+    const wildcard = [appCapability("use", "*"), appCapability("execute", "*")];
+    runWithContext(contextWith(wildcard), () => {
+      expect(canUseApp("blog")).toBe(false);
+      expect(canExecuteApp("blog")).toBe(false);
+      // An app that is not a store app is not hidden by it.
+      expect(canUseApp("alpha")).toBe(true);
+    });
+    // The gate is about which AGENT an app is exposed to: a context issued with no agent has none to be exposed to and
+    // is judged by what it carries, as before.
+    runWithContext(contextWithNoAgent(wildcard), () => {
+      expect(canUseApp("blog")).toBe(true);
+    });
+  });
+
+  it("a context issued with no agent (the voice device key) gets the apps it carries, not every app", () => {
+    runWithContext(contextWithNoAgent([appCapability("use", "alpha")]), () => {
+      expect(canUseApp("alpha")).toBe(true);
+      expect(canUseApp("beta")).toBe(false);
+      expect(canExecuteApp("alpha")).toBe(false);
+      expect(filterVisibleAppManifests([{ id: "alpha" }, { id: "beta" }] as never).map((record) => record.id)).toEqual([
+        "alpha",
+      ]);
+    });
+    // And with nothing in it, it gets none: before, it was read as the local operator and got them all.
+    runWithContext(contextWithNoAgent([]), () => {
+      expect(canUseApp("alpha")).toBe(false);
+      expect(canExecuteApp("alpha")).toBe(false);
+    });
+  });
+
   it("denies an agent with no app grant (fail closed)", () => {
     runWithContext(AGENT_CONTEXT, () => {
       expect(canUseApp("apps")).toBe(false);
       expect(canExecuteApp("apps")).toBe(false);
       expect(() => assertCanUseApp("apps")).toThrow("App not found: apps");
+    });
+  });
+
+  it("lets the apps app list what its caller can see, not what its own credential holds", () => {
+    // `apps.list` runs `ravi apps list` under a child credential that carries only the app's own `context.allow`
+    // (`execute:group:apps`), so a per-app `use:app:<id>` check against the child hid every app.
+    const parent = createRuntimeContext({
+      kind: "test-runtime",
+      agentId: "main",
+      capabilities: [
+        appCapability("use", "alpha"),
+        appCapability("use", "apps"),
+        { permission: "execute", objectType: "group", objectId: "apps" },
+      ],
+    });
+    const child = issueRuntimeContext({
+      parent,
+      cliName: "app:apps",
+      kind: "app-runtime",
+      capabilities: [{ permission: "execute", objectType: "group", objectId: "apps" }],
+      inheritCapabilities: false,
+      metadata: { appId: "apps", operationId: "apps.list", source: "app-router" },
+    });
+    runWithContext({ agentId: "main", context: child }, () => {
+      expect(canUseApp("alpha")).toBe(true);
+      expect(canUseApp("apps")).toBe(true);
+      // The caller's own limits still apply: no grant on `beta`, no visibility for the child either.
+      expect(canUseApp("beta")).toBe(false);
+      expect(canExecuteApp("alpha")).toBe(false);
+    });
+  });
+
+  it("stops borrowing the parent's discovery once the apps child is revoked", () => {
+    const parent = createRuntimeContext({
+      kind: "test-runtime",
+      agentId: "main",
+      capabilities: [appCapability("use", "alpha"), { permission: "execute", objectType: "group", objectId: "apps" }],
+    });
+    const child = issueRuntimeContext({
+      parent,
+      cliName: "app:apps",
+      kind: "app-runtime",
+      capabilities: [{ permission: "execute", objectType: "group", objectId: "apps" }],
+      inheritCapabilities: false,
+      metadata: { appId: "apps", operationId: "apps.list", source: "app-router" },
+    });
+    runWithContext({ agentId: "main", context: child }, () => {
+      expect(canUseApp("alpha")).toBe(true);
+      revokeRuntimeContext(child.contextId, { reason: "test" });
+      expect(canUseApp("alpha")).toBe(false);
+      expect(() => assertCanRunAppOperation("alpha", "list", false)).toThrow(/requires use on app:alpha/);
+    });
+  });
+
+  describe("the apps-child rule borrows only `use`, only for the apps app's app-runtime child", () => {
+    const groupApps = { permission: "execute", objectType: "group", objectId: "apps" };
+
+    function parentWithBetaAndAlpha() {
+      return createRuntimeContext({
+        kind: "test-runtime",
+        agentId: "main",
+        capabilities: [appCapability("use", "beta"), appCapability("execute", "alpha"), groupApps],
+      });
+    }
+
+    function childOf(parent: ContextRecord, kind: string, appId: string) {
+      return issueRuntimeContext({
+        parent,
+        cliName: `app:${appId}`,
+        kind,
+        capabilities: [groupApps],
+        inheritCapabilities: false,
+        metadata: { appId, operationId: `${appId}.run`, source: "app-router" },
+      });
+    }
+
+    it("does not lend the parent to another app's child", () => {
+      const child = childOf(parentWithBetaAndAlpha(), "app-runtime", "other");
+      runWithContext({ agentId: "main", context: child }, () => {
+        expect(canUseApp("beta")).toBe(false);
+      });
+    });
+
+    it("does not lend the parent to a non-app-runtime child that names the apps app", () => {
+      const child = childOf(parentWithBetaAndAlpha(), "cli-runtime", "apps");
+      runWithContext({ agentId: "main", context: child }, () => {
+        expect(canUseApp("beta")).toBe(false);
+      });
+    });
+
+    it("lends `use` to the apps child and never `execute`", () => {
+      const child = childOf(parentWithBetaAndAlpha(), "app-runtime", "apps");
+      runWithContext({ agentId: "main", context: child }, () => {
+        expect(canUseApp("beta")).toBe(true);
+        expect(canExecuteApp("alpha")).toBe(false);
+      });
     });
   });
 

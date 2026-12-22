@@ -1,0 +1,10 @@
+{"v":2,"t":"req","id":"i1","op":"connect","args":{}}
+{"v":1,"t":"req","id":"i2","op":"connect","args":{"extra":true}}
+{"v":1,"t":"req","id":"i3","op":"sendText","args":{"to":"not-a-jid","text":"x"}}
+{"v":1,"t":"req","id":"i4","op":"sendText","args":{"to":"5511900000002@s.whatsapp.net","text":""}}
+{"v":1,"t":"req","id":"i5","op":"nope","args":{}}
+{"v":1,"t":"evt","eventId":"e90","ev":"message","at":1796070100000,"ack":false,"data":{"chat":"5511900000002@s.whatsapp.net","messageId":"X","timestamp":1,"sender":{"jid":"5511900000002@s.whatsapp.net"},"isGroup":false,"isFromMe":false,"addressingMode":"pn","ingestMode":"realtime","body":{"type":"text","text":"ack must be true for message"}}}
+{"v":1,"t":"evt","eventId":"e91","ev":"message","at":1796070100000,"ack":true,"data":{"chat":"5511900000002@s.whatsapp.net","messageId":"X","timestamp":1,"sender":{"jid":"5511900000002@s.whatsapp.net"},"isGroup":false,"isFromMe":false,"addressingMode":"phone","ingestMode":"realtime","body":{"type":"text","text":"bad addressing mode"}}}
+{"v":1,"t":"res","id":"i6","op":"sendText","ok":true,"result":{"messageId":"X"}}
+{"v":1,"t":"ack","eventId":"e1","status":"maybe"}
+{"v":1,"t":"hello","from":"host","protocol":"other.protocol","version":1}

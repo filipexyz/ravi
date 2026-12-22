@@ -1,10 +1,13 @@
+import { configureStateJournalMode, initializeStateSchema } from "../db/schema-owner.js";
+import { assertDatabaseTargetAllowed, openStateDatabase } from "../db/state-boundary.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { Database, type SQLQueryBindings } from "bun:sqlite";
+import { dirname } from "node:path";
+import { type Database, type SQLQueryBindings } from "bun:sqlite";
 import { executeWrite, resetWriteCounter } from "../db/write-retry.js";
 import { buildSqlWhereClause, countRows, normalizeLimitOffsetPage } from "../utils/pagination.js";
-import { getRaviStateDir } from "../utils/paths.js";
+import { getCredentialsDbPath } from "../db/state-paths.js";
+export { getCredentialsDbPath } from "../db/state-paths.js";
 import type {
   CredentialAuditEvent,
   CredentialAuditEventInput,
@@ -24,7 +27,21 @@ interface CredentialConnectionRow {
   status: string;
   created_at: number;
   updated_at: number;
+  owner: string | null;
+  purpose: string | null;
+  rotated_at: number | null;
+  expires_at: number | null;
+  disabled_at: number | null;
 }
+
+/** Lifecycle columns added after the first schema; nullable, never a secret. */
+const LIFECYCLE_COLUMNS = [
+  ["owner", "TEXT"],
+  ["purpose", "TEXT"],
+  ["rotated_at", "INTEGER"],
+  ["expires_at", "INTEGER"],
+  ["disabled_at", "INTEGER"],
+] as const;
 
 interface CredentialDbHandle {
   db: Database;
@@ -47,6 +64,12 @@ export interface UpsertCredentialConnectionInput {
   scopes?: string[];
   status?: CredentialConnectionStatus;
   now?: number;
+  /** Lifecycle metadata. `undefined` keeps what is stored; `null` clears it. */
+  owner?: string | null;
+  purpose?: string | null;
+  expiresAt?: number | null;
+  /** Set when a new secret value was written for an existing connection. */
+  rotatedAt?: number | null;
 }
 
 export interface ListCredentialConnectionsInput {
@@ -55,10 +78,6 @@ export interface ListCredentialConnectionsInput {
   includeDisabled?: boolean;
   limit?: number | string | null;
   offset?: number | string | null;
-}
-
-export function getCredentialsDbPath(env: NodeJS.ProcessEnv = process.env): string {
-  return env.RAVI_CREDENTIALS_DB_PATH?.trim() || join(getRaviStateDir(env), "credentials.db");
 }
 
 export function ensureCredentialTables(options: CredentialStoreOptions = {}): void {
@@ -136,23 +155,52 @@ export function upsertCredentialConnection(
   executeWrite(
     getCredentialDb(options),
     (db) => {
-      const existing = db.prepare("SELECT created_at FROM credential_connections WHERE id = ?").get(id) as
-        | { created_at: number }
+      const existing = db
+        .prepare(
+          "SELECT created_at, status, owner, purpose, rotated_at, expires_at, disabled_at FROM credential_connections WHERE id = ?",
+        )
+        .get(id) as
+        | Pick<
+            CredentialConnectionRow,
+            "created_at" | "status" | "owner" | "purpose" | "rotated_at" | "expires_at" | "disabled_at"
+          >
         | undefined;
+      const lifecycle = mergeLifecycle(existing, input, status, now);
       db.prepare(
         `
         INSERT INTO credential_connections (
-          id, provider, connection, label, backend, secret_ref, status, created_at, updated_at
+          id, provider, connection, label, backend, secret_ref, status, created_at, updated_at,
+          owner, purpose, rotated_at, expires_at, disabled_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(provider, connection) DO UPDATE SET
           label = excluded.label,
           backend = excluded.backend,
           secret_ref = excluded.secret_ref,
           status = excluded.status,
-          updated_at = excluded.updated_at
+          updated_at = excluded.updated_at,
+          owner = excluded.owner,
+          purpose = excluded.purpose,
+          rotated_at = excluded.rotated_at,
+          expires_at = excluded.expires_at,
+          disabled_at = excluded.disabled_at
         `,
-      ).run(id, provider, connection, label, backend, secretRef, status, existing?.created_at ?? now, now);
+      ).run(
+        id,
+        provider,
+        connection,
+        label,
+        backend,
+        secretRef,
+        status,
+        existing?.created_at ?? now,
+        now,
+        lifecycle.owner,
+        lifecycle.purpose,
+        lifecycle.rotatedAt,
+        lifecycle.expiresAt,
+        lifecycle.disabledAt,
+      );
       db.prepare("DELETE FROM credential_connection_scopes WHERE connection_id = ?").run(id);
       for (const scope of scopes) {
         db.prepare(
@@ -171,6 +219,64 @@ export function upsertCredentialConnection(
   return saved;
 }
 
+/** Add-only counterpart for remote intake: never rotate a connection as a side effect. */
+export function createCredentialConnectionIfAbsent(
+  input: UpsertCredentialConnectionInput,
+  options: CredentialStoreOptions = {},
+): CredentialConnectionRecord | null {
+  ensureCredentialTables(options);
+  const provider = normalizeCredentialIdentifier(input.provider, "provider");
+  const connection = normalizeCredentialIdentifier(input.connection, "connection");
+  const backend = requireBackend(input.backend);
+  const status = requireConnectionStatus(input.status ?? "active");
+  const scopes = normalizeScopes(input.scopes ?? []);
+  const secretRef = input.secretRef.trim();
+  if (!secretRef) throw new Error("secretRef is required.");
+  const id = credentialConnectionId(provider, connection);
+  const now = input.now ?? Date.now();
+  let created = false;
+  executeWrite(
+    getCredentialDb(options),
+    (db) => {
+      const result = db
+        .prepare(`
+        INSERT INTO credential_connections (
+          id, provider, connection, label, backend, secret_ref, status, created_at, updated_at,
+          owner, purpose, rotated_at, expires_at, disabled_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(provider, connection) DO NOTHING
+      `)
+        .run(
+          id,
+          provider,
+          connection,
+          input.label?.trim() || null,
+          backend,
+          secretRef,
+          status,
+          now,
+          now,
+          normalizeText(input.owner),
+          normalizeText(input.purpose),
+          null,
+          input.expiresAt ?? null,
+          status === "disabled" ? now : null,
+        );
+      created = result.changes === 1;
+      if (!created) return;
+      for (const scope of scopes) {
+        db.prepare("INSERT INTO credential_connection_scopes (id, connection_id, scope) VALUES (?, ?, ?)").run(
+          `ccs_${randomUUID()}`,
+          id,
+          scope,
+        );
+      }
+    },
+    { label: "credentials.create-if-absent" },
+  );
+  return created ? getCredentialConnection(provider, connection, options) : null;
+}
+
 export function setCredentialConnectionStatus(
   provider: string,
   connection: string,
@@ -184,13 +290,16 @@ export function setCredentialConnectionStatus(
   executeWrite(
     getCredentialDb(options),
     (db) => {
+      const now = Date.now();
+      // disabled_at records when the connection went off; re-disabling keeps the first time.
       db.prepare(
         `
         UPDATE credential_connections
-        SET status = ?, updated_at = ?
+        SET status = ?, updated_at = ?,
+          disabled_at = CASE WHEN ? = 'disabled' THEN COALESCE(disabled_at, ?) ELSE NULL END
         WHERE provider = ? AND connection = ?
         `,
-      ).run(normalizedStatus, Date.now(), providerId, connectionId);
+      ).run(normalizedStatus, now, normalizedStatus, now, providerId, connectionId);
     },
     { label: "credentials.status" },
   );
@@ -270,6 +379,68 @@ export function recordCredentialAuditEvent(
   return event;
 }
 
+/**
+ * Last time the broker resolved each connection's secret, from the audit
+ * trail (`result_status = 'secret_resolved'`). Derived, not stored: the broker
+ * hot path writes nothing extra and cannot race the connection `updated_at`
+ * that its host guard compares.
+ */
+export function listCredentialLastUsedAt(options: CredentialStoreOptions = {}): Map<string, number> {
+  ensureCredentialTables(options);
+  const rows = getCredentialDb(options)
+    .prepare(
+      `
+      SELECT provider, connection, MAX(created_at) AS last_used_at
+      FROM credential_audit_events
+      WHERE result_status = 'secret_resolved'
+      GROUP BY provider, connection
+      `,
+    )
+    .all() as Array<{ provider: string; connection: string; last_used_at: number }>;
+  return new Map(rows.map((row) => [`${row.provider}:${row.connection}`, row.last_used_at]));
+}
+
+export function listRecentCredentialAuditEvents(
+  limit: number,
+  options: CredentialStoreOptions = {},
+): CredentialAuditEvent[] {
+  ensureCredentialTables(options);
+  const bounded = Math.max(0, Math.min(Math.trunc(limit), 200));
+  if (bounded === 0) return [];
+  const rows = getCredentialDb(options)
+    .prepare("SELECT * FROM credential_audit_events ORDER BY created_at DESC, id DESC LIMIT ?")
+    .all(bounded) as Array<{
+    id: string;
+    connection_id: string | null;
+    provider: string;
+    connection: string;
+    action: string;
+    actor_context_id: string | null;
+    agent_id: string | null;
+    decision: string;
+    approval_required: number;
+    approval_status: string | null;
+    result_status: string | null;
+    error_code: string | null;
+    created_at: number;
+  }>;
+  return rows.map((row) => ({
+    id: row.id,
+    connectionId: row.connection_id,
+    provider: row.provider,
+    connection: row.connection,
+    action: row.action,
+    actorContextId: row.actor_context_id,
+    agentId: row.agent_id,
+    decision: row.decision,
+    approvalRequired: row.approval_required === 1,
+    approvalStatus: row.approval_status,
+    resultStatus: row.result_status,
+    errorCode: row.error_code,
+    createdAt: row.created_at,
+  }));
+}
+
 export function credentialConnectionId(provider: string, connection: string): string {
   return `${normalizeCredentialIdentifier(provider, "provider")}:${normalizeCredentialIdentifier(connection, "connection")}`;
 }
@@ -291,11 +462,12 @@ export function closeCredentialsDb(): void {
 
 function getCredentialDb(options: CredentialStoreOptions = {}): Database {
   const path = options.dbPath ?? getCredentialsDbPath(options.env);
+  assertDatabaseTargetAllowed(path, { env: options.env });
   if (handle?.path === path) return handle.db;
   handle?.db.close();
   mkdirSync(dirname(path), { recursive: true });
-  const db = new Database(path, { create: true });
-  db.exec("PRAGMA journal_mode = WAL");
+  const db = openStateDatabase(path, { create: true }, { env: options.env });
+  configureStateJournalMode(db);
   db.exec("PRAGMA foreign_keys = ON");
   ensureSchema(db);
   handle = { db, path };
@@ -303,13 +475,18 @@ function getCredentialDb(options: CredentialStoreOptions = {}): Database {
 }
 
 function ensureSchema(db: Database): void {
+  initializeStateSchema(db, "credentials", () => migrateSchema(db));
+}
+
+function migrateSchema(db: Database): void {
+  migrateFileBackend(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS credential_connections (
       id TEXT PRIMARY KEY,
       provider TEXT NOT NULL,
       connection TEXT NOT NULL,
       label TEXT,
-      backend TEXT NOT NULL CHECK(backend IN ('keychain', 'vault')),
+      backend TEXT NOT NULL CHECK(backend IN ('file', 'keychain', 'vault')),
       secret_ref TEXT NOT NULL,
       status TEXT NOT NULL CHECK(status IN ('active', 'disabled')),
       created_at INTEGER NOT NULL,
@@ -345,6 +522,53 @@ function ensureSchema(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_credential_audit_events_connection
       ON credential_audit_events(provider, connection, created_at);
   `);
+  addLifecycleColumns(db);
+}
+
+/** Additive, idempotent: old databases gain nullable lifecycle columns; rows keep their data. */
+function addLifecycleColumns(db: Database): void {
+  const present = new Set(
+    (db.prepare("PRAGMA table_info(credential_connections)").all() as Array<{ name: string }>).map((c) => c.name),
+  );
+  for (const [name, type] of LIFECYCLE_COLUMNS) {
+    if (!present.has(name)) db.exec(`ALTER TABLE credential_connections ADD COLUMN ${name} ${type}`);
+  }
+}
+
+/** SQLite cannot alter a CHECK constraint; preserve rows and child references. */
+function migrateFileBackend(db: Database): void {
+  const existing = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'credential_connections'")
+    .get() as { sql: string } | null;
+  if (!existing || existing.sql.includes("'file'")) return;
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE credential_connections_file_backend (
+          id TEXT PRIMARY KEY,
+          provider TEXT NOT NULL,
+          connection TEXT NOT NULL,
+          label TEXT,
+          backend TEXT NOT NULL CHECK(backend IN ('file', 'keychain', 'vault')),
+          secret_ref TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('active', 'disabled')),
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          UNIQUE(provider, connection)
+        );
+        INSERT INTO credential_connections_file_backend
+          (id, provider, connection, label, backend, secret_ref, status, created_at, updated_at)
+          SELECT id, provider, connection, label, backend, secret_ref, status, created_at, updated_at
+          FROM credential_connections;
+        DROP TABLE credential_connections;
+        ALTER TABLE credential_connections_file_backend RENAME TO credential_connections;
+      `);
+      if (db.prepare("PRAGMA foreign_key_check").all().length) throw new Error("Credential schema migration failed");
+    }).immediate();
+  } finally {
+    db.exec("PRAGMA foreign_keys = ON");
+  }
 }
 
 function hydrateConnection(row: CredentialConnectionRow, options: CredentialStoreOptions): CredentialConnectionRecord {
@@ -362,7 +586,41 @@ function hydrateConnection(row: CredentialConnectionRow, options: CredentialStor
     status: requireConnectionStatus(row.status),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    owner: row.owner ?? null,
+    purpose: row.purpose ?? null,
+    rotatedAt: row.rotated_at ?? null,
+    expiresAt: row.expires_at ?? null,
+    disabledAt: row.disabled_at ?? null,
   };
+}
+
+function mergeLifecycle(
+  existing:
+    | Pick<CredentialConnectionRow, "status" | "owner" | "purpose" | "rotated_at" | "expires_at" | "disabled_at">
+    | undefined,
+  input: UpsertCredentialConnectionInput,
+  status: CredentialConnectionStatus,
+  now: number,
+): {
+  owner: string | null;
+  purpose: string | null;
+  rotatedAt: number | null;
+  expiresAt: number | null;
+  disabledAt: number | null;
+} {
+  const keep = <T>(next: T | undefined, current: T | null | undefined): T | null =>
+    next === undefined ? (current ?? null) : next;
+  return {
+    owner: input.owner === undefined ? (existing?.owner ?? null) : normalizeText(input.owner),
+    purpose: input.purpose === undefined ? (existing?.purpose ?? null) : normalizeText(input.purpose),
+    rotatedAt: keep(input.rotatedAt, existing?.rotated_at),
+    expiresAt: keep(input.expiresAt, existing?.expires_at),
+    disabledAt: status === "disabled" ? (existing?.status === "disabled" ? (existing.disabled_at ?? now) : now) : null,
+  };
+}
+
+function normalizeText(value: string | null | undefined): string | null {
+  return value?.trim() || null;
 }
 
 function normalizeScopes(scopes: string[]): string[] {
@@ -370,7 +628,7 @@ function normalizeScopes(scopes: string[]): string[] {
 }
 
 function requireBackend(value: string): CredentialBackend {
-  if (value === "keychain" || value === "vault") return value;
+  if (value === "file" || value === "keychain" || value === "vault") return value;
   throw new Error(`Unsupported credential backend: ${value}`);
 }
 

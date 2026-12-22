@@ -15,6 +15,7 @@ import type { ZodTypeAny } from "zod";
 import {
   getArgsMetadata,
   getCliOnlyMetadata,
+  getEntrypointMetadata,
   getCommandsMetadata,
   getCommandAccessMetadata,
   getGroupMetadata,
@@ -105,6 +106,8 @@ export interface CommandRegistryEntry {
   cls: CommandClass;
   args: ArgRegistryEntry[];
   options: OptionRegistryEntry[];
+  /** Inclusive presence requirement over declared, non-rendering options. */
+  requiredAnyOfOptions?: readonly string[];
   returns?: ZodTypeAny;
   /**
    * When true, the command returns a raw `Response` and bypasses JSON
@@ -118,6 +121,11 @@ export interface CommandRegistryEntry {
    * handlers that have no remote-call semantics. See `@CliOnly()`.
    */
   cliOnly?: boolean;
+  /**
+   * Set for an `@Entrypoint` command: the control operation(s) a remote caller
+   * uses instead (themselves gateway and SDK commands).
+   */
+  entrypointControl?: string;
   /** Skill gate declaration enforced by runtime tools and interactive CLI hooks. */
   skillGate?: SkillGateMetadata;
   /** Semantic operation contract used by the Permission Provider Runtime. */
@@ -165,6 +173,7 @@ export function buildRegistry(classes: CommandClass[]): RegistrySnapshot {
     const returnsMap = getReturnsMetadata(cls);
     const binaryReturnsSet = getReturnsBinaryMetadata(cls);
     const cliOnlySet = getCliOnlyMetadata(cls);
+    const entrypointMap = getEntrypointMetadata(cls);
     const commandAccessMap = getCommandAccessMetadata(cls);
 
     for (const cmdMeta of commandsMeta) {
@@ -186,6 +195,7 @@ export function buildRegistry(classes: CommandClass[]): RegistrySnapshot {
       });
 
       const options: OptionRegistryEntry[] = optionsMeta
+        .filter((opt) => !opt.localOnly)
         .map((opt) => {
           const inferred = inferOptionSchema(opt);
           return {
@@ -204,6 +214,18 @@ export function buildRegistry(classes: CommandClass[]): RegistrySnapshot {
 
       const effectiveScope: ScopeType = scopeMap.get(cmdMeta.method) ?? groupMeta.scope ?? "admin";
       const fullName = `${groupMeta.name}.${cmdMeta.name}`;
+      const requiredAnyOfOptions = cmdMeta.requiredAnyOfOptions;
+      if (requiredAnyOfOptions !== undefined) {
+        const optionNames = new Set(options.map((option) => option.name));
+        const argNames = new Set(args.map((arg) => arg.name));
+        if (
+          requiredAnyOfOptions.length === 0 ||
+          new Set(requiredAnyOfOptions).size !== requiredAnyOfOptions.length ||
+          requiredAnyOfOptions.some((name) => !optionNames.has(name) || argNames.has(name))
+        ) {
+          throw new Error(`Invalid requiredAnyOfOptions for ${fullName}: use distinct declared option names`);
+        }
+      }
       const skillGate = resolveCommandSkillGate({
         groupPath: groupMeta.name,
         command: cmdMeta.name,
@@ -222,9 +244,11 @@ export function buildRegistry(classes: CommandClass[]): RegistrySnapshot {
         cls,
         args,
         options,
+        ...(requiredAnyOfOptions ? { requiredAnyOfOptions: [...requiredAnyOfOptions].sort() } : {}),
         ...(returnsMap.get(cmdMeta.method) ? { returns: returnsMap.get(cmdMeta.method)! } : {}),
         ...(binaryReturnsSet.has(cmdMeta.method) ? { binary: true } : {}),
         ...(cliOnlySet.has(cmdMeta.method) ? { cliOnly: true } : {}),
+        ...(entrypointMap.get(cmdMeta.method) ? { entrypointControl: entrypointMap.get(cmdMeta.method)!.control } : {}),
         ...(skillGate ? { skillGate } : {}),
         ...(commandAccessMap.get(cmdMeta.method) ? { access: commandAccessMap.get(cmdMeta.method)! } : {}),
       };

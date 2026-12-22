@@ -1,15 +1,26 @@
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { RuntimeMessageTarget } from "../runtime/host-session.js";
 import type { TurnProvenance } from "../runtime/turn-provenance.js";
+import type { TurnActingFor } from "../runtime/turn-acting-for.js";
 import type {
   RuntimeCapabilities,
   RuntimeEffort,
+  RuntimeMcpServerDetail,
+  RuntimeReportedMcpServers,
   RuntimeThinking,
   RuntimeToolAccessMode,
   RuntimeUsage,
 } from "../runtime/types.js";
+import { hostRuntimeControlSummary } from "../runtime/runtime-control-errors.js";
 import { logger } from "../utils/logger.js";
-import { recordSessionBlob, recordSessionEvent, sha256Text, upsertSessionTurn } from "./session-trace-db.js";
+import {
+  safeJournalField,
+  recordSessionBlob,
+  recordSessionEvent,
+  sha256Text,
+  upsertSessionTurn,
+} from "./session-trace-db.js";
+import type { SessionTurnOutputState } from "./types.js";
 
 const log = logger.child("session-trace:runtime");
 const PREVIEW_CHARS = 240;
@@ -57,14 +68,22 @@ export interface RuntimeTraceAdapterRequestInput extends RuntimeTraceIdentity {
   fork: boolean;
   providerSessionIdBefore?: string | null;
   contextId?: string | null;
+  /** Single direct inbound only. Never store another copy of its text. */
+  journalText?: string;
   source?: RuntimeMessageTarget | null;
   deliveryBarrier?: DeliveryBarrier | null;
   deliveryBarrierSource?: DeliveryBarrierSource | null;
   taskBarrierTaskId?: string | null;
   settingSources?: string[];
+  /** Where the workspace instructions came from: `load` (the session's own directory) or `skip` (none). */
+  workspaceInstructions?: "load" | "skip";
+  /** Why the instructions were skipped when nobody asked for it (an unreadable thread request). */
+  workspaceInstructionsReason?: string;
   hasHooks: boolean;
   pluginNames: string[];
   mcpServerNames: string[];
+  /** Host and gateway servers declared to the runtime for this turn (spec mcp, Gateway). */
+  mcpServers?: RuntimeMcpServerDetail[];
   hasRemoteSpawn: boolean;
   toolAccessMode?: RuntimeToolAccessMode | null;
   capabilitySummary?: Record<string, unknown>;
@@ -73,6 +92,16 @@ export interface RuntimeTraceAdapterRequestInput extends RuntimeTraceIdentity {
   commands?: unknown[];
   runtimeCredential?: Record<string, unknown> | null;
   turnProvenance?: TurnProvenance | null;
+  /** Who the turn acts for and how Ravi verified it (runtime/turn-acting-for), read from its context. */
+  actingFor?: TurnActingFor | null;
+  /** Signals rendered into this turn's prompt (runtime/signals/delivery). */
+  signals?: {
+    surfaced: string[];
+    skipped: Array<{ id: string; reason: string }>;
+    /** `used` = ledger rows first written by this turn; `daily` and `released` are reported apart from it. */
+    budget: { used: number; limit: number; held: number; daily?: number; released?: number } | null;
+    renderError?: string;
+  } | null;
 }
 
 export interface RuntimeTraceTerminalTurnInput extends RuntimeTraceIdentity {
@@ -84,6 +113,8 @@ export interface RuntimeTraceTerminalTurnInput extends RuntimeTraceIdentity {
   usage?: RuntimeUsage | null;
   costUsd?: number | null;
   responseChars?: number;
+  /** `incomplete` when the turn produced commentary but no final utterance. */
+  outputState?: SessionTurnOutputState | null;
   payloadJson?: Record<string, unknown>;
   startedAt?: number | null;
   completedAt?: number;
@@ -112,7 +143,7 @@ export function createSessionTraceTurnId(): string {
 
 export function summarizeRuntimeCapabilities(capabilities: RuntimeCapabilities): Record<string, unknown> {
   return {
-    runtimeControl: capabilities.runtimeControl,
+    runtimeControl: hostRuntimeControlSummary(capabilities.runtimeControl),
     dynamicTools: capabilities.dynamicTools,
     execution: capabilities.execution,
     sessionState: capabilities.sessionState,
@@ -152,27 +183,73 @@ function sourceTraceFields(source: RuntimeMessageTarget | null | undefined) {
   };
 }
 
+/**
+ * The same trace write, for a caller that must know it failed: a trace that is part of an acceptance (a command a
+ * turn carries) is not allowed to be lost silently. Everything else keeps the swallowing `recordRuntimeTraceEvent`.
+ */
+export function recordRuntimeTraceEventOrThrow(input: RuntimeTraceEventInput): void {
+  recordSessionEvent({
+    sessionKey: input.sessionKey,
+    sessionName: input.sessionName,
+    agentId: input.agentId,
+    runId: input.runId,
+    turnId: input.turnId,
+    eventType: input.eventType,
+    eventGroup: input.eventGroup,
+    status: input.status,
+    ...sourceTraceFields(input.source),
+    messageId: input.messageId ?? input.source?.sourceMessageId,
+    provider: input.provider,
+    model: input.model,
+    payloadJson: input.payloadJson,
+    preview: input.preview,
+    error: input.error,
+    durationMs: input.durationMs,
+    timestamp: input.timestamp,
+  });
+}
+
 export function recordRuntimeTraceEvent(input: RuntimeTraceEventInput): void {
-  safeTrace("record runtime trace event", () => {
-    recordSessionEvent({
-      sessionKey: input.sessionKey,
-      sessionName: input.sessionName,
-      agentId: input.agentId,
-      runId: input.runId,
-      turnId: input.turnId,
-      eventType: input.eventType,
-      eventGroup: input.eventGroup,
-      status: input.status,
-      ...sourceTraceFields(input.source),
-      messageId: input.messageId ?? input.source?.sourceMessageId,
-      provider: input.provider,
-      model: input.model,
-      payloadJson: input.payloadJson,
-      preview: input.preview,
-      error: input.error,
-      durationMs: input.durationMs,
-      timestamp: input.timestamp,
-    });
+  safeTrace("record runtime trace event", () => recordRuntimeTraceEventOrThrow(input));
+}
+
+/**
+ * What the runtime itself reported loading (Claude Code `system/init`),
+ * compared with what Ravi declared: `match`, `mismatch` (an extra or a
+ * missing server; an extra one also fails the turn) or `unreported` (the
+ * runtime sent no list). Names, sources and statuses only.
+ */
+export function recordRuntimeMcpServersReport(identity: RuntimeTraceIdentity, report: RuntimeReportedMcpServers): void {
+  const status = !report.reported
+    ? "unreported"
+    : report.extra.length > 0 || report.missing.length > 0
+      ? "mismatch"
+      : "match";
+  recordRuntimeTraceEvent({
+    ...identity,
+    eventType: "runtime.mcp_servers",
+    eventGroup: "runtime",
+    status,
+    payloadJson: {
+      mcp_declared: report.declared,
+      mcp_runtime_reported: report.reported ? report.servers : null,
+      extra: report.extra,
+      missing: report.missing,
+    },
+  });
+}
+
+/**
+ * Gateway MCP servers a turn left out because a host server holds their
+ * names (spec mcp, Claude Facade): the host server wins, the turn goes on.
+ */
+export function recordRuntimeMcpNameOverlap(identity: RuntimeTraceIdentity, names: readonly string[]): void {
+  recordRuntimeTraceEvent({
+    ...identity,
+    eventType: "runtime.mcp_name_overlap",
+    eventGroup: "runtime",
+    status: "degraded",
+    payloadJson: { dropped_gateway_servers: names.map((name) => name.slice(0, 64)) },
   });
 }
 
@@ -208,6 +285,9 @@ export function recordAdapterRequestTrace(input: RuntimeTraceAdapterRequestInput
       fork: input.fork,
       provider_session_id_before: input.providerSessionIdBefore ?? null,
       context_id: input.contextId ?? null,
+      ...(input.journalText && input.queuedMessageCount === 1 && safeJournalField(input.journalText)
+        ? { journal_sha256: sha256Text(input.journalText) }
+        : {}),
       source: input.source ?? null,
       delivery_barrier: input.deliveryBarrier ?? null,
       delivery_barrier_source: input.deliveryBarrierSource ?? null,
@@ -220,10 +300,13 @@ export function recordAdapterRequestTrace(input: RuntimeTraceAdapterRequestInput
       user_prompt_sha256: userPrompt.sha256,
       user_prompt_chars: input.prompt.length,
       settings_sources: input.settingSources ?? [],
+      workspace_instructions: input.workspaceInstructions ?? "load",
+      workspace_instructions_reason: input.workspaceInstructionsReason ?? null,
       has_hooks: input.hasHooks,
       plugin_count: input.pluginNames.length,
       plugin_names: input.pluginNames,
       mcp_server_names: input.mcpServerNames,
+      mcp_servers: input.mcpServers ?? [],
       has_remote_spawn: input.hasRemoteSpawn,
       tool_access_mode: input.toolAccessMode ?? null,
       capability_summary: input.capabilitySummary ?? {},
@@ -232,6 +315,15 @@ export function recordAdapterRequestTrace(input: RuntimeTraceAdapterRequestInput
       commands: input.commands ?? [],
       runtime_credential: input.runtimeCredential ?? null,
       turn_provenance: input.turnProvenance ?? null,
+      acting_for: input.actingFor ?? null,
+      ...(input.signals
+        ? {
+            signalsSurfaced: input.signals.surfaced,
+            signalsSkipped: input.signals.skipped,
+            signalsBudget: input.signals.budget,
+            ...(input.signals.renderError ? { signalsRenderError: input.signals.renderError } : {}),
+          }
+        : {}),
     };
     const request = recordSessionBlob({
       kind: "adapter_request",
@@ -333,6 +425,7 @@ export function recordTerminalTurnTrace(input: RuntimeTraceTerminalTurnInput): v
       usage: usage ?? null,
       cost_usd: input.costUsd ?? null,
       response_chars: input.responseChars ?? null,
+      output_state: input.outputState ?? null,
     };
 
     recordSessionEvent({
@@ -364,11 +457,13 @@ export function recordTerminalTurnTrace(input: RuntimeTraceTerminalTurnInput): v
         model: input.model,
         status: input.status,
         providerSessionIdAfter: input.providerSessionIdAfter ?? null,
-        inputTokens: usage?.inputTokens ?? 0,
-        outputTokens: usage?.outputTokens ?? 0,
-        cacheReadTokens: usage?.cacheReadTokens ?? 0,
-        cacheCreationTokens: usage?.cacheCreationTokens ?? 0,
-        costUsd: input.costUsd ?? 0,
+        // No measurement is NULL, never 0 (sessions/turn-output inv. 7).
+        inputTokens: usage ? usage.inputTokens : null,
+        outputTokens: usage ? usage.outputTokens : null,
+        cacheReadTokens: usage ? (usage.cacheReadTokens ?? 0) : null,
+        cacheCreationTokens: usage ? (usage.cacheCreationTokens ?? 0) : null,
+        costUsd: input.costUsd ?? null,
+        ...(input.outputState !== undefined ? { outputState: input.outputState } : {}),
         error: input.error ?? null,
         abortReason: input.abortReason ?? null,
         completedAt,

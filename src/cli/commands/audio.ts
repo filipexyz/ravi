@@ -1,3 +1,4 @@
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 /**
  * Audio Commands — Generate speech via ElevenLabs TTS
  */
@@ -5,6 +6,7 @@
 import "reflect-metadata";
 import { readFileSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, normalize, relative, resolve } from "node:path";
+import { getCallerCwd, resolveCallerPath } from "../caller-cwd.js";
 import { Group, Command, CommandAccess, Arg, Option, Returns } from "../decorators.js";
 import { fail, getContext } from "../context.js";
 import { CONTRACT_EXIT_USAGE, contractDryRun, contractFail, pickFields } from "../agent-contract.js";
@@ -81,18 +83,23 @@ function readTextFileOption(path: string | undefined): string | undefined {
     fail("--text-file must point to a .md or .txt file.");
   }
 
-  const cwd = resolve(process.cwd());
+  // The caller's cwd (`x-ravi-cwd` over the gateway), not the daemon's: the file is the caller's.
+  const cwd = resolve(getCallerCwd());
   const absolutePath = resolve(cwd, normalizedPath);
   const cwdRelativePath = relative(cwd, absolutePath);
   if (!cwdRelativePath || cwdRelativePath.startsWith("..") || isAbsolute(cwdRelativePath)) {
     fail("--text-file must be inside the current working directory.");
   }
 
+  // The daemon reads it with its own authority: the caller must be able to read it, and what is read is the
+  // path the check returned.
+  const checkedPath = resolveCallerPath(absolutePath, "read");
+
   let text: string;
   try {
-    const stat = statSync(absolutePath);
+    const stat = statSync(checkedPath);
     if (!stat.isFile()) fail("--text-file must point to a regular file.");
-    text = readFileSync(absolutePath, "utf8");
+    text = readFileSync(checkedPath, "utf8");
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("--text-file")) throw error;
     fail(`Cannot read --text-file: ${rawPath}`);
@@ -158,13 +165,16 @@ export class AudioCommands {
     const resolvedText = fileText ?? inlineText;
     if (!resolvedText) {
       contractFail("audio generate", "USAGE_ERROR", "Provide text or --text-file.", {
-        asJson,
-        exitCode: CONTRACT_EXIT_USAGE,
-        details: {
-          suggestedAction: "Pass inline text or --text-file <relative .md/.txt path>",
-          acceptedFlags: ["--text-file", "--json"],
-          acceptedPositionals: ["[text]"],
+        ...{
+          asJson,
+          exitCode: CONTRACT_EXIT_USAGE,
+          details: {
+            suggestedAction: "Pass inline text or --text-file <relative .md/.txt path>",
+            acceptedFlags: ["--text-file", "--json"],
+            acceptedPositionals: ["[text]"],
+          },
         },
+        diagnostic: errorDiagnostic("Provide text or --text-file.", { operation: "audio generate" }),
       });
     }
 
@@ -209,7 +219,7 @@ export class AudioCommands {
       speed: resolvedSpeed,
       lang: resolvedLang,
       format,
-      outputDir: output ? resolve(output) : undefined,
+      outputDir: output ? resolveCallerPath(output, "write") : undefined,
       ptt: !!send,
     });
 
@@ -232,7 +242,7 @@ export class AudioCommands {
         voiceNote: boolean;
       };
       sent?: {
-        transport: "omni-send" | "slack-native";
+        transport: "omni-send" | "slack-native" | "channel-outbound";
         channel?: string;
         accountId: string;
         instanceId: string;
@@ -258,7 +268,7 @@ export class AudioCommands {
         ...(resolvedSpeed !== undefined ? { speed: resolvedSpeed } : {}),
         lang: resolvedLang,
         ...(format ? { format } : {}),
-        ...(output ? { outputDir: resolve(output) } : {}),
+        ...(output ? { outputDir: resolveCallerPath(output, "write") } : {}),
         voiceNote: !!send,
       },
     };

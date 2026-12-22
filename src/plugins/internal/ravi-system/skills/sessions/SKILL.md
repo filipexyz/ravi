@@ -17,6 +17,9 @@ description: |
 
 # Sessions Manager
 
+> Verbos: AGIR (mandar a chat ou sessão; thread = unidade de trabalho delegado) · RELATAR (followups). Compõe com: tasks (trabalho com dono e estado), decisions (pergunta numa thread), bases e pages (resultado da thread), triggers, whatsapp.
+> Solução com mais de uma peça? `ravi skills show solucoes` primeiro.
+
 Sessões são conversas persistentes entre agents e usuários. Cada sessão tem um nome único, um agent associado, e pode ter canal de saída (WhatsApp, Matrix, etc).
 
 Sessões são a superfície de comunicação do Ravi. Não são o task runtime. Se o trabalho precisa de dono, progresso e estado terminal, use `ravi tasks ...`. Se a pergunta é medir regressão ou comparar comportamento, use `ravi eval ...`.
@@ -94,6 +97,41 @@ ravi sessions set-provider <name> <provider|clear>
 
 # Definir thinking level
 ravi sessions set-thinking <name> <level>
+
+# Atualizar provider/model/effort/thinking de uma vez, com prova de vida e rollback.
+# Antes de gravar, recusa valor inválido de provider/effort/thinking e modelo que o provider não
+# roda, nomeando os válidos. A validação de modelo depende do provider:
+# - todos: formato do id (sem espaço; só letras, dígitos e . _ : / -) e família contra o provider
+#   (ex.: modelo gpt com provider claude);
+# - claude/grok: por família, não por versão; versão desconhecida de família conhecida
+#   (ex.: um sonnet que ainda não existe) é gravada, e quem decide é a prova de vida;
+# - codex: com o cache de modelos da conta, exige o slug exato do cache; sem o cache, não confere o id;
+# - pi: depois do formato e da família, confere só a forma do seletor (provider/modelo; um id de
+#   provider sozinho é recusado). Não há catálogo de ids: qualquer modelo bem formado é gravado.
+# Depois aplica (as gravações dos eixos entram numa transação só: ou todas ou nenhuma), roda um turno
+# real de prova e, se a prova falhar ou lançar, restaura o estado anterior.
+# Prova que RETORNA falha e restauração que também falha: sai RUNTIME_PROBE_FAILED, e a causa da
+# restauração e o que está gravado vêm em error.runtimeUpdate (rollbackError, superseded,
+# storedStateKnown, before = valores anteriores, stored = o que está gravado agora). A restauração
+# é um UPDATE condicional que pode falhar antes de checar a posse, então o CLI relê o gravado:
+# ainda é a configuração não provada (suggestedAction manda conferir antes com ravi sessions info
+# <name> --json e só então restaurar, com o comando exato e --skip-probe, para a restauração explícita
+# não cair de novo na prova que falhou; uma atualização concorrente pode ter entrado depois da releitura),
+# já é a de uma atualização mais nova (nada a restaurar), já são os valores anteriores (a restauração
+# lançou depois de gravar: nada a restaurar) ou não deu para ler (storedStateKnown=false: rode
+# ravi sessions info <name> --json antes de qualquer coisa). Se um valor anterior não é representável
+# (id legado fora do formato aceito), o envelope mantém as flags com before/stored = null e o
+# suggestedAction não traz comando: inspecione com ravi sessions info e restaure à mão.
+# Prova que LANÇA exceção: o erro original sai intacto e uma restauração que falha só vai para o log
+# do daemon, sem RUNTIME_PROBE_FAILED nem error.runtimeUpdate; confira ravi sessions info <name> --json.
+ravi sessions update <name> --provider claude --model sonnet --effort ultra --thinking off
+# Ressalva: no Pi o id do modelo não é conferido, e Codex sem o cache de modelos também não.
+# Nesses dois casos só a prova de vida protege; não use --skip-probe.
+# Eixos são opcionais ('clear' limpa o override); --skip-probe aplica sem prova (sem rollback).
+# Limite: '--provider clear' com --skip-probe pode rematerializar a sessão para o provider do agent
+# quando o provider nativo dela estava velho; não é cópia exata do estado anterior.
+# --probe-timeout <s> limita a prova inteira: credencial, turno e encerramento (default 120s;
+# provider que ignora a interrupção ganha no máximo mais 5s para parar e 5s para fechar). Erro de uso sai com exit 2 e USAGE_ERROR, também em --json.
 
 # Resetar sessão (limpa conversa, mantém config; sem --execute é dry-run, exit 3)
 ravi sessions reset <name> --execute
@@ -264,7 +302,79 @@ ravi sessions execute <name> "tarefa"
 ravi sessions inform <name> "info"
 ```
 
+### Threads do Slack (orquestração)
+
+A sessão de um DM ou canal do Slack orquestra as threads que abre; cada thread é uma sessão filha. Os comandos inferem a sessão atual.
+
+```bash
+# Abrir uma thread nova na raiz do canal; a mensagem é a raiz visível e a primeira instrução da filha
+ravi sessions create-thread "<mensagem inicial>" [--model <model>]
+
+# Na sessão do canal: listar as threads (abertas por padrão; --state open|closed|all, página com --limit 1-500 e
+# --offset; o JSON traz total e openTotal de todas as páginas) e mandar instruções para uma
+ravi sessions threads [--state open|closed|all] [--limit 50] [--offset 0] --json
+# Só leitura, não fecha nada: cada thread aberta (todas as páginas) e cada espera aberta contra a sua PR
+# (live, pr-ended, head-moved, untied com o comando que liga a espera à PR, unread, target-conflict)
+ravi sessions threads --audit --json
+ravi sessions handoffs --audit --json
+ravi sessions thread-send <sessão-da-thread|request-id|thread-ts> "instruções" [--steer | --immediate]
+
+# No pai: configurar o próximo turno de uma filha pelo vínculo da thread
+ravi sessions thread-configure <sessão-da-thread|request-id|thread-ts> --effort ultra --json
+
+# No pai autorizado que possui a thread, para uma filha cujo provider efetivo já é codex
+ravi sessions thread-configure <sessão-da-thread> --model gpt-6-astra --effort ultra --json
+
+# Na thread: avisar a sessão do canal, ou entregar o resultado (a thread fecha sozinha ~2 min depois do turno
+# quando não espera nada); close-thread só para fechar agora
+ravi sessions report "progresso, bloqueio, decisão ou resultado"
+ravi sessions close-thread [--return "resultado"]
+
+# Na thread: esperar uma decisão do dono. O relatório vai para o pai; o dono lê só a pergunta curta
+ravi sessions report "relatório completo para o pai" --awaiting decision \
+  --ask "O aviso está pronto. Enviar hoje antecipa a campanha em um dia. Quando envio?" \
+  --options "Enviar hoje; Manter amanhã" \
+  --recommend "Manter amanhã"
+
+# No pai: fechar uma filha pelo nome (fora da thread o nome vai em --session, não posicional)
+ravi sessions close-thread --session <sessão-da-thread> --return "resultado"
+```
+
+Esperar uma decisão: `--awaiting decision` grava uma decisão para o dono, e o dono lê só a pergunta, nunca o relatório. Passe `--ask` (uma linha, até 280 caracteres), `--options` (um valor, escolhas separadas por `;`, até 6) e, se recomendar, copie em `--recommend` uma única opção literalmente. Explique o motivo na pergunta. Para separar rótulo e efeito, use `--choice-json` com `label` curto no começo do `fullText` e `recommendation.optionId` apontando para a escolha. O texto pode justificar a recomendação. Se repetir literalmente uma opção, ela deve corresponder ao ID. Quando um rótulo não couber, omita `--recommend` ou use `--choice-json` com rótulos curtos válidos. Com 2 ou mais escolhas, em geral o cartão do dono ganha um botão por escolha, e o dono sempre confirma antes de gravar (nenhuma decisão aberta por report grava com um clique, nem por `--choice-json`). Exceções do contrato de decisões: uma escolha só com reticências, ou uma escolha comprida cujo primeiro grafema não cabe nas 69 unidades que sobram ao lado das reticências, deixa a pergunta em texto (escolha comprida comum só tem o rótulo abreviado); botões que o cartão precisa reter (texto alterado pelo filtro de saída, ou dois que se leriam iguais) são respondidos pelo formulário. Sem `--ask`, o relatório só vira a pergunta quando já é uma linha curta; um relatório longo é recusado (`DECISION_QUESTION_INVALID`) antes de publicar qualquer coisa. A espera fecha quando a resposta é registrada com `ravi decisions answer`.
+
+Retorno ao pai: a thread que termina o trabalho fala com o pai por `report` ou `close-thread --return`. Responder só dentro da thread não chega ao pai. Quando um turno da filha, iniciado pelo pai, termina sem retorno, o runtime pede uma vez à própria thread um retorno curto. Se ela continuar calada, o pai recebe um `[System] Inform` com a última mensagem dela. Isso vale para qualquer provider. Para evitar o aviso, feche cada turno de trabalho com `report` ou com o `close-thread --return`.
+
+Fechamento automático: uma thread fecha sozinha cerca de 2 min depois de um turno que terminou bem e mandou `report` ao pai, se não espera nada (sem `--awaiting` aberto, decisão aberta, follow de CI armado, tarefa em background, outro trigger para ela nem prompt na fila). O fechamento não manda nada novo ao pai (ele já tem o report) e o card mostra "Concluída". Turno iniciado por uma pessoa na thread, turno que falhou ou que não entregou nada não fecha. Uma mensagem do pai para a thread fechada é recusada com `THREAD_CLOSED` (trabalho novo vai para thread nova); uma pessoa respondendo na thread a reabre.
+
+Thread pedida fora do Slack: um pedido feito num DM de WhatsApp para uma sessão com Slack abre a thread no chat do Slack escolhido. Atenção e progresso ficam no Slack; só o resultado final (`close-thread --return`) volta para o DM que pediu. Grupo nunca recebe esse retorno.
+
+Bases, Pages e apps dentro da thread agem por quem fez o pedido que abriu a thread, por até 72 h. Um handoff vindo de outra sessão, de trigger ou de automação não herda ninguém (`ravi skills show bases --file references/autoria.md`).
+
+A raiz da thread aparece no canal como um card: a primeira linha da mensagem inicial é o título (escreva um título curto nela), o resto vira um resumo, e a mensagem inteira abre a thread quando não cabe no card. O card mostra quem pediu (quem escreveu o turno; nos turnos do operador, o contato dono) e o status, e muda sozinho com `report`, `close-thread` e quando `thread-send` reabre a thread.
+
+Progresso e resultado chegam na sessão do canal como `[System] Inform: Slack thread "<título>" (<sessão-da-thread>) ...`. `thread-send` reabre uma thread fechada; a filha responde dentro da thread. A instrução entra na fila atrás do turno atual da thread (follow-up, `after_response`): uma thread que está trabalhando não perde o turno, e a mensagem chega quando ele termina; thread parada recebe na hora. `--steer` entrega depois da próxima tool e pode abortar um turno que esteja gerando texto ou numa tool longa; `--immediate` interrompe agora. Use as duas só quando a instrução não pode esperar o turno acabar. A instrução na fila não pode ser retirada: uma correção com `--immediate` roda antes dela, então cite o que está pendente ("quando chegar X, ignore"). Se a thread se fechou sozinha no turno em que a instrução esperava, a entrega reabre a thread e o próximo `close-thread --return` chega ao pai. Um crash do daemon perde a fila em memória; reinício gracioso, não.
+
+Uma mensagem no canal que continua o assunto de uma thread já aberta vai para essa thread com `thread-send`, sem abrir outra. Threads não falam entre si: quando uma precisa de algo de outra, ela pede com `report` e a sessão do canal repassa com `thread-send`.
+
+`thread-configure` aceita `--provider`, `--model`, `--effort` e `--thinking`; pelo menos um é obrigatório. Um campo omitido é preservado e `clear` remove seu override. O resultado mostra `before`, `after` e `appliesOn: next-turn`: não interrompe o turno em execução nem reabre uma thread fechada. Confira `sessions actions --json` para descobrir `thread.configure`. A operação verifica o vínculo persistido com o pai e não concede acesso genérico para alterar ou ler outras sessões. Mudar o provider para fora do default continua exigindo a autoridade de `agents set`.
+
 `sessions send` envia prompt/contexto para a sessão do agent; ele não publica texto visível diretamente em WhatsApp, Telegram, Matrix ou outro canal externo. Se o objetivo é falar com uma pessoa/canal, deixe a sessão responder normalmente ou use uma CLI explícita de canal/mídia/outbound apropriada.
+
+`THREAD_TRIGGERS_PENDING` impede fechar enquanto algum trigger ativo aponta para a filha em `replySession`. O erro lista os ids: confira `ravi triggers show <id> --json`, repontando cada um com `ravi triggers set <id> replySession <sessão-pai>` antes de tentar fechar novamente. Não desative um follow vivo só para liberar o fechamento. Follows de PR gerados usam a sessão pai e reconciliam destinatários antigos.
+
+### Decisões de uma thread
+
+Uma thread pode precisar de decisão sem task. Leia `ravi skills show decisions`.
+
+```bash
+ravi decisions ask --thread <sessão-filha> --key janela --ask "Qual janela?" --owner human:<contato> --execute --json
+ravi decisions list --thread <sessão-filha> --json
+# Registrar pela sessão pai imediata (o dono responde no cartão verificado):
+ravi decisions answer <decision-id> --text "Após 18h" --execute --json
+ravi decisions show <decision-id> --json
+```
+
+A filha que espera não responde à própria pergunta; conversa comum não vira resposta automaticamente. O card prioriza a pendência e `threads --json` inclui `openDecisionCount`. Fechar com pergunta aberta ou resposta ainda não entregue falha com `THREAD_DECISIONS_PENDING`; resolva a pergunta e confira a entrega. `--by` e dono são proveniência, não prova de aprovação humana. O novo namespace não recebe grants automaticamente.
 
 ### Session Trace
 
@@ -368,3 +478,14 @@ tokens ou provider session ids em documentacao compartilhada.
 - **Source automático**: Todos os comandos de comunicação incluem source (channel/chatId) automaticamente — o agent sabe onde responder.
 - **`send` vs `inform`**: `send` é a opção mais geral e pode esperar resposta com `-w`; `inform` é fogo-e-esqueça explícito para contexto.
 - **Isolamento de contexto**: `sessions read` deve recuperar apenas a sessão atual. Nunca use histórico de outro grupo/DM como fallback para responder uma sessão fria.
+
+### Pausa de trabalho pelo responsável
+
+Em mensagem direta, inclusive na thread do DM, o responsável verificado envia o comando sozinho.
+
+- `!pause` pausa a sessão atual.
+- `!pause all` pausa a automação da conversa e as frentes que já estavam abertas. Novos pedidos diretos na conversa principal continuam disponíveis.
+- `!paused` consulta a pausa e recupera o código.
+- `!resume <código>` encerra essa pausa uma vez. Só funciona na conversa de origem, com a mesma pessoa. Uma pausa separada na filha continua valendo.
+
+Uma instrução ao agente, um relatório de espera ou um CI verde não mudam a pausa. O runtime guarda resultados sem repetir ações que já começaram. Antes de continuar uma ação interrompida, confira na origem o que chegou a acontecer. Aprovações pendentes continuam exigindo resposta.

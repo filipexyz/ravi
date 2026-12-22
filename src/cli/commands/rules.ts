@@ -1,6 +1,8 @@
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { resolve } from "node:path";
 import { z } from "zod";
+import { assertCallerFileAccess, getCallerCwd } from "../caller-cwd.js";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { CONTRACT_EXIT_USAGE, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { looseObjectSchema } from "../return-schemas.js";
@@ -56,18 +58,22 @@ function parseProviderFilter(op: string, source?: string, asJson?: boolean): Rav
     return normalized;
   }
   contractFail(op, "USAGE_ERROR", `Invalid source provider: ${source}. Use all, claude, or agents.`, {
-    asJson,
-    exitCode: CONTRACT_EXIT_USAGE,
-    details: {
-      suggestedAction: `Re-run '${op}' with source one of: ${PROVIDER_FILTERS.join(", ")}`,
-      acceptedValues: [...PROVIDER_FILTERS],
-      suggestions: suggestSimilar(normalized, [...PROVIDER_FILTERS]),
+    ...{
+      asJson,
+      exitCode: CONTRACT_EXIT_USAGE,
+      details: {
+        suggestedAction: `Re-run '${op}' with source one of: ${PROVIDER_FILTERS.join(", ")}`,
+        acceptedValues: [...PROVIDER_FILTERS],
+        suggestions: suggestSimilar(normalized, [...PROVIDER_FILTERS]),
+      },
     },
+    diagnostic: errorDiagnostic(`Invalid source provider: ${source}. Use all, claude, or agents.`, { operation: op }),
   });
 }
 
+// Relative to the caller's cwd: on the gateway, process.cwd() is the daemon's.
 function resolveWorkspaceCwd(cwd?: string): string {
-  return resolve(cwd?.trim() || process.cwd());
+  return resolve(getCallerCwd(), cwd?.trim() || ".");
 }
 
 function serializeCandidate(candidate: RaviRulesImportCandidate): SerializedImportCandidate {
@@ -173,6 +179,7 @@ export class RulesCommands {
       includeUser: includeUser === true,
       write: write === true,
       force: force === true,
+      authorizeWrite: (path) => assertCallerFileAccess(path, "write"),
     });
     const payload = serializeImportResult(result);
 

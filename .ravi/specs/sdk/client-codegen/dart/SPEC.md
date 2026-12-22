@@ -241,7 +241,9 @@ The generated stream client MUST:
   version or an explicit `--version` argument.
 - The default generator version MUST NOT silently diverge from the published
   package version.
-- The generated package MUST expose the registry hash it was generated from.
+- The built package MUST expose the registry hash it was generated from
+  (`ravi sdk dart generate --stamp`); the committed sources carry `"unstamped"`
+  so pull requests do not conflict on it (see `sdk` SPEC).
 - Registry hash MUST change when the generated client surface changes.
 
 ## Non-Goals For MVP
@@ -263,7 +265,8 @@ The generated stream client MUST:
 - A command without `@Returns` returns `RaviJson`.
 - A binary command returns `RaviBinaryResponse`.
 - `ravi_version.generated.dart` includes SDK version, registry hash, and
-  source Git SHA or `"unknown"`.
+  source Git SHA; committed: `"unstamped"` and `"unknown"`, stamped only by
+  `--stamp`.
 - `ravi sdk dart check` detects drift in generated Dart files.
 - If `dart` is available, `dart analyze` passes for
   `packages/ravi-os-dart-sdk`.

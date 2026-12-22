@@ -1,15 +1,47 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { runWithContext } from "../cli/context.js";
+// Registers who counts as the owner for a contact status write: a block is the owner's alone, and this test blocks as the local operator.
+import "../permissions/source/owner-check.js";
+import * as credentialBackends from "../credentials/backends.js";
+import { withoutRaviRuntimeContextEnv } from "../test/ravi-state.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { dbCreateAgent, dbCreateContext, dbDeleteContext, dbGetContext, dbUpdateAgent } from "../router/router-db.js";
+import {
+  dbCreateAgent,
+  dbCreateContext,
+  dbDeleteContext,
+  dbGetContext,
+  dbUpdateAgent,
+  dbUpsertChat,
+  dbUpsertChatParticipant,
+  getDb,
+} from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import {
+  answersOpenPersonQuestion,
   authorizeRuntimeContext,
+  requestApproval,
+  DEFAULT_APPROVAL_TIMEOUT_MS,
   emitApprovalResponseOnce,
   setApprovalServiceDependenciesForTest,
   type ApprovalFinalizeSlackInput,
+  type ApprovalRespondSlackInput,
   type ApprovalServiceDependencies,
+  buildCapabilityMissingReason,
+  withDenialResolveHint,
+  requestCascadingApproval,
+  type ApprovalTarget,
+  MAX_PERSON_ANSWER_OPTION_LENGTH,
+  MAX_PERSON_ANSWER_QUESTION_LENGTH,
+  requestPersonAnswer,
+  type PersonAnswerRequest,
 } from "./service.js";
+import { resolvePersonDirectChatTarget } from "./direct-chat-target.js";
+import { setApprovalGrantorRouterConfigForTest } from "../channels/slack/grantors.js";
 import { SLACK_APPROVAL_ACTION_APPROVE, SLACK_APPROVAL_ACTION_REJECT } from "./slack-blocks.js";
+import { getContactDetails, updateContact } from "../contacts.js";
+import { DEFAULT_APPROVAL_TIMEOUT_MS as APPROVAL_TIMEOUT_FROM_TIMEOUTS } from "./timeouts.js";
+import { APPROVAL_GATED_TOOL_TIMEOUT_MS } from "../runtime/tool-liveness.js";
 import {
   flushPermissionAuditEvents,
   listPermissionDenials,
@@ -27,15 +59,17 @@ import {
   seedApprovalContact,
 } from "./test-support.js";
 
-let requestReplyResult: { messageId?: string } = { messageId: "msg_1" };
+let requestReplyResult: { messageId?: string; deliveries?: Array<Record<string, unknown>> } = { messageId: "msg_1" };
 let subscribeEvents: Array<{ topic: string; data: Record<string, unknown> }> = [];
 let emitted: Array<{ topic: string; data: Record<string, unknown> }> = [];
 let auditEvents: Array<{ topic: string; data: Record<string, unknown> }> = [];
 let deliveredRequests: Array<{ topic: string; data: Record<string, unknown> }> = [];
 let finalizedSlack: ApprovalFinalizeSlackInput[] = [];
+let respondedSlack: ApprovalRespondSlackInput[] = [];
 let externalOrder: string[] = [];
 let stateDir: string | null = null;
 let nowMs = APPROVAL_TEST_NOW_MS;
+let serviceDependencies: Partial<ApprovalServiceDependencies>;
 const createdContextIds = new Set<string>();
 
 const OWNER_PHONE = APPROVAL_TEST_WA_OWNER_PHONE;
@@ -57,8 +91,8 @@ function seedWhatsAppOwner(): void {
   });
 }
 
-function seedSlackOwner(instanceId = "main"): void {
-  seedApprovalContact({
+function seedSlackOwner(instanceId = "main"): ReturnType<typeof seedApprovalContact> {
+  const contact = seedApprovalContact({
     phone: APPROVAL_TEST_SLACK_OWNER_PHONE,
     name: "Slack Owner",
     tags: ["permission.admin"],
@@ -73,6 +107,48 @@ function seedSlackOwner(instanceId = "main"): void {
     objectType: "group",
     objectId: "daemon",
   });
+  return contact;
+}
+
+function createSlackApprovalContext(id: string, chatId = "C123") {
+  const context = dbCreateContext({
+    contextId: id,
+    contextKey: `r${id}`,
+    kind: "agent-runtime",
+    sessionName: "dev-main",
+    capabilities: [],
+    metadata: {
+      approvalSource: {
+        channel: "slack",
+        accountId: "main",
+        chatId,
+        threadId: "1784000000.000001",
+      },
+    },
+    createdAt: 1000,
+  });
+  createdContextIds.add(context.contextId);
+  return context;
+}
+
+function slackClick(input: { userId: string; channelId?: string; messageTs?: string; actionId?: string }): {
+  topic: string;
+  data: Record<string, unknown>;
+} {
+  return {
+    topic: "ravi.inbound.interaction",
+    data: {
+      provider: "slack",
+      accountId: "main",
+      instanceId: "main",
+      channelId: input.channelId ?? "C123",
+      messageTs: input.messageTs ?? "eph_1",
+      userId: input.userId,
+      actionId: input.actionId ?? SLACK_APPROVAL_ACTION_APPROVE,
+      value: "$requestId",
+      responseUrlId: "resp_1",
+    },
+  };
 }
 
 function extractDeliveredRequestId(): string {
@@ -85,7 +161,7 @@ function extractDeliveredRequestId(): string {
     for (const element of elements) {
       if (!element || typeof element !== "object") continue;
       const value = (element as { value?: unknown }).value;
-      if (typeof value === "string" && value.trim()) return value.trim();
+      if (typeof value === "string" && value.trim()) return value.trim().split("|")[0];
     }
   }
   return "";
@@ -95,25 +171,74 @@ function hydrateEvent(event: { topic: string; data: Record<string, unknown> }): 
   topic: string;
   data: Record<string, unknown>;
 } {
-  if (event.data.value !== "$requestId") return event;
-  return { topic: event.topic, data: { ...event.data, value: extractDeliveredRequestId() } };
+  const value = event.data.value;
+  if (typeof value !== "string" || !value.startsWith("$requestId")) return event;
+  return {
+    topic: event.topic,
+    data: { ...event.data, value: `${extractDeliveredRequestId()}${value.slice("$requestId".length)}` },
+  };
+}
+
+/**
+ * Drives the approval card machinery that broker and plan/spec flows still use. A runtime turn never asks
+ * (it passes or fails), so these card tests post the request through `requestCascadingApproval` directly.
+ */
+async function askThroughCard(input: {
+  context: ReturnType<typeof dbCreateContext>;
+  permission: string;
+  objectType: string;
+  objectId: string;
+  timeoutMs?: number;
+  beforeExternalApproval?: () => void;
+}) {
+  const ctx = input.context;
+  const target = (ctx.metadata?.approvalSource ?? ctx.source) as ApprovalTarget | undefined;
+  // This shim drives the card machinery with a request that has a chat; with none there is nobody to ask.
+  if (!target?.channel || !target.chatId) {
+    return {
+      allowed: false,
+      approved: false,
+      inherited: false,
+      reason: "Não há chat de origem para pedir aprovação.",
+      context: ctx,
+    };
+  }
+  const result = await requestCascadingApproval({
+    approvalSource: target,
+    callerContextId: ctx.contextId,
+    type: "permission",
+    sessionName: ctx.sessionName ?? ctx.contextId,
+    agentId: ctx.agentId ?? "unknown",
+    text: "Permission request",
+    ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+    ...(input.beforeExternalApproval ? { beforeExternalApproval: input.beforeExternalApproval } : {}),
+    eventData: {
+      contextId: ctx.contextId,
+      permission: input.permission,
+      objectType: input.objectType,
+      objectId: input.objectId,
+    },
+  });
+  return { allowed: result.approved, approved: result.approved, inherited: false, reason: result.reason, context: ctx };
 }
 
 describe("approval service", () => {
   beforeEach(async () => {
     stateDir = await createIsolatedRaviState("ravi-approval-service-test-");
+    setApprovalGrantorRouterConfigForTest(() => ({ instances: {}, instanceToAccount: {} }));
     requestReplyResult = { messageId: "msg_1" };
     subscribeEvents = [];
     emitted = [];
     auditEvents = [];
     deliveredRequests = [];
     finalizedSlack = [];
+    respondedSlack = [];
     externalOrder = [];
     nowMs = APPROVAL_TEST_NOW_MS;
     setPermissionAuditPublisherForTest(async (topic, data) => {
       auditEvents.push({ topic, data });
     });
-    setApprovalServiceDependenciesForTest({
+    serviceDependencies = {
       now: () => nowMs,
       requestReply: (async <T>(topic: string, data: Record<string, unknown>) => {
         externalOrder.push("outbound.deliver");
@@ -122,6 +247,9 @@ describe("approval service", () => {
       }) satisfies ApprovalServiceDependencies["requestReply"],
       finalizeSlackApproval: async (input) => {
         finalizedSlack.push(input);
+      },
+      respondSlackInteraction: async (input) => {
+        respondedSlack.push(input);
       },
       nats: {
         emit: async (topic: string, data: Record<string, unknown>) => {
@@ -139,11 +267,13 @@ describe("approval service", () => {
           })();
         }) satisfies ApprovalServiceDependencies["nats"]["subscribe"],
       },
-    });
+    };
+    setApprovalServiceDependenciesForTest(serviceDependencies);
   });
 
   afterEach(async () => {
     setApprovalServiceDependenciesForTest();
+    setApprovalGrantorRouterConfigForTest();
     setPermissionAuditPublisherForTest();
     for (const contextId of createdContextIds) {
       dbDeleteContext(contextId);
@@ -151,6 +281,54 @@ describe("approval service", () => {
     createdContextIds.clear();
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("default Slack finalizer sends only durable ids to the gateway without borrowing the caller's authority", async () => {
+    // A plan answer is the installation owner's alone (`evaluateApprovalInboundEvent`), so this person is the owner.
+    const slackOwner = seedSlackOwner();
+    updateContact(slackOwner.id, { tags: ["permission.admin", "permission-owner"] });
+    subscribeEvents = [slackClick({ userId: OWNER_SLACK_USER, messageTs: "msg_1" })];
+    const dependencies = { ...serviceDependencies };
+    delete dependencies.finalizeSlackApproval;
+    setApprovalServiceDependenciesForTest(dependencies);
+    dbCreateAgent({ id: "approval-denied-agent", cwd: stateDir! });
+    const context = dbCreateContext({
+      contextId: "ctx_approval_denied",
+      contextKey: "rctx_approval_denied",
+      kind: "turn-runtime",
+      agentId: "approval-denied-agent",
+      capabilities: [],
+      createdAt: Date.now(),
+    });
+    createdContextIds.add(context.contextId);
+    const secretRead = spyOn(credentialBackends, "readSecret").mockRejectedValue(new Error("Unexpected secret read"));
+    try {
+      const result = await runWithContext({ context, agentId: context.agentId, transport: "tool" }, () =>
+        requestApproval({ channel: "slack", accountId: "main", chatId: "C123" }, "Fixture plan approval", {
+          type: "plan",
+          timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+        }),
+      );
+      expect(result.approved).toBe(true);
+      expect(secretRead).not.toHaveBeenCalled();
+      expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
+      const finalizations = deliveredRequests.filter((request) => request.topic === "ravi.outbound.approval.finalize");
+      expect(finalizations).toEqual([
+        {
+          topic: "ravi.outbound.approval.finalize",
+          data: { requestId: extractDeliveredRequestId(), messageId: "msg_1" },
+        },
+      ]);
+      expect(deliveredRequests.filter((request) => request.topic === "ravi.outbound.deliver")).toHaveLength(1);
+    } finally {
+      secretRead.mockRestore();
+    }
+  });
+
+  it("keeps the approval timeout inside the lease of tools that wait on it", () => {
+    expect(DEFAULT_APPROVAL_TIMEOUT_MS).toBe(APPROVAL_TIMEOUT_FROM_TIMEOUTS);
+    // requestApproval waits up to the timeout to deliver, then up to the timeout for the answer.
+    expect(APPROVAL_GATED_TOOL_TIMEOUT_MS).toBeGreaterThan(2 * DEFAULT_APPROVAL_TIMEOUT_MS);
   });
 
   it("returns inherited access when the context already has the capability", async () => {
@@ -181,7 +359,7 @@ describe("approval service", () => {
     expect(externalOrder).toEqual([]);
   });
 
-  it("requests approval through metadata.approvalSource and persists the granted capability", async () => {
+  it("delivers an approval card through metadata.approvalSource and reads the grantor's reaction", async () => {
     seedWhatsAppOwner();
     subscribeEvents = [
       {
@@ -207,7 +385,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -221,27 +399,10 @@ describe("approval service", () => {
       approved: true,
       inherited: false,
     });
-    expect(result.context.capabilities).toContainEqual({
-      permission: "execute",
-      objectType: "group",
-      objectId: "daemon",
-      source: "approval",
-    });
-    expect(dbGetContext(context.contextId)?.capabilities).toContainEqual({
-      permission: "execute",
-      objectType: "group",
-      objectId: "daemon",
-      source: "approval",
-    });
     const deliveredText = String(deliveredRequests[0]?.data.text ?? "");
     expect(deliveredRequests[0]?.topic).toBe("ravi.outbound.deliver");
     expect(deliveredRequests[0]?.data.blocks).toBeUndefined();
-    expect(deliveredText).toContain("Capability: execute:group:daemon");
-    expect(deliveredText).toContain("Escopo: contexto atual");
-    expect(deliveredText).toContain(
-      "Recorrente: Use ravi permissions allow permission-execute-group-daemon --capabilities execute:group:daemon --apply",
-    );
-    expect(deliveredText).toContain("Fallback técnico: Use raw capability execute:group:daemon");
+    expect(deliveredText).toContain("Permission request");
     expect(deliveredText).toContain("Reaja com 👍 ou ❤️");
     expect(emitted.map((entry) => entry.topic)).toEqual(["ravi.approval.request", "ravi.approval.response"]);
     const approvalResponse = emitted.find((entry) => entry.topic === "ravi.approval.response");
@@ -281,7 +442,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -334,7 +495,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -396,7 +557,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -453,7 +614,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -517,7 +678,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -527,12 +688,6 @@ describe("approval service", () => {
 
     expect(result.approved).toBe(true);
     expect(finalizedSlack).toHaveLength(1);
-    expect(dbGetContext(context.contextId)?.capabilities).toContainEqual({
-      permission: "execute",
-      objectType: "group",
-      objectId: "daemon",
-      source: "approval",
-    });
   });
 
   it("ignores a Slack click on the wrong message", async () => {
@@ -569,7 +724,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -580,6 +735,150 @@ describe("approval service", () => {
     expect(result.approved).toBe(false);
     expect(result.reason ?? "").toMatch(/Timeout/);
     expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
+  });
+
+  it("sends the Slack card privately, only to the people who can grant it", async () => {
+    seedSlackOwner();
+    seedApprovalContact({
+      phone: APPROVAL_TEST_STRANGER_PHONE,
+      name: "Stranger",
+      tags: ["lead"],
+      slack: { userId: APPROVAL_TEST_SLACK_STRANGER_USER, instanceId: "main" },
+    });
+    requestReplyResult = {
+      messageId: "eph_1",
+      deliveries: [{ userId: OWNER_SLACK_USER, kind: "ephemeral", chatId: "C123", messageId: "eph_1" }],
+    };
+    subscribeEvents = [slackClick({ userId: OWNER_SLACK_USER, messageTs: "eph_seen_by_slack" })];
+
+    const result = await askThroughCard({
+      context: createSlackApprovalContext("ctx_slack_private"),
+      permission: "execute",
+      objectType: "executable",
+      objectId: "curl",
+      timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+    });
+
+    expect(result).toMatchObject({ allowed: true, approved: true });
+    const delivered = deliveredRequests[0]?.data;
+    expect(delivered?.privateTo).toEqual([OWNER_SLACK_USER]);
+    expect(delivered?.threadId).toBe("1784000000.000001");
+    // The clicker's own card loses its buttons through the click's response_url.
+    expect(respondedSlack).toHaveLength(1);
+    expect(respondedSlack[0]?.responseUrlId).toBe("resp_1");
+    expect(respondedSlack[0]?.payload.replace_original).toBe(true);
+    expect(String(respondedSlack[0]?.payload.text)).toContain(`Approved by <@${OWNER_SLACK_USER}>`);
+    expect(JSON.stringify(respondedSlack[0]?.payload.blocks)).not.toContain('"type":"actions"');
+    expect(finalizedSlack).toHaveLength(0);
+  });
+
+  it("attributes the approval request to the single human in the chat", async () => {
+    const owner = seedSlackOwner();
+    const chat = dbUpsertChat({
+      channel: "slack",
+      instanceId: "main",
+      platformChatId: "D-approval-owner",
+      chatType: "dm",
+    });
+    dbUpsertChatParticipant({
+      chatId: chat.id,
+      contactId: owner.id,
+      platformIdentityId: "pi_slack_owner",
+      rawPlatformUserId: OWNER_SLACK_USER,
+      role: "member",
+      source: "inbound_message",
+    });
+    requestReplyResult = {
+      messageId: "eph_1",
+      deliveries: [{ userId: OWNER_SLACK_USER, kind: "ephemeral", chatId: chat.id, messageId: "eph_1" }],
+    };
+    subscribeEvents = [slackClick({ userId: OWNER_SLACK_USER, messageTs: "eph_seen_by_slack" })];
+
+    await askThroughCard({
+      context: createSlackApprovalContext("ctx_approval_subject", chat.id),
+      permission: "execute",
+      objectType: "executable",
+      objectId: "curl",
+      timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+    });
+
+    const row = getDb()
+      .prepare(
+        "SELECT subject_kind, subject_contact_id, subject_identity_id, subject_channel, subject_raw_id FROM approval_requests",
+      )
+      .get() as Record<string, string | null> | undefined;
+
+    expect(row?.subject_kind).toBe("contact");
+    expect(row?.subject_contact_id).toBe(owner.id);
+    expect(row?.subject_identity_id).toBe("pi_slack_owner");
+    expect(row?.subject_channel).toBe("slack");
+    expect(row?.subject_raw_id).toBe(OWNER_SLACK_USER);
+  });
+
+  it("denies at once, without sending any card, when nobody in the Slack can grant it", async () => {
+    seedApprovalContact({
+      phone: APPROVAL_TEST_STRANGER_PHONE,
+      name: "Stranger",
+      tags: ["lead"],
+      slack: { userId: APPROVAL_TEST_SLACK_STRANGER_USER, instanceId: "main" },
+    });
+
+    const startedAt = Date.now();
+    const result = await askThroughCard({
+      context: createSlackApprovalContext("ctx_slack_no_grantor"),
+      permission: "execute",
+      objectType: "executable",
+      objectId: "curl",
+      timeoutMs: 60_000,
+    });
+
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(result).toMatchObject({ allowed: false, approved: false });
+    expect(result.reason ?? "").toContain("Ninguém neste Slack pode aprovar execute:executable:curl");
+    expect(deliveredRequests).toHaveLength(0);
+    expect(dbGetContext("ctx_slack_no_grantor")?.capabilities).toEqual([]);
+  });
+
+  it("edits a DM approval card in place after the decision", async () => {
+    seedSlackOwner();
+    requestReplyResult = {
+      messageId: "dm_1",
+      deliveries: [{ userId: OWNER_SLACK_USER, kind: "dm", chatId: "D777", messageId: "dm_1" }],
+    };
+    subscribeEvents = [slackClick({ userId: OWNER_SLACK_USER, channelId: "D777", messageTs: "dm_1" })];
+
+    const result = await askThroughCard({
+      context: createSlackApprovalContext("ctx_slack_dm"),
+      permission: "execute",
+      objectType: "executable",
+      objectId: "curl",
+      timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+    });
+
+    expect(result.approved).toBe(true);
+    expect(finalizedSlack).toHaveLength(1);
+    expect(finalizedSlack[0]).toMatchObject({ chatId: "D777", messageId: "dm_1" });
+    expect(respondedSlack).toHaveLength(0);
+  });
+
+  it("ignores a click from a grantor the private card was not sent to", async () => {
+    seedSlackOwner();
+    requestReplyResult = {
+      messageId: "eph_1",
+      deliveries: [{ userId: "USOMEONE1", kind: "ephemeral", chatId: "C123", messageId: "eph_1" }],
+    };
+    subscribeEvents = [slackClick({ userId: OWNER_SLACK_USER })];
+
+    const result = await askThroughCard({
+      context: createSlackApprovalContext("ctx_slack_not_recipient"),
+      permission: "execute",
+      objectType: "executable",
+      objectId: "curl",
+      timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+    });
+
+    expect(result.approved).toBe(false);
+    expect(result.reason ?? "").toMatch(/Timeout/);
   });
 
   it("rejects when a matching inbound WhatsApp reply arrives from an authorized grantor", async () => {
@@ -608,7 +907,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -656,7 +955,7 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    const result = await authorizeRuntimeContext({
+    const result = await askThroughCard({
       context,
       permission: "execute",
       objectType: "group",
@@ -667,6 +966,128 @@ describe("approval service", () => {
     expect(result.approved).toBe(false);
     expect(result.reason ?? "").toMatch(/Timeout/);
     expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
+  });
+
+  describe("no approval is asked in a chat: the turn passes or fails", () => {
+    function seedTurn(input: { id: string; channel: "whatsapp" | "slack"; chatId: string; chatType: "dm" | "group" }) {
+      dbCreateAgent({ id: "dev", cwd: "/tmp/dev" });
+      const chat = dbUpsertChat({
+        channel: input.channel,
+        instanceId: "main",
+        platformChatId: input.chatId,
+        chatType: input.chatType,
+      });
+      const context = dbCreateContext({
+        contextId: input.id,
+        contextKey: `r${input.id}`,
+        kind: "agent-runtime",
+        agentId: "dev",
+        sessionName: "dev-main",
+        capabilities: [],
+        source: { channel: input.channel, accountId: "main", chatId: input.chatId },
+        metadata: {
+          approvalSource: { channel: input.channel, accountId: "main", chatId: input.chatId },
+          surfacePrincipal: `chat:${chat.id}`,
+        },
+        createdAt: 1000,
+      });
+      createdContextIds.add(context.contextId);
+      return context;
+    }
+
+    const cases = [
+      {
+        name: "a WhatsApp group, where everyone would see the prompt",
+        channel: "whatsapp",
+        chatId: "120363000000000009@g.us",
+        chatType: "group",
+      },
+      { name: "a WhatsApp direct chat", channel: "whatsapp", chatId: "5511900000009", chatType: "dm" },
+      {
+        name: "a Slack channel, where the card went privately to the grantors",
+        channel: "slack",
+        chatId: "C0NOASK01",
+        chatType: "group",
+      },
+      { name: "a Slack direct chat", channel: "slack", chatId: "D0NOASK01", chatType: "dm" },
+    ] as const;
+
+    for (const turn of cases) {
+      it(`refuses at once in ${turn.name}, and nobody is asked`, async () => {
+        seedWhatsAppOwner();
+        seedSlackOwner();
+        subscribeEvents = [
+          { topic: "ravi.inbound.reaction", data: { targetMessageId: "msg_1", emoji: "👍", senderId: OWNER_PHONE } },
+          {
+            topic: "ravi.inbound.interaction",
+            data: {
+              provider: "slack",
+              accountId: "main",
+              instanceId: "main",
+              channelId: turn.chatId,
+              messageTs: "msg_1",
+              userId: OWNER_SLACK_USER,
+              actionId: SLACK_APPROVAL_ACTION_APPROVE,
+              value: "$requestId",
+            },
+          },
+        ];
+        const context = seedTurn({ id: `ctx_no_ask_${turn.channel}_${turn.chatType}`, ...turn });
+
+        const result = await authorizeRuntimeContext({
+          context,
+          permission: "execute",
+          objectType: "group",
+          objectId: "daemon",
+          timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+          beforeExternalApproval: () => externalOrder.push("before-external-approval"),
+        });
+
+        expect(result).toMatchObject({ allowed: false, approved: false, inherited: false });
+        expect(result.reason).toStartWith(
+          buildCapabilityMissingReason(context, { permission: "execute", objectType: "group", objectId: "daemon" }),
+        );
+        expect(result.reason).toContain("Nobody is asked to approve it in the chat");
+        expect(deliveredRequests).toEqual([]);
+        expect(emitted.map((entry) => entry.topic)).not.toContain("ravi.approval.request");
+        expect(externalOrder).toEqual([]);
+        expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
+        expect(listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false })).toContainEqual(
+          expect.objectContaining({
+            contextId: context.contextId,
+            relation: "execute",
+            objectType: "group",
+            objectId: "daemon",
+          }),
+        );
+      });
+    }
+
+    it("still passes, without asking, when the turn already holds the capability", async () => {
+      const context = seedTurn({
+        id: "ctx_no_ask_holds",
+        channel: "whatsapp",
+        chatId: "120363000000000010@g.us",
+        chatType: "group",
+      });
+      const held = dbCreateContext({
+        ...context,
+        contextId: "ctx_no_ask_holds_cap",
+        contextKey: "rctx_no_ask_holds_cap",
+        capabilities: [{ permission: "execute", objectType: "group", objectId: "daemon" }],
+      });
+      createdContextIds.add(held.contextId);
+
+      const result = await authorizeRuntimeContext({
+        context: held,
+        permission: "execute",
+        objectType: "group",
+        objectId: "daemon",
+      });
+
+      expect(result).toMatchObject({ allowed: true, approved: false, inherited: true });
+      expect(deliveredRequests).toEqual([]);
+    });
   });
 
   it("publishes approval.response once per messageId even when reaction traffic retries", async () => {
@@ -690,6 +1111,42 @@ describe("approval service", () => {
     expect(emitted.filter((entry) => entry.topic === "ravi.approval.response")).toHaveLength(1);
     expect(emitted[0]?.data._emitId).toBeTruthy();
     expect(emitted[0]?.data.messageId).toBe("msg_approval_1");
+  });
+
+  it("applies a Console bridge grant before the local chat-only profile, while revoked contexts still deny", () => {
+    // A separate process owns the singleton bridge store; no shared runtime state.
+    execFileSync(
+      process.execPath,
+      [
+        "--eval",
+        `
+      import assert from "node:assert/strict";
+      import { randomUUID } from "node:crypto";
+      import { getBridgeStore } from "./src/bridge/store.ts";
+      import { getOrCreateSession } from "./src/router/sessions.ts";
+      import { dbCreateAgent, dbUpdateAgent, dbCreateContext } from "./src/router/router-db.ts";
+      import { authorizeRuntimeContext } from "./src/approval/service.ts";
+      const store = getBridgeStore(), id = randomUUID(), turn = randomUUID(), enrollment = randomUUID();
+      const sessionKey = "agent:bridge-test:console:" + id;
+      const cap = {permission:"execute", objectType:"executable", objectId:"printf"};
+      dbCreateAgent({id:"bridge-test",cwd:"/tmp/bridge-fixture"});
+      dbUpdateAgent("bridge-test",{defaults:{runtimePermissions:{profile:"chat-only"}}});
+      store.putEnrollment({id:enrollment,orgId:randomUUID(),installationId:randomUUID(),runtimeId:randomUUID(),issuer:"https://issuer.test",issuerPublicKey:"synthetic",issuerKeyId:"test",epoch:1,active:true});
+      const subject=randomUUID(),project=randomUUID();
+      store.db.query("INSERT INTO conversations(id,enrollment_id,subject,project_id,agent_id,session_name,session_key,title,updated_at) VALUES(?,?,?,?,?,?,?,?,?)").run(id,enrollment,subject,project,"bridge-test","console-"+id,sessionKey,"Synthetic",Date.now());
+      const grant={enrollmentId:enrollment,epoch:1,exp:Math.floor(Date.now()/1000)+30,canSend:true,sub:subject,projectId:project,agents:[{id:"bridge-test",capabilities:[cap],approvalCapabilities:[]}]};
+      store.db.query("INSERT INTO turns(id,conversation_id,status,lease_until,authority,created_at) VALUES(?,?,?,?,?,?)").run(turn,id,"running",Date.now()+30000,JSON.stringify(grant),Date.now());
+      getOrCreateSession(sessionKey,"bridge-test","/tmp/bridge-fixture",{name:"console-"+id});
+      const context=dbCreateContext({contextId:randomUUID(),contextKey:randomUUID(),kind:"turn-runtime",agentId:"bridge-test",sessionKey,sessionName:"console-"+id,capabilities:[],metadata:{bridgeTurnId:turn},createdAt:Date.now()});
+      assert.equal((await authorizeRuntimeContext({context,...cap})).allowed,true);
+      assert.equal((await authorizeRuntimeContext({context:{...context,revokedAt:Date.now()-1},...cap})).allowed,false);
+      store.db.query("UPDATE turns SET lease_until=0 WHERE id=?").run(turn);
+      assert.equal((await authorizeRuntimeContext({context,...cap})).allowed,false);
+      store.close();
+    `,
+      ],
+      { env: { ...withoutRaviRuntimeContextEnv(), RAVI_STATE_DIR: stateDir! }, stdio: "pipe", timeout: 20000 },
+    );
   });
 
   it("denies chat-only tool and exec requests before approval escalation", async () => {
@@ -759,7 +1216,75 @@ describe("approval service", () => {
     );
   });
 
-  it("fails closed when no approval source is available", async () => {
+  it("denies an unidentified external actor without sending an approval card", async () => {
+    // The turn came from a Slack DM whose sender resolved to no contact. Even
+    // with an authorized grantor clicking in that DM, the request must never be
+    // sent: the card would go back to the unidentified actor's own surface.
+    seedSlackOwner("slack-main");
+    subscribeEvents = [
+      {
+        topic: "ravi.inbound.interaction",
+        data: {
+          provider: "slack",
+          accountId: "slack-main",
+          instanceId: "slack-main",
+          channelId: "D123",
+          messageTs: "msg_1",
+          userId: OWNER_SLACK_USER,
+          actionId: SLACK_APPROVAL_ACTION_APPROVE,
+          value: "$requestId",
+        },
+      },
+    ];
+    getOrCreateSession("agent:main:slack:dm:U1", "main", "/tmp/main", { name: "main-slack-dm" });
+    const context = dbCreateContext({
+      contextId: "ctx_unresolved_actor",
+      contextKey: "rctx_unresolved_actor",
+      kind: "agent-runtime",
+      agentId: "main",
+      sessionKey: "agent:main:slack:dm:U1",
+      sessionName: "main-slack-dm",
+      capabilities: [],
+      source: { channel: "slack", accountId: "slack-main", chatId: "D123" },
+      metadata: {
+        authorityMode: "agent-identity",
+        actorPrincipal: "unknown",
+        actorResolution: "missing_contact",
+      },
+      createdAt: 1000,
+    });
+    createdContextIds.add(context.contextId);
+
+    const result = await authorizeRuntimeContext({
+      context,
+      permission: "use",
+      objectType: "tool",
+      objectId: "Bash",
+      timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+      beforeExternalApproval: () => externalOrder.push("before-external-approval"),
+    });
+
+    expect(result).toMatchObject({ allowed: false, approved: false, inherited: false });
+    expect(result.reason ?? "").toMatch(/not identified/);
+    // The way out is to link the identity; nothing is asked and no denial id is offered.
+    expect(result.reason ?? "").toContain("Link the actor's identity first.");
+    expect(result.reason ?? "").not.toMatch(/approv/i);
+    expect(result.reason ?? "").not.toContain("ravi permissions resolve");
+    expect(deliveredRequests).toEqual([]);
+    expect(emitted).toEqual([]);
+    expect(externalOrder).toEqual([]);
+    expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
+    expect(listPermissionDenials({ subjectType: "agent", subjectId: "main", resolved: false })).toContainEqual(
+      expect.objectContaining({
+        contextId: "ctx_unresolved_actor",
+        relation: "use",
+        objectType: "tool",
+        objectId: "Bash",
+      }),
+    );
+  });
+
+  it("fails closed, and records the denial, when the turn lacks the capability and has no chat", async () => {
     dbCreateAgent({ id: "dev", cwd: "/tmp/dev" });
     getOrCreateSession("agent:dev:dev-main", "dev", "/tmp/dev", { name: "dev-main" });
     const context = dbCreateContext({
@@ -782,15 +1307,11 @@ describe("approval service", () => {
       beforeExternalApproval: () => externalOrder.push("before-external-approval"),
     });
 
-    expect(result).toMatchObject({
-      allowed: false,
-      approved: false,
-      inherited: false,
-      reason: "No approval source available.",
-    });
+    expect(result).toMatchObject({ allowed: false, approved: false, inherited: false });
     expect(emitted).toHaveLength(0);
     expect(externalOrder).toEqual([]);
-    expect(listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false })).toContainEqual(
+    const denials = listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false });
+    expect(denials).toContainEqual(
       expect.objectContaining({
         agentId: "dev",
         sessionKey: "agent:dev:dev-main",
@@ -801,9 +1322,19 @@ describe("approval service", () => {
         objectId: "daemon",
       }),
     );
+    // The refusal names the denial it recorded, so the operator can open its plan.
+    const denial = denials.find((entry) => entry.contextId === "ctx_3");
+    expect(result.reason).toBe(
+      withDenialResolveHint(
+        buildCapabilityMissingReason(context, { permission: "execute", objectType: "group", objectId: "daemon" }),
+        denial?.id as number,
+      ),
+    );
+    expect(result.reason).toContain(`ravi permissions resolve ${denial?.id}`);
+    expect(result.reason).not.toContain("<denial-id>");
   });
 
-  it("stops before external approval emission when its boundary fence fails", async () => {
+  it("never reaches the external approval boundary: a missing capability is refused before it", async () => {
     const context = dbCreateContext({
       contextId: "ctx_boundary_failure",
       contextKey: "rctx_boundary_failure",
@@ -821,20 +1352,19 @@ describe("approval service", () => {
     });
     createdContextIds.add(context.contextId);
 
-    await expect(
-      authorizeRuntimeContext({
-        context,
-        permission: "execute",
-        objectType: "group",
-        objectId: "daemon",
-        beforeExternalApproval: () => {
-          externalOrder.push("before-external-approval");
-          throw new Error("durable output marker unavailable");
-        },
-      }),
-    ).rejects.toThrow("durable output marker unavailable");
+    const result = await authorizeRuntimeContext({
+      context,
+      permission: "execute",
+      objectType: "group",
+      objectId: "daemon",
+      beforeExternalApproval: () => {
+        externalOrder.push("before-external-approval");
+        throw new Error("durable output marker unavailable");
+      },
+    });
 
-    expect(externalOrder).toEqual(["before-external-approval"]);
+    expect(result).toMatchObject({ allowed: false, approved: false, inherited: false });
+    expect(externalOrder).toEqual([]);
     expect(emitted).toEqual([]);
     expect(deliveredRequests).toEqual([]);
     expect(dbGetContext(context.contextId)?.capabilities).toEqual([]);
@@ -872,9 +1402,9 @@ describe("approval service", () => {
           type: "scope",
           agentId: "dev",
           denied: "group:daemon",
-          reason: "[REDACTED:content length=29]",
+          reason: "[REDACTED:content length=274]",
           denialId: expect.any(Number),
-          dedupeKey: "audit.denied:scope:dev:group:daemon:[REDACTED:content length=29]",
+          dedupeKey: "audit.denied:scope:dev:group:daemon:[REDACTED:content length=274]",
           context: expect.objectContaining({
             contextId: "ctx_audit_denied",
             sessionName: "dev-main",
@@ -885,5 +1415,654 @@ describe("approval service", () => {
     expect(listPermissionDenials({ subjectType: "agent", subjectId: "dev", resolved: false })[0]?.notifiedAt).toEqual(
       expect.any(Number),
     );
+  });
+});
+
+describe("person-bound answers", () => {
+  const STRANGER_PHONE = APPROVAL_TEST_STRANGER_PHONE;
+  const OWNER_JID = `${OWNER_PHONE}@s.whatsapp.net`;
+  let personEvents: Array<{ topic: string; data: Record<string, unknown> }> = [];
+  let sent: Array<Record<string, unknown>> = [];
+  let deliver: (data: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  let subscribedTopics: string[][] = [];
+
+  function personDependencies(overrides: Partial<ApprovalServiceDependencies> = {}): void {
+    setApprovalServiceDependenciesForTest({
+      now: () => nowMs,
+      requestReply: (async <T>(_topic: string, data: Record<string, unknown>) => {
+        sent.push(data);
+        return (await deliver(data)) as T;
+      }) satisfies ApprovalServiceDependencies["requestReply"],
+      nats: {
+        emit: async () => {},
+        subscribe: ((...args: unknown[]) => {
+          const topics = args.filter((arg): arg is string => typeof arg === "string");
+          subscribedTopics.push(topics);
+          return (async function* () {
+            for (const event of personEvents) {
+              if (topics.includes(event.topic)) yield event;
+            }
+          })();
+        }) satisfies ApprovalServiceDependencies["nats"]["subscribe"],
+      },
+      ...overrides,
+    });
+  }
+
+  function seedPeople() {
+    const owner = seedApprovalContact({ phone: OWNER_PHONE, name: "Owner", tags: [] });
+    const stranger = seedApprovalContact({ phone: STRANGER_PHONE, name: "Stranger", tags: [] });
+    return { owner, stranger };
+  }
+
+  function seedDirectChat(input: {
+    channel: string;
+    instanceId: string;
+    platformChatId: string;
+    contactId: string;
+    userId: string;
+    seenAt?: number;
+    chatType?: "dm" | "group";
+  }) {
+    const chat = dbUpsertChat({
+      channel: input.channel,
+      instanceId: input.instanceId,
+      platformChatId: input.platformChatId,
+      chatType: input.chatType ?? "dm",
+      ...(input.seenAt ? { seenAt: input.seenAt } : {}),
+    });
+    // As the inbound consumer records it: the participant names the sender's platform identity.
+    const identity = getContactDetails(input.contactId)?.platformIdentities.find(
+      (entry) => entry.normalizedPlatformUserId.toLowerCase() === input.userId.toLowerCase(),
+    );
+    dbUpsertChatParticipant({
+      chatId: chat.id,
+      contactId: input.contactId,
+      ...(identity ? { platformIdentityId: identity.id } : {}),
+      rawPlatformUserId: input.userId,
+      normalizedPlatformUserId: input.userId,
+      role: "member",
+      source: "inbound_message",
+    });
+    return chat;
+  }
+
+  function ownerTarget() {
+    return { channel: "whatsapp", accountId: "main", chatId: OWNER_JID };
+  }
+
+  function ask(overrides: Partial<PersonAnswerRequest> & { contactId: string }) {
+    const { contactId, ...rest } = overrides;
+    return requestPersonAnswer({
+      target: ownerTarget(),
+      expectedActor: { contactId },
+      kind: "reply",
+      text: "Qual o nome do projeto?",
+      timeoutMs: APPROVAL_TEST_TIMEOUT_MS,
+      ...rest,
+    });
+  }
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-approval-person-answer-test-");
+    setApprovalGrantorRouterConfigForTest(() => ({ instances: {}, instanceToAccount: {} }));
+    nowMs = APPROVAL_TEST_NOW_MS;
+    personEvents = [];
+    sent = [];
+    subscribedTopics = [];
+    deliver = async () => ({ messageId: "q_1" });
+    personDependencies();
+  });
+
+  afterEach(async () => {
+    setApprovalServiceDependenciesForTest();
+    setApprovalGrantorRouterConfigForTest();
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  describe("direct chat target", () => {
+    it("finds the contact's own WhatsApp DM on the turn's instance only", () => {
+      const { owner, stranger } = seedPeople();
+      seedDirectChat({
+        channel: "whatsapp",
+        instanceId: "main",
+        platformChatId: OWNER_JID,
+        contactId: owner.id,
+        userId: OWNER_PHONE,
+      });
+      seedDirectChat({
+        channel: "whatsapp",
+        instanceId: "main",
+        platformChatId: "120363000000000001@g.us",
+        contactId: owner.id,
+        userId: OWNER_PHONE,
+        chatType: "group",
+        seenAt: Date.now() + 60_000,
+      });
+      seedDirectChat({
+        channel: "whatsapp",
+        instanceId: "other",
+        platformChatId: `${OWNER_PHONE}@other`,
+        contactId: owner.id,
+        userId: OWNER_PHONE,
+        seenAt: Date.now() + 120_000,
+      });
+
+      expect(resolvePersonDirectChatTarget({ channel: "whatsapp", accountId: "main", contactId: owner.id })).toEqual({
+        channel: "whatsapp",
+        accountId: "main",
+        chatId: OWNER_JID,
+      });
+      expect(
+        resolvePersonDirectChatTarget({ channel: "whatsapp", accountId: "third", contactId: owner.id }),
+      ).toBeNull();
+      expect(
+        resolvePersonDirectChatTarget({ channel: "whatsapp", accountId: "main", contactId: stranger.id }),
+      ).toBeNull();
+      expect(resolvePersonDirectChatTarget({ channel: "telegram", accountId: "main", contactId: owner.id })).toBeNull();
+    });
+
+    it("matches a WhatsApp DM stored under the instance id when the turn names the instance", () => {
+      const { owner } = seedPeople();
+      seedDirectChat({
+        channel: "whatsapp",
+        instanceId: "omni-uuid-1",
+        platformChatId: OWNER_JID,
+        contactId: owner.id,
+        userId: OWNER_PHONE,
+      });
+      expect(
+        resolvePersonDirectChatTarget({
+          channel: "whatsapp",
+          accountId: "main",
+          instanceId: "omni-uuid-1",
+          contactId: owner.id,
+        }),
+      ).toEqual({ channel: "whatsapp", accountId: "main", chatId: OWNER_JID, instanceId: "omni-uuid-1" });
+    });
+
+    it("refuses a DM that another contact also takes part in, or whose peer the contact no longer owns", () => {
+      const { owner, stranger } = seedPeople();
+      const shared = seedDirectChat({
+        channel: "whatsapp",
+        instanceId: "main",
+        platformChatId: OWNER_JID,
+        contactId: owner.id,
+        userId: OWNER_PHONE,
+      });
+      dbUpsertChatParticipant({
+        chatId: shared.id,
+        contactId: stranger.id,
+        rawPlatformUserId: STRANGER_PHONE,
+        normalizedPlatformUserId: STRANGER_PHONE,
+        role: "member",
+        source: "inbound_message",
+      });
+      expect(resolvePersonDirectChatTarget({ channel: "whatsapp", accountId: "main", contactId: owner.id })).toBeNull();
+
+      seedDirectChat({
+        channel: "whatsapp",
+        instanceId: "main",
+        platformChatId: "5511000000000@s.whatsapp.net",
+        contactId: stranger.id,
+        userId: "5511000000000",
+      });
+      expect(
+        resolvePersonDirectChatTarget({ channel: "whatsapp", accountId: "main", contactId: stranger.id }),
+      ).toBeNull();
+    });
+
+    it("finds the contact's Slack DM in the same workspace only", () => {
+      const owner = seedSlackOwner();
+      seedDirectChat({
+        channel: "slack",
+        instanceId: "main",
+        platformChatId: "D0OWNER",
+        contactId: owner.id,
+        userId: OWNER_SLACK_USER,
+      });
+      seedDirectChat({
+        channel: "slack",
+        instanceId: "main",
+        platformChatId: "C0GROUP",
+        contactId: owner.id,
+        userId: OWNER_SLACK_USER,
+        chatType: "group",
+        seenAt: Date.now() + 60_000,
+      });
+
+      expect(resolvePersonDirectChatTarget({ channel: "slack", accountId: "main", contactId: owner.id })).toEqual({
+        channel: "slack",
+        accountId: "main",
+        chatId: "D0OWNER",
+      });
+      expect(
+        resolvePersonDirectChatTarget({ channel: "slack", accountId: "other-ws", contactId: owner.id }),
+      ).toBeNull();
+    });
+  });
+
+  describe("requestPersonAnswer", () => {
+    function seedOwnerDm() {
+      const people = seedPeople();
+      seedDirectChat({
+        channel: "whatsapp",
+        instanceId: "main",
+        platformChatId: OWNER_JID,
+        contactId: people.owner.id,
+        userId: OWNER_PHONE,
+      });
+      return people;
+    }
+
+    it("ignores a reply from another sender and takes the person's own reply", async () => {
+      const { owner } = seedOwnerDm();
+      personEvents = [
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_other", text: "x", senderId: OWNER_PHONE } },
+        {
+          topic: "ravi.inbound.reply",
+          data: { targetMessageId: "q_1", text: "stranger answer", senderId: STRANGER_PHONE, accountId: "main" },
+        },
+        {
+          topic: "ravi.inbound.reply",
+          data: { targetMessageId: "q_1", text: "  Atlas  ", senderId: OWNER_PHONE, accountId: "main" },
+        },
+      ];
+
+      const result = await ask({ contactId: owner.id });
+
+      expect(result).toEqual({
+        status: "answered",
+        messageId: "q_1",
+        contactId: owner.id,
+        answer: { kind: "text", text: "Atlas" },
+        ignoredAnswers: 1,
+      });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ channel: "whatsapp", accountId: "main", to: OWNER_JID });
+      expect(sent[0].poll).toBeUndefined();
+      expect(String(sent[0].text)).toContain("Qual o nome do projeto?");
+      expect(subscribedTopics).toEqual([["ravi.inbound.reply"]]);
+    });
+
+    it("ignores the person's own reply when it arrives through another account", async () => {
+      const { owner } = seedOwnerDm();
+      personEvents = [
+        {
+          topic: "ravi.inbound.reply",
+          data: { targetMessageId: "q_1", text: "Atlas", senderId: OWNER_PHONE, accountId: "other" },
+        },
+      ];
+
+      const result = await ask({ contactId: owner.id });
+
+      expect(result).toEqual({ status: "timeout", messageId: "q_1", reason: "expired", ignoredAnswers: 1 });
+    });
+
+    it("times out when only other people answer", async () => {
+      const { owner } = seedOwnerDm();
+      personEvents = [
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_1", text: "sim", senderId: STRANGER_PHONE } },
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_1", text: "sim", senderId: "5599000000000" } },
+      ];
+
+      const result = await ask({ contactId: owner.id });
+
+      expect(result).toEqual({ status: "timeout", messageId: "q_1", reason: "expired", ignoredAnswers: 2 });
+    });
+
+    it("times out with nothing received", async () => {
+      const { owner } = seedOwnerDm();
+      const result = await ask({ contactId: owner.id });
+      expect(result).toEqual({ status: "timeout", messageId: "q_1", reason: "expired", ignoredAnswers: 0 });
+    });
+
+    describe("the question as the inbound consumer sees it", () => {
+      /** Every waiter's stream holds `events` until released; `isWaiting` resolves once `waiters` of them listen. */
+      function heldStream(events: Array<{ topic: string; data: Record<string, unknown> }>, waiters = 1) {
+        let listening = 0;
+        let waiting!: () => void;
+        const isWaiting = new Promise<void>((resolve) => {
+          waiting = resolve;
+        });
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        personDependencies({
+          nats: {
+            emit: async () => {},
+            subscribe: (() => {
+              listening += 1;
+              if (listening === waiters) waiting();
+              return (async function* () {
+                await released;
+                for (const event of events) yield event;
+              })();
+            }) satisfies ApprovalServiceDependencies["nats"]["subscribe"],
+          },
+        });
+        return { isWaiting, release };
+      }
+
+      const ownerReply = { targetMessageId: "q_1", text: "Atlas", senderId: OWNER_PHONE, accountId: "main" };
+
+      it("is open for the person's own quote-reply while it waits, and closed once answered", async () => {
+        const { owner } = seedOwnerDm();
+        const stream = heldStream([{ topic: "ravi.inbound.reply", data: ownerReply }]);
+
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+        const pending = ask({ contactId: owner.id });
+        await stream.isWaiting;
+
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(true);
+        expect(answersOpenPersonQuestion({ ...ownerReply, senderJid: OWNER_JID, instanceId: "main" })).toBe(true);
+        // Not the answer: another sender, another account, another message, no text, nothing at all.
+        expect(answersOpenPersonQuestion({ ...ownerReply, senderId: STRANGER_PHONE })).toBe(false);
+        expect(answersOpenPersonQuestion({ ...ownerReply, accountId: "other" })).toBe(false);
+        expect(answersOpenPersonQuestion({ ...ownerReply, targetMessageId: "q_other" })).toBe(false);
+        expect(answersOpenPersonQuestion({ ...ownerReply, text: "   " })).toBe(false);
+        expect(answersOpenPersonQuestion({ ...ownerReply, senderId: undefined })).toBe(false);
+        expect(answersOpenPersonQuestion({})).toBe(false);
+
+        stream.release();
+        expect(await pending).toMatchObject({ status: "answered", answer: { kind: "text", text: "Atlas" } });
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+      });
+
+      it("is closed once the question timed out, and was never open when nothing was sent", async () => {
+        const { owner } = seedOwnerDm();
+        const stream = heldStream([]);
+        const pending = ask({ contactId: owner.id });
+        await stream.isWaiting;
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(true);
+
+        expect(await pending).toMatchObject({ status: "timeout", reason: "expired" });
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+        stream.release();
+
+        const openWhileSending: boolean[] = [];
+        deliver = async () => {
+          openWhileSending.push(answersOpenPersonQuestion(ownerReply));
+          throw new Error("omni down");
+        };
+        expect(await ask({ contactId: owner.id })).toEqual({ status: "send_failed", reason: "delivery_failed" });
+        expect(openWhileSending).toEqual([false]);
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+      });
+
+      it("closes at once when its caller stops waiting", async () => {
+        const { owner } = seedOwnerDm();
+        const stream = heldStream([{ topic: "ravi.inbound.reply", data: ownerReply }]);
+        const controller = new AbortController();
+        const pending = ask({ contactId: owner.id, signal: controller.signal, timeoutMs: 60_000 });
+        await stream.isWaiting;
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(true);
+
+        controller.abort();
+        expect(await pending).toEqual({ status: "timeout", messageId: "q_1", reason: "aborted", ignoredAnswers: 0 });
+        // The reply that comes now is an ordinary message.
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+        stream.release();
+
+        // A caller that had already stopped: the wait ends as soon as it starts.
+        expect(await ask({ contactId: owner.id, signal: controller.signal, timeoutMs: 60_000 })).toMatchObject({
+          status: "timeout",
+          reason: "aborted",
+        });
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+      });
+
+      it("is not answered by a reply written in a group or in a thread that carries the same message id", async () => {
+        const { owner } = seedOwnerDm();
+        const inGroup = { ...ownerReply, isGroup: true };
+        const inThread = { ...ownerReply, threadId: "1712345678.123456" };
+        const stream = heldStream([
+          { topic: "ravi.inbound.reply", data: inGroup },
+          { topic: "ravi.inbound.reply", data: inThread },
+        ]);
+        const pending = ask({ contactId: owner.id });
+        await stream.isWaiting;
+        expect(answersOpenPersonQuestion(inGroup)).toBe(false);
+        expect(answersOpenPersonQuestion(inThread)).toBe(false);
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(true);
+
+        // The waiter does not take them either, and they are not somebody else's answer.
+        stream.release();
+        expect(await pending).toEqual({ status: "timeout", messageId: "q_1", reason: "expired", ignoredAnswers: 0 });
+      });
+
+      it("keeps two people's questions apart when their message ids collide", async () => {
+        const { owner, stranger } = seedOwnerDm();
+        const strangerJid = `${STRANGER_PHONE}@s.whatsapp.net`;
+        seedDirectChat({
+          channel: "whatsapp",
+          instanceId: "main",
+          platformChatId: strangerJid,
+          contactId: stranger.id,
+          userId: STRANGER_PHONE,
+        });
+        const strangerReply = { ...ownerReply, senderId: STRANGER_PHONE };
+        const stream = heldStream([{ topic: "ravi.inbound.reply", data: ownerReply }], 2);
+
+        const ownerPending = ask({ contactId: owner.id });
+        const strangerPending = ask({
+          contactId: stranger.id,
+          target: { channel: "whatsapp", accountId: "main", chatId: strangerJid },
+        });
+        await stream.isWaiting;
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(true);
+        expect(answersOpenPersonQuestion(strangerReply)).toBe(true);
+
+        // The owner answers: their question closes, the other person's stays open until its own end.
+        stream.release();
+        expect(await ownerPending).toMatchObject({ status: "answered", contactId: owner.id });
+        expect(answersOpenPersonQuestion(ownerReply)).toBe(false);
+        expect(answersOpenPersonQuestion(strangerReply)).toBe(true);
+
+        expect(await strangerPending).toMatchObject({ status: "timeout", ignoredAnswers: 1 });
+        expect(answersOpenPersonQuestion(strangerReply)).toBe(false);
+      });
+    });
+
+    it("turns a send failure into send_failed, never into an answer or the error text", async () => {
+      const { owner } = seedOwnerDm();
+      deliver = async () => {
+        throw new Error("upstream said: token=sk-secret");
+      };
+      personEvents = [
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_1", text: "Atlas", senderId: OWNER_PHONE } },
+      ];
+
+      const failed = await ask({ contactId: owner.id });
+
+      expect(failed).toEqual({ status: "send_failed", reason: "delivery_failed" });
+      expect(JSON.stringify(failed)).not.toContain("sk-secret");
+      expect(subscribedTopics).toEqual([]);
+
+      deliver = async () => ({});
+      expect(await ask({ contactId: owner.id })).toEqual({ status: "send_failed", reason: "no_message_id" });
+    });
+
+    it("sends a poll as numbered text where votes cannot be tied to a person, and maps the reply", async () => {
+      const { owner } = seedOwnerDm();
+      personEvents = [
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_1", text: "1", senderId: STRANGER_PHONE } },
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_1", text: "2", senderId: OWNER_PHONE } },
+      ];
+
+      const result = await ask({ contactId: owner.id, kind: "poll", text: "Qual cor?", options: ["Red", "Blue"] });
+
+      expect(result).toMatchObject({
+        status: "answered",
+        answer: { kind: "choice", label: "Blue" },
+        ignoredAnswers: 1,
+      });
+      expect(sent[0].poll).toBeUndefined();
+      expect(String(sent[0].text)).toContain("1. Red\n2. Blue");
+      expect(subscribedTopics).toEqual([["ravi.inbound.reply"]]);
+
+      personEvents = [
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_1", text: "  blue ", senderId: OWNER_PHONE } },
+      ];
+      expect(
+        await ask({ contactId: owner.id, kind: "poll", text: "Qual cor?", options: ["Red", "Blue"] }),
+      ).toMatchObject({ status: "answered", answer: { kind: "choice", label: "Blue" } });
+
+      personEvents = [
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_1", text: "verde", senderId: OWNER_PHONE } },
+      ];
+      expect(
+        await ask({ contactId: owner.id, kind: "poll", text: "Qual cor?", options: ["Red", "Blue"] }),
+      ).toMatchObject({ status: "answered", answer: { kind: "text", text: "verde" } });
+    });
+
+    it("reads a numeric option by its label before its position", async () => {
+      const { owner } = seedOwnerDm();
+      const seats = { contactId: owner.id, kind: "poll" as const, text: "Quantos lugares?", options: ["5", "10", "1"] };
+
+      // "1" is the option "1" (third), not the first option "5".
+      personEvents = [
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_1", text: "1", senderId: OWNER_PHONE } },
+      ];
+      expect(await ask(seats)).toMatchObject({ status: "answered", answer: { kind: "choice", label: "1" } });
+
+      // "10" is the option "10", not a missing tenth option.
+      personEvents = [
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_1", text: "10", senderId: OWNER_PHONE } },
+      ];
+      expect(await ask(seats)).toMatchObject({ status: "answered", answer: { kind: "choice", label: "10" } });
+
+      // A number that names no label is still a position.
+      personEvents = [
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_1", text: "2", senderId: OWNER_PHONE } },
+      ];
+      expect(await ask(seats)).toMatchObject({ status: "answered", answer: { kind: "choice", label: "10" } });
+    });
+
+    it("refuses an option longer than 100 characters or a question longer than 4000, with nothing sent", async () => {
+      const { owner } = seedOwnerDm();
+      const longOption = await ask({
+        contactId: owner.id,
+        kind: "poll",
+        text: "Qual plano?",
+        options: ["x".repeat(MAX_PERSON_ANSWER_OPTION_LENGTH + 1), "short"],
+      });
+      expect(longOption).toEqual({ status: "send_failed", reason: "invalid_request" });
+      const longQuestion = await ask({
+        contactId: owner.id,
+        text: "q".repeat(MAX_PERSON_ANSWER_QUESTION_LENGTH + 1),
+      });
+      expect(longQuestion).toEqual({ status: "send_failed", reason: "invalid_request" });
+      expect(sent).toEqual([]);
+
+      personEvents = [
+        { topic: "ravi.inbound.reply", data: { targetMessageId: "q_1", text: "1", senderId: OWNER_PHONE } },
+      ];
+      const atLimit = "x".repeat(MAX_PERSON_ANSWER_OPTION_LENGTH);
+      expect(
+        await ask({ contactId: owner.id, kind: "poll", text: "Qual plano?", options: [atLimit, "short"] }),
+      ).toMatchObject({ status: "answered", answer: { kind: "choice", label: atLimit } });
+    });
+
+    it("sends a native poll only where votes name the voter, and counts the person's vote alone", async () => {
+      const { owner } = seedOwnerDm();
+      personDependencies({ attributedPollVoteChannels: new Set(["whatsapp"]) });
+      personEvents = [
+        { topic: "ravi.inbound.pollVote", data: { pollMessageId: "q_1", votes: [{ name: "Red", voters: [] }] } },
+        {
+          topic: "ravi.inbound.pollVote",
+          data: { pollMessageId: "q_1", votes: [{ name: "Red", voters: [`${STRANGER_PHONE}@s.whatsapp.net`] }] },
+        },
+        {
+          topic: "ravi.inbound.pollVote",
+          data: {
+            pollMessageId: "q_1",
+            votes: [
+              { name: "Red", voters: [`${STRANGER_PHONE}@s.whatsapp.net`] },
+              { name: "Blue", voters: [OWNER_JID] },
+            ],
+          },
+        },
+      ];
+
+      const result = await ask({ contactId: owner.id, kind: "poll", text: "Qual cor?", options: ["Red", "Blue"] });
+
+      expect(result).toEqual({
+        status: "answered",
+        messageId: "q_1",
+        contactId: owner.id,
+        answer: { kind: "choice", label: "Blue" },
+        ignoredAnswers: 1,
+      });
+      expect(sent[0].poll).toEqual({ name: "Qual cor?", values: ["Red", "Blue"], selectableCount: 1 });
+      expect(subscribedTopics).toEqual([["ravi.inbound.reply", "ravi.inbound.pollVote"]]);
+    });
+
+    it("ignores poll votes when the question was not sent as a native poll", async () => {
+      const { owner } = seedOwnerDm();
+      personEvents = [
+        {
+          topic: "ravi.inbound.pollVote",
+          data: { pollMessageId: "q_1", votes: [{ name: "Red", voters: [OWNER_JID] }] },
+        },
+      ];
+      const result = await ask({ contactId: owner.id, kind: "poll", text: "Qual cor?", options: ["Red", "Blue"] });
+      expect(result).toMatchObject({ status: "timeout", ignoredAnswers: 0 });
+    });
+
+    it("refuses, with nothing sent, a target that is not the person's own direct chat", async () => {
+      const { owner, stranger } = seedOwnerDm();
+      seedDirectChat({
+        channel: "whatsapp",
+        instanceId: "main",
+        platformChatId: "120363000000000001@g.us",
+        contactId: owner.id,
+        userId: OWNER_PHONE,
+        chatType: "group",
+      });
+
+      expect(
+        await ask({
+          contactId: owner.id,
+          target: { channel: "whatsapp", accountId: "main", chatId: "120363000000000001@g.us" },
+        }),
+      ).toEqual({ status: "wrong_actor", reason: "target_not_actor_dm" });
+      expect(await ask({ contactId: stranger.id })).toEqual({ status: "wrong_actor", reason: "target_not_actor_dm" });
+      expect(await ask({ contactId: owner.id, target: { ...ownerTarget(), threadId: "t1" } })).toEqual({
+        status: "wrong_actor",
+        reason: "target_not_actor_dm",
+      });
+      expect(await ask({ contactId: "contact_missing" })).toEqual({ status: "wrong_actor", reason: "actor_not_found" });
+
+      updateContact(STRANGER_PHONE, { status: "blocked" });
+      expect(await ask({ contactId: stranger.id })).toEqual({ status: "wrong_actor", reason: "actor_not_allowed" });
+      expect(sent).toEqual([]);
+    });
+
+    it("refuses Slack and malformed requests with nothing sent", async () => {
+      const { owner } = seedOwnerDm();
+      expect(
+        await ask({ contactId: owner.id, target: { channel: "slack", accountId: "main", chatId: "D0OWNER" } }),
+      ).toEqual({ status: "send_failed", reason: "unsupported_channel" });
+      expect(await ask({ contactId: owner.id, kind: "poll", options: ["Only"] })).toEqual({
+        status: "send_failed",
+        reason: "invalid_request",
+      });
+      expect(await ask({ contactId: owner.id, kind: "poll", options: ["Same", "same"] })).toEqual({
+        status: "send_failed",
+        reason: "invalid_request",
+      });
+      expect(await ask({ contactId: owner.id, options: ["A", "B"] })).toEqual({
+        status: "send_failed",
+        reason: "invalid_request",
+      });
+      expect(await ask({ contactId: owner.id, text: "   " })).toEqual({
+        status: "send_failed",
+        reason: "invalid_request",
+      });
+      expect(sent).toEqual([]);
+    });
   });
 });

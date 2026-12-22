@@ -33,7 +33,7 @@ diagnostics.
 ### Keep `cloud scope set/clear` unbraked under the agent-first contract
 
 The Manual v2 migration braked the risky remote writes of neighboring domains
-(`cloud projects create`, `sync push|pull`, `bridges revoke`). Scope defaults
+(`projects create`, `sync push|pull`, `bridges revoke`). Scope defaults
 deliberately did not get the brake: `set` and `clear` are a same-cost
 reversible pair over non-secret LOCAL state, and `set` already validates the
 project against Console before saving. The danger a wrong default creates is
@@ -84,7 +84,7 @@ to leak, override accidentally, or apply outside their intended session.
 
 Local Projects are an OSS operational model for grouping tasks, workflows,
 resources, specs, and sessions. Console Projects are remote product resources
-with hosted artifacts, Pages, provider connectors, billing, quota, and auth.
+with hosted artifacts, Pages, billing, quota, and auth.
 
 They should be linkable, not identical. A local project can say "its Console
 project is rbbt-lab", but Ravi should not guess that every local project slug is
@@ -144,6 +144,6 @@ the remote Console organization/project, visible in `scope explain`.
 
 ### Require every command to add its own fallback logic
 
-Rejected. Pages, Artifacts, Connectors, Bridges, Sync, Watch, Tags, Sessions,
+Rejected. Pages, Artifacts, Bridges, Sync, Watch, Tags, Sessions,
 and Devin all need similar behavior. Duplicating it would recreate the current
 inconsistency with more code.

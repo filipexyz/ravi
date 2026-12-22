@@ -544,7 +544,7 @@ export class RaviClient {
         }
     };
     context = {
-        /** Request approval and extend the current runtime context if approved */
+        /** Check a capability on the current runtime context: refused when missing, nobody is asked in a chat (a Console bridge turn may open a Console approval) */
         authorize: async (permission, objectType, objectId) => {
             return this.transport.call({
                 groupSegments: ["context"],

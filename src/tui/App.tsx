@@ -21,6 +21,7 @@ import { applyAgentRuntimeSelection } from "./runtime-config.js";
 import { publish } from "../nats.js";
 import { resetSession } from "../router/sessions.js";
 import { resolveTuiSessionArg } from "./session-arg.js";
+import { TUI_ABORT_REASON, TUI_RESET_REASON } from "../runtime/abort-reasons.js";
 
 const sessionName = resolveTuiSessionArg();
 type ActiveView = "chat" | "cockpit";
@@ -203,7 +204,7 @@ export function App() {
         sessionName,
         source: "tui",
         action: "abort",
-        reason: "tui_abort",
+        reason: TUI_ABORT_REASON,
         actor: "operator",
       }).catch(() => {});
     }
@@ -238,7 +239,7 @@ export function App() {
               sessionName,
               source: "tui",
               action: "reset",
-              reason: "tui_reset",
+              reason: TUI_RESET_REASON,
               actor: "operator",
             }).catch(() => {});
             resetSession(sk);

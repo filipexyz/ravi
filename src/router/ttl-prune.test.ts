@@ -169,4 +169,44 @@ describe("dbPruneStaleRows batched TTL deletes", () => {
       clearInterval(timer);
     }
   });
+
+  it("maxRows bounds the deletes across every table and says the limit was reached", async () => {
+    stateDir = await createIsolatedRaviState("ravi-ttl-prune-max-rows-");
+    insertSessionEvents(Array.from({ length: 5 }, (_, index) => index + 1));
+    insertMessageMeta([1, 2, 3, 4]);
+    const before = countTable("session_events") + countTable("message_metadata");
+
+    const result = await dbPruneStaleRows({ now: NOW, batchSize: 2, yieldBetweenBatches: false, maxRows: 5 });
+
+    // 5 is not a multiple of the batch size: the last batch is cut to fit.
+    expect(result.messageMetadata + result.sessionEvents).toBe(5);
+    expect(result.limitReached).toBe(true);
+    expect(countTable("session_events") + countTable("message_metadata")).toBe(before - 5);
+
+    const rest = await dbPruneStaleRows({ now: NOW, batchSize: 2, yieldBetweenBatches: false, maxRows: 100 });
+    expect(rest.messageMetadata + rest.sessionEvents).toBe(4);
+    expect(rest.limitReached).toBeUndefined();
+  });
+
+  it("keeps the permission-replay index on session_events, which pruning must not strand", async () => {
+    stateDir = await createIsolatedRaviState("ttl-prune-replay-index");
+    insertSessionEvents([NOW - 1, 1]);
+    const indexes = (getDb().prepare("PRAGMA index_list(session_events)").all() as { name: string }[]).map(
+      (row) => row.name,
+    );
+    expect(indexes).toContain("idx_session_events_permission_replay");
+    const columns = (
+      getDb().prepare("PRAGMA index_info(idx_session_events_permission_replay)").all() as { name: string }[]
+    ).map((row) => row.name);
+    expect(columns).toEqual(["event_type", "timestamp"]);
+
+    await dbPruneStaleRows({ now: NOW, batchSize: 10, yieldBetweenBatches: false });
+    expect(countTable("session_events")).toBe(1);
+    const left = getDb()
+      .prepare(
+        "SELECT COUNT(*) AS c FROM session_events INDEXED BY idx_session_events_permission_replay WHERE event_type = 'turn.complete'",
+      )
+      .get() as { c: number };
+    expect(left.c).toBe(1);
+  });
 });

@@ -1,7 +1,9 @@
+import { configureStateJournalMode, initializeStateSchema } from "../../db/schema-owner.js";
+import { assertDatabaseTargetAllowed, openStateDatabase } from "../../db/state-boundary.js";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { Database, type SQLQueryBindings } from "bun:sqlite";
+import { type Database, type SQLQueryBindings } from "bun:sqlite";
 import type { CommandRegistryEntry, RegistrySnapshot } from "../../cli/registry-snapshot.js";
 import { getRegistry } from "../../cli/registry-snapshot.js";
 import { getRaviStateDir } from "../../utils/paths.js";
@@ -590,7 +592,14 @@ export function validateReturnSchemaWorkflow(options: ReturnSchemaWorkflowOption
   const summary = summarizeReturnSchemaWorkflow(options);
   const strict = options.strict === true;
   const registry = options.registry ?? getRegistry();
-  const rows = listReturnSchemaCommands({ ...options, limit: Number.MAX_SAFE_INTEGER }).items;
+  // A list page holds at most 1000 rows; the registry has more commands than that, so read every page.
+  const rows: ReturnSchemaCommandRecord[] = [];
+  for (let offset = 0; ; ) {
+    const page = listReturnSchemaCommands({ ...options, limit: 1000, offset });
+    rows.push(...page.items);
+    offset += page.items.length;
+    if (page.items.length === 0 || offset >= page.total) break;
+  }
   const rowByName = new Map(rows.map((row) => [row.fullName, row]));
   const issues: ReturnSchemaValidationIssue[] = [];
   const weakBaselineSet = new Set<string>(WEAK_PUBLIC_RETURN_COMMANDS_BASELINE as ReadonlyArray<string>);
@@ -768,13 +777,19 @@ function resolveDbPath(options: ReturnSchemaWorkflowOptions): string {
 }
 
 function openDb(dbPath: string): Database {
+  assertDatabaseTargetAllowed(dbPath);
   mkdirSync(join(dbPath, ".."), { recursive: true });
-  const db = new Database(dbPath);
-  db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;");
+  const db = openStateDatabase(dbPath);
+  db.exec("PRAGMA busy_timeout = 5000");
+  configureStateJournalMode(db);
   return db;
 }
 
 function ensureSchema(db: Database): void {
+  initializeStateSchema(db, "return-schemas", () => initializeReturnSchema(db));
+}
+
+function initializeReturnSchema(db: Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS ${TABLE} (
       full_name TEXT PRIMARY KEY,

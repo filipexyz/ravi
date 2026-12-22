@@ -1,15 +1,6 @@
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import {
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { getDb, getRaviDbPath } from "../router/router-db.js";
@@ -17,6 +8,7 @@ import { canonicalAssetIdsForTag, canonicalTagSlugsForAsset, replaceMirroredTagS
 import { buildSqlWhereClause, countRows, normalizeLimitOffsetPage, type ListPage } from "../utils/pagination.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import { emitArtifactLifecycleEvent } from "./events.js";
+import { readRegularFileSync, safeRealpathSync } from "../fs/safe-realpath.js";
 
 const ARTIFACT_ID_PATTERN = /^art_[a-z0-9]+_[a-z0-9]+$/;
 const KIND_PATTERN = /^[a-z][a-z0-9._:-]{0,79}$/;
@@ -327,6 +319,8 @@ interface ArtifactVersionAssetRow {
 export interface ListArtifactsOptions {
   kind?: string;
   session?: string;
+  /** Exact `session_key` (a held turn lists only its own session's artifacts); `null` matches nothing. */
+  sessionKey?: string | null;
   taskId?: string;
   agentId?: string;
   lifecycle?: string;
@@ -628,7 +622,7 @@ function inferMimeType(path: string): string | undefined {
 }
 
 function hashFile(path: string): string {
-  return createHash("sha256").update(readFileSync(path)).digest("hex");
+  return createHash("sha256").update(readRegularFileSync(path)).digest("hex");
 }
 
 function blobPathFor(hash: string, sourcePath: string): string {
@@ -705,7 +699,7 @@ function collectPackageFiles(rootRealPath: string): Array<{ absolutePath: string
           { field: "path" },
         );
       }
-      const resolvedPath = realpathSync(absolutePath);
+      const resolvedPath = safeRealpathSync(absolutePath);
       if (resolvedPath !== rootRealPath && !resolvedPath.startsWith(`${rootRealPath}${sep}`)) {
         throw new ArtifactInputError(`Refusing to create artifact package from path outside root: ${absolutePath}`, {
           field: "path",
@@ -1323,7 +1317,7 @@ export function createArtifactPackage(input: CreateArtifactPackageInput): Create
       field: "path",
     });
   }
-  const rootRealPath = realpathSync(rootPath);
+  const rootRealPath = safeRealpathSync(rootPath);
   const rootStat = statSync(rootRealPath);
   if (!rootStat.isDirectory()) {
     throw new ArtifactInputError(`Artifact package path is not a directory: ${rootRealPath}`, { field: "path" });
@@ -1449,6 +1443,12 @@ function artifactWhere(options: ListArtifactsOptions): { where: string[]; params
     where.push("kind = ?");
     params.push(options.kind);
   }
+  if (options.sessionKey === null) {
+    where.push("1 = 0");
+  } else if (options.sessionKey) {
+    where.push("session_key = ?");
+    params.push(options.sessionKey);
+  }
   if (options.session) {
     where.push("(session_key = ? OR session_name = ?)");
     params.push(options.session, options.session);
@@ -1514,10 +1514,25 @@ export function listArtifacts(options: ListArtifactsOptions = {}): ArtifactRecor
   return listArtifactsPage(options).items;
 }
 
+/** The artifact changed after the caller read it: a compare-and-set update was refused and nothing was written. */
+export class ArtifactChangedError extends Error {
+  constructor(readonly artifactId: string) {
+    super(`Artifact ${artifactId} changed since it was read; nothing was written.`);
+    this.name = "ArtifactChangedError";
+  }
+}
+
 export function updateArtifact(
   id: string,
   updates: z.input<typeof ArtifactUpdateSchema>,
-  options: { actor?: string; mergeMetadata?: boolean; mergeMetrics?: boolean; mergeLineage?: boolean } = {},
+  options: {
+    actor?: string;
+    mergeMetadata?: boolean;
+    mergeMetrics?: boolean;
+    mergeLineage?: boolean;
+    /** Write only if the artifact still has this `updatedAt`; otherwise throw `ArtifactChangedError`. */
+    expectedUpdatedAt?: number;
+  } = {},
 ): ArtifactRecord {
   ensureArtifactSchema();
   const current = getArtifact(id);
@@ -1533,7 +1548,7 @@ export function updateArtifact(
   const lineage =
     options.mergeLineage && parsed.lineage ? { ...(current.lineage ?? {}), ...parsed.lineage } : parsed.lineage;
 
-  getDb()
+  const updateResult = getDb()
     .prepare(
       `UPDATE artifacts SET
         title = COALESCE(?, title),
@@ -1572,7 +1587,7 @@ export function updateArtifact(
         output_json = COALESCE(?, output_json),
         tags_json = COALESCE(?, tags_json),
         updated_at = ?
-      WHERE id = ?`,
+      WHERE id = ? AND updated_at = COALESCE(?, updated_at)`,
     )
     .run(
       parsed.title ?? null,
@@ -1612,7 +1627,9 @@ export function updateArtifact(
       providedKeys.has("tags") ? JSON.stringify(normalizeTags(parsed.tags)) : null,
       now,
       id,
+      options.expectedUpdatedAt ?? null,
     );
+  if (options.expectedUpdatedAt !== undefined && updateResult.changes === 0) throw new ArtifactChangedError(id);
 
   if (providedKeys.has("tags")) {
     syncArtifactTagsToCanonical(id, normalizeTags(parsed.tags));

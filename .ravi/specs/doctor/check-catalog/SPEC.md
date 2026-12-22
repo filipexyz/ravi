@@ -53,6 +53,64 @@ Each check MUST declare:
 
 Checks MUST NOT mutate state.
 
+## Omni Database Authentication
+
+- `runtime.omni_db_auth` MUST warn when Omni's database (`server.databaseUrl`
+  in Omni's config) lets Omni's user log in without a credential: a PostgreSQL
+  `trust` rule exposes every WhatsApp message to any process on the host.
+- The probe MUST send only a StartupMessage, never a password or a query, and
+  MUST answer an AuthenticationOk with Terminate. It MUST probe only loopback
+  hosts; a remote database is reported as `remote`, not probed.
+- The verdict is per probed address, with states `accepts_without_password`,
+  `password_required`, `rejected` (ErrorResponse before authentication),
+  `no_listener` (connection actively refused) and `no_answer` (timeout or a
+  non-PostgreSQL answer). The output MUST list the state of every address.
+- Any address in `accepts_without_password` MUST warn. The check is `pass` only
+  when no answering address accepts without a password and every address is
+  `password_required`, `rejected` or `no_listener`, with at least one answering.
+  A `no_answer` address, a TLS-only URL (`sslmode=require|verify-ca|verify-full`)
+  or an unparseable URL MUST stay a skipped check, never `pass`.
+- The probe is plaintext (no SSLRequest): the verdict covers connections without
+  TLS only, and the output and message MUST say so. A `hostssl` rule is not seen.
+- The URL MUST be printed with its password and any secret-looking query
+  parameter redacted.
+- Ravi does not install that database, so the check reports and never rewrites
+  pg_hba.conf.
+
+## NATS Exposure And State Directory
+
+- `runtime.nats_exposure` MUST report network exposure using bounded probes and
+  redact credentials from every NATS URL in its output.
+- Failed interface enumeration MUST remain `unknown`, distinct from a successful
+  enumeration with no external interfaces. Enforced private NATS startup MUST
+  refuse the unknown result instead of treating it as loopback-only.
+- Operational probe failures (including EMFILE), exceptions, and inconclusive
+  timeouts MUST remain `unknown`; only an actual connection refusal establishes
+  non-reachability. Known unauthenticated exposure takes precedence over unknown;
+  otherwise any inconclusive local endpoint MUST prevent a private verdict.
+- Server lists MUST inspect every distinct local port on every non-loopback
+  host address before reporting loopback-only. IPv4-mapped loopback URLs MUST
+  remain local after URL normalization to hexadecimal IPv6 notation.
+- URL userinfo MUST be removed before reports or logs are serialized, including
+  passwords with spaces. Malformed URLs MUST use conservative redaction rather
+  than falling back to the raw credential-bearing input.
+- A raw comma in a credential-bearing group MUST NOT be split into server
+  fragments. Ambiguous or invalid lists MUST be fully redacted and reported as
+  `unknown`, without resolving or probing fragments. Authenticated lists SHOULD
+  use an explicit scheme per server; literal commas in userinfo MUST use `%2C`.
+  Unauthenticated bare-server lists and fully qualified lists remain supported.
+  One invalid entry MUST invalidate the whole list rather than certify a subset.
+- Redaction and exposure classification MUST consume the same per-server parse,
+  including scheme detection and canonicalization. Raw C0 controls and DEL MUST
+  invalidate the entire input before splitting or WHATWG normalization. They
+  MUST NOT reach URL/report/log output or DNS/TCP probes.
+- An input containing `@` whose interpretation includes a path, query, fragment
+  or no parsed userinfo MUST be withheld as ambiguous. Delimiters inside actual
+  userinfo SHOULD be percent-encoded; diagnostic code MUST NOT expose a suffix
+  merely because a URL parser interpreted it as a non-credential component.
+- `substrate.state-dir-permissions` MUST inspect ownership and POSIX permissions
+  without changing them. State-directory hardening belongs to startup/setup.
+
 ## Apps, Specs, And Skills
 
 Initial checks:
@@ -199,13 +257,30 @@ Evidence per target MUST be bounded and sanitized:
 Evidence MUST NOT expose secrets, env values, context keys, or raw private
 paths.
 
-Thresholds (applied per target; worst target wins):
+Thresholds (applied per target; worst target wins) are absolute free space,
+never a percentage: 10% of a 460 GiB disk is 46 GiB and says nothing about
+running out (02/12/2026: a 15%-free notice opened on 01/12, never closed, and
+the drop to 226 MiB free warned nobody). The bands are shared with the owner
+notice and the heavy-command guard (`src/runtime/disk-space.ts`):
 
 - `error` when a target cannot create and remove a minimal temp file, or when
-  free space is below the critical threshold (`< 1 GiB` free or `>= 97%` used);
-- `warn` when free space is below the operational margin (`< 5 GiB` free or
-  `>= 90%` used);
+  free space is below the critical band (`disk.critical_free_gib`, default
+  `5` GiB);
+- `warn` when free space is below the warning band (`disk.warn_free_gib`,
+  default `15` GiB);
 - `pass` otherwise.
+
+A critical band at or above the warning band MUST fall back to the defaults.
+`percentUsed` stays in the evidence for context only.
+
+When the state disk is out of the `ok` band, `runDoctor` MUST also report, under
+a time budget and at low priority, what uses the disk (`data.storage.areas`),
+each area labelled `state` (never cleaned by hand: databases, JetStream,
+credentials, backups, loose `backup-*.db` copies), `retention` (owned by a
+service: update snapshots, tasks, artifacts, jobs, logs) or `cache`
+(rebuildable, outside `~/.ravi`), and the dry-run retention candidates counted
+by age (`data.storage.retentionCandidates`). It MUST NOT delete anything
+(`data.storage.deletes` says so).
 
 When free space cannot be measured on the platform, the target degrades to
 `warn` rather than silently passing. A target whose path does not yet exist is
@@ -243,15 +318,59 @@ Initial checks:
 - `channels.provider_health_unavailable`
 - `channels.inbound_actor_unresolved`
 - `channels.inbound_contact_unresolved`
+- `channels.runner_release`
 
 Enabled production instances that are disconnected SHOULD be `error`.
 
 Provider health missing SHOULD be `warn` unless a provider is known required
 for the active runtime.
 
+`channels.runner_release` MUST be `error` when the channel runner and the daemon
+booted with different releases (PM2 reports the runner online while the state
+guard refuses it) and `warn` when only the runner reports a refused guard on
+matching releases. A release that cannot be verified, or a process that is not
+online, MUST be `skip`, never an error, unless the runner itself reports a
+refused guard: that is evidence on its own and is a `warn` when the releases do
+not verifiably differ. Verified different releases are the error above, with or
+without a refusal.
+
 Recent inbound messages without resolved actor metadata SHOULD be `error`.
 Recent inbound messages without contact or agent metadata SHOULD be `error`
 unless the message type is explicitly anonymous/system.
+
+## MCP
+
+- `mcp.native_unregistered` lists the MCP server entries that a runtime's own
+  configuration still declares and that no registered server covers
+  (`.ravi/specs/mcp`, Import): `<agent cwd>/.mcp.json`, `~/.claude.json` user
+  and project entries, the plugin files under `~/ravi/plugins`,
+  `$CODEX_HOME/config.toml` and `<agent cwd>/.codex/config.toml`, read for
+  every local (non-remote) agent. The Codex key and file warnings read, for
+  each Codex agent's directory, the same layers the launch reads
+  (`/etc/codex/config.toml`, `/etc/codex/managed_config.toml`,
+  `$CODEX_HOME/config.toml` and the trusted project layers from the project
+  root down to the cwd; `runtime/providers/codex`), so an untrusted project
+  file is not warned about and a trusted parent layer is. Runtimes load only registered servers, so
+  these entries no longer load. It is `warn` when any entry is unregistered,
+  a source cannot be read, a Codex entry a Codex agent loads has a key the
+  launch overrides cannot address (not a bare key: every such session is
+  refused until the entry is removed from the file, whether or not a
+  registered server covers it; the warning names the file and the key, never
+  a value), a Codex file the launch reads cannot be used (the warning names
+  the file), or Claude Code's enterprise MCP configuration
+  (`managed-mcp.json`) exists where Claude Code reads it on the host's
+  platform (`/Library/Application Support/ClaudeCode/` on macOS,
+  `C:\Program Files\ClaudeCode\` on Windows, `/etc/claude-code/` on Linux
+  and WSL; Claude Code's documentation of managed MCP)
+  (with that enterprise MCP configuration present, Claude Code refused to
+  start with `--strict-mcp-config`: "You cannot use --strict-mcp-config when
+  an enterprise MCP config is present", so Ravi's Claude sessions cannot run
+  on the host), `pass` otherwise.
+- An entry counts as registered when a registry row shows the same values
+  (transport, display URL, or command, args and env key names). The check
+  reads only those columns of `mcp_servers`; it never reads a secret, and its
+  evidence holds paths, native names, transports and reasons, never a URL or an
+  env value.
 
 ## Evidence Standards
 

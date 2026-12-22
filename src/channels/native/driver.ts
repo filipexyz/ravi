@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { isCredentialBrokerError } from "../../credentials/errors.js";
 import type { ChannelConfig } from "../../router/router-db.js";
+import { logger } from "../../utils/logger.js";
 import {
   ChannelBackendOpaqueIdSchema,
   ChannelSafeErrorSchema,
@@ -17,14 +19,23 @@ import type {
   ChannelRuntimeReadbackRequest,
   ChannelRuntimeReadbackResult,
 } from "../runtime-events.js";
-import type { NativeChatActionDelivery, NativePresenceDelivery, NativeTextDelivery } from "./types.js";
+import type {
+  NativeChatActionDelivery,
+  NativeMediaDelivery,
+  NativePresenceDelivery,
+  NativeTextDelivery,
+} from "./types.js";
 import { createNativeChannelDriverHostLease, type NativeChannelDriverHostLease } from "./host.js";
+
+const log = logger.child("channels:native-driver");
 
 export const NATIVE_CHANNEL_DRIVER_PROTOCOL = "ravi.channel.native-driver" as const;
 export const NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION = 1 as const;
 export const NATIVE_CHANNEL_DRIVER_MODULES_ENV = "RAVI_NATIVE_CHANNEL_DRIVERS" as const;
 export const MAX_NATIVE_INBOUND_ACTION_IDENTITY_BYTES = 512;
 export const MAX_NATIVE_INBOUND_ACTION_RESPONSE_BYTES = 4_096;
+export const MAX_NATIVE_CONTROL_ARGS_BYTES = 8_192;
+export const MAX_NATIVE_CONTROL_RESULT_BYTES = 16_384;
 
 const nativeChannelTextEncoder = new TextEncoder();
 
@@ -43,6 +54,7 @@ export const NativeChannelDriverCapabilitySchema = z.enum([
   "inbound_actions",
   "text_delivery",
   "chat_actions",
+  "media_delivery",
   "presence",
 ]);
 
@@ -174,12 +186,89 @@ export const NativeInboundChannelActionResultSchema = z
     }
   });
 
+function boundedNativeJsonRecord(maxBytes: number, label: string) {
+  return z.record(z.string(), z.unknown()).refine((value) => {
+    try {
+      return nativeChannelTextEncoder.encode(JSON.stringify(value)).byteLength <= maxBytes;
+    } catch {
+      // no-cause: a value JSON cannot serialize (cycle, BigInt) is simply not a valid payload; the schema answers false.
+      return false;
+    }
+  }, `${label} must be plain JSON of at most ${maxBytes} bytes`);
+}
+
+/** Who asked the runner to act on a channel. Only the local operator terminal can; the runner never invents one. */
+export const NativeChannelControlActorSchema = z
+  .object({ kind: z.literal("operator"), source: z.literal("local-cli") })
+  .strict();
+
+export const NativeChannelControlRequestSchema = z
+  .object({
+    protocol: z.literal(NATIVE_CHANNEL_DRIVER_PROTOCOL),
+    schemaVersion: z.literal(NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION),
+    requestId: ChannelBackendOpaqueIdSchema,
+    channel: ChannelBackendOpaqueIdSchema,
+    action: ChannelBackendWireKindSchema,
+    args: boundedNativeJsonRecord(MAX_NATIVE_CONTROL_ARGS_BYTES, "native channel control arguments"),
+    actor: NativeChannelControlActorSchema,
+    requestedAt: z.iso.datetime({ offset: true }),
+  })
+  .strict();
+
+export const NativeChannelControlErrorSchema = z
+  .object({
+    code: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/, "control error codes are upper snake case"),
+    retryable: z.boolean(),
+    message: boundedNativeChannelString(512, "native channel control error message").optional(),
+  })
+  .strict();
+
+export const NativeChannelControlResultSchema = z
+  .object({
+    protocol: z.literal(NATIVE_CHANNEL_DRIVER_PROTOCOL),
+    schemaVersion: z.literal(NATIVE_CHANNEL_DRIVER_SCHEMA_VERSION),
+    requestId: ChannelBackendOpaqueIdSchema,
+    ok: z.boolean(),
+    result: boundedNativeJsonRecord(MAX_NATIVE_CONTROL_RESULT_BYTES, "native channel control result").optional(),
+    error: NativeChannelControlErrorSchema.optional(),
+    completedAt: z.iso.datetime({ offset: true }),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (value.ok && value.error !== undefined) {
+      context.addIssue({ code: "custom", path: ["error"], message: "a successful control result carries no error" });
+    }
+    if (!value.ok && (value.error === undefined || value.result !== undefined)) {
+      context.addIssue({
+        code: "custom",
+        path: ["ok"],
+        message: "a failed control result carries exactly an error and no result",
+      });
+    }
+  });
+
 export const NativeChannelRuntimeHealthSchema = z.object({
   status: z.enum(["disabled", "starting", "connected", "degraded", "reconnecting", "disconnected", "failed"]),
   reason: ChannelBackendWireKindSchema.optional(),
   connectedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   lastPongAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   reconnectCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  /** Messages the line holds (answered the provider `retry`, not accepted since): count, ages and stable reasons. */
+  held: z
+    .object({
+      count: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+      oldestHeldAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+      lastHeldAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+      reasons: z
+        .array(
+          z.object({
+            reason: ChannelBackendWireKindSchema,
+            count: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+          }),
+        )
+        .max(16),
+    })
+    .optional(),
 });
 
 export type NativeChannelDriverCapability = z.infer<typeof NativeChannelDriverCapabilitySchema>;
@@ -191,6 +280,8 @@ export type NativeInboundChannelActionNames = z.infer<typeof NativeInboundChanne
 export type NativeInboundChannelIdentity = z.infer<typeof NativeInboundChannelIdentitySchema>;
 export type NativeInboundChannelActionRequest = z.infer<typeof NativeInboundChannelActionRequestSchema>;
 export type NativeInboundChannelActionResult = z.infer<typeof NativeInboundChannelActionResultSchema>;
+export type NativeChannelControlRequest = z.infer<typeof NativeChannelControlRequestSchema>;
+export type NativeChannelControlResult = z.infer<typeof NativeChannelControlResultSchema>;
 
 export type NativeChannelDriverFailureReason =
   | "invalid_driver_configuration"
@@ -215,6 +306,11 @@ export interface NativeChannelDriverChannelConfig {
   readonly provider: string;
   readonly credentialConnection?: string;
   readonly defaults?: Readonly<Record<string, unknown>>;
+  /**
+   * The channel row's `mode` (`active` or `shadow`) as it was when the runtime started. A driver reads it once per start:
+   * a change of mode applies when the channel runtime restarts. Absent reads as `active`.
+   */
+  readonly mode?: string;
 }
 
 export interface NativeChannelDriverHost {
@@ -239,8 +335,15 @@ export interface NativeChannelDriverContext {
 export interface NativeChannelDriverRuntime {
   readonly descriptor: NativeChannelRuntimeDescriptor;
   readonly inboundActions?: NativeInboundChannelActionHandler;
+  /**
+   * Operator control requests for this one channel instance (pair, status detail, group admin...). Optional and
+   * action-named by the driver; the runner routes `_RAVI.channels.control` requests to the runtime whose channel name
+   * matches. A driver that declares none (Slack) is untouched.
+   */
+  readonly controls?: NativeChannelControlHandler;
   readonly delivery?: NativeTextDelivery;
   readonly actions?: NativeChatActionDelivery;
+  readonly media?: NativeMediaDelivery;
   readonly presence?: NativePresenceDelivery;
   start(): void | Promise<void>;
   stop(): void | Promise<void>;
@@ -252,6 +355,17 @@ export interface NativeInboundChannelActionHandler {
   handle(
     request: NativeInboundChannelActionRequest,
   ): NativeInboundChannelActionResult | Promise<NativeInboundChannelActionResult>;
+}
+
+export interface NativeChannelControlHandler {
+  supports(action: string): boolean;
+  handle(request: NativeChannelControlRequest): NativeChannelControlResult | Promise<NativeChannelControlResult>;
+}
+
+/** One runtime's control handler, keyed by the channel instance name it serves. */
+export interface NativeChannelControlRoute {
+  readonly channel: string;
+  readonly handler: NativeChannelControlHandler;
 }
 
 export interface NativeChannelDriver {
@@ -395,40 +509,90 @@ export class NativeChannelDriverManager {
   private readonly statuses = new Map<string, ChannelAdapterHealth>();
   private readonly active: ActiveNativeChannelRuntime[] = [];
   private started = false;
+  private stopping = false;
+  private startupTask: Promise<void> | null = null;
+  private stopTask: Promise<void> | null = null;
+  private requireDrain = false;
+  private readonly startupCleanupFailures: unknown[] = [];
 
   constructor(private readonly options: NativeChannelDriverManagerOptions) {}
 
   async start(): Promise<void> {
-    if (this.started) return;
+    if (this.stopping) throw new Error("WORK_DRAIN_ADMISSION_CLOSED: native-channel-startup");
+    if (this.started) return this.startupTask ?? undefined;
     this.started = true;
+    this.startupTask = this.startChannels();
+    return this.startupTask;
+  }
+
+  private async startChannels(): Promise<void> {
     this.statuses.clear();
     const channels = Object.values(this.options.channels)
       .filter((channel) => channel.enabled !== false)
       .sort((a, b) => a.name.localeCompare(b.name));
 
     for (const [index, channel] of channels.entries()) {
+      if (this.stopping) break;
       await this.startChannel(channel, index);
     }
   }
 
-  async stop(): Promise<void> {
-    for (const active of [...this.active].reverse()) {
-      let reason: NativeChannelDriverFailureReason | undefined;
-      try {
-        await active.runtime.stop();
-      } catch {
-        reason = "stop_failed";
-      } finally {
-        active.lease.dispose();
-      }
-      this.statuses.set(active.healthId, {
-        id: active.healthId,
-        channelId: active.descriptor.provider,
-        status: reason ? "failed" : "disconnected",
-        ...(reason ? { reason } : {}),
-      });
+  async stop(options: { requireDrain?: boolean } = {}): Promise<void> {
+    this.stopping = true;
+    this.requireDrain ||= options.requireDrain === true;
+    if (this.stopTask) return this.stopTask;
+    this.stopTask = this.stopChannels();
+    try {
+      await this.stopTask;
+    } finally {
+      this.stopTask = null;
     }
-    this.active.length = 0;
+  }
+
+  private async stopChannels(): Promise<void> {
+    const failures: unknown[] = [];
+    const attempted = new Set<ActiveNativeChannelRuntime>();
+    // Fence every adapter before awaiting any one adapter's accepted work.
+    const stopActive = () =>
+      Promise.all(
+        [...this.active].reverse().map(async (active) => {
+          if (attempted.has(active)) return;
+          attempted.add(active);
+          let reason: NativeChannelDriverFailureReason | undefined;
+          try {
+            await active.runtime.stop();
+          } catch (error) {
+            reason = "stop_failed";
+            failures.push(error);
+          }
+          if (!reason || !this.requireDrain) {
+            try {
+              active.lease.dispose();
+              this.active.splice(this.active.indexOf(active), 1);
+            } catch (error) {
+              reason = "stop_failed";
+              failures.push(error);
+            }
+          }
+          this.statuses.set(active.healthId, {
+            id: active.healthId,
+            channelId: active.descriptor.provider,
+            status: reason ? "failed" : "disconnected",
+            ...(reason ? { reason } : {}),
+          });
+        }),
+      );
+    const settled = await Promise.allSettled([stopActive(), this.startupTask]);
+    for (const result of settled) {
+      if (result.status === "rejected") failures.push(result.reason);
+    }
+    // A runtime created before stop may finish startup afterward. It must be
+    // retired too; failed earlier stops are retained without retrying them here.
+    await stopActive();
+    failures.push(...this.startupCleanupFailures);
+    if (this.requireDrain && failures.length) {
+      throw new AggregateError(failures, "NATIVE_CHANNEL_DRAIN_UNPROVEN", { cause: failures[0] });
+    }
     this.started = false;
   }
 
@@ -440,8 +604,19 @@ export class NativeChannelDriverManager {
     return this.active.flatMap(({ runtime }) => (runtime.actions ? [runtime.actions] : []));
   }
 
+  mediaDeliveries(): NativeMediaDelivery[] {
+    return this.active.flatMap(({ runtime }) => (runtime.media ? [runtime.media] : []));
+  }
+
   inboundActionHandlers(): NativeInboundChannelActionHandler[] {
     return this.active.flatMap(({ runtime }) => (runtime.inboundActions ? [runtime.inboundActions] : []));
+  }
+
+  /** Control handlers of the running runtimes, each keyed by its channel instance name (validated at start). */
+  controlRoutes(): NativeChannelControlRoute[] {
+    return this.active.flatMap(({ runtime, descriptor }) =>
+      runtime.controls ? [{ channel: descriptor.channelInstanceId, handler: runtime.controls }] : [],
+    );
   }
 
   presenceDeliveries(): NativePresenceDelivery[] {
@@ -451,6 +626,7 @@ export class NativeChannelDriverManager {
   health(): ChannelAdapterHealth[] {
     const statuses = new Map(this.statuses);
     for (const active of this.active) {
+      if (statuses.get(active.healthId)?.reason === "stop_failed") continue;
       let health: NativeChannelRuntimeHealth;
       try {
         health = NativeChannelRuntimeHealthSchema.parse(active.runtime.health());
@@ -510,12 +686,15 @@ export class NativeChannelDriverManager {
     try {
       lease = createHostLease(channel, provider);
       const driverDescriptor = parseDriverDescriptor(driver.descriptor);
+      const rowMode = (channel as { mode?: unknown }).mode;
       runtime = await driver.createRuntime({
         channel: {
           name: channel.name,
           provider,
           ...(channel.credentialConnection ? { credentialConnection: channel.credentialConnection } : {}),
           ...(channel.defaults ? { defaults: channel.defaults } : {}),
+          // The row's `mode` column belongs to the channel mode change; read loosely so this does not depend on it.
+          ...(typeof rowMode === "string" ? { mode: rowMode } : {}),
         },
         host: lease.host,
       });
@@ -524,23 +703,43 @@ export class NativeChannelDriverManager {
       if (this.active.some((active) => active.healthId === healthId)) {
         throw new NativeChannelDriverContractError("runtime_descriptor_invalid");
       }
-      await runtime.start();
+      if (!this.stopping) await runtime.start();
       this.statuses.delete(pendingId);
       this.active.push({ runtime, descriptor, healthId, lease });
     } catch (error) {
+      let cleanupFailed = false;
       if (runtime) {
         try {
           await runtime.stop();
-        } catch {
-          // Startup remains the primary stable failure reason.
+        } catch (cleanupError) {
+          cleanupFailed = true;
+          this.startupCleanupFailures.push(cleanupError);
         }
       }
-      lease?.dispose();
+      if (!cleanupFailed) {
+        try {
+          lease?.dispose();
+        } catch (cleanupError) {
+          this.startupCleanupFailures.push(cleanupError);
+        }
+      }
+      const reason = driverFailureReason(error, "startup_failed");
+      const detail = driverFailureDetail(error);
       this.statuses.set(pendingId, {
         id: pendingId,
         channelId: provider,
         status: "failed",
-        reason: driverFailureReason(error, "startup_failed"),
+        reason,
+        ...(detail ? { detail } : {}),
+      });
+      // Only stable codes go to the log: a raw message can echo part of a
+      // malformed secret (for example a JSON.parse error on the payload).
+      log.warn("Native channel adapter failed to start; it is not retried until the runner restarts", {
+        channel: channel.name,
+        provider,
+        reason,
+        ...(detail ? { detail } : {}),
+        ...(channel.credentialConnection ? { credentialConnection: channel.credentialConnection } : {}),
       });
     }
   }
@@ -607,6 +806,7 @@ function validateRuntime(
   }
   validateOptionalSurface(descriptor, "text_delivery", runtime.delivery, "deliverText");
   validateOptionalSurface(descriptor, "chat_actions", runtime.actions, "executeChatAction");
+  validateOptionalSurface(descriptor, "media_delivery", runtime.media, "deliverMedia");
   validateOptionalSurface(descriptor, "presence", runtime.presence, "sendPresence");
   const declaresInboundActions = descriptor.capabilities.includes("inbound_actions");
   const hasInboundActions =
@@ -614,6 +814,17 @@ function validateRuntime(
     typeof runtime.inboundActions.supports === "function" &&
     typeof runtime.inboundActions.handle === "function";
   if (declaresInboundActions !== hasInboundActions) {
+    throw new NativeChannelDriverContractError("runtime_surface_mismatch");
+  }
+  // Controls are optional and not a declared capability: when present they must be a real handler.
+  if (
+    runtime.controls !== undefined &&
+    !(
+      isRecord(runtime.controls) &&
+      typeof runtime.controls.supports === "function" &&
+      typeof runtime.controls.handle === "function"
+    )
+  ) {
     throw new NativeChannelDriverContractError("runtime_surface_mismatch");
   }
   for (const action of descriptor.inboundActions ?? []) {
@@ -662,7 +873,32 @@ function driverFailureReason(
   error: unknown,
   fallback: NativeChannelDriverFailureReason,
 ): NativeChannelDriverFailureReason {
-  return error instanceof NativeChannelDriverContractError ? error.reason : fallback;
+  if (error instanceof NativeChannelDriverContractError) return error.reason;
+  if (isCredentialBrokerError(error)) {
+    // Only an absent or disabled connection is a credentials problem; an
+    // unreachable backend or a failed read stays a startup failure, with its
+    // code as the detail.
+    return error.code === "connection_not_found" || error.code === "connection_disabled"
+      ? "missing_credentials"
+      : fallback;
+  }
+  return fallback;
+}
+
+/** Non-secret code narrowing a failure reason, when the error carries one. */
+const STABLE_DETAIL_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+
+/**
+ * A stable code, never a message: credential broker codes, and the `startupDetail` an error offers on purpose. A code that
+ * is not lowercase snake_case is dropped, so a message cannot slip through this door.
+ */
+function driverFailureDetail(error: unknown): string | undefined {
+  if (isCredentialBrokerError(error)) return error.code;
+  if (typeof error === "object" && error !== null && "startupDetail" in error) {
+    const detail = (error as { startupDetail: unknown }).startupDetail;
+    if (typeof detail === "string" && STABLE_DETAIL_CODE.test(detail)) return detail;
+  }
+  return undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

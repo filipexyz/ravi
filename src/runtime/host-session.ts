@@ -1,13 +1,20 @@
+import type { RuntimeRestartNoticeInFlight } from "./restart-notice.js";
+import { MAX_SILENT_TURN_REPLAYS } from "./turn-liveness.js";
+import type { NativeBackgroundTask, UndeliveredBackgroundWake } from "./background-work.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { SessionEntry } from "../router/index.js";
 import type { TurnProvenance } from "./turn-provenance.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
+import type { RuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
 import type { RuntimeCredentialAttemptBinding } from "./credential-types.js";
+import type { ProviderCapacityRetryState } from "./provider-capacity-retry.js";
 import type { SkillGatePersistedListener } from "./skill-gate.js";
 import type {
+  BootstrapInput,
   ChannelBackendPromptMetadata,
   MessageActorMetadata,
+  ObservationPromptMetadata,
   RaviCommandPromptMetadata,
   RuntimeLaunchPrompt,
 } from "./message-types.js";
@@ -35,9 +42,13 @@ export function resolveRuntimeToolEffectFence(
 ): RuntimeToolEffectFence {
   // Codex currently advertises ravi-host permissions, but normal threads run
   // with approvalPolicy=never and its provider hook has no durable attempt ACK.
-  // Pi now gates tools through a Ravi extension before execution, but tool
-  // start events remain asynchronous and there is no Claude-style PreToolUse
-  // durable ACK yet. Keep Pi conservative until that ACK is proven.
+  // Pi gates every tool through a Ravi extension on its agent-level
+  // beforeToolCall, and the host marks the attempt `startedTool` durably before
+  // it answers allow (installCrashRecoveryApprovalFences). That ACK is what
+  // `turnLiveness.toolGate: "durable_before_execute"` declares, and it is used
+  // only to re-run a turn the inactivity watchdog killed (turn-liveness.ts).
+  // Crash recovery and superseded turns keep Pi conservative here until they
+  // are reviewed against the same proof.
   if (provider === "codex" || provider === "pi") {
     return "provider_event_only";
   }
@@ -69,6 +80,43 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   launchPrompt?: RuntimeLaunchPrompt;
   pendingId?: string;
   queuedAt?: number;
+  /** Keep this supplement ahead of later arrivals through provider selection and restart. */
+  retainedSupplement?: true;
+  /** Trusted restart snapshot only. The transport never supplies queue atoms. */
+  bootstrapInput?: BootstrapInput;
+  /** Trusted snapshot fields. Transport prompts cannot specify these. */
+  restartTarget?: { sessionKey: string; createdAt: number };
+  /** Stashed before the adapter could pull this input. Cleared at handoff. */
+  unhandedAfterFailure?: true;
+  credentialDeadline?: number;
+  restartReceipt?: { epoch: string; key: string; id: string; committed?: boolean; attempted?: boolean };
+  /** The note texts are already in this atom. Keep their own history attribution through restart. */
+  boundNotes?: (RuntimeLaunchPrompt & { inboxId?: string; rootReceipt?: string })[];
+  /** Ordered composition before decoration. Each null consumes one bound note, the final string is the carrier. */
+  noteParts?: (string | null)[];
+  /** Host-only callback reattached after reading a snapshot. True means the prepared text changed. */
+  refreshBoundNotes?: (message: RuntimeUserMessage) => boolean;
+  /** Original work for a fresh continuation after yielding to another reply surface. */
+  yieldedRequest?: string;
+  /** Bounded capacity retry budget travels with this logical input across physical attempts. */
+  providerCapacityRetry?: ProviderCapacityRetryState;
+  /** Times this input was re-run because its turn died silently (no output, no tool). Bounded to one. */
+  silentTurnReplays?: number;
+  /**
+   * The input of a turn that is re-run after a failure that is known not to have delivered anything (a
+   * credential retry). It keeps its own cohort: a message queued behind it is not folded into its prompt,
+   * so a follow-up still waits for the answer to the retried request. Unlike `replay` it asks the provider
+   * to reconcile nothing, and the retry is a fresh physical delivery.
+   */
+  retainsInputCohort?: boolean;
+  /** Pending IDs of the inputs folded into this one, so each keeps its own delivery receipt. */
+  foldedPendingIds?: string[];
+  /** The inputs this atom was composed from, in order, so one of them can be taken out again later. */
+  foldedFrom?: RuntimeUserMessage[];
+  /** The restart epoch this copy was restored for, when it came from a snapshot. */
+  restartEpoch?: string;
+  /** Nonce the host gave the handoff that last held this input: a replay of that attempt carries it. */
+  restartAttempt?: string;
 }
 
 export function runtimeTurnAttemptTerminalEventType(
@@ -81,10 +129,14 @@ export function runtimeTurnAttemptTerminalEventType(
 
 /** Streaming session - persistent runtime process that accepts messages via AsyncGenerator */
 export interface RuntimeHostStreamingSession {
+  /** Canonical session captured at launch; a reused name cannot rebind this handle. */
+  readonly sessionKey: string;
   /** Agent config used to start this runtime process. Changing it requires restart. */
   agentId: string;
   /** The runtime query handle */
   queryHandle: RuntimeSessionHandle;
+  /** Provider configuration captured before launching this handle. */
+  runtimeProviderConfigRevision?: number;
   /** True while the runtime provider is still bootstrapping */
   starting: boolean;
   /** Abort controller to kill the subprocess */
@@ -103,6 +155,8 @@ export interface RuntimeHostStreamingSession {
   lastBoundReplyTarget?: RuntimeMessageTarget;
   /** CLI-only or observer turns must not emit to a chat sink. */
   suppressChatEmit?: boolean;
+  /** Authority envelope of the current turn; host-made continuations of the turn inherit it. Set with `currentSource`. */
+  currentTurnAuthority?: RuntimeTurnAuthorityEnvelope;
   /** Provider-neutral channel backend identity for the currently executing turn. */
   currentChannelBackend?: ChannelBackendPromptMetadata;
   /** Runtime model currently assigned to this live stream */
@@ -113,6 +167,12 @@ export interface RuntimeHostStreamingSession {
   currentThinking?: RuntimeThinking;
   /** Explicit task context used to start this runtime process, if any. */
   currentTaskBarrierTaskId?: string;
+  /**
+   * Set by the event loop. Authorization calls `begin` when it starts waiting on
+   * a person (an approval card) and `end` when it returns, so the running tool's
+   * inactivity window covers the approval instead of expiring under it.
+   */
+  externalApprovalWait?: { begin(): void; end(): void };
   /** Tool tracking */
   toolRunning: boolean;
   /** A completed dynamic tool result is still being written to the provider callback. */
@@ -134,6 +194,16 @@ export interface RuntimeHostStreamingSession {
   lastActivity: number;
   /** Whether the event loop is done (session ended) */
   done: boolean;
+  /**
+   * True while `runRuntimeEventLoop` is still running for this session, through
+   * the end of its `finally`. A `done` session in that window still owns its
+   * slot: the loop releases it and restarts any stashed recovery itself.
+   * Slot sweepers must leave it alone, or the loop loses ownership, skips the
+   * restart and strands the stashed queue with no runtime to deliver it.
+   */
+  eventLoopActive?: boolean;
+  /** When the pool reclaimer first saw this session `done` with its loop still active. */
+  closingObservedAt?: number;
   /** Whether the current turn was interrupted (discard response, keep queue) */
   interrupted: boolean;
   /** Internal cancellation reason; suppresses provider abort noise from user-facing output. */
@@ -149,6 +219,11 @@ export interface RuntimeHostStreamingSession {
   /** Whether the SDK is currently compacting (do not interrupt during compaction) */
   compacting: boolean;
   /**
+   * How many times this live runtime entered compaction. A prompt hook block the model read before a compaction may
+   * be gone from its context, so the app hooks send blocks whole again when this changes (spec apps/hooks).
+   */
+  compactionEpoch?: number;
+  /**
    * Whether external compaction announcements may be externalized for the turn
    * effectively executing. Snapshotted per turn from the turn's origin so that
    * automation-originated turns compact silently while human/channel turns may
@@ -156,6 +231,10 @@ export interface RuntimeHostStreamingSession {
    * compaction observability is unaffected.
    */
   currentTurnProvenance?: TurnProvenance;
+  /** Origin before resolving any session default. Null for an internal turn. */
+  failureNoticeSource?: RuntimeMessageTarget | null;
+  /** Observation delivery that caused the current turn, when this is an observer session. */
+  currentObservation?: ObservationPromptMetadata;
   /**
    * Tool safety classification. Prompt-lane interrupts (steer/immediate) wait
    * for "unsafe" tools to finish; an explicit abort cancels either kind.
@@ -169,10 +248,39 @@ export interface RuntimeHostStreamingSession {
   traceRunId?: string;
   /** Pending message ids yielded to the currently active provider turn. */
   currentTurnPendingIds?: string[];
+  /** Pending IDs of the restored atoms of the turn in flight whose ledger receipts wait for the provider. */
+  restartReceiptPendingIds?: (string | undefined)[];
+  /** The attempt nonce of the turn that holds `restartReceiptPendingIds`: only that attempt is confirmed by its ACK. */
+  restartReceiptAttempt?: string;
+  /** The provider emitted an event that proves it took the current turn. Kept in memory, whether or not the receipt
+   * write succeeded: it is consumption, not a durable receipt. Cleared at every handoff. */
+  restartTurnTaken?: boolean;
+  /** The queued atoms the turn in flight was handed, as they were at the handoff. The loop prunes the queue of an
+   * interrupted turn the provider cannot prove effect-free, so what the turn still owes is read from here. */
+  currentTurnActiveAtoms?: RuntimeUserMessage[];
+  /** Set synchronously at the actual provider handoff, after asynchronous preparation. */
+  currentTurnHandedOff?: boolean;
+  /**
+   * `_correlationId`s of the prompts this physical turn consumed. Runtime events carry
+   * them as `_correlationIds`, so a waiter knows which turn is its own.
+   */
+  currentTurnCorrelationIds?: string[];
   /** Whether a newer prompt intentionally preempted the active provider turn. */
   currentTurnSuperseded?: boolean;
+  /** Queued continuation owns the logical channel turn after this physical turn yields. */
+  currentTurnYieldContinuationId?: string;
   /** Whether the current provider turn has started at least one tool. Used to block unsafe replay. */
   currentTurnToolStarted?: boolean;
+  /**
+   * Whether the provider emitted any event for the current physical turn. Until it does, nothing proves the
+   * provider received the turn's input, so a newer message that supersedes the turn carries that input with it.
+   */
+  currentTurnProviderAcknowledged?: boolean;
+  /**
+   * The restart notice written into the turn handed to the adapter, consumed when the provider takes the turn
+   * (its first event that is not a failure or an interruption); a turn that ends without that keeps it waiting.
+   */
+  restartNoticeInFlight?: RuntimeRestartNoticeInFlight;
   /** Whether prompt-bearing provider control mutated the physical turn after its immutable handoff. */
   currentTurnInputMutated?: boolean;
   /** Whether tool effects are fenced durably before execution or only observed asynchronously. */
@@ -184,31 +292,65 @@ export interface RuntimeHostStreamingSession {
   currentTraceSystemPromptSha256?: string;
   currentTraceRequestBlobSha256?: string;
   currentTraceTurnTerminalRecorded?: boolean;
+  /**
+   * Last `runtime.status` value already written to the trace for the current
+   * trace turn (`<turnId>\u0000<status>`). Providers repeat an identical status
+   * on every internal step; only transitions are persisted.
+   */
+  currentTraceStatusRecorded?: string;
   /** Whether this physical turn already published a runtime SSE terminal. */
   runtimeTerminalSseEmitted?: boolean;
   /** Durable crash-recovery attempt currently owning the provider turn. */
   currentCrashRecoveryAttemptId?: string;
   /** First durable terminal fence for the current provider delivery. */
   currentCrashRecoveryTerminal?: {
+    attemptId?: string;
     status: RuntimeTurnAttemptTerminalStatus;
     completedAt: number;
     startedTool: boolean;
     materializedOutput: boolean;
     inputMutated?: boolean;
   };
+  /** Host-authorized next capacity attempt; distinct from the consumed physical turn. */
+  pendingCapacityRetry?: {
+    pendingIds: string[];
+    state: ProviderCapacityRetryState;
+    notBefore: number;
+  };
+  /** This scheduled retry was durably copied before daemon shutdown. */
+  capacityRetrySnapshotSaved?: boolean;
   /** Durable handoff failed before the prompt reached the provider. */
   durableTurnPreparationFailed?: boolean;
   /** Managed runtime credential selected for this provider process, if any. */
   currentRuntimeCredential?: RuntimeCredentialAttemptBinding;
+  quotaEpisodeId?: string;
   /**
    * Live `RAVI_CONTEXT_KEY` published into the provider spawn/tool env.
    * Native Pi steer must not keep a long-lived turn on a revoked/expired key.
    */
   currentRuntimeContextKey?: string;
+  /**
+   * The context key of the turn a newer message superseded (set when a
+   * successor interrupts it). Its revocation then reads as superseded, not as
+   * a withdrawal, so work that turn already handed off keeps its requester.
+   */
+  supersededRuntimeContextKey?: string;
+  currentBridgeTurnId?: string;
   /** Recovery timer for the narrow state where a provider is alive but not accepting queued input. */
   idleGapRecoveryTimer?: ReturnType<typeof setTimeout>;
   /** Timer that evicts an idle provider process from the runtime pool. */
   idleSessionEvictionTimer?: ReturnType<typeof setTimeout>;
+  /**
+   * Background tasks the provider opened (`task_started`) and has not reported
+   * finished. A session with an entry here is not idle: evicting it would kill
+   * the task with the provider process and lose the completion.
+   */
+  pendingBackgroundTasks?: Map<string, NativeBackgroundTask>;
+  /**
+   * Background outcomes whose wake the durable prompt queue has not accepted
+   * yet. They are being redelivered; until then the session is not idle.
+   */
+  undeliveredBackgroundWakes?: Map<string, UndeliveredBackgroundWake>;
   /**
    * Host-loop observer for skill-gate deliveries persisted in-process by the
    * authorize path. Set while the event loop owns this stream so live state
@@ -231,6 +373,41 @@ export interface RuntimeMessageStashOptions {
   crashRecovery?: RuntimeCrashRecoveryCoordinator;
   /** Reconcile an ambiguously delivered turn before deciding whether it may be retried. */
   reconcileCurrentTurn?: boolean;
+  /**
+   * Keep the messages of a superseded turn that left no effect (no tool started, no output, no input
+   * mutation). A superseded turn is normally dropped because its prompt is already in the provider
+   * history; when the turn is stopped before the provider checked the prompt and the runtime restarts,
+   * that prompt exists nowhere else, and dropping it loses a person's message. Re-sending a prompt the
+   * provider did see is a duplicate; losing one it did not see is not recoverable.
+   */
+  keepSupersededTurnWithoutEffects?: boolean;
+  /**
+   * Re-run the current turn: the caller proved it left no effect (see `decideSilentTurnReplay`). Its
+   * messages are kept and counted in `silentTurnReplays`, so the same input is not re-run forever.
+   */
+  replaySilentTurn?: boolean;
+  /**
+   * The restored inputs a superseded turn still owes that no successor carries (another participant interrupted it),
+   * given the successors that are kept. A turn that cannot be kept (no proof that it left no effect) loses its own
+   * queue entries, but the provider emitted nothing that proves it took these inputs, so they go with the stash as
+   * deliveries of their own, as the restart snapshot keeps them.
+   */
+  owedSupersededInputs?: (successors: RuntimeUserMessage[]) => RuntimeUserMessage[];
+}
+
+// A client ID is allocated before the adapter can pull the turn. Capture the
+// exact group while its IDs still exist. A later stash may have no live turn.
+export function markUnhandedAfterFailure(
+  session: Pick<RuntimeHostStreamingSession, "currentTurnPendingIds" | "currentTurnHandedOff">,
+  messages: readonly RuntimeUserMessage[],
+): void {
+  const current = new Set(session.currentTurnPendingIds);
+  for (const atom of messages) {
+    if (!atom.launchPrompt || atom.replay || atom.yieldedRequest || atom.restartReceipt?.committed) continue;
+    const prepared = session.currentTurnHandedOff === false && atom.pendingId && current.has(atom.pendingId);
+    if (atom.clientMessageId && !prepared) continue;
+    atom.unhandedAfterFailure = true;
+  }
 }
 
 export function stashPendingRuntimeMessages(
@@ -240,19 +417,75 @@ export function stashPendingRuntimeMessages(
   options: RuntimeMessageStashOptions = {},
 ): number {
   const safety = getRuntimeTurnReplaySafety(session, options.crashRecovery);
-  const replayableMessages = options.reconcileCurrentTurn
-    ? getReplayablePendingRuntimeMessages(session)
-    : getCrashRecoveryReplayablePendingRuntimeMessages(session, options.crashRecovery);
-  if (replayableMessages.length === 0) {
+  // Only a provider with a durable pre-tool acknowledgement can prove "no tool ran": Codex and Pi report
+  // tool starts asynchronously, so a missing marker there is not evidence of no effect.
+  const keepSupersededTurn =
+    options.keepSupersededTurnWithoutEffects === true &&
+    session.currentTurnSuperseded === true &&
+    session.toolEffectFence === "host_write_ahead" &&
+    // No durable binding (closed coordinator, missing attempt, open trace without attempt) means the
+    // absence of an effect marker is a missing record, not proof: keep the existing replay fence.
+    safety.replayable &&
+    session.currentCrashRecoveryTerminal?.status !== "complete" &&
+    !safety.startedTool &&
+    !safety.materializedOutput &&
+    !safety.inputMutated &&
+    session.currentTurnToolStarted !== true &&
+    session.currentTurnInputMutated !== true;
+  const replaySilentTurn = options.replaySilentTurn === true && !keepSupersededTurn;
+  const replayableMessages = keepSupersededTurn
+    ? session.pendingMessages
+    : replaySilentTurn
+      ? getReplayablePendingRuntimeMessages(session)
+      : options.reconcileCurrentTurn
+        ? getReplayablePendingRuntimeMessages(session)
+        : getCrashRecoveryReplayablePendingRuntimeMessages(session, options.crashRecovery);
+  const owedActive =
+    !keepSupersededTurn && session.currentTurnSuperseded === true && options.owedSupersededInputs
+      ? options.owedSupersededInputs(replayableMessages).map((atom) => ({ ...atom, clientMessageId: undefined }))
+      : [];
+  if (replayableMessages.length === 0 && owedActive.length === 0) {
     return 0;
   }
   const reconciliationIds = options.reconcileCurrentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
 
-  stashedMessages.set(
-    sessionName,
-    replayableMessages.map((message) => cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable)),
-  );
-  return replayableMessages.length;
+  const keptTurnIds = keepSupersededTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
+  const replayedTurnIds = replaySilentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
+  stashedMessages.set(sessionName, [
+    ...owedActive,
+    ...replayableMessages.flatMap((message) => {
+      const cloned = cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable || replaySilentTurn);
+      const parts = message.foldedFrom;
+      if (isCurrentTurnMessage(message, replayedTurnIds) && parts?.length) {
+        // The replay budget is each input's, not the group's: an input already re-run once does not run again
+        // because it was folded under a new message, and the group goes back whole only if every input may.
+        const eligible = parts.filter((part) => (part.silentTurnReplays ?? 0) < MAX_SILENT_TURN_REPLAYS);
+        if (eligible.length < parts.length) {
+          return eligible.map((part) => ({
+            ...part,
+            foldedPendingIds: undefined,
+            silentTurnReplays: (part.silentTurnReplays ?? 0) + 1,
+          }));
+        }
+        return [
+          {
+            ...cloned,
+            silentTurnReplays: (message.silentTurnReplays ?? 0) + 1,
+            foldedFrom: parts.map((part) => ({ ...part, silentTurnReplays: (part.silentTurnReplays ?? 0) + 1 })),
+          },
+        ];
+      }
+      const stashed = isCurrentTurnMessage(message, replayedTurnIds)
+        ? { ...cloned, silentTurnReplays: (message.silentTurnReplays ?? 0) + 1 }
+        : cloned;
+      // The recovered turn runs as its own turn: without the cohort marker an idle restored runtime would
+      // fold a compatible follow-up from the same chat into it.
+      return [
+        message.pendingId && keptTurnIds?.has(message.pendingId) ? { ...stashed, retainsInputCohort: true } : stashed,
+      ];
+    }),
+  ]);
+  return replayableMessages.length + owedActive.length;
 }
 
 export function stashCurrentTurnRuntimeMessages(
@@ -267,25 +500,30 @@ export function stashCurrentTurnRuntimeMessages(
   }
 
   const safety = getRuntimeTurnReplaySafety(session, options.crashRecovery);
-  const messages = (
-    options.reconcileCurrentTurn
-      ? session.currentTurnSuperseded
+  const messages =
+    // A turn that is re-run (a credential retry, a recovery of a turn that never ended) is stashed with
+    // everything queued behind it. Only the turn's own messages used to be kept, so a successor that was
+    // already in the queue (a follow-up, a parent's instruction waiting behind the turn) was lost when
+    // the session restarted around the retry. `getReplayablePendingRuntimeMessages` is every pending
+    // message, or only the successors when the turn was superseded; a turn that cannot be re-run keeps
+    // only its successors.
+    (
+      options.reconcileCurrentTurn || safety.replayable
         ? getReplayablePendingRuntimeMessages(session)
-        : session.pendingMessages.filter((message) => message.pendingId && currentTurnPendingIds.has(message.pendingId))
-      : safety.replayable
-        ? session.currentTurnSuperseded
-          ? getReplayablePendingRuntimeMessages(session)
-          : session.pendingMessages.filter(
-              (message) => message.pendingId && currentTurnPendingIds.has(message.pendingId),
-            )
         : getPendingRuntimeTurnSuccessors(session)
-  ).map((message) =>
-    cloneRuntimeMessageForStash(
-      message,
-      options.reconcileCurrentTurn ? currentTurnPendingIds : undefined,
-      safety.replayable,
-    ),
-  );
+    ).map((message) => {
+      const stashed = cloneRuntimeMessageForStash(
+        message,
+        options.reconcileCurrentTurn ? currentTurnPendingIds : undefined,
+        safety.replayable,
+      );
+      // A reconciled turn keeps its cohort through `replay`. A turn re-run after a known failure keeps it
+      // through its own marker: restored into an idle session, the follow-up queued behind it is releasable
+      // at once, and nothing else would stop it from being folded into the retried request's prompt.
+      return !stashed.replay && message.pendingId && currentTurnPendingIds.has(message.pendingId)
+        ? { ...stashed, retainsInputCohort: true }
+        : stashed;
+    });
 
   if (messages.length === 0) {
     return 0;
@@ -293,6 +531,41 @@ export function stashCurrentTurnRuntimeMessages(
 
   stashedMessages.set(sessionName, messages);
   return messages.length;
+}
+
+/** Without named turn ids every pending atom may belong to the current turn, so all of them count. */
+function isCurrentTurnMessage(message: RuntimeUserMessage, currentTurnIds: ReadonlySet<string> | undefined): boolean {
+  if (!currentTurnIds) return false;
+  if (currentTurnIds.size === 0) return true;
+  return Boolean(message.pendingId && currentTurnIds.has(message.pendingId));
+}
+
+/** How many times the current turn's input was already re-run after a silent turn. */
+/** The IDs of every input of the turn in flight: the atoms it was handed, and the inputs folded into them. */
+export function currentTurnInputIds(
+  session: Pick<RuntimeHostStreamingSession, "pendingMessages" | "currentTurnPendingIds">,
+): Set<string> {
+  const ids = new Set(session.currentTurnPendingIds ?? []);
+  for (const message of session.pendingMessages ?? []) {
+    if (message.pendingId && ids.has(message.pendingId))
+      for (const folded of message.foldedPendingIds ?? []) ids.add(folded);
+  }
+  return ids;
+}
+
+export function countSilentTurnReplays(
+  session: Pick<RuntimeHostStreamingSession, "pendingMessages" | "currentTurnPendingIds">,
+): number {
+  const ids = new Set(session.currentTurnPendingIds ?? []);
+  let replays = 0;
+  for (const message of session.pendingMessages ?? []) {
+    if (!isCurrentTurnMessage(message, ids)) continue;
+    // The budget is the input's: a group is as spent as its least-replayed input, since only the inputs with
+    // budget left go back (see `stashPendingRuntimeMessages`).
+    const inputs = message.foldedFrom?.length ? message.foldedFrom : [message];
+    replays = Math.max(replays, Math.min(...inputs.map((input) => input.silentTurnReplays ?? 0)));
+  }
+  return replays;
 }
 
 function cloneRuntimeMessageForStash(
@@ -508,6 +781,17 @@ export function getPendingRuntimeTurnSuccessors(session: RuntimeHostStreamingSes
   );
 }
 
+/**
+ * A finished session whose slot a sweeper may release. `done` alone is not
+ * enough: while its event loop is still running, the loop owns the slot and
+ * its cleanup restarts any stashed recovery (see `eventLoopActive`).
+ */
+export function isReleasableDoneRuntimeSession(
+  session: Pick<RuntimeHostStreamingSession, "done" | "eventLoopActive">,
+): boolean {
+  return session.done && session.eventLoopActive !== true;
+}
+
 export function shutdownRuntimeStreamingSession(session: RuntimeHostStreamingSession, reason?: string): void {
   if (reason) {
     session.internalAbortReason = reason;
@@ -530,13 +814,15 @@ export function shutdownRuntimeStreamingSession(session: RuntimeHostStreamingSes
     session.pushMessage = null;
   }
 
+  // Abort owns cascading authority cleanup; terminal settlement releases only
+  // this turn's key and removes its listener, so the signal must happen first.
+  if (!session.abortController.signal.aborted) {
+    session.abortController.abort();
+  }
+
   if (session.onTurnComplete) {
     session.onTurnComplete();
     session.onTurnComplete = null;
-  }
-
-  if (!session.abortController.signal.aborted) {
-    session.abortController.abort();
   }
 }
 

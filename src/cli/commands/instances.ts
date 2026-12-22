@@ -1,3 +1,6 @@
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
+import { assertNoBreakGlassContactChange, isPermissionPolicyTag } from "../../permissions/privileged-contact-writes.js";
+import { CliExpectedError } from "../expected-error.js";
 /**
  * Instances Commands - Central config entity for all channels/accounts
  *
@@ -28,9 +31,10 @@ import "reflect-metadata";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import qrcode from "qrcode-terminal";
-import { Group, Command, CommandAccess, CliOnly, Arg, Option } from "../decorators.js";
+import { Arg, Command, CommandAccess, Entrypoint, Group, Option } from "../decorators.js";
 import { contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail } from "../context.js";
+import { resolveContactPolicyActor } from "../contact-policy-actor.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import {
   commandEnvelopeReturnSchema,
@@ -60,6 +64,7 @@ import {
   dbDeleteRoute,
   dbRestoreRoute,
   dbListDeletedRoutes,
+  dbGetChannel,
   DmScopeSchema,
   DmPolicySchema,
   GroupPolicySchema,
@@ -79,11 +84,20 @@ import {
   listAccountPending,
   removeAccountPending,
   allowContact,
-  normalizePhone,
+  isSlackHumanUserId,
+  upsertContactFromPlatformIdentity,
   type AccountPendingEntry,
 } from "../../contacts.js";
+import { resolvePendingContact } from "../pending-contact.js";
+import {
+  detachRouteBookkeepingSubscriptions,
+  listRouteStickyOverrides,
+  sessionHasExplicitAttach,
+  type RouteStickyOverride,
+} from "../../router/route-sticky-attach.js";
 import { listSessions, deleteSession } from "../../router/sessions.js";
 import type { SessionEntry } from "../../router/types.js";
+import type { InstanceConfig } from "../../router/router-db.js";
 import { filterItemsByCanonicalTag } from "../../tags/helpers.js";
 import { searchTagBindingsForSelector } from "../../tags/service.js";
 import type { TagBinding } from "../../tags/types.js";
@@ -106,23 +120,24 @@ function emitConfigChanged() {
 
 function normalizePendingChatPattern(entry: Pick<AccountPendingEntry, "phone" | "chatId" | "isGroup">): string {
   const raw = (entry.chatId || entry.phone || "").trim();
-  const normalized = normalizePhone(raw);
+  const normalized = normalizeRoutePattern(raw);
   if (normalized.startsWith("group:")) return normalized;
-  if (entry.isGroup) {
-    const bareGroupId = (normalized || raw).replace(/^group:/, "").replace(/@.*$/, "");
-    if (/^\d+(?:-\d+)?$/.test(bareGroupId)) return `group:${bareGroupId}`;
-  }
-  return normalized || raw;
+  return entry.isGroup ? `group:${normalized}` : normalized;
 }
 
 function findPendingReviewEntry(instanceName: string, ref: string): AccountPendingEntry | null {
-  const normalizedRef = normalizePhone(ref);
+  const normalizedRef = normalizeRoutePattern(ref);
   return (
     listAccountPending(instanceName).find((entry) => {
       if (entry.phone === ref || entry.chatId === ref) return true;
-      const entryPhone = normalizePhone(entry.phone);
-      const entryChat = entry.chatId ? normalizePhone(entry.chatId) : "";
-      return Boolean(normalizedRef && (entryPhone === normalizedRef || entryChat === normalizedRef));
+      const entryPhone = normalizeRoutePattern(entry.phone);
+      const entryChat = entry.chatId ? normalizeRoutePattern(entry.chatId) : "";
+      return Boolean(
+        normalizedRef &&
+          (entryPhone === normalizedRef ||
+            entryChat === normalizedRef ||
+            (entry.isGroup && normalizePendingChatPattern(entry) === normalizedRef)),
+      );
     }) ?? null
   );
 }
@@ -161,11 +176,14 @@ function resolveInstanceByNameOrId(value: string) {
 function failInstanceNotFound(op: string, ref: string, asJson?: boolean): never {
   const candidates = dbListInstances().flatMap((inst) => [inst.name, inst.instanceId ?? null]);
   contractFail(op, "INSTANCE_NOT_FOUND", `Instance not found: ${ref}`, {
-    asJson,
-    details: {
-      suggestedAction: "Check the instance name (see suggestions; list with: ravi instances list --json)",
-      suggestions: suggestSimilar(ref, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: "Check the instance name (see suggestions; list with: ravi instances list --json)",
+        suggestions: suggestSimilar(ref, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`Instance not found: ${ref}`, { operation: op }),
   });
 }
 
@@ -173,11 +191,14 @@ function failInstanceNotFound(op: string, ref: string, asJson?: boolean): never 
 function failRouteNotFound(op: string, name: string, pattern: string, asJson?: boolean): never {
   const candidates = dbListRoutes(name).map((route) => route.pattern);
   contractFail(op, "ROUTE_NOT_FOUND", `Route not found: ${pattern} (instance: ${name})`, {
-    asJson,
-    details: {
-      suggestedAction: `Check the route pattern (see suggestions; list with: ravi routes list ${name} --json)`,
-      suggestions: suggestSimilar(pattern, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: `Check the route pattern (see suggestions; list with: ravi routes list ${name} --json)`,
+        suggestions: suggestSimilar(pattern, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`Route not found: ${pattern} (instance: ${name})`, { operation: op }),
   });
 }
 
@@ -185,6 +206,21 @@ function requireInstance(op: string, name: string, asJson?: boolean) {
   const instance = dbGetInstance(name);
   if (!instance) failInstanceNotFound(op, name, asJson);
   return instance;
+}
+
+/**
+ * Routes are keyed by account, not by instance row. An account is anything with an instance row OR a live channel line
+ * (a native account has no instance). Used by the route commands only; every other instance command still needs the
+ * instance itself.
+ */
+function accountExists(name: string): boolean {
+  if (dbGetInstance(name)) return true;
+  const channel = dbGetChannel(name);
+  return Boolean(channel && !channel.deletedAt);
+}
+
+function requireRouteAccount(op: string, name: string, asJson?: boolean): void {
+  if (!accountExists(name)) failInstanceNotFound(op, name, asJson);
 }
 
 function printInstanceMutationTarget(name: string): void {
@@ -198,8 +234,7 @@ function assertInstanceMutationRuntime(name: string, allowRuntimeMismatch?: bool
   const summary = inspectCliRuntimeTarget(name);
   const mismatch = getCliRuntimeMismatchMessage(summary);
   if (mismatch && !allowRuntimeMismatch) {
-    const suggestedAction =
-      "Re-run with the repo CLI/runtime or pass --allow-runtime-mismatch if you really mean it.";
+    const suggestedAction = "Re-run with the repo CLI/runtime or pass --allow-runtime-mismatch if you really mean it.";
     fail(`${mismatch}\nTarget instance: ${name}\n${suggestedAction}`, suggestedAction);
   }
 }
@@ -212,6 +247,39 @@ function isExactSimulatedRoutePattern(pattern: string): boolean {
   const canonical = canonicalizeRoutePatternArg(pattern);
   if (canonical.includes("*")) return false;
   return canonical.startsWith("group:") || canonical.startsWith("lid:") || /^\d+$/.test(canonical);
+}
+
+/**
+ * A route-forced session name RENAMES the session its dmScope resolves to. For a
+ * DM pattern on an agent whose scope is `main`, that is the agent's shared main
+ * session, so `--session luis-dm` silently renamed `agent:main:main` and every
+ * DM on the route landed in (and re-attached its chat to) it. Refuse unless the
+ * operator picks a scope explicitly.
+ */
+function assertForcedSessionDoesNotRenameMain(input: {
+  op: string;
+  pattern: string;
+  agent: string;
+  session?: string | null;
+  dmScope?: string | null;
+  asJson?: boolean;
+}): void {
+  if (!input.session?.trim() || input.dmScope) return;
+  const canonical = canonicalizeRoutePatternArg(input.pattern);
+  if (canonical.startsWith("group:") || canonical.startsWith("thread:")) return;
+  const config = loadRouterConfig();
+  const effectiveScope = config.agents?.[input.agent]?.dmScope ?? config.defaultDmScope;
+  if (effectiveScope !== "main") return;
+  const message = `Route session "${input.session}" would rename ${input.agent}'s shared main session (dmScope resolves to "main"), not create a new one.`;
+  contractFail(input.op, "USAGE_ERROR", message, {
+    asJson: input.asJson,
+    exitCode: 2,
+    details: {
+      suggestedAction:
+        "Pass --dm-scope per-peer to give this DM its own session, or --dm-scope main to rename the shared session on purpose.",
+    },
+    diagnostic: errorDiagnostic(message, { operation: input.op }),
+  });
 }
 
 function inspectRouteLiveWinner(
@@ -279,6 +347,12 @@ function getRouteLiveEffect(name: string, pattern: string, expectedAgent?: strin
     verified,
     winningPattern: winner.winningPattern,
     winningAgent: winner.winningAgent,
+    // A WhatsApp LID DM that resolved to a phone is matched live as the phone AND
+    // as `lid:<id>`; this check only knows the pattern it was given, so a route on
+    // the resolved phone with higher priority can still win the real inbound.
+    ...(canonicalizeRoutePatternArg(pattern).startsWith("lid:")
+      ? { caveat: "live LID DMs also match their resolved phone; a higher-priority phone route can still win" }
+      : {}),
   };
 }
 
@@ -296,6 +370,49 @@ function printRouteLiveEffect(name: string, pattern: string, expectedAgent: stri
   console.log(`  Live effect:   ${effect.verified ? "verified" : "different winner"}`);
   console.log(`  Winning route: ${effect.winningPattern}`);
   console.log(`  Winning agent: ${effect.winningAgent}`);
+}
+
+function stickyAttachForPattern(name: string, pattern: string, channel?: string) {
+  const overrides = listRouteStickyOverrides({ accountId: name, pattern, channel });
+  return { overrides };
+}
+
+function printStickyAttachWarning(overrides: RouteStickyOverride[]): void {
+  if (overrides.length === 0) return;
+  console.log("  Sticky attach: an active subscription still overrides the live route agent");
+  for (const override of overrides) {
+    const kind = override.explicit ? "explicit attach" : (override.attachedReason ?? override.attachedByType);
+    console.log(`    ${override.chatId} → ${override.sessionKey} (agent ${override.agentId}, ${kind})`);
+    console.log(`    Detach: ${override.detachCommand}`);
+  }
+}
+
+function releaseRouteAgentStickiness(
+  name: string,
+  pattern: string,
+  targetAgent: string,
+  channel: string | undefined,
+  asJson?: boolean,
+): {
+  detachedSubscriptions: number;
+  cleanedSessions: number;
+  stickyAttach: { overrides: RouteStickyOverride[] };
+} {
+  const released = detachRouteBookkeepingSubscriptions({
+    accountId: name,
+    pattern,
+    targetAgent,
+    channel,
+  });
+  const cleanedSessions = deleteConflictingSessions(pattern, targetAgent, {
+    accountId: name,
+    silent: Boolean(asJson),
+  });
+  return {
+    detachedSubscriptions: released.detached,
+    cleanedSessions,
+    stickyAttach: stickyAttachForPattern(name, pattern, channel),
+  };
 }
 
 function getRouteStatusIcon(pattern: string): string {
@@ -358,7 +475,7 @@ function printRouteList(
   baseCommand: Array<string | null | undefined> = ["ravi", "routes", "list", name],
 ): void {
   if (name) {
-    requireInstance(op, name);
+    requireRouteAccount(op, name);
     const routes = filterRoutesByTag(dbListRoutes(name), tagSlug);
     const page = paginateCliItems(routes, { limit, offset });
     const pagination = buildCliOffsetPagination({
@@ -430,7 +547,7 @@ function buildRouteListPayload(
   asJson?: boolean,
 ) {
   if (name) {
-    requireInstance(op, name, asJson);
+    requireRouteAccount(op, name, asJson);
   }
   const routes = filterRoutesByTag(dbListRoutes(name), tagSlug);
   const page = paginateCliItems(routes, { limit, offset });
@@ -461,7 +578,7 @@ function buildRouteListPayload(
 }
 
 function printRouteDetails(op: string, name: string, pattern: string): void {
-  requireInstance(op, name);
+  requireRouteAccount(op, name);
   const routePattern = canonicalizeRoutePatternArg(pattern);
   const route = dbGetRoute(routePattern, name);
   if (!route) failRouteNotFound(op, name, routePattern);
@@ -480,7 +597,7 @@ function printRouteDetails(op: string, name: string, pattern: string): void {
 }
 
 function buildRouteDetailsPayload(op: string, name: string, pattern: string, asJson?: boolean) {
-  requireInstance(op, name, asJson);
+  requireRouteAccount(op, name, asJson);
   const routePattern = canonicalizeRoutePatternArg(pattern);
   const route = dbGetRoute(routePattern, name);
   if (!route) failRouteNotFound(op, name, routePattern, asJson);
@@ -497,7 +614,7 @@ function buildRouteDetailsPayload(op: string, name: string, pattern: string, asJ
 function buildRouteExplanationPayload(op: string, name: string, pattern?: string, channel?: string, asJson?: boolean) {
   const target = inspectCliRuntimeTarget(name);
 
-  if (!target.instance?.exists) {
+  if (!target.instance?.exists && !accountExists(name)) {
     failInstanceNotFound(op, name, asJson);
   }
 
@@ -509,24 +626,22 @@ function buildRouteExplanationPayload(op: string, name: string, pattern?: string
       channel: channel ?? null,
       configuredRoute: null,
       liveEffect: null,
+      stickyAttach: null,
     };
   }
 
   const routePattern = canonicalizeRoutePatternArg(pattern);
   const configuredRoute = dbGetRoute(routePattern, name);
   if (configuredRoute) {
+    const effectChannel = channel ?? configuredRoute.channel ?? undefined;
     return {
       target,
       instance: name,
       pattern: routePattern,
       channel: channel ?? configuredRoute.channel ?? null,
       configuredRoute,
-      liveEffect: getRouteLiveEffect(
-        name,
-        routePattern,
-        configuredRoute.agent,
-        channel ?? configuredRoute.channel ?? undefined,
-      ),
+      liveEffect: getRouteLiveEffect(name, routePattern, configuredRoute.agent, effectChannel),
+      stickyAttach: stickyAttachForPattern(name, routePattern, effectChannel),
     };
   }
 
@@ -545,6 +660,7 @@ function buildRouteExplanationPayload(op: string, name: string, pattern?: string
           winningAgent: winner.winningAgent,
         }
       : getRouteLiveEffect(name, pattern, undefined, channel),
+    stickyAttach: stickyAttachForPattern(name, routePattern, channel),
   };
 }
 
@@ -567,8 +683,10 @@ function printRouteExplanation(op: string, name: string, pattern?: string, chann
   const routePattern = canonicalizeRoutePatternArg(pattern);
   const configuredRoute = dbGetRoute(routePattern, name);
   if (configuredRoute) {
+    const effectChannel = channel ?? configuredRoute.channel ?? undefined;
     console.log(`  Config route:  ${configuredRoute.pattern} → ${configuredRoute.agent}`);
-    printRouteLiveEffect(name, routePattern, configuredRoute.agent, channel ?? configuredRoute.channel ?? undefined);
+    printRouteLiveEffect(name, routePattern, configuredRoute.agent, effectChannel);
+    printStickyAttachWarning(stickyAttachForPattern(name, routePattern, effectChannel).overrides);
     console.log(`\n  Route details: ravi routes show ${name} "${routePattern}"`);
     console.log(`  Mutate config: ravi instances routes set ${name} "${routePattern}" <key> <value>`);
     return;
@@ -581,6 +699,7 @@ function printRouteExplanation(op: string, name: string, pattern?: string, chann
     } else {
       console.log(`  Live effect:   broad pattern — exact winner check skipped for ${routePattern}`);
     }
+    printStickyAttachWarning(stickyAttachForPattern(name, routePattern, channel).overrides);
     console.log(`\n  Route details: ravi routes show ${name} "${routePattern}"`);
     console.log(`  Mutate config: ravi instances routes add ${name} "${routePattern}" <agent>`);
     return;
@@ -590,8 +709,14 @@ function printRouteExplanation(op: string, name: string, pattern?: string, chann
   console.log("  Live effect:   different winner");
   console.log(`  Winning route: ${winner.winningPattern}`);
   console.log(`  Winning agent: ${winner.winningAgent}`);
+  printStickyAttachWarning(stickyAttachForPattern(name, routePattern, channel).overrides);
   console.log(`\n  Route details: ravi routes show ${name} "${routePattern}"`);
   console.log(`  Mutate config: ravi instances routes add ${name} "${routePattern}" <agent>`);
+}
+
+function sessionKeyHasDmPeer(sessionKey: string, peerId: string): boolean {
+  const escaped = peerId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|:)dm:${escaped}(?:$|:)`, "i").test(sessionKey);
 }
 
 function sessionKeyAccountId(sessionKey: string): string | null {
@@ -610,6 +735,17 @@ function sessionBelongsToRouteAccount(session: SessionEntry, accountId: string):
 function isSharedMainSessionKey(sessionKey: string): boolean {
   const parts = sessionKey.split(":");
   return parts.length === 3 && parts[0] === "agent" && parts[2] === "main";
+}
+
+function sessionKeyHasGroup(normalizedSessionKey: string, groupId: string): boolean {
+  const token = `group:${groupId}`;
+  let index = normalizedSessionKey.indexOf(token);
+  while (index !== -1) {
+    const next = normalizedSessionKey[index + token.length];
+    if (next === undefined || next === ":") return true;
+    index = normalizedSessionKey.indexOf(token, index + 1);
+  }
+  return false;
 }
 
 function deleteConflictingSessions(
@@ -632,7 +768,8 @@ function deleteConflictingSessions(
 
     if (normalizedPattern.startsWith("group:")) {
       const groupId = normalizedPattern.slice("group:".length);
-      shouldDelete = normalizedSessionKey.includes(`group:${groupId}`);
+      // Whole id only: `group:123` must not match a `group:1234` session.
+      shouldDelete = sessionKeyHasGroup(normalizedSessionKey, groupId);
     } else if (normalizedPattern.startsWith("lid:")) {
       const digits = normalizedPattern.slice("lid:".length);
       const last6 = digits.slice(-6);
@@ -645,15 +782,43 @@ function deleteConflictingSessions(
       const regex = new RegExp(canonical.replace(/\*/g, ".*"), "i");
       const match = session.sessionKey.match(/dm:(\d+)/);
       shouldDelete = Boolean(match && regex.test(match[1]));
+    } else if (/^\d+$/.test(canonical)) {
+      // Exact phone DMs (`5511…`) never matched the group/LID/wildcard branches,
+      // so the previous agent's session — and its chat subscription — survived
+      // a route-agent migration.
+      shouldDelete = sessionKeyHasDmPeer(session.sessionKey, canonical);
     }
 
     if (shouldDelete) {
+      // An explicit `sessions attach` on this session must keep winning.
+      // Deleting the row would cascade the subscription away.
+      if (sessionHasExplicitAttach(session.sessionKey)) continue;
       deleteSession(session.sessionKey);
       if (!opts.silent) console.log(`  Deleted conflicting session: ${session.sessionKey}`);
       deleted++;
     }
   }
   return deleted;
+}
+
+/**
+ * Records the Omni link that `instances connect` resolved. An existing instance
+ * keeps its dmPolicy, groupPolicy, intake mode, dmScope, defaults, tags and
+ * enabled flag: connect only changes the Omni id, channel and agent. Only a new
+ * instance is created with the schema defaults.
+ */
+export function saveConnectedInstance(input: {
+  name: string;
+  instanceId: string;
+  channel: string;
+  agent?: string;
+  existing: InstanceConfig | null;
+}): InstanceConfig {
+  const { name, instanceId, channel, agent, existing } = input;
+  if (existing) {
+    return dbUpdateInstance(name, { instanceId, channel, ...(agent !== undefined ? { agent } : {}) });
+  }
+  return dbUpsertInstance({ name, instanceId, channel, agent, enabled: true });
 }
 
 function getOmniClient() {
@@ -1059,6 +1224,17 @@ export class InstancesCommands {
         dbUpdateInstance(name, { defaultContactTags: null });
       } else {
         const tags = parseDefaultContactTagsInput(value);
+        // Spec permissions/break-glass: a default tag reaches every new sender;
+        // permission tags are dropped on read, so they are refused here too.
+        const permissionTags = tags.filter((tag) => isPermissionPolicyTag(tag));
+        if (permissionTags.length > 0) {
+          throw new CliExpectedError(
+            `instances set defaultContactTags: ${permissionTags.join(", ")} is a permission tag; default tags never carry permissions.`,
+            "FULL_ACCESS_APPROVAL_REQUIRED",
+            3,
+            "Grant permissions per contact: ravi permissions allow (narrow) or ravi permissions request full-access.",
+          );
+        }
         jsonValue = tags;
         dbUpdateInstance(name, { defaultContactTags: tags });
       }
@@ -1263,14 +1439,19 @@ export class InstancesCommands {
       return payload;
     } else {
       contractFail("instances restore", "INSTANCE_NOT_FOUND", `Instance not found in deleted records: ${name}`, {
-        asJson,
-        details: {
-          suggestedAction: "Check deleted instances (see suggestions; list with: ravi instances deleted --json)",
-          suggestions: suggestSimilar(
-            name,
-            dbListDeletedInstances().map((inst) => inst.name),
-          ),
+        ...{
+          asJson,
+          details: {
+            suggestedAction: "Check deleted instances (see suggestions; list with: ravi instances deleted --json)",
+            suggestions: suggestSimilar(
+              name,
+              dbListDeletedInstances().map((inst) => inst.name),
+            ),
+          },
         },
+        diagnostic: errorDiagnostic(`Instance not found in deleted records: ${name}`, {
+          operation: "instances restore",
+        }),
       });
     }
   }
@@ -1306,7 +1487,7 @@ export class InstancesCommands {
   // --------------------------------------------------------------------------
   @Command({ name: "connect", description: "Connect an instance to omni (QR code for WhatsApp)" })
   @CommandAccess({ kind: "mutate", resource: "instances", action: "connect", risk: "high", input: ["name"] })
-  @CliOnly()
+  @Entrypoint({ control: "ravi instances status <name>; ravi whatsapp link <account> --phone <digits>" })
   async connect(
     @Arg("name", { description: "Instance name" }) name: string,
     @Option({ flags: "--channel <channel>", description: "Channel type (default: whatsapp)" }) channelOpt?: string,
@@ -1350,7 +1531,7 @@ export class InstancesCommands {
 
     // Upsert local instance record
     const agentId = agent ?? inst?.agent ?? (dbGetAgent(name) ? name : undefined);
-    dbUpsertInstance({ name, instanceId, channel, agent: agentId ?? undefined, enabled: inst?.enabled !== false });
+    saveConnectedInstance({ name, instanceId, channel, agent: agentId ?? undefined, existing: inst });
     if (agentId && !dbGetAgent(agentId)) {
       const cwd = `${homedir()}/ravi/${agentId}`;
       mkdirSync(cwd, { recursive: true });
@@ -1405,12 +1586,17 @@ export class InstancesCommands {
         settled = true;
         try {
           contractFail("instances connect", "INSTANCE_CONNECT_TIMEOUT", "Timed out waiting for instance connection.", {
-            asJson,
-            details: {
-              retryable: true,
-              timeoutSeconds: TIMEOUT_MS / 1_000,
-              suggestedAction: `Check the provider connection, then retry: ravi instances connect ${name}`,
+            ...{
+              asJson,
+              details: {
+                retryable: true,
+                timeoutSeconds: TIMEOUT_MS / 1_000,
+                suggestedAction: `Check the provider connection, then retry: ravi instances connect ${name}`,
+              },
             },
+            diagnostic: errorDiagnostic("Timed out waiting for instance connection.", {
+              operation: "instances connect",
+            }),
           });
         } catch (error) {
           reject(error);
@@ -1737,7 +1923,7 @@ export class InstancesRoutesCommands {
     allowRuntimeMismatch?: boolean,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
-    if (!dbGetInstance(name)) failInstanceNotFound("instances routes add", name, asJson);
+    requireRouteAccount("instances routes add", name, asJson);
     if (!dbGetAgent(agent))
       fail(
         `Agent not found: ${agent}. Available: ${dbListAgents()
@@ -1750,6 +1936,7 @@ export class InstancesRoutesCommands {
     }
     const pri = priority !== undefined ? parseInt(priority, 10) : 0;
     if (Number.isNaN(pri)) fail(`Invalid priority: ${priority}`);
+    assertForcedSessionDoesNotRenameMain({ op: "instances routes add", pattern, agent, session, dmScope, asJson });
     assertInstanceMutationRuntime(name, allowRuntimeMismatch);
     const storedPattern = canonicalizeRoutePatternArg(pattern);
 
@@ -1780,8 +1967,9 @@ export class InstancesRoutesCommands {
         }
       }
 
-      // Clean conflicting sessions
-      const cleaned = deleteConflictingSessions(storedPattern, agent, { accountId: name, silent: Boolean(asJson) });
+      // Drop inbound subscriptions that would keep this chat on the previous
+      // agent, then delete sessions the pattern heuristic still owns.
+      const released = releaseRouteAgentStickiness(name, storedPattern, agent, channel, asJson);
 
       const payload = {
         status: "added" as const,
@@ -1790,7 +1978,9 @@ export class InstancesRoutesCommands {
         target: inspectCliRuntimeTarget(name),
         liveEffect: getRouteLiveEffect(name, storedPattern, agent, channel),
         removedPending,
-        cleanedSessions: cleaned,
+        cleanedSessions: released.cleanedSessions,
+        detachedSubscriptions: released.detachedSubscriptions,
+        stickyAttach: released.stickyAttach,
         changedCount: 1,
       };
       if (asJson) {
@@ -1802,7 +1992,13 @@ export class InstancesRoutesCommands {
         console.log(`✓ Route added: ${storedPattern} → ${agent} (instance: ${name})${policyLabel}${channelLabel}`);
         printRouteLiveEffect(name, storedPattern, agent, channel);
         if (removedPending) console.log(`✓ Removed from pending`);
-        if (cleaned > 0) console.log(`✓ Cleaned ${cleaned} conflicting session(s)`);
+        if (released.detachedSubscriptions > 0) {
+          console.log(`✓ Detached ${released.detachedSubscriptions} route subscription(s)`);
+        }
+        printStickyAttachWarning(released.stickyAttach.overrides);
+        if (released.cleanedSessions > 0) {
+          console.log(`✓ Cleaned ${released.cleanedSessions} conflicting session(s)`);
+        }
       }
       return payload;
     } catch (err) {
@@ -1822,7 +2018,7 @@ export class InstancesRoutesCommands {
     allowRuntimeMismatch?: boolean,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
-    if (!dbGetInstance(name)) failInstanceNotFound("instances routes remove", name, asJson);
+    requireRouteAccount("instances routes remove", name, asJson);
     const routePattern = canonicalizeRoutePatternArg(pattern);
     const route = dbGetRoute(routePattern, name);
     if (!route) failRouteNotFound("instances routes remove", name, routePattern, asJson);
@@ -1890,14 +2086,20 @@ export class InstancesRoutesCommands {
         "ROUTE_NOT_FOUND",
         `Route not found in deleted records: ${routePattern} (instance: ${name})`,
         {
-          asJson,
-          details: {
-            suggestedAction: "Check deleted routes (see suggestions; list with: ravi instances routes deleted --json)",
-            suggestions: suggestSimilar(
-              routePattern,
-              dbListDeletedRoutes(name).map((route) => route.pattern),
-            ),
+          ...{
+            asJson,
+            details: {
+              suggestedAction:
+                "Check deleted routes (see suggestions; list with: ravi instances routes deleted --json)",
+              suggestions: suggestSimilar(
+                routePattern,
+                dbListDeletedRoutes(name).map((route) => route.pattern),
+              ),
+            },
           },
+          diagnostic: errorDiagnostic(`Route not found in deleted records: ${routePattern} (instance: ${name})`, {
+            operation: "instances routes restore",
+          }),
         },
       );
     }
@@ -1943,7 +2145,7 @@ export class InstancesRoutesCommands {
     allowRuntimeMismatch?: boolean,
     @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
   ) {
-    if (!dbGetInstance(name)) failInstanceNotFound("instances routes set", name, asJson);
+    requireRouteAccount("instances routes set", name, asJson);
     const routePattern = canonicalizeRoutePatternArg(pattern);
     if (!dbGetRoute(routePattern, name)) failRouteNotFound("instances routes set", name, routePattern, asJson);
     if (!ROUTE_SETTABLE_KEYS.includes(key as (typeof ROUTE_SETTABLE_KEYS)[number])) {
@@ -1956,6 +2158,18 @@ export class InstancesRoutesCommands {
 
     if (key === "agent") {
       if (!dbGetAgent(value)) fail(`Agent not found: ${value}`);
+      if (!clear) {
+        const existingRoute = dbGetRoute(routePattern, name);
+        // A forced session name renames whatever the NEW agent's scope resolves to.
+        assertForcedSessionDoesNotRenameMain({
+          op: "instances routes set",
+          asJson,
+          pattern: routePattern,
+          agent: value,
+          session: existingRoute?.session ?? null,
+          dmScope: existingRoute?.dmScope ?? null,
+        });
+      }
       updates.agent = value;
     } else if (key === "priority") {
       const n = parseInt(value, 10);
@@ -1967,8 +2181,31 @@ export class InstancesRoutesCommands {
         const r = DmScopeSchema.safeParse(value);
         if (!r.success) fail(`Invalid dmScope: ${value}. Valid: ${DmScopeSchema.options.join(", ")}`);
       }
+      if (clear) {
+        // Clearing the explicit scope falls back to the agent's, which may be `main`.
+        const existingRoute = dbGetRoute(routePattern, name);
+        assertForcedSessionDoesNotRenameMain({
+          op: "instances routes set",
+          asJson,
+          pattern: routePattern,
+          agent: existingRoute?.agent ?? "",
+          session: existingRoute?.session ?? null,
+          dmScope: null,
+        });
+      }
       updates.dmScope = clear ? null : value;
     } else if (key === "session") {
+      if (!clear) {
+        const existingRoute = dbGetRoute(routePattern, name);
+        assertForcedSessionDoesNotRenameMain({
+          op: "instances routes set",
+          asJson,
+          pattern: routePattern,
+          agent: existingRoute?.agent ?? "",
+          session: value,
+          dmScope: existingRoute?.dmScope ?? null,
+        });
+      }
       updates.session = clear ? null : value;
     } else if (key === "policy") {
       updates.policy = clear ? null : value;
@@ -1981,10 +2218,18 @@ export class InstancesRoutesCommands {
       const route = dbUpdateRoute(routePattern, updates, name);
       emitConfigChanged();
 
-      let cleaned = 0;
-      if (key === "agent") {
-        cleaned = deleteConflictingSessions(routePattern, value, { accountId: name, silent: Boolean(asJson) });
-      }
+      const routeChannel = typeof route?.channel === "string" ? route.channel : undefined;
+      // Pinning a session must release automatic pins too: a chat left
+      // subscribed to another agent's session would otherwise keep winning.
+      const releaseAgent =
+        key === "agent" && !clear
+          ? value
+          : key === "session" && !clear && typeof route?.agent === "string"
+            ? route.agent
+            : undefined;
+      const released = releaseAgent
+        ? releaseRouteAgentStickiness(name, routePattern, releaseAgent, routeChannel, asJson)
+        : { detachedSubscriptions: 0, cleanedSessions: 0, stickyAttach: { overrides: [] as RouteStickyOverride[] } };
 
       const payload = {
         status: "updated" as const,
@@ -1994,8 +2239,10 @@ export class InstancesRoutesCommands {
         value: jsonValue,
         route,
         target: inspectCliRuntimeTarget(name),
-        liveEffect: key === "agent" && !clear ? getRouteLiveEffect(name, routePattern, value, undefined) : null,
-        cleanedSessions: cleaned,
+        liveEffect: key === "agent" && !clear ? getRouteLiveEffect(name, routePattern, value, routeChannel) : null,
+        cleanedSessions: released.cleanedSessions,
+        detachedSubscriptions: released.detachedSubscriptions,
+        stickyAttach: releaseAgent ? released.stickyAttach : null,
         changedCount: 1,
       };
       if (asJson) {
@@ -2003,10 +2250,23 @@ export class InstancesRoutesCommands {
       } else {
         printInstanceMutationTarget(name);
         console.log(`✓ ${key} set on route ${routePattern} (instance: ${name}): ${clear ? "(cleared)" : value}`);
-        if (key === "agent" && !clear) {
-          printRouteLiveEffect(name, routePattern, value, undefined);
+        if (key === "dmScope" && !clear && value === "main" && typeof route?.session === "string" && route.session) {
+          console.log(
+            `  Warning: this route forces session "${route.session}" and its scope is now "main": the next DM renames the shared main session. Use per-peer for its own session.`,
+          );
         }
-        if (cleaned > 0) console.log(`✓ Cleaned ${cleaned} conflicting session(s)`);
+        if (key === "agent" && !clear) {
+          printRouteLiveEffect(name, routePattern, value, routeChannel);
+        }
+        if (releaseAgent) {
+          if (released.detachedSubscriptions > 0) {
+            console.log(`✓ Detached ${released.detachedSubscriptions} route subscription(s)`);
+          }
+          printStickyAttachWarning(released.stickyAttach.overrides);
+        }
+        if (released.cleanedSessions > 0) {
+          console.log(`✓ Cleaned ${released.cleanedSessions} conflicting session(s)`);
+        }
       }
       return payload;
     } catch (err) {
@@ -2108,7 +2368,7 @@ export class InstancesPendingCommands {
         console.log("\n  Next page:");
         console.log(`    ${pagination.nextCommand}`);
       }
-      console.log(`\n  Approve contact: ravi instances pending approve ${name} <phone>`);
+      console.log(`\n  Approve contact: ravi instances pending approve ${name} <identity>`);
       console.log(`  Approve chat:    ravi instances pending approve ${name} <chat> --agent <agent>`);
     }
     return payload;
@@ -2125,7 +2385,7 @@ export class InstancesPendingCommands {
     const instance = dbGetInstance(name);
     if (!instance) failInstanceNotFound("instances pending approve", name, asJson);
     const pending = findPendingReviewEntry(name, contact);
-    const normalizedContact = normalizePhone(contact);
+    const normalizedContact = normalizeRoutePattern(contact);
     const isChatApproval = pending?.pendingKind === "chat" || normalizedContact.startsWith("group:");
 
     if (isChatApproval) {
@@ -2157,6 +2417,13 @@ export class InstancesPendingCommands {
       }
       const removedPending = pending ? removeAccountPending(name, pending.phone) : removeAccountPending(name, contact);
       emitConfigChanged();
+      const released = releaseRouteAgentStickiness(
+        name,
+        routePattern,
+        route.agent ?? routeAgent,
+        route.channel ?? undefined,
+        asJson,
+      );
       const payload = {
         status: "approved" as const,
         reviewKind: "chat" as const,
@@ -2166,18 +2433,57 @@ export class InstancesPendingCommands {
         route,
         routeCreated,
         removedPending,
-        changedCount: routeCreated || removedPending ? 1 : 0,
+        cleanedSessions: released.cleanedSessions,
+        detachedSubscriptions: released.detachedSubscriptions,
+        stickyAttach: released.stickyAttach,
+        changedCount: routeCreated || removedPending || released.detachedSubscriptions > 0 ? 1 : 0,
       };
       if (asJson) {
         printJson(payload);
       } else {
         console.log(`✓ Chat approved: ${routePattern} → ${routeAgent} (instance: ${name})`);
         if (removedPending) console.log(`✓ Removed from pending`);
+        if (released.detachedSubscriptions > 0) {
+          console.log(`✓ Detached ${released.detachedSubscriptions} route subscription(s)`);
+        }
+        printStickyAttachWarning(released.stickyAttach.overrides);
+        if (released.cleanedSessions > 0) {
+          console.log(`✓ Cleaned ${released.cleanedSessions} conflicting session(s)`);
+        }
       }
       return payload;
     }
 
-    allowContact(contact);
+    if (instance.channel === "slack") {
+      // The supplied ref can be a DM chat id or a case-insensitive lookup. The
+      // pending row retains the original Slack sender, including for old rows.
+      const senderId = pending?.phone ?? contact.trim().toUpperCase();
+      const resolved = resolvePendingContact({ accountId: name, phone: senderId });
+      if (!isSlackHumanUserId(senderId) || resolved.ambiguous || resolved.identity?.ownerType === "agent") {
+        const message = "Approval requires an unambiguous Slack human identity in this instance.";
+        contractFail("instances pending approve", "CONTACT_IDENTITY_UNRESOLVED", message, {
+          asJson,
+          diagnostic: errorDiagnostic(message, { operation: "instances pending approve" }),
+        });
+      }
+      if (resolved.contact) {
+        assertNoBreakGlassContactChange("instances pending approve", [resolved.contact.id]);
+        allowContact(resolved.contact.id, resolveContactPolicyActor());
+      } else {
+        upsertContactFromPlatformIdentity({
+          channel: "slack",
+          instanceId: resolved.instanceId,
+          platformUserId: senderId,
+          name: pending?.name,
+          status: "allowed",
+          actor: resolveContactPolicyActor(),
+        });
+      }
+    } else {
+      const existing = getContact(contact);
+      if (existing) assertNoBreakGlassContactChange("instances pending approve", [existing.id]);
+      allowContact(contact, resolveContactPolicyActor());
+    }
     const removedPending = pending ? removeAccountPending(name, pending.phone) : removeAccountPending(name, contact);
     const payload = {
       status: "approved" as const,

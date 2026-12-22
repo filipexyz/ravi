@@ -7,8 +7,16 @@
 import type { RouterConfig, AgentConfig, RouteConfig, MatchedRoute, ResolvedRoute, DmScope } from "./types.js";
 import { buildSessionKey } from "./session-key.js";
 import { generateSessionName, ensureUniqueName, slugify } from "./session-name.js";
-import { getOrCreateSession, getSession, updateSessionName, getSessionByName } from "./sessions.js";
+import {
+  getOrCreateSession,
+  getSession,
+  updateSessionName,
+  getSessionByName,
+  isSessionNameReserved,
+} from "./sessions.js";
 import { logger } from "../utils/logger.js";
+import { chosenThreadChildAgentId } from "../threads/child-agent.js";
+import { dbGetAgent } from "./router-db.js";
 
 const log = logger.child("router");
 
@@ -51,7 +59,7 @@ export function matchPattern(phone: string, pattern: string): boolean {
  * When channel is provided, channel-specific routes are preferred over channel-agnostic ones.
  */
 export function findRoute(
-  phone: string,
+  phone: string | readonly string[],
   routes: RouteConfig[],
   accountId?: string,
   channel?: string,
@@ -75,8 +83,13 @@ export function findRoute(
     return (b.priority ?? 0) - (a.priority ?? 0);
   });
 
+  // `phone` may carry several identities of the same sender (e.g. a WhatsApp
+  // LID DM resolved to a phone is also reachable as `lid:<id>`). A route wins
+  // when it matches ANY of them; ordering stays channel-then-priority, so an
+  // alias never jumps the queue ahead of a higher-priority route.
+  const identities = typeof phone === "string" ? [phone] : phone;
   for (const route of sorted) {
-    if (matchPattern(phone, route.pattern)) {
+    if (identities.some((identity) => matchPattern(identity, route.pattern))) {
       return route;
     }
   }
@@ -92,6 +105,12 @@ export function matchRoute(
   config: RouterConfig,
   params: {
     phone: string;
+    /**
+     * Other identities of the same DM sender that routes may be written against
+     * (e.g. `lid:<id>` when `phone` is the phone the LID resolved to). Used for
+     * matching only; the session key still uses `phone`.
+     */
+    phoneAliases?: readonly string[];
     channel?: string;
     accountId?: string;
     isGroup?: boolean;
@@ -113,7 +132,9 @@ export function matchRoute(
   // Fall back to group route
   if (!route) {
     const routeTarget = isGroup ? (normalizedGroupId ?? phone) : phone;
-    route = findRoute(routeTarget, config.routes, effectiveAccount, channel);
+    const routeIdentities =
+      isGroup || !params.phoneAliases?.length ? routeTarget : [routeTarget, ...params.phoneAliases];
+    route = findRoute(routeIdentities, config.routes, effectiveAccount, channel);
   }
 
   // Resolve agent: route > account-agent mapping > defaultAgent
@@ -188,6 +209,46 @@ export function resolveRoute(
 }
 
 /**
+ * A route forces a session that belongs to a different agent than the one
+ * the match resolved to (for example a chat subscription that overrode the
+ * agent but kept the route's fixed session). Terminal: retrying the same
+ * inbound produces the same conflict until the route or binding changes.
+ */
+export class RouteSessionAgentConflictError extends Error {
+  readonly code = "ROUTE_SESSION_AGENT_CONFLICT";
+  readonly terminal = true;
+
+  constructor(
+    readonly details: {
+      routeSession: string;
+      sessionKey: string;
+      sessionAgentId: string;
+      matchedAgentId: string;
+      matchedSessionKey: string;
+      routePattern?: string;
+    },
+  ) {
+    super(
+      `Route session "${details.routeSession}" belongs to agent ${details.sessionAgentId}, but the route resolved to agent ${details.matchedAgentId}`,
+    );
+    this.name = "RouteSessionAgentConflictError";
+  }
+}
+
+/**
+ * A caller that prepared something from the agent a route would choose (a command's prompt) asked the commit to
+ * make sure it still chooses that agent. It does not: nothing was written.
+ */
+export class RouteAgentExpectationError extends Error {
+  readonly code = "ROUTE_AGENT_EXPECTATION_FAILED";
+
+  constructor(readonly details: { expectedAgentId: string; agentId: string; sessionKey: string }) {
+    super(`The route resolved to agent ${details.agentId}, not the expected ${details.expectedAgentId}`);
+    this.name = "RouteAgentExpectationError";
+  }
+}
+
+/**
  * Commit a previously matched route to the DB: ensures the session row
  * exists (idempotent) and assigns or reuses a canonical sessionName.
  *
@@ -209,8 +270,17 @@ export function commitMatchedRoute(
     threadId?: string;
     peerKind?: string;
   },
+  options: {
+    /**
+     * Refuse, before any session is created or touched, when the agent this commit would choose is not this one.
+     * For a caller that prepared something from an agent read earlier (without committing) and must not send it to
+     * another.
+     */
+    expectedAgentId?: string;
+  } = {},
 ): ResolvedRoute {
-  const { agentId, agent, dmScope, sessionKey, route } = matched;
+  const { dmScope, sessionKey, route } = matched;
+  let { agentId, agent } = matched;
   const { isGroup, groupId, phone } = params;
   const threadId = cleanThreadId(params.threadId);
   const forcedRouteSessionName = route?.session?.trim();
@@ -222,6 +292,25 @@ export function commitMatchedRoute(
   if (forcedRouteSessionName && !threadId) {
     const target = forcedRouteSession;
     if (target && target.sessionKey !== sessionKey) {
+      // Never hand back one agent with another agent's session: ingress
+      // rejects the pair later, and the message is lost (bug a2d9fc1c).
+      if (target.agentId !== agentId) {
+        throw new RouteSessionAgentConflictError({
+          routeSession: forcedRouteSessionName,
+          sessionKey: target.sessionKey,
+          sessionAgentId: target.agentId,
+          matchedAgentId: agentId,
+          matchedSessionKey: sessionKey,
+          ...(route?.pattern ? { routePattern: route.pattern } : {}),
+        });
+      }
+      if (options.expectedAgentId && agentId !== options.expectedAgentId) {
+        throw new RouteAgentExpectationError({
+          expectedAgentId: options.expectedAgentId,
+          agentId,
+          sessionKey: target.sessionKey,
+        });
+      }
       log.info("Route redirecting to existing session", {
         routeSession: forcedRouteSessionName,
         targetKey: target.sessionKey,
@@ -243,14 +332,51 @@ export function commitMatchedRoute(
     forcedRouteSessionName,
     forcedRouteParentSessionKey: forcedRouteSession?.sessionKey ?? null,
   });
+  // A thread opened with `create-thread --agent` runs as that agent: a message in it goes to the child's agent, not
+  // to the route's, or committing the route would hand the child back to the parent's agent and drop its session.
+  const chosenChildAgentId = threadId ? chosenThreadChildAgentId(effectiveSessionKey) : null;
+  let sessionAgentCwd = agentCwd;
+  if (chosenChildAgentId) {
+    // Checked even when the route names the same agent: a removed agent fails here, not on the next start.
+    const chosen = dbGetAgent(chosenChildAgentId);
+    if (!chosen?.cwd) {
+      throw new Error(
+        `The agent this thread runs as no longer exists: ${chosenChildAgentId} (session ${effectiveSessionKey})`,
+      );
+    }
+    if (chosenChildAgentId !== agentId) {
+      agentId = chosen.id;
+      agent = chosen;
+      sessionAgentCwd = expandHome(chosen.cwd);
+    }
+  }
+  if (options.expectedAgentId && agentId !== options.expectedAgentId) {
+    throw new RouteAgentExpectationError({
+      expectedAgentId: options.expectedAgentId,
+      agentId,
+      sessionKey: effectiveSessionKey,
+    });
+  }
   const createdSession = !getSession(effectiveSessionKey);
-  const existing = getOrCreateSession(effectiveSessionKey, agentId, agentCwd, {
+  const existing = getOrCreateSession(effectiveSessionKey, agentId, sessionAgentCwd, {
     ...(threadId ? { lastThreadId: threadId } : {}),
   });
   let sessionName = existing.name;
 
+  // A name reserved for a trigger's session is not this session's to take:
+  // the message still gets a session, under the name it would have without it.
+  const forcedNameReserved =
+    !!forcedRouteSessionName && isSessionNameReserved(effectiveSessionKey, forcedRouteSessionName);
+  if (forcedNameReserved && !threadId) {
+    log.warn("Route forces a session name reserved for a trigger's session; keeping the session's own name", {
+      routeSession: forcedRouteSessionName,
+      sessionKey: effectiveSessionKey,
+      ...(route?.pattern ? { routePattern: route.pattern } : {}),
+    });
+  }
+
   // Route-forced session name takes precedence
-  if (forcedRouteSessionName && !threadId && existing.name !== forcedRouteSessionName) {
+  if (forcedRouteSessionName && !forcedNameReserved && !threadId && existing.name !== forcedRouteSessionName) {
     sessionName = forcedRouteSessionName;
     updateSessionName(effectiveSessionKey, sessionName);
   } else if (!sessionName) {
@@ -293,6 +419,34 @@ export function commitMatchedRoute(
 function cleanThreadId(threadId: string | undefined): string | undefined {
   const cleaned = threadId?.trim();
   return cleaned ? cleaned : undefined;
+}
+
+/**
+ * The session key `commitMatchedRoute` will land this message in, computed
+ * without writing anything. It follows the commit's decision tree: a route
+ * that forces an existing session redirects there when there is no thread,
+ * and a thread under a forced session forks from it. A check that has to run
+ * before the commit (the owner DM guard) must look at this key, not at
+ * `matched.sessionKey`, or a forced session walks around it.
+ *
+ * When the forced session belongs to another agent the commit throws
+ * `RouteSessionAgentConflictError`; the preview still returns that session's
+ * key, so a guard reading it can only hold more, never admit more.
+ */
+export function previewCommittedSessionKey(matched: MatchedRoute, params: { threadId?: string }): string {
+  const threadId = cleanThreadId(params.threadId);
+  const forcedRouteSessionName = matched.route?.session?.trim();
+  if (!forcedRouteSessionName) return matched.sessionKey;
+  const forcedRouteSession = getSessionByName(forcedRouteSessionName);
+  if (!threadId && forcedRouteSession && forcedRouteSession.sessionKey !== matched.sessionKey) {
+    return forcedRouteSession.sessionKey;
+  }
+  return resolveCommittedSessionKey({
+    matchedSessionKey: matched.sessionKey,
+    threadId,
+    forcedRouteSessionName,
+    forcedRouteParentSessionKey: forcedRouteSession?.sessionKey ?? null,
+  });
 }
 
 export function resolveCommittedSessionKey(params: {

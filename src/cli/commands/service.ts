@@ -4,7 +4,7 @@
 
 import "reflect-metadata";
 import { spawn } from "node:child_process";
-import { Group, Command, CommandAccess, CliOnly, Arg, Option } from "../decorators.js";
+import { Arg, Command, CommandAccess, Entrypoint, Group, Option } from "../decorators.js";
 
 @Group({
   name: "service",
@@ -14,7 +14,7 @@ import { Group, Command, CommandAccess, CliOnly, Arg, Option } from "../decorato
 export class ServiceCommands {
   @Command({ name: "start", description: "Start the bot server" })
   @CommandAccess({ kind: "mutate", resource: "service", action: "start", risk: "high" })
-  @CliOnly()
+  @Entrypoint({ control: "ravi daemon start" })
   start(@Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean) {
     const command = "bun";
     const args = ["src/index.ts"];
@@ -62,7 +62,7 @@ export class ServiceCommands {
 
   @Command({ name: "tui", description: "Start the TUI interface" })
   @CommandAccess({ kind: "mutate", resource: "service", action: "tui", risk: "medium", input: ["session"] })
-  @CliOnly()
+  @Entrypoint({ control: "ravi sessions send <session> <message>" })
   tui(
     @Arg("session", {
       required: false,
@@ -113,7 +113,7 @@ export class ServiceCommands {
 
   @Command({ name: "wa", description: "Start WhatsApp gateway (deprecated — use daemon start)" })
   @CommandAccess({ kind: "mutate", resource: "service", action: "wa", risk: "medium" })
-  @CliOnly()
+  @Entrypoint({ control: "ravi daemon start" })
   wa(@Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean) {
     const payload = {
       success: true,

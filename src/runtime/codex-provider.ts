@@ -1,10 +1,43 @@
+import { filterAgentRuntimeBaseEnv } from "./agent-env-policy.js";
+import {
+  CONFINED_CODEX_FEATURES_OFF,
+  unreviewedCodexFeatures,
+  unreviewedCodexRefusal,
+} from "./codex-confined-features.js";
 import type { RuntimeGoal, RuntimeGoalStatus } from "./types.js";
-import { spawn } from "node:child_process";
+import { RUNTIME_OPERATION_UNSUPPORTED } from "./runtime-control-errors.js";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { syncCodexSkills } from "../plugins/codex-skills.js";
+import {
+  agentContactSandboxIsAgent,
+  getAgentRuntimePermissionsConfigFromDefaults,
+  type AgentRuntimePermissionsConfig,
+} from "../permissions/agent-default-capabilities-provider.js";
+import { dbGetAgent } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
+import { errorDiagnostic, redactDiagnosticText } from "../utils/error-diagnostic.js";
 import { ensureCodexBashHookConfig } from "./codex-hooks.js";
+import {
+  CODEX_BASH_GATE_UNVERIFIED_MESSAGE,
+  CodexBashGateUnverifiedError,
+  ensureCodexHookGuard,
+} from "./codex-hook-guard.js";
+import {
+  CodexMcpIsolationError,
+  type CodexMcpIsolationPlan,
+  codexMcpToolCallError,
+  isCodexMcpToolCallMessage,
+  resolveCodexMcpIsolation,
+  verifyCodexMcpServersDisabled,
+} from "./codex-mcp-isolation.js";
+import {
+  CodexAppServerRequestError,
+  CodexAppServerRequestTimeoutError,
+  isCodexCapacityError,
+  normalizeCodexProviderError,
+} from "./codex-provider-error.js";
+import { prepareBridgeCodexProfile } from "../bridge/codex-profile.js";
 import {
   createCodexTransport,
   resolveCodexTransportKind,
@@ -15,6 +48,7 @@ import {
 
 const log = logger.child("codex");
 import { ensureAgentInstructionFiles, loadAgentWorkspaceInstructions } from "./agent-instructions.js";
+import { stripControlCharacters } from "./public-failure.js";
 import { buildRaviRulesPromptSection } from "./ravi-rules.js";
 import {
   buildCodexSkillVisibilitySnapshot,
@@ -59,7 +93,22 @@ import type {
   SessionRuntimeProvider,
 } from "./types.js";
 import { toCodexRuntimeEffort } from "./effort.js";
-import { createRuntimeTerminalEventTracker } from "./terminality.js";
+import {
+  authorizeRestrictedAppCommand,
+  authorizeRestrictedRaviCommand,
+  canEscalateRestrictedRaviCli,
+  hasCallableRestrictedApp,
+  restrictedLiteralArgv,
+} from "../apps/restricted-turn.js";
+import { resolveRuntimeContext } from "./context-registry.js";
+import { RAVI_TURN_HELD_BELOW_AGENT_ENV, RAVI_TURN_OWNER_AUTHORITY_ENV } from "../permissions/source/hold.js";
+import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  providerUnavailableTerminalInput,
+  spawnProviderProcess,
+  RuntimeProviderUnavailableError,
+} from "./provider-unavailable.js";
+import { createRuntimeTerminalEventTracker, type RuntimeFailedTerminalInput } from "./terminality.js";
 import { materializeRuntimeModelBroker } from "./model-broker-materializer.js";
 
 const DEFAULT_CODEX_MODEL = "gpt-5";
@@ -67,7 +116,7 @@ const INTERRUPT_GRACE_MS = 1_500;
 const CODEX_APP_SERVER_SANDBOX = "danger-full-access";
 const CODEX_SUB_AGENT_DIRECT_INPUT_ERROR = "direct app-server input is not allowed for multi-agent v2 sub-agents";
 const CODEX_APP_SERVER_ENV_KEY_PREFIXES = ["RAVI_"];
-const CODEX_APP_SERVER_ENV_KEYS = new Set(["CODEX_HOME", "PATH"]);
+const CODEX_APP_SERVER_ENV_KEYS = new Set(["CODEX_HOME", "PATH", "BRIDGE_MODEL_API_KEY"]);
 const CODEX_SHELL_ENV_INCLUDE_ONLY = [
   "RAVI_*",
   "CODEX_HOME",
@@ -118,6 +167,12 @@ interface CodexJsonRpcMessage extends Record<string, unknown> {
 
 interface CodexCliTurnRequest {
   cwd: string;
+  /** `skip` for a clean-context session: the app-server starts with Codex's AGENTS.md discovery off. */
+  workspaceInstructions?: "load" | "skip";
+  /** Sandbox and native tool switches for this agent's thread (contract §13.10). */
+  security?: CodexThreadSecurity;
+  /** The turn's person is held below the agent: this turn runs in the read-only sandbox. */
+  heldBelowAgent?: boolean;
   env: NodeJS.ProcessEnv;
   model?: string;
   effort?: string;
@@ -129,6 +184,7 @@ interface CodexCliTurnRequest {
   forkFrom?: string;
   systemPromptAppend: string;
   allowedSkills?: string[];
+  hiddenSkills?: string[];
   approveRuntimeRequest?: RuntimeApprovalHandler;
   dynamicTools?: RuntimeDynamicToolSpec[];
   handleRuntimeToolCall?: RuntimeDynamicToolCallHandler;
@@ -152,6 +208,210 @@ interface CodexCliTransport {
   startTurn(input: CodexCliTurnRequest): CodexCliTurnHandle;
   control?(request: RuntimeControlRequest): Promise<RuntimeControlResult>;
   close?(): Promise<void>;
+}
+
+export type CodexSandboxMode = "read-only" | "danger-full-access";
+
+/** What a Codex thread may touch: the sandbox plus native tool switches sent as thread config. */
+export interface CodexThreadSecurity {
+  sandbox: CodexSandboxMode;
+  /** Merged into the thread `config` (app-server) or passed as `-c` overrides (`codex exec`). */
+  config: Record<string, unknown>;
+  /** True for `chat-only` and for `explicit-only` without exec capabilities. */
+  restricted: boolean;
+}
+
+const UNRESTRICTED_CODEX_THREAD_SECURITY: CodexThreadSecurity = Object.freeze({
+  sandbox: CODEX_APP_SERVER_SANDBOX,
+  config: Object.freeze({}) as Record<string, unknown>,
+  restricted: false,
+}) as CodexThreadSecurity;
+
+/**
+ * Restricted agents get the read-only sandbox (so `apply_patch` cannot write)
+ * and no `web_search` or `view_image`. The Bash hook matcher stays global
+ * (`codex-hooks.ts`); `shell` remains gated by it.
+ */
+const RESTRICTED_CODEX_THREAD_SECURITY: CodexThreadSecurity = Object.freeze({
+  sandbox: "read-only",
+  config: Object.freeze({
+    "tools.web_search": false,
+    web_search: "disabled",
+    "tools.view_image": false,
+  }) as Record<string, unknown>,
+  restricted: true,
+}) as CodexThreadSecurity;
+
+/** Capability prefixes that count as exec for `explicit-only` (contract §11.3, `agentHasNoExec`). */
+const CODEX_EXEC_CAPABILITY_PREFIXES = [
+  "use:tool:",
+  "use:toolgroup:",
+  "execute:executable:",
+  "execute:group:",
+  "admin:system:",
+];
+
+function runtimeCapabilityKey(capability: unknown): string | null {
+  if (typeof capability === "string") return capability.trim();
+  const record = asRecord(capability);
+  if (!record) return null;
+  const permission = firstString(record.permission);
+  const objectType = firstString(record.objectType);
+  if (!permission || !objectType) return null;
+  return `${permission}:${objectType}:${firstString(record.objectId) ?? ""}`;
+}
+
+/** `chat-only`, or `explicit-only` holding no tool or exec capability at all. */
+export function isCodexRestrictedRuntimeProfile(config: AgentRuntimePermissionsConfig | null | undefined): boolean {
+  if (config?.profile === "chat-only") return true;
+  if (config?.profile !== "explicit-only") return false;
+  return !(config.capabilities ?? []).some((capability) => {
+    const key = runtimeCapabilityKey(capability);
+    return key === null || CODEX_EXEC_CAPABILITY_PREFIXES.some((prefix) => key.startsWith(prefix));
+  });
+}
+
+/**
+ * The sandbox one turn runs in. A turn of a person held below the agent (no
+ * grant in the chat, or a held relay) never gets `danger-full-access`: the
+ * Ravi Bash hook gates `shell`, but `apply_patch` and the sandbox are Codex's,
+ * so the sandbox is what keeps that person from writing. Pure.
+ */
+export function resolveCodexTurnSandbox(
+  security: CodexThreadSecurity | undefined,
+  heldBelowAgent: boolean | undefined,
+): CodexSandboxMode {
+  if (heldBelowAgent) return "read-only";
+  return (security ?? UNRESTRICTED_CODEX_THREAD_SECURITY).sandbox;
+}
+
+/**
+ * The thread security one turn opens with. A bridge turn is always restricted. A turn carrying owner
+ * authority (`permissions/owner-authority`, set per turn by the daemon and never for a held turn) is
+ * not bounded by the agent profile. Anything else follows the agent profile.
+ */
+export function resolveCodexTurnSecurity(
+  env: Record<string, string | undefined> | undefined,
+  agentId: string | null | undefined,
+  resolveAgentSecurity: (agentId: string | null | undefined) => CodexThreadSecurity = resolveCodexThreadSecurity,
+): CodexThreadSecurity {
+  if (env?.RAVI_BRIDGE_TURN === "1") return RESTRICTED_CODEX_THREAD_SECURITY;
+  const ownerTurn = env?.[RAVI_TURN_OWNER_AUTHORITY_ENV] === "1";
+  const heldTurn = env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1";
+  if (ownerTurn && !heldTurn) return UNRESTRICTED_CODEX_THREAD_SECURITY;
+  return resolveAgentSecurity(agentId);
+}
+
+/**
+ * Codex tools that read files without asking the host, switched off for a person confined to the session workspace
+ * (the held mark the daemon sets for a person held below the agent, or narrowed to chat grants without break-glass),
+ * whichever sandbox the agent's `contactSandbox` picks: `view_image` opens any path the agent's user can read, and
+ * the native features that outlive the turn (goals, memories, subagents, plugins, automations...) are off.
+ */
+/** Whether this Codex turn is a person's confined to the session workspace (the held mark the daemon sets). */
+export function isConfinedCodexTurn(env: Record<string, string | undefined> | undefined): boolean {
+  return env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1";
+}
+
+export function confinedCodexToolConfig(env: Record<string, string | undefined> | undefined): Record<string, unknown> {
+  if (!isConfinedCodexTurn(env)) return {};
+  // Every native feature that outlives the turn or acts outside the host's checks is off: goals, memories, subagents,
+  // plugins, apps, automations, browser and computer use... (`CONFINED_CODEX_FEATURES_OFF`).
+  return {
+    "tools.view_image": false,
+    ...Object.fromEntries(CONFINED_CODEX_FEATURES_OFF.map((feature) => [`features.${feature}`, false])),
+  };
+}
+
+/**
+ * Why Codex's `apply_patch` is refused for a person confined to the session workspace, or null. Codex's file-change
+ * approval names no path (`FileChangeRequestApprovalParams`: thread, turn, item id, reason), so the host cannot check
+ * where it writes: the confined person changes no file through it. They write in the session's scratch directory only,
+ * which no Codex tool reaches without a path the host can check.
+ */
+export function confinedCodexFileChangeDenial(env: Record<string, string | undefined> | undefined): string | null {
+  return env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1"
+    ? "Permissão negada: o turno de quem pediu não altera arquivos pelo apply_patch do Codex, porque o pedido não diz quais arquivos muda; quem pediu não escreve no workspace."
+    : null;
+}
+
+/**
+ * Whether this codex turn runs in the contact sandbox. Only a held turn (a person below the agent) of
+ * an agent whose `contactSandbox` is explicitly "restricted" does; by default the contact turn runs in
+ * the agent's own sandbox and approval policy, so a chat grant never moves a person into a sandbox
+ * nobody asked for. The Ravi gateway still bounds every ravi call by the contact's ceiling (the held
+ * env stays). A held turn with no agent, an agent that no longer exists, or a read that fails twice
+ * keeps the contact sandbox (fail closed).
+ */
+export function resolveCodexHeldBelowAgent(
+  env: Record<string, string | undefined> | undefined,
+  agentId: string | null | undefined,
+  getAgent: (id: string) => { defaults?: Record<string, unknown> | null } | null = dbGetAgent,
+): boolean {
+  if (env?.[RAVI_TURN_HELD_BELOW_AGENT_ENV] !== "1") return false;
+  const id = agentId?.trim();
+  if (!id) return true;
+  const read = () => {
+    const agent = getAgent(id);
+    if (!agent) return false;
+    return agentContactSandboxIsAgent(getAgentRuntimePermissionsConfigFromDefaults(agent.defaults ?? null));
+  };
+  // A busy database fails one read now and then: two attempts, then the contact sandbox.
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return !read();
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  log.warn("codex contactSandbox unreadable; keeping the contact sandbox", {
+    agentId: id,
+    error: lastError instanceof Error ? lastError.message : String(lastError),
+  });
+  return true;
+}
+
+/** The app-server `SandboxPolicy` for a sandbox mode. Sent on every turn: an override sticks to later turns. */
+export function toCodexSandboxPolicy(sandbox: CodexSandboxMode): { type: "readOnly" | "dangerFullAccess" } {
+  return sandbox === "read-only" ? { type: "readOnly" } : { type: "dangerFullAccess" };
+}
+
+/** The thread security for a runtime permissions config. Pure. */
+export function buildCodexThreadSecurity(
+  config: AgentRuntimePermissionsConfig | null | undefined,
+): CodexThreadSecurity {
+  return isCodexRestrictedRuntimeProfile(config)
+    ? RESTRICTED_CODEX_THREAD_SECURITY
+    : UNRESTRICTED_CODEX_THREAD_SECURITY;
+}
+
+/**
+ * The thread security for an agent, read from `agents.defaults.runtimePermissions`.
+ * No agent id keeps today's behaviour; a read that fails twice fails closed.
+ */
+export function resolveCodexThreadSecurity(
+  agentId: string | null | undefined,
+  getAgent: (id: string) => { defaults?: Record<string, unknown> | null } | null = dbGetAgent,
+): CodexThreadSecurity {
+  const id = agentId?.trim();
+  if (!id) return UNRESTRICTED_CODEX_THREAD_SECURITY;
+  const read = () =>
+    buildCodexThreadSecurity(getAgentRuntimePermissionsConfigFromDefaults(getAgent(id)?.defaults ?? null));
+  try {
+    try {
+      return read();
+    } catch {
+      // A busy database fails one read now and then: try once more.
+      return read();
+    }
+  } catch (error) {
+    log.warn("codex runtime profile unreadable; using the read-only sandbox", {
+      agentId: id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return RESTRICTED_CODEX_THREAD_SECURITY;
+  }
 }
 
 function isCodexSubAgentDirectInputError(error: unknown): boolean {
@@ -179,6 +439,7 @@ interface ToolCompletedEvent {
 }
 
 type PendingRequest = {
+  method: string;
   resolve(value: Record<string, unknown>): void;
   reject(error: unknown): void;
   timeout?: ReturnType<typeof setTimeout>;
@@ -268,8 +529,12 @@ export function createCodexRuntimeProvider(options: CreateCodexRuntimeProviderOp
     },
     prepareSession(input: RuntimePrepareSessionRequest): RuntimePrepareSessionResult {
       ensureAgentInstructionFiles(input.cwd);
-      const materialized = input.modelBroker ? materializeRuntimeModelBroker(input.modelBroker) : undefined;
-      ensureCodexBashHookConfig(materialized?.configDir);
+      const materialized = input.modelBroker
+        ? materializeRuntimeModelBroker(input.modelBroker)
+        : input.humanBridge
+          ? prepareBridgeCodexProfile(input.cwd)
+          : undefined;
+      ensureCodexBashHookConfig(materialized?.configDir, input.humanBridge);
       const syncedSkills = materialized
         ? syncCodexSkills(input.plugins ?? [], {
             codexSkillsDir: join(materialized.configDir, "skills"),
@@ -279,7 +544,9 @@ export function createCodexRuntimeProvider(options: CreateCodexRuntimeProviderOp
       const syncedSkillNames = Array.isArray(syncedSkills) ? syncedSkills : [];
       skillVisibilityByCwd.set(input.cwd, { syncedSkillNames });
       return {
-        ...(materialized ? { env: materialized.env } : {}),
+        ...(materialized
+          ? { env: { ...materialized.env, ...(input.humanBridge ? { RAVI_BRIDGE_TURN: "1" } : {}) } }
+          : {}),
         ...(input.hostServices ? { startRequest: createCodexRuntimeStartRequest(input.hostServices) } : {}),
       };
     },
@@ -290,8 +557,9 @@ export function createCodexRuntimeProvider(options: CreateCodexRuntimeProviderOp
           throw new Error("Stored-session control is unavailable");
         await transport.initializeControl({
           cwd: input.cwd,
+          // Same boundary as a turn: never the whole daemon env (see agent-env-policy.ts).
           env: {
-            ...process.env,
+            ...filterAgentRuntimeBaseEnv(process.env, { runtimeProviderId: "codex" }),
             ...input.env,
             ...(typeof input.sessionParams?.codexHome === "string"
               ? { CODEX_HOME: input.sessionParams.codexHome }
@@ -320,9 +588,12 @@ export function createCodexRuntimeProvider(options: CreateCodexRuntimeProviderOp
         interrupted: false,
       };
       const allSyncedSkillNames = skillVisibilityByCwd.get(input.cwd)?.syncedSkillNames ?? [];
-      const syncedSkillNames = input.allowedSkills?.length
-        ? filterSkillNamesByAllowlist(allSyncedSkillNames, input.allowedSkills)
-        : allSyncedSkillNames;
+      const hidden = new Set(input.hiddenSkills ?? []);
+      const syncedSkillNames = (
+        input.allowedSkills?.length
+          ? filterSkillNamesByAllowlist(allSyncedSkillNames, input.allowedSkills)
+          : allSyncedSkillNames
+      ).filter((name) => !hidden.has(name));
       const skillVisibility = buildCodexSkillVisibilitySnapshot(syncedSkillNames);
 
       return {
@@ -362,7 +633,7 @@ export function createCodexRuntimeProvider(options: CreateCodexRuntimeProviderOp
   };
 }
 
-function createCodexRuntimeStartRequest(
+export function createCodexRuntimeStartRequest(
   hostServices: RuntimeHostServices,
 ): NonNullable<RuntimePrepareSessionResult["startRequest"]> {
   return {
@@ -370,10 +641,16 @@ function createCodexRuntimeStartRequest(
   };
 }
 
+/**
+ * `skills.config` entries disabling every inventory skill outside the
+ * allowlist (when one is given) and every skill named in `hiddenSkills`
+ * (pinned Library skills that are not this session's).
+ */
 export function buildCodexDisabledSkillConfig(
   inventory: unknown,
   cwd: string,
-  allowedSkills: readonly string[],
+  allowedSkills: readonly string[] | undefined,
+  hiddenSkills: readonly string[] = [],
 ): Array<{ path: string; enabled: false }> {
   const root = asRecord(inventory);
   const rows = Array.isArray(root?.data) ? root.data : [];
@@ -394,14 +671,13 @@ export function buildCodexDisabledSkillConfig(
     }
     return { path, identity: basename(dirname(path)) };
   });
-  const selectedNames = new Set(
-    filterSkillNamesByAllowlist(
-      entries.map((entry) => entry.identity),
-      allowedSkills,
-    ),
-  );
+  const identities = entries.map((entry) => entry.identity);
+  const selectedNames = new Set(allowedSkills ? filterSkillNamesByAllowlist(identities, allowedSkills) : identities);
+  const hidden = new Set(hiddenSkills);
   return entries.flatMap((entry) =>
-    selectedNames.has(entry.identity) ? [] : [{ path: entry.path, enabled: false as const }],
+    selectedNames.has(entry.identity) && !hidden.has(entry.identity)
+      ? []
+      : [{ path: entry.path, enabled: false as const }],
   );
 }
 
@@ -429,10 +705,24 @@ async function authorizeCodexCommandExecution(
     return { approved: false, reason: "Codex command approval request did not include a command." };
   }
 
+  // Only the execution item ID pairs with tool.started. Approval request
+  // IDs and the JSON-RPC envelope ID have separate lifetimes.
+  const raw = request.rawRequest;
+  const itemId = firstString(asRecord(raw?.item)?.id, request.metadata?.item?.id);
+  const requestedItem = firstString(raw?.itemId, raw?.item_id);
+  const callId =
+    itemId && requestedItem && itemId !== requestedItem
+      ? undefined
+      : (itemId ??
+        requestedItem ??
+        (request.method === "execCommandApproval" ? firstString(raw?.call_id, raw?.callId) : undefined));
   return hostServices.authorizeCommandExecution({
     command,
+    callId,
     input: request.input,
     eventData: buildCodexApprovalEventData(request),
+    // A call the model made; Codex cannot run a changed command, so an app's change is refused (spec apps/hooks).
+    runAppHooks: true,
   });
 }
 
@@ -444,6 +734,7 @@ async function authorizeCodexFileChange(
     toolName: request.toolName ?? "Edit",
     input: request.input,
     eventData: buildCodexApprovalEventData(request),
+    runAppHooks: true,
   });
 }
 
@@ -623,13 +914,24 @@ async function* normalizeCodexEvents(
   syncedSkillNames: string[],
   closeTransport: () => Promise<void>,
 ): AsyncGenerator<RuntimeEvent> {
-  let previousSessionId = resolveCodexResumeId(input.resumeSession, input.resume, input.cwd);
-  let forkFromSessionId = input.forkSession ? previousSessionId : undefined;
+  const resumeSessionId = resolveCodexResumeId(input.resumeSession, input.resume, input.cwd);
+  // The fork's origin (the parent's thread) and the session's own thread are kept apart. The session's thread is the
+  // last one a turn of other power ran on, recorded as soon as the provider names it (even if that turn is then
+  // interrupted); a confined turn's thread never is. A forked session has none until a turn of other power names its
+  // fork: until then the fork stays pending, and the parent's thread is never resumed nor reported as the session's.
+  let forkFromSessionId = input.forkSession ? resumeSessionId : undefined;
+  let previousSessionId = input.forkSession ? undefined : resumeSessionId;
+  const recordSessionThread = (threadId: string | undefined): void => {
+    if (!threadId || isConfinedCodexTurn(input.env)) return;
+    previousSessionId = threadId;
+    forkFromSessionId = undefined;
+  };
   const outerAbortSignal = input.abortController.signal;
   const systemPromptAppend = await buildCodexSystemPromptAppend(
     input.cwd,
     input.systemPromptAppend,
     input.omitAdvertisedSkillCatalog ? [] : syncedSkillNames,
+    input.workspaceInstructions,
   );
   const effort = toCodexRuntimeEffort(input.effort);
 
@@ -646,9 +948,14 @@ async function* normalizeCodexEvents(
 
       const turn = transport.startTurn({
         cwd: input.cwd,
+        security: resolveCodexTurnSecurity(input.env, input.agentId),
+        heldBelowAgent: resolveCodexHeldBelowAgent(input.env, input.agentId),
         env: input.env ?? process.env,
-        model: resolveCodexModelArg(input.model, defaultModel),
-        effort,
+        model: resolveCodexModelArg(
+          promptMessage.runtimeOptions?.model && !input.modelBroker ? promptMessage.runtimeOptions.model : input.model,
+          defaultModel,
+        ),
+        effort: promptMessage.runtimeOptions ? toCodexRuntimeEffort(promptMessage.runtimeOptions.effort) : effort,
         prompt: promptText,
         clientMessageId: promptMessage.clientMessageId,
         replay: promptMessage.replay,
@@ -656,12 +963,13 @@ async function* normalizeCodexEvents(
         resume: previousSessionId,
         forkFrom: forkFromSessionId,
         systemPromptAppend,
+        ...(input.workspaceInstructions ? { workspaceInstructions: input.workspaceInstructions } : {}),
         allowedSkills: input.allowedSkills,
+        ...(input.hiddenSkills?.length ? { hiddenSkills: input.hiddenSkills } : {}),
         approveRuntimeRequest: input.approveRuntimeRequest,
         dynamicTools: undefined,
         handleRuntimeToolCall: undefined,
       });
-      forkFromSessionId = undefined;
 
       state.activeTurn = turn;
 
@@ -674,6 +982,7 @@ async function* normalizeCodexEvents(
       let turnSessionId = previousSessionId;
       let activeTurnId: string | undefined;
       let lastErrorMessage: string | undefined;
+      let lastErrorEvent: Record<string, unknown> | undefined;
       const startedToolUseIds = new Set<string>();
       const completedToolUseIds = new Set<string>();
 
@@ -727,6 +1036,7 @@ async function* normalizeCodexEvents(
             const threadId = thread?.id;
             if (threadId) {
               turnSessionId = threadId;
+              recordSessionThread(threadId);
             }
             if (thread) {
               yield {
@@ -744,6 +1054,8 @@ async function* normalizeCodexEvents(
             if (turnMetadata?.id) {
               activeTurnId = turnMetadata.id;
             }
+            // The thread the provider started this turn on: the one it names, never a fallback.
+            recordSessionThread(extractRuntimeThreadMetadata(rawEvent)?.id);
             if (turnMetadata) {
               yield {
                 type: "turn.started",
@@ -855,11 +1167,17 @@ async function* normalizeCodexEvents(
 
           if (event.type === "error") {
             lastErrorMessage = extractCliErrorMessage(event) ?? lastErrorMessage;
+            lastErrorEvent = rawEvent;
             continue;
           }
 
           if (event.type === "turn.interrupted") {
-            const terminal: RuntimeEvent = { type: "turn.interrupted", rawEvent, metadata };
+            const terminal: RuntimeEvent = {
+              type: "turn.interrupted",
+              usage: event.usage ? mapCliUsage(event.usage) : undefined,
+              rawEvent,
+              metadata,
+            };
             if (terminalTracker.accept(terminal)) {
               yield terminal;
             }
@@ -867,9 +1185,23 @@ async function* normalizeCodexEvents(
           }
 
           if (event.type === "turn.failed") {
+            // A confined turn's thread is never the session's to resume: keep the last thread opened without the mark.
+            // Only a thread the event names for this turn: never the fallback of an earlier one.
+            recordSessionThread(extractRuntimeThreadMetadata(rawEvent)?.id);
+            // While the fork waits, the session has no thread of its own yet: the parent's is never reported as its own.
+            const sessionThreadId = previousSessionId;
             const terminal: RuntimeEvent = {
               type: "turn.failed",
+              providerSessionId: sessionThreadId,
+              session: buildCodexSessionState(
+                sessionThreadId,
+                input.cwd,
+                buildCodexSkillVisibilitySnapshot(syncedSkillNames),
+                input.env?.CODEX_HOME,
+              ),
+              ...(event.preExecutionRejected === true ? { preExecutionRejected: true } : {}),
               error: extractCliFailureMessage(event) ?? lastErrorMessage ?? "Codex turn failed",
+              usage: event.usage ? mapCliUsage(event.usage) : undefined,
               recoverable: true,
               rawEvent,
               metadata,
@@ -881,15 +1213,18 @@ async function* normalizeCodexEvents(
           }
 
           if (event.type === "turn.completed") {
-            previousSessionId = metadata.thread?.id ?? turnSessionId;
+            // A confined turn's thread is never the session's to resume: keep the last thread opened without the mark.
+            // Only a thread the event names for this turn: never the fallback of an earlier one.
+            recordSessionThread(extractRuntimeThreadMetadata(rawEvent)?.id);
             const skillVisibility = markLoadedFromInstructionSources(
               buildCodexSkillVisibilitySnapshot(syncedSkillNames),
               stringArray(event.instruction_sources),
             );
+            const sessionThreadId = previousSessionId;
             const terminal: RuntimeEvent = {
               type: "turn.complete",
-              providerSessionId: previousSessionId,
-              session: buildCodexSessionState(previousSessionId, input.cwd, skillVisibility, input.env?.CODEX_HOME),
+              providerSessionId: sessionThreadId,
+              session: buildCodexSessionState(sessionThreadId, input.cwd, skillVisibility, input.env?.CODEX_HOME),
               execution: buildCodexExecutionMetadata(
                 input,
                 defaultModel,
@@ -931,18 +1266,30 @@ async function* normalizeCodexEvents(
           continue;
         }
 
-        const stderrMessage = result.stderr.trim();
-        const missingTerminalEvent = !lastErrorMessage && !stderrMessage;
+        // The native process ended without a terminal event. Its stderr is
+        // tracing output (ANSI colors, Rust module paths, thread ids): it stays
+        // in logs and the trace, never in the turn error a channel may show.
+        const stderrTail = codexStderrTail(result.stderr);
+        const exitDetail = describeCodexExit(result.exitCode, result.signal);
+        log.warn("Codex app-server exited without a terminal event", {
+          threadId: turnSessionId,
+          turnId: activeTurnId,
+          exitCode: result.exitCode,
+          signal: result.signal,
+          ...(lastErrorMessage ? { lastError: lastErrorMessage } : {}),
+          ...(stderrTail ? { stderr: stderrTail } : {}),
+        });
         const metadata = buildCodexEventMetadata(
           { type: "turn.failed", thread_id: turnSessionId, turn_id: activeTurnId },
           { threadId: turnSessionId, turnId: activeTurnId },
         );
         const terminal = terminalTracker.fail({
-          error:
-            lastErrorMessage ??
-            (stderrMessage || `Codex CLI exited without a terminal event (code ${result.exitCode ?? "unknown"})`),
+          // The session's own thread, as every completed or failed terminal reports it (none while a fork waits).
+          ...(previousSessionId ? { providerSessionId: previousSessionId } : {}),
+          error: lastErrorMessage ?? `Codex CLI exited without a terminal event (${exitDetail})`,
           recoverable: true,
-          failureKind: missingTerminalEvent ? "transport" : undefined,
+          failureKind: lastErrorMessage ? undefined : "transport",
+          rawEvent: { ...buildCodexExitRawEvent(result, stderrTail), ...lastErrorEvent },
           metadata,
         });
         if (terminal) {
@@ -951,6 +1298,87 @@ async function* normalizeCodexEvents(
       } catch (error) {
         if (outerAbortSignal.aborted && !state.interrupted) {
           break;
+        }
+
+        if (error instanceof CodexAppServerTransportError && !state.interrupted) {
+          // The websocket (or JSON-RPC stream) can drop before the child's exit
+          // is observed. Same outcome as an exit without a terminal event.
+          const result = await turn.result;
+          const stderrTail = codexStderrTail(result.stderr);
+          log.warn("Codex app-server transport failed without a terminal event", {
+            threadId: turnSessionId,
+            turnId: activeTurnId,
+            error: error.message,
+            ...(stderrTail ? { stderr: stderrTail } : {}),
+          });
+          const metadata = buildCodexEventMetadata(
+            { type: "turn.failed", thread_id: turnSessionId, turn_id: activeTurnId },
+            { threadId: turnSessionId, turnId: activeTurnId },
+          );
+          const terminal = terminalTracker.fail({
+            ...buildCodexTransportFailure(error, { result, stderrTail, lastErrorMessage, lastErrorEvent, metadata }),
+            ...(previousSessionId ? { providerSessionId: previousSessionId } : {}),
+          });
+          if (terminal) {
+            yield terminal;
+          }
+          continue;
+        }
+
+        const unavailable = !state.interrupted && error instanceof RuntimeProviderUnavailableError ? error : null;
+        if (unavailable) {
+          // Missing or non-executable binary: a typed, non-recoverable turn failure,
+          // never a thrown error that leaves the host stream or process in limbo.
+          log.warn("Codex runtime binary unavailable", {
+            reason: unavailable.reason,
+            error: errorDiagnostic(error, { provider: "codex", operation: "spawn" }),
+          });
+          const metadata = buildCodexEventMetadata(
+            { type: "turn.failed", thread_id: turnSessionId, turn_id: activeTurnId },
+            { threadId: turnSessionId, turnId: activeTurnId },
+          );
+          const terminal = terminalTracker.fail({ ...providerUnavailableTerminalInput(unavailable), metadata });
+          if (terminal) {
+            yield terminal;
+          }
+          continue;
+        }
+
+        if (error instanceof CodexBashGateUnverifiedError && !state.interrupted) {
+          // A refused session, not a dropped transport: one terminal failure the
+          // host delivers like any other, and no automatic retry.
+          const metadata = buildCodexEventMetadata(
+            { type: "turn.failed", thread_id: turnSessionId, turn_id: activeTurnId },
+            { threadId: turnSessionId, turnId: activeTurnId },
+          );
+          const terminal = terminalTracker.fail(buildCodexGateRefusalFailure(error, metadata));
+          if (terminal) {
+            yield terminal;
+          }
+          continue;
+        }
+
+        if (error instanceof CodexMcpIsolationError && !state.interrupted) {
+          // Codex loaded (or would load) an MCP server of its own. Starting the
+          // same configuration again fails the same way: one typed, final turn
+          // failure with the cause and the fix, never a closed loop that the
+          // host restarts.
+          log.warn("Codex MCP isolation refused the session", {
+            code: error.code,
+            servers: error.servers,
+            transient: error.transient,
+            // The full message names the file or plugin directory; it stays in the log.
+            message: error.message,
+          });
+          const metadata = buildCodexEventMetadata(
+            { type: "turn.failed", thread_id: turnSessionId, turn_id: activeTurnId },
+            { threadId: turnSessionId, turnId: activeTurnId },
+          );
+          const terminal = terminalTracker.fail(buildCodexMcpIsolationFailure(error, metadata));
+          if (terminal) {
+            yield terminal;
+          }
+          continue;
         }
 
         if (state.interrupted || isAbortLikeError(error)) {
@@ -980,17 +1408,83 @@ async function* normalizeCodexEvents(
   }
 }
 
+const CODEX_STDERR_TAIL_MAX = 2_000;
+
+/** A failure of the app-server connection itself, not of the native turn. */
+export class CodexAppServerTransportError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "CodexAppServerTransportError";
+  }
+}
+
+/** The last part of native stderr, without terminal escapes, for logs and traces only. */
+export function codexStderrTail(stderr: string): string | undefined {
+  const clean = stripControlCharacters(stderr).trim();
+  if (!clean) return undefined;
+  return clean.length > CODEX_STDERR_TAIL_MAX ? `...${clean.slice(-CODEX_STDERR_TAIL_MAX)}` : clean;
+}
+
+function describeCodexExit(exitCode: number | null, signal: NodeJS.Signals | null): string {
+  return signal ? `signal ${signal}` : `code ${exitCode ?? "unknown"}`;
+}
+
+function buildCodexExitRawEvent(result: CodexCliTurnResult, stderrTail: string | undefined): Record<string, unknown> {
+  return {
+    type: "process.exit",
+    exitCode: result.exitCode,
+    signal: result.signal,
+    ...(stderrTail ? { message: stderrTail } : {}),
+  };
+}
+
+function buildCodexTransportFailure(
+  cause: CodexAppServerTransportError,
+  input: {
+    result: CodexCliTurnResult;
+    stderrTail?: string;
+    lastErrorMessage?: string;
+    lastErrorEvent?: Record<string, unknown>;
+    metadata: RuntimeEventMetadata;
+  },
+): RuntimeFailedTerminalInput {
+  const diagnostic = errorDiagnostic(cause, { provider: "codex", operation: "app-server transport" });
+  return {
+    error: input.lastErrorMessage ?? "Codex app-server connection closed without a terminal event",
+    recoverable: true,
+    // A provider error already explains the failure; replaying it would fail again.
+    failureKind: input.lastErrorMessage ? undefined : "transport",
+    rawEvent: {
+      ...buildCodexExitRawEvent(input.result, input.stderrTail),
+      error: redactDiagnosticText(cause.message),
+      ...input.lastErrorEvent,
+      ...diagnostic,
+    },
+    metadata: input.metadata,
+  };
+}
+
 function createCodexAppServerTransport(options: { command?: string } = {}): CodexCliTransport {
   const command = options.command ?? "codex";
 
   type AppServerTurnState = {
+    originalPrompt: string;
+    clientMessageId?: string;
     queue: AsyncQueue<CodexCliEvent>;
     result: Promise<CodexCliTurnResult>;
     resolveResult: (result: CodexCliTurnResult) => void;
     stderrOffset: number;
-    lastUsage?: CodexCliUsage;
+    // Sum of every model call's usage in the current physical turn. A turn
+    // with tool calls makes several model calls, each reported separately.
+    turnUsage?: CodexCliUsage;
+    // Last cumulative thread total seen, to skip repeated usage notifications
+    // that report no new model call.
+    lastUsageTotal?: CodexCliUsage;
     turnId?: string;
     threadId?: string;
+    heldBelowAgent?: boolean;
+    heldEnv?: NodeJS.ProcessEnv;
+    cwd?: string;
     approveRuntimeRequest?: RuntimeApprovalHandler;
     handleRuntimeToolCall?: RuntimeDynamicToolCallHandler;
     settled: boolean;
@@ -1000,18 +1494,63 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     goalContinuation?: CodexCliEvent;
     completedNativeTurnIds: Set<string>;
     chainUsage?: CodexCliUsage;
+    lastFailure?: Record<string, unknown>;
+    failurePending?: boolean;
   };
 
-  let child: ReturnType<typeof spawn> | null = null;
+  let child: ChildProcess | null = null;
   let transport: CodexTransport | null = null;
   let closed = true;
   let metadataControlOnly = false;
   let forcedKillTimer: ReturnType<typeof setTimeout> | null = null;
   let nextRequestId = 1;
   let currentThreadId: string | undefined;
+  // Whether the thread in use was opened by a confined turn. The session's own thread is the provider's (`resume`):
+  // one identity, recorded when Codex names it for a turn of other power, replays and recoveries included.
+  let currentThreadConfined = false;
+
+  /** Refuses a confined turn on a Codex whose feature list this review does not cover (fail closed). */
+  const assertConfinedCodexFeaturesReviewed = async (): Promise<void> => {
+    const names: string[] = [];
+    let cursor: string | null = null;
+    // Every page must be read whole: a page without its list, an item without a name or a cursor that is not text
+    // is a list that could not be read (one unreadable feature could be one this review never saw).
+    let unreadable = false;
+    try {
+      for (let page = 0; page < 50; page++) {
+        const response = await sendRequest("experimentalFeature/list", { cursor, limit: 500 }, { timeoutMs: 10_000 });
+        if (!Array.isArray(response.data)) unreadable = true;
+        for (const item of Array.isArray(response.data) ? response.data : []) {
+          const name = asRecord(item)?.name;
+          if (typeof name === "string" && name.trim()) names.push(name);
+          else unreadable = true;
+        }
+        // Only an absent cursor ends the list: an empty one (or one not text) is a list whose end is not confirmed.
+        const next = response.nextCursor;
+        if (next !== undefined && next !== null && (typeof next !== "string" || next === "")) unreadable = true;
+        cursor = typeof next === "string" && next ? next : null;
+        if (unreadable || !cursor) break;
+      }
+    } catch (error) {
+      throw new Error(unreviewedCodexRefusal(null), { cause: error });
+    }
+    // An empty list, one with an unreadable page or item, or one still unfinished after the last page read, is a list
+    // that could not be read.
+    if (unreadable || names.length === 0 || cursor) throw new Error(unreviewedCodexRefusal(null));
+    const unreviewed = unreviewedCodexFeatures(names);
+    if (unreviewed.length > 0) throw new Error(unreviewedCodexRefusal(unreviewed));
+  };
+  // The security of the thread this transport opened; the control thread.fork reuses it.
+  let currentSecurity: CodexThreadSecurity = UNRESTRICTED_CODEX_THREAD_SECURITY;
   let currentInstructionSources: string[] = [];
   let currentGoalStatus: string | undefined;
   let resolvedModel: string | null = null;
+  // The model the thread runs with: set at thread start/resume, switched per turn by turn/start.
+  let appliedTurnModel: string | null = null;
+  // The model the thread first started with, restored by a turn that names none.
+  // A resume after an app-server restart can report a task turn's model, so it
+  // does not overwrite this.
+  let threadBaseModel: string | null = null;
   let resolvedModelProvider = "openai";
   let pendingRequests = new Map<string, PendingRequest>();
   const pendingDynamicToolResults = new Map<string, PendingDynamicToolResult>();
@@ -1019,6 +1558,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   let activeTurn: AppServerTurnState | null = null;
   let activeSpawnEnvSignature: string | null = null;
   let activeHookConfigSignature: string | null = null;
+  let activeMcpIsolationSignature: string | null = null;
   let intentionalChildRestart = false;
   let closePromise: Promise<void> | null = null;
   let resumedThreadResponse: Record<string, unknown> | null = null;
@@ -1071,6 +1611,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     turn.settled = true;
     if (activeTurn === turn) {
       activeTurn = null;
+      // An interrupt escalation armed for this turn must not outlive it.
+      if (!closePromise) clearForcedKillTimer();
     }
 
     if (options?.failQueue !== undefined) {
@@ -1140,11 +1682,12 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     child = null;
     activeSpawnEnvSignature = null;
     activeHookConfigSignature = null;
+    activeMcpIsolationSignature = null;
   };
 
-  const spawnChild = async (input: CodexCliTurnRequest): Promise<void> => {
+  const spawnChild = async (input: CodexCliTurnRequest, mcpIsolation: CodexMcpIsolationPlan): Promise<void> => {
     const hookResult = shouldMaterializeCodexHookForCommand(command)
-      ? ensureCodexBashHookConfig(input.env?.CODEX_HOME)
+      ? ensureCodexBashHookConfig(input.env?.CODEX_HOME, input.env?.RAVI_BRIDGE_TURN === "1")
       : null;
     // RUST_LOG defaults to `warn` so only warnings/errors from codex reach our stderr forwarder.
     // Override via `RAVI_CODEX_RUST_LOG` (e.g. "codex_app_server=debug,codex=info,warn") when
@@ -1155,9 +1698,18 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     };
 
     const transportKind: CodexTransportKind = resolveCodexTransportKind(input.env);
+    // Failures before the channel is ready (spawn errors, a listener that never
+    // appears) are setup problems and are not recoverable transport failures: a
+    // missing or non-executable binary becomes the typed RUNTIME_PROVIDER_UNAVAILABLE
+    // turn failure, anything else fails the turn as a thrown error. Only a ready
+    // connection that drops is a recoverable transport failure.
+    let channelReady = false;
     const newTransport = createCodexTransport(transportKind, {
       command,
-      baseArgs: buildCodexAppServerBaseArgs(),
+      baseArgs: [
+        ...buildCodexAppServerBaseArgs(input.env?.RAVI_BRIDGE_TURN === "1", mcpIsolation.args),
+        ...buildCodexWorkspaceInstructionArgs(input.workspaceInstructions),
+      ],
       cwd: input.cwd,
       env: spawnEnv,
       onMessage: (line: string) => {
@@ -1169,7 +1721,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
           routeAppServerMessage(parsed);
         } catch (error) {
           if (activeTurn) {
-            settleTurn(activeTurn, { exitCode: 1, stderr: getStderr() }, { failQueue: error });
+            settleTurn(
+              activeTurn,
+              { exitCode: 1, stderr: getStderr().slice(activeTurn.stderrOffset) },
+              { failQueue: new CodexAppServerTransportError(error) },
+            );
           }
           signalCodexTransportProcess(newTransport.child, "SIGKILL");
         }
@@ -1179,7 +1735,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
           return;
         }
         if (activeTurn) {
-          settleTurn(activeTurn, { exitCode: 1, stderr: getStderr() }, { failQueue: error });
+          settleTurn(
+            activeTurn,
+            { exitCode: 1, stderr: getStderr().slice(activeTurn.stderrOffset) },
+            { failQueue: channelReady ? new CodexAppServerTransportError(error) : error },
+          );
         }
         signalCodexTransportProcess(newTransport.child, "SIGKILL");
       },
@@ -1189,6 +1749,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     child = newTransport.child;
     activeSpawnEnvSignature = buildCodexAppServerEnvSignature(input.env);
     activeHookConfigSignature = hookResult?.signature ?? null;
+    activeMcpIsolationSignature = mcpIsolation.signature;
     closed = false;
     nextRequestId = 1;
     pendingRequests = new Map();
@@ -1209,6 +1770,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     // before any caller attempts writeJsonRpc. Stdio resolves immediately.
     try {
       await newTransport.ready;
+      channelReady = true;
     } catch (error) {
       handleChildTermination(newTransport, 1, null, error instanceof Error ? error : new Error(String(error)));
       throw error;
@@ -1229,14 +1791,14 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   ): Promise<Record<string, unknown>> {
     const id = String(nextRequestId++);
     return new Promise<Record<string, unknown>>((resolve, reject) => {
-      const pending: PendingRequest = { resolve, reject, onResponse: options.onResponse };
+      const pending: PendingRequest = { method, resolve, reject, onResponse: options.onResponse };
       if (options.timeoutMs !== undefined) {
         pending.timeout = setTimeout(() => {
           if (pendingRequests.get(id) !== pending) {
             return;
           }
           pendingRequests.delete(id);
-          reject(new Error(`Codex app-server request timed out: ${method}`));
+          reject(new CodexAppServerRequestTimeoutError(method));
         }, options.timeoutMs);
         pending.timeout.unref?.();
       }
@@ -1254,6 +1816,57 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     });
   }
 
+  async function finishCapacityFailure(
+    turn: AppServerTurnState,
+    terminal: CodexCliEvent,
+    nativeTurn: Record<string, unknown> | null,
+    threadId: string,
+    turnId: string,
+  ): Promise<void> {
+    // A notification may intentionally omit all items. Only a full snapshot
+    // (or an explicit full-history read) proves that no execution occurred.
+    const hasOnlyOriginalInput = (items: unknown): boolean => {
+      if (!Array.isArray(items)) return false;
+      if (items.length === 0) return true;
+      if (items.length !== 1) return false;
+      const item = asRecord(items[0]);
+      const content = Array.isArray(item?.content) ? item.content : [];
+      const text = content.length === 1 ? asRecord(content[0]) : null;
+      return (
+        item?.type === "userMessage" &&
+        text?.type === "text" &&
+        text.text === turn.originalPrompt &&
+        (item.clientId === undefined || item.clientId === null || item.clientId === turn.clientMessageId)
+      );
+    };
+    let rejectedBeforeExecution = nativeTurn?.itemsView === "full" && hasOnlyOriginalInput(nativeTurn.items);
+    if (!rejectedBeforeExecution) {
+      try {
+        const response = await sendRequest("thread/read", { threadId, includeTurns: true }, { timeoutMs: 2_000 });
+        const thread = asRecord(response.thread);
+        const turns = Array.isArray(thread?.turns) ? thread.turns : [];
+        const persisted = turns.map(asRecord).find((candidate) => candidate?.id === turnId);
+        rejectedBeforeExecution =
+          thread?.id === threadId &&
+          persisted?.status === "failed" &&
+          (persisted.itemsView === undefined || persisted.itemsView === "full") &&
+          hasOnlyOriginalInput(persisted.items);
+      } catch (error) {
+        // Readback is optional evidence. Failure must never authorize replay.
+        log.debug("Codex capacity readback unavailable; replay remains unproven", {
+          ...errorDiagnostic(error, { provider: "codex", operation: "thread/read" }),
+        });
+      }
+    }
+    if (turn.settled || activeTurn !== turn) return;
+    turn.queue.push({
+      ...terminal,
+      ...(rejectedBeforeExecution && !turn.interruptRequested ? { preExecutionRejected: true } : {}),
+    });
+    pendingDynamicToolResults.clear();
+    settleTurn(turn);
+  }
+
   async function handleServerRequest(
     id: string | number,
     method: string,
@@ -1264,7 +1877,33 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       activeTurn?.queue.push(buildApprovalTraceEvent("approval.requested", request));
 
       let approvalResult: RuntimeApprovalResult;
-      if (!activeTurn?.approveRuntimeRequest) {
+      const confinedFileChange =
+        request.kind === "file_change" ? confinedCodexFileChangeDenial(activeTurn?.heldEnv) : null;
+      if (confinedFileChange) {
+        approvalResult = { approved: false, reason: confinedFileChange };
+      } else if (activeTurn?.heldBelowAgent) {
+        // Resolve the credential of THIS held turn anew for every approval. Never use the agent's ceiling.
+        const key = activeTurn.heldEnv?.RAVI_CONTEXT_KEY;
+        const context = key ? resolveRuntimeContext(key, { touch: false }) : null;
+        const command = restrictedCodexApprovalCommand(params.command);
+        const sameTurn = params.threadId === activeTurn.threadId && params.turnId === activeTurn.turnId;
+        const sameCwd = params.cwd === undefined || params.cwd === activeTurn.cwd;
+        const shell = restrictedCodexApprovalShell(params.command);
+        const options = { cwd: activeTurn.cwd, env: activeTurn.heldEnv, ...(shell ? { shell } : {}) };
+        const appResult =
+          sameTurn && sameCwd && request.kind === "command_execution" && command
+            ? authorizeRestrictedAppCommand(command, context, options)
+            : null;
+        // A literal Ravi CLI call is the other exception: the daemon still authorizes it as the held person.
+        approvalResult = !appResult
+          ? {
+              approved: false,
+              reason: "Only a trusted app command or a literal Ravi CLI call may leave a restricted turn's sandbox.",
+            }
+          : appResult.approved
+            ? appResult
+            : authorizeRestrictedRaviCommand(command!, context, options);
+      } else if (!activeTurn?.approveRuntimeRequest) {
         approvalResult = {
           approved: false,
           reason: "No Ravi approval handler is available for this Codex request.",
@@ -1281,7 +1920,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       }
 
       activeTurn?.queue.push(buildApprovalTraceEvent("approval.resolved", request, approvalResult));
-      await writeJsonRpc({ jsonrpc: "2.0", id, result: buildCodexApprovalResponse(method, params, approvalResult) });
+      await writeJsonRpc({
+        jsonrpc: "2.0",
+        id,
+        result: buildCodexApprovalResponse(method, params, approvalResult, activeTurn?.heldBelowAgent === true),
+      });
       return;
     }
 
@@ -1365,14 +2008,26 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
           },
           { timeoutMs: INTERRUPT_GRACE_MS },
         );
-      } catch {
-        if (!child || closed) {
+      } catch (error) {
+        // Only escalate against the process that ran this turn, and only while
+        // the turn is still the active one: a late timeout from an earlier
+        // attempt must never signal the process now running the next turn.
+        const targetChild = child;
+        if (!targetChild || closed || turn.settled || activeTurn !== turn) {
           return;
         }
-        signalCodexTransportProcess(child, "SIGINT");
+        log.warn("Codex turn/interrupt did not answer; signalling app-server", {
+          pid: targetChild.pid,
+          threadId,
+          turnId: turn.turnId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        signalCodexTransportProcess(targetChild, "SIGINT");
+        clearForcedKillTimer();
         forcedKillTimer = setTimeout(() => {
-          if (!closed && child) {
-            signalCodexTransportProcess(child, "SIGKILL");
+          forcedKillTimer = null;
+          if (!closed && child === targetChild && !turn.settled && activeTurn === turn) {
+            signalCodexTransportProcess(targetChild, "SIGKILL");
           }
         }, INTERRUPT_GRACE_MS);
         forcedKillTimer.unref?.();
@@ -1548,8 +2203,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             cwd: request.cwd ?? null,
             approvalPolicy: "never",
             approvalsReviewer: null,
-            sandbox: CODEX_APP_SERVER_SANDBOX,
-            config: null,
+            sandbox: currentSecurity.sandbox,
+            config: currentSecurity.restricted ? { ...currentSecurity.config } : null,
             baseInstructions: null,
             developerInstructions: null,
             ephemeral: false,
@@ -1601,7 +2256,10 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         }
 
         default:
-          return buildRuntimeControlError(request, `Unsupported Codex runtime control operation: ${request.operation}`);
+          return {
+            ...buildRuntimeControlError(request, `Unsupported Codex runtime control operation: ${request.operation}`),
+            code: RUNTIME_OPERATION_UNSUPPORTED,
+          };
       }
     } catch (error) {
       return buildRuntimeControlError(request, error);
@@ -1650,7 +2308,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
           clearTimeout(pending.timeout);
         }
         if (message.error) {
-          pending.reject(new Error(extractJsonRpcError(message.error) ?? "Codex app-server request failed"));
+          pending.reject(new CodexAppServerRequestError(message.error, pending.method));
         } else {
           const result = asRecord(message.result) ?? {};
           try {
@@ -1676,6 +2334,20 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
 
     const turn = activeTurn;
 
+    if (isCodexMcpToolCallMessage(method, params)) {
+      // Codex has no MCP server Ravi allowed, so this call reached no Ravi
+      // permission decision: stop the turn and the process running it.
+      const error = codexMcpToolCallError(params);
+      log.warn("codex MCP tool call outside Ravi; failing the turn", { method, servers: error.servers });
+      if (turn) {
+        settleTurn(turn, { exitCode: 1, stderr: getStderr().slice(turn.stderrOffset) }, { failQueue: error });
+      }
+      if (child && !closed) {
+        signalCodexTransportProcess(child, "SIGKILL");
+      }
+      return;
+    }
+
     switch (method) {
       case "thread/goal/updated":
       case "thread/goal/cleared": {
@@ -1699,8 +2371,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       }
       case "error": {
         if (turn && notificationMatchesActiveTurn(turn, params)) {
+          turn.lastFailure = normalizeCodexProviderError(params.error ?? params);
           turn.queue.push({
             type: "error",
+            source: "codex.app-server",
+            ...turn.lastFailure,
             message: extractAppServerErrorMessage(params) ?? "Codex app-server error",
           });
         }
@@ -1808,8 +2483,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         break;
       }
       case "item/commandExecution/outputDelta":
-      case "item/commandExecution/terminalInteraction":
-      case "item/mcpToolCall/progress": {
+      case "item/commandExecution/terminalInteraction": {
         if (turn && notificationMatchesActiveTurn(turn, params)) {
           const toolUseId = firstString(params.itemId);
           if (toolUseId) {
@@ -1830,7 +2504,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       }
       case "thread/tokenUsage/updated": {
         if (turn && notificationMatchesActiveTurn(turn, params)) {
-          turn.lastUsage = extractAppServerUsage(params.tokenUsage);
+          accumulateAppServerUsage(turn, params.tokenUsage);
         }
         break;
       }
@@ -1857,10 +2531,10 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         const status = typeof completedTurn?.status === "string" ? completedTurn.status : "completed";
         if (status === "completed") {
           const usage: CodexCliUsage = {
-            input_tokens: toNumber(turn.chainUsage?.input_tokens) + toNumber(turn.lastUsage?.input_tokens),
-            output_tokens: toNumber(turn.chainUsage?.output_tokens) + toNumber(turn.lastUsage?.output_tokens),
+            input_tokens: toNumber(turn.chainUsage?.input_tokens) + toNumber(turn.turnUsage?.input_tokens),
+            output_tokens: toNumber(turn.chainUsage?.output_tokens) + toNumber(turn.turnUsage?.output_tokens),
             cached_input_tokens:
-              toNumber(turn.chainUsage?.cached_input_tokens) + toNumber(turn.lastUsage?.cached_input_tokens),
+              toNumber(turn.chainUsage?.cached_input_tokens) + toNumber(turn.turnUsage?.cached_input_tokens),
           };
           const terminal: CodexCliEvent = {
             type: "turn.completed",
@@ -1880,7 +2554,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             turn.goalContinuation = terminal;
             if (turnId) turn.completedNativeTurnIds.add(turnId);
             turn.chainUsage = usage;
-            turn.lastUsage = undefined;
+            turn.turnUsage = undefined;
             turn.turnId = undefined;
             turn.turnStartedEmitted = false;
             pendingDynamicToolResults.clear();
@@ -1894,16 +2568,44 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             thread_id: threadId,
             turn_id: turnId,
             turn: normalizeAppServerTurn(completedTurn),
+            usage:
+              turn.turnUsage || turn.chainUsage
+                ? {
+                    input_tokens: toNumber(turn.chainUsage?.input_tokens) + toNumber(turn.turnUsage?.input_tokens),
+                    output_tokens: toNumber(turn.chainUsage?.output_tokens) + toNumber(turn.turnUsage?.output_tokens),
+                    cached_input_tokens:
+                      toNumber(turn.chainUsage?.cached_input_tokens) + toNumber(turn.turnUsage?.cached_input_tokens),
+                  }
+                : undefined,
           });
         } else {
-          turn.queue.push({
+          const failure = completedTurn?.error
+            ? normalizeCodexProviderError(completedTurn.error)
+            : (turn.lastFailure ?? normalizeCodexProviderError({ message: `Codex turn ${status}` }));
+          const terminal: CodexCliEvent = {
             type: "turn.failed",
             source: "codex.app-server",
             thread_id: threadId,
             turn_id: turnId,
             turn: normalizeAppServerTurn(completedTurn),
-            error: extractAppServerTurnError(completedTurn) ?? `Codex turn ${status}`,
-          });
+            ...failure,
+            usage:
+              turn.turnUsage || turn.chainUsage
+                ? {
+                    input_tokens: toNumber(turn.chainUsage?.input_tokens) + toNumber(turn.turnUsage?.input_tokens),
+                    output_tokens: toNumber(turn.chainUsage?.output_tokens) + toNumber(turn.turnUsage?.output_tokens),
+                    cached_input_tokens:
+                      toNumber(turn.chainUsage?.cached_input_tokens) + toNumber(turn.turnUsage?.cached_input_tokens),
+                  }
+                : undefined,
+          };
+          if (isCodexCapacityError(failure) && turnId && threadId && !turn.failurePending) {
+            turn.failurePending = true;
+            void finishCapacityFailure(turn, terminal, completedTurn, threadId, turnId);
+            break;
+          }
+          if (turn.failurePending) break;
+          turn.queue.push(terminal);
         }
         pendingDynamicToolResults.clear();
         settleTurn(turn);
@@ -1927,16 +2629,51 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     forkThreadId: string | null = null,
     forkBeforeTurnId: string | null = null,
   ): Promise<void> {
+    if (input.env?.RAVI_BRIDGE_TURN === "1") {
+      const { ensureBridgeCodexGuard } = await import("../bridge/codex-trust.js");
+      if (!input.env.CODEX_HOME) throw new Error("Missing private bridge profile");
+      await ensureBridgeCodexGuard(sendRequest, input.cwd, input.env.CODEX_HOME);
+    } else if (shouldMaterializeCodexHookForCommand(command)) {
+      // Writing hooks.json is not enough: an untrusted hash, a feature key the
+      // installed Codex ignores or a changed matcher would skip the gate with no
+      // denial and no audit. Ask the app-server, and refuse when it can't confirm.
+      try {
+        await ensureCodexHookGuard(sendRequest, input.cwd, input.env?.CODEX_HOME);
+      } catch (error) {
+        log.warn("codex bash permission gate unverified; refusing the session", {
+          cwd: input.cwd,
+          reason: error instanceof CodexBashGateUnverifiedError ? error.reason : String(error),
+        });
+        throw error;
+      }
+    }
     const effort = toCodexRuntimeEffort(input.effort);
-    const config: Record<string, unknown> = { model_reasoning_effort: effort };
-    if (input.allowedSkills?.length) {
+    const security = input.security ?? UNRESTRICTED_CODEX_THREAD_SECURITY;
+    currentSecurity = security;
+    // A thread opened by a held turn never starts in full access, not even before turn/start.
+    const threadSandbox = resolveCodexTurnSandbox(security, input.heldBelowAgent);
+    const approvalPolicy = restrictedCodexApprovalPolicy(input.heldBelowAgent, input.env, input.cwd);
+    // Codex's native web_search and view_image run outside its sandbox: a held turn gets the
+    // restricted switches too. A change of the held mark respawns the app-server
+    // (`RAVI_*` is in the env signature), so the thread reopens here with the turn's config.
+    const config: Record<string, unknown> = {
+      model_reasoning_effort: effort,
+      ...security.config,
+      ...(input.heldBelowAgent ? RESTRICTED_CODEX_THREAD_SECURITY.config : {}),
+      ...confinedCodexToolConfig(input.env),
+    };
+    if (input.allowedSkills?.length || input.hiddenSkills?.length) {
       const inventory = await sendRequest("skills/list", { cwds: [input.cwd], forceReload: true });
-      config["skills.config"] = buildCodexDisabledSkillConfig(inventory, input.cwd, input.allowedSkills);
+      config["skills.config"] = buildCodexDisabledSkillConfig(
+        inventory,
+        input.cwd,
+        input.allowedSkills?.length ? input.allowedSkills : undefined,
+        input.hiddenSkills,
+      );
     }
-    if (!resumeThreadId && !forkThreadId) {
-      // Do not let a rejected resumed thread leak into the fresh-thread fallback.
-      currentThreadId = undefined;
-    }
+    // The thread in use is the one this request opens, or none: a thread of an earlier turn (a confined one's, a
+    // rejected resume's, a fork's origin) never stands for it, not even in the failure of this request.
+    currentThreadId = undefined;
 
     const threadResponse = forkThreadId
       ? await sendRequest("thread/fork", {
@@ -1947,9 +2684,9 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
           modelProvider: null,
           serviceTier: null,
           cwd: input.cwd,
-          approvalPolicy: "never",
+          approvalPolicy,
           approvalsReviewer: null,
-          sandbox: CODEX_APP_SERVER_SANDBOX,
+          sandbox: threadSandbox,
           config,
           baseInstructions: null,
           developerInstructions: null,
@@ -1962,8 +2699,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             model: input.model ?? null,
             modelProvider: null,
             cwd: input.cwd,
-            approvalPolicy: "never",
-            sandbox: CODEX_APP_SERVER_SANDBOX,
+            approvalPolicy,
+            sandbox: threadSandbox,
             config,
             baseInstructions: null,
             developerInstructions: input.systemPromptAppend || null,
@@ -1975,8 +2712,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             model: input.model ?? null,
             modelProvider: null,
             cwd: input.cwd,
-            approvalPolicy: "never",
-            sandbox: CODEX_APP_SERVER_SANDBOX,
+            approvalPolicy,
+            sandbox: threadSandbox,
             config,
             serviceName: null,
             baseInstructions: null,
@@ -1995,11 +2732,8 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     if (forkThreadId && !nextThreadId) {
       throw new Error("Codex app-server did not return a forked thread id");
     }
-    currentThreadId = firstString(
-      nextThreadId,
-      forkThreadId ? undefined : currentThreadId,
-      forkThreadId ? undefined : (resumeThreadId ?? undefined),
-    );
+    currentThreadId = firstString(nextThreadId, forkThreadId ? undefined : (resumeThreadId ?? undefined));
+    currentThreadConfined = isConfinedCodexTurn(input.env);
     if (resumeThreadId && currentThreadId) {
       // A persisted goal need not emit an update on resume. Older servers may
       // not implement goal/get; bound this optional capability probe.
@@ -2015,26 +2749,51 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         currentGoalStatus = undefined;
       }
     }
+    if (!currentThreadId) {
+      throw new Error("Codex app-server did not return a thread id");
+    }
+    // Every thread start, resume and fork proves that Codex loaded no MCP
+    // server of its own before a turn can run on it.
+    await verifyCodexMcpServersDisabled(sendRequest, currentThreadId);
     currentInstructionSources = stringArray(threadResponse.instructionSources);
     resolvedModel = firstString(threadResponse.model, input.model) ?? null;
+    threadBaseModel ??= resolvedModel;
+    // thread/fork does not take a model, so a fork runs on the inherited one
+    // until a turn/start switches it.
+    appliedTurnModel = forkThreadId ? resolvedModel : (input.model ?? resolvedModel);
     resolvedModelProvider = firstString(threadResponse.modelProvider, resolvedModelProvider) ?? "openai";
   }
 
   async function ensureClient(input: CodexCliTurnRequest, controlOnly = false): Promise<void> {
     metadataControlOnly = controlOnly;
     const hookResult = shouldMaterializeCodexHookForCommand(command)
-      ? ensureCodexBashHookConfig(input.env?.CODEX_HOME)
+      ? ensureCodexBashHookConfig(input.env?.CODEX_HOME, input.env?.RAVI_BRIDGE_TURN === "1")
       : null;
+    // Reads Codex's configuration layers every turn; an unreadable file or a
+    // server key `-c` cannot address throws here and the turn fails closed.
+    const mcpIsolation = resolveCodexMcpIsolation({ cwd: input.cwd, env: input.env });
     const nextEnvSignature = buildCodexAppServerEnvSignature(input.env);
     const hookChanged =
       hookResult !== null && activeHookConfigSignature !== null && hookResult.signature !== activeHookConfigSignature;
-    if (!closed && child && !bootstrapPromise && (activeSpawnEnvSignature !== nextEnvSignature || hookChanged)) {
+    const mcpIsolationChanged =
+      activeMcpIsolationSignature !== null && activeMcpIsolationSignature !== mcpIsolation.signature;
+    if (
+      !closed &&
+      child &&
+      !bootstrapPromise &&
+      (activeSpawnEnvSignature !== nextEnvSignature || hookChanged || mcpIsolationChanged)
+    ) {
       log.info(
-        hookChanged ? "codex hooks changed; respawning app-server" : "codex env changed; respawning app-server",
+        hookChanged
+          ? "codex hooks changed; respawning app-server"
+          : mcpIsolationChanged
+            ? "codex MCP configuration changed; respawning app-server"
+            : "codex env changed; respawning app-server",
         {
           pid: child.pid,
           envKeys: listCodexAppServerEnvSignatureKeys(input.env),
           hookChanged,
+          mcpIsolationChanged,
         },
       );
       intentionalChildRestart = true;
@@ -2054,7 +2813,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     }
 
     if (!child || closed) {
-      await spawnChild(input);
+      await spawnChild(input, mcpIsolation);
     }
 
     bootstrapPromise = (async () => {
@@ -2077,7 +2836,20 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         });
 
         if (controlOnly) currentThreadId = input.resume;
-        else await bootstrapThread(input, currentThreadId ?? input.resume ?? null, input.forkFrom ?? null);
+        else {
+          // A confined turn never reopens a thread: Codex keeps native tools of the config a thread was opened with,
+          // so it always starts a fresh one with the confined config. A turn of other power never reopens a thread a
+          // confined turn opened: it goes back to the session's own thread, the one the provider resumes (the last
+          // one Codex named for a turn of other power, interrupted, replayed or recovered ones included).
+          const confined = isConfinedCodexTurn(input.env);
+          if (confined) await assertConfinedCodexFeaturesReviewed();
+          const reusable = confined
+            ? null
+            : currentThreadConfined
+              ? (input.resume ?? null)
+              : (currentThreadId ?? input.resume ?? null);
+          await bootstrapThread(input, reusable, confined ? null : (input.forkFrom ?? null));
+        }
       } finally {
         bootstrapPromise = null;
       }
@@ -2097,6 +2869,7 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
     closePromise = (async () => {
       transport?.closeChannel();
       signalCodexTransportProcess(targetChild, "SIGTERM");
+      clearForcedKillTimer();
       forcedKillTimer = setTimeout(() => {
         if (child === targetChild && !closed) {
           signalCodexTransportProcess(targetChild, "SIGKILL");
@@ -2124,16 +2897,23 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
       if (activeTurn && !activeTurn.settled) {
         throw new Error("Codex app-server transport does not support overlapping turns");
       }
+      // A kill escalation left from an earlier turn's interrupt must not reach this one.
+      if (!closePromise) clearForcedKillTimer();
 
       let resolveResult!: (result: CodexCliTurnResult) => void;
       const queue = createAsyncQueue<CodexCliEvent>();
       const turn: AppServerTurnState = {
+        originalPrompt: input.prompt,
+        clientMessageId: input.clientMessageId,
         queue,
         result: new Promise<CodexCliTurnResult>((resolve) => {
           resolveResult = resolve;
         }),
         resolveResult,
         stderrOffset: getStderrLength(),
+        heldBelowAgent: input.heldBelowAgent,
+        heldEnv: { ...input.env },
+        cwd: input.cwd,
         approveRuntimeRequest: input.approveRuntimeRequest,
         handleRuntimeToolCall: input.handleRuntimeToolCall,
         settled: false,
@@ -2241,6 +3021,10 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
             if (!turn.threadId) {
               throw new Error("Codex app-server did not initialize a thread");
             }
+            // A turn whose model differs from the thread's (entering or leaving a
+            // task with a model override) switches it here, without a relaunch.
+            const turnModel = input.model ?? threadBaseModel;
+            const switchesModel = turnModel !== appliedTurnModel;
             await sendRequest(
               "turn/start",
               {
@@ -2254,9 +3038,9 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
                   },
                 ],
                 cwd: null,
-                approvalPolicy: null,
-                sandboxPolicy: null,
-                model: null,
+                approvalPolicy: restrictedCodexApprovalPolicy(input.heldBelowAgent, input.env, input.cwd),
+                sandboxPolicy: toCodexSandboxPolicy(resolveCodexTurnSandbox(input.security, input.heldBelowAgent)),
+                model: switchesModel ? turnModel : null,
                 effort: input.effort ?? null,
                 summary: null,
                 personality: null,
@@ -2272,6 +3056,11 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
                 },
               },
             );
+            appliedTurnModel = turnModel;
+            if (switchesModel && turnModel) {
+              // Usage and cost are reported against the model the turn ran on.
+              resolvedModel = turnModel;
+            }
           };
 
           try {
@@ -2302,6 +3091,36 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
         } catch (error) {
           bufferingThreadNotifications = false;
           bufferedThreadNotifications.splice(0);
+          if (error instanceof CodexAppServerRequestError) {
+            const failedResult = { exitCode: 1, stderr: getStderr().slice(turn.stderrOffset) };
+            turn.queue.push({
+              type: "turn.failed",
+              source: "codex.app-server",
+              // Only the thread this turn started on: a failure before it has one names none (never an earlier turn's).
+              thread_id: turn.threadId,
+              turn_id: turn.turnId,
+              ...error.failure,
+              ...(error.method === "turn/start" && !turn.turnId && isCodexCapacityError(error.failure)
+                ? { preExecutionRejected: true }
+                : {}),
+            });
+            // A live process is not necessarily initialized: an RPC rejection
+            // during initialize/thread bootstrap leaves ensureClient incomplete.
+            // Do not release the next prompt until that transport is closed.
+            const canReuseTransport = error.method === "turn/start" && Boolean(currentThreadId) && !bootstrapPromise;
+            if (!canReuseTransport) {
+              intentionalChildRestart = true;
+              try {
+                await close();
+              } finally {
+                intentionalChildRestart = false;
+                settleTurn(turn, failedResult);
+              }
+            } else {
+              settleTurn(turn, failedResult);
+            }
+            return;
+          }
           settleTurn(turn, { exitCode: 1, stderr: getStderr().slice(turn.stderrOffset) }, { failQueue: error });
           if (child && !closed) {
             signalCodexTransportProcess(child, "SIGKILL");
@@ -2328,10 +3147,110 @@ function createCodexAppServerTransport(options: { command?: string } = {}): Code
   };
 }
 
-function buildCodexAppServerBaseArgs(): string[] {
+/** The turn failure for a session refused because its Bash gate is unverified: not retried. */
+/** Typed code of a Codex session refused because Codex loaded an MCP server of its own. */
+export const CODEX_MCP_ISOLATION_REFUSED = "RUNTIME_CODEX_MCP_ISOLATION";
+
+function buildCodexMcpIsolationFailure(
+  error: CodexMcpIsolationError,
+  metadata: ReturnType<typeof buildCodexEventMetadata>,
+) {
+  return {
+    // Reaches the session and the chat: the cause in Portuguese and the code,
+    // never a local path (the full English message with paths is logged).
+    error: codexMcpIsolationChatMessage(error),
+    // Final in every case: the host restarts a turn only for a transport
+    // failure, so a refusal never says it will be retried. A status check that
+    // timed out says so, and the person sends the message again.
+    recoverable: false,
+    code: CODEX_MCP_ISOLATION_REFUSED,
+    suggestedAction: codexMcpIsolationSuggestedAction(error),
+    rawEvent: { type: "codex.mcp_isolation", reason: error.code, servers: error.servers, transient: error.transient },
+    metadata,
+  };
+}
+
+const CHAT_SERVER_NAME_LIMIT = 3;
+const CHAT_SERVER_NAME_MAX_CHARS = 60;
+
+/**
+ * Server names come from Codex (a third-party plugin's server names): each is
+ * cut, stripped of control and mention characters and quoted with
+ * `JSON.stringify`, and at most three are named.
+ */
+export function quotedNames(names: readonly string[]): string {
+  const shown = names
+    .slice(0, CHAT_SERVER_NAME_LIMIT)
+    .map((name) =>
+      JSON.stringify(name.replace(/[\u0000-\u001f\u007f<>@!`]/g, "").slice(0, CHAT_SERVER_NAME_MAX_CHARS)),
+    );
+  const rest = names.length - shown.length;
+  return rest > 0 ? `${shown.join(", ")} e outros ${rest}` : shown.join(", ");
+}
+
+/** The sentence for the session and the chat: no path, no value. */
+export function codexMcpIsolationChatMessage(error: CodexMcpIsolationError): string {
+  const names = error.servers.length > 0 ? ` ${quotedNames(error.servers)}` : "";
+  switch (error.code) {
+    case "server_active":
+      return `A sessão do Codex foi parada por segurança: o Codex carregou por conta própria o servidor MCP${names}, que não passa pelo Ravi (${CODEX_MCP_ISOLATION_REFUSED}).`;
+    case "mcp_tool_call":
+      return `A sessão do Codex foi parada por segurança: o Codex chamou uma ferramenta do servidor MCP${names}, que não passa pelo Ravi (${CODEX_MCP_ISOLATION_REFUSED}).`;
+    case "key_not_overridable":
+      return `A sessão do Codex não foi iniciada: a configuração do Codex tem o servidor MCP ou plugin${names}, que o Ravi não consegue desligar na partida (${CODEX_MCP_ISOLATION_REFUSED}).`;
+    case "config_unreadable":
+      return `A sessão do Codex não foi iniciada: o Ravi não conseguiu ler um arquivo de configuração ou de plugin do Codex para desligar os servidores MCP dele (${CODEX_MCP_ISOLATION_REFUSED}).`;
+    case "status_failed":
+      return error.transient
+        ? `O Codex não respondeu a tempo quais servidores MCP carregou, então a sessão foi parada por segurança; envie a mensagem de novo para tentar outra vez (${CODEX_MCP_ISOLATION_REFUSED}).`
+        : `A sessão do Codex foi parada por segurança: o Codex não informou quais servidores MCP carregou (${CODEX_MCP_ISOLATION_REFUSED}).`;
+  }
+}
+
+function codexMcpIsolationSuggestedAction(error: CodexMcpIsolationError): string {
+  switch (error.code) {
+    case "status_failed":
+      return error.transient
+        ? "Envie a mensagem de novo; se repetir, o operador confere se o Codex está respondendo (ravi daemon logs) e atualiza o Codex (codex --version)."
+        : "O operador atualiza o Codex (codex --version) e inicia a sessão de novo.";
+    case "config_unreadable":
+      return "O operador corrige ou remove o arquivo do Codex citado no log do daemon (ravi daemon logs) e inicia a sessão de novo.";
+    default:
+      return "O operador desliga esse servidor ou plugin na configuração do Codex (ou desinstala o plugin) e, se o agente precisar dele, registra o servidor com `ravi mcp import`; depois inicia a sessão de novo.";
+  }
+}
+
+function buildCodexGateRefusalFailure(
+  error: CodexBashGateUnverifiedError,
+  metadata: ReturnType<typeof buildCodexEventMetadata>,
+) {
+  return {
+    error: CODEX_BASH_GATE_UNVERIFIED_MESSAGE,
+    recoverable: false,
+    rawEvent: { type: "codex.bash_gate_unverified", reason: error.reason },
+    metadata,
+  };
+}
+
+/**
+ * Codex reads AGENTS.md from the working directory on its own. A clean-context
+ * session turns that discovery off (`project_doc_max_bytes=0`), so the file the
+ * runtime prompt left out does not come back through Codex.
+ */
+export function buildCodexWorkspaceInstructionArgs(mode: "load" | "skip" | undefined): string[] {
+  return mode === "skip" ? ["-c", "project_doc_max_bytes=0"] : [];
+}
+
+function buildCodexAppServerBaseArgs(humanBridge = false, mcpIsolationArgs: readonly string[] = []): string[] {
   return [
+    // Codex's own MCP servers and apps are off: registered servers reach Codex
+    // only through `ravi mcp tools|call` (spec "MCP Isolation").
+    ...mcpIsolationArgs,
     "-c",
-    "features.codex_hooks=true",
+    // The bridge profile already runs on `features.hooks`; ordinary sessions send it
+    // too and keep the legacy `features.codex_hooks` key. Neither is trusted on its
+    // own: bootstrap confirms the gate through hooks/list (codex-hook-guard.ts).
+    ...(humanBridge ? ["features.hooks=true"] : ["features.hooks=true", "-c", "features.codex_hooks=true"]),
     "-c",
     "shell_environment_policy.inherit=all",
     "-c",
@@ -2346,13 +3265,18 @@ function _createCodexCliTransport(options: { command?: string } = {}): CodexCliT
 
   return {
     startTurn(input) {
-      const args = buildExecArgs(input.resume, input.model, toCodexRuntimeEffort(input.effort));
-      const child = spawn(command, args, {
+      const args = buildExecArgs(
+        input.resume,
+        input.model,
+        toCodexRuntimeEffort(input.effort),
+        input.heldBelowAgent ? RESTRICTED_CODEX_THREAD_SECURITY : input.security,
+      );
+      const child = spawnProviderProcess("codex", command, args, {
         cwd: input.cwd,
         detached: true,
         env: input.env,
         stdio: ["pipe", "pipe", "pipe"],
-      });
+      }) as ChildProcessWithoutNullStreams;
 
       const queue = createAsyncQueue<CodexCliEvent>();
       let stderr = "";
@@ -2432,10 +3356,37 @@ function _createCodexCliTransport(options: { command?: string } = {}): CodexCliT
   };
 }
 
-function buildExecArgs(resume: string | undefined, model?: string, effort?: string): string[] {
+/**
+ * `codex exec` arguments. A restricted agent (contract §13.10) gets the
+ * read-only sandbox and the native tool switches instead of the bypass flag.
+ */
+export function buildCodexExecArgs(
+  resume: string | undefined,
+  model?: string,
+  effort?: string,
+  agentId?: string,
+): string[] {
+  return buildExecArgs(resume, model, effort, resolveCodexThreadSecurity(agentId));
+}
+
+function buildExecArgs(
+  resume: string | undefined,
+  model?: string,
+  effort?: string,
+  security: CodexThreadSecurity = UNRESTRICTED_CODEX_THREAD_SECURITY,
+): string[] {
   const args = resume ? ["exec", "resume"] : ["exec"];
 
-  args.push("--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox");
+  args.push("--json", "--skip-git-repo-check");
+  if (security.restricted) {
+    // `-c` overrides apply to `exec` and `exec resume` alike.
+    args.push("-c", `sandbox_mode=${JSON.stringify(security.sandbox)}`);
+    for (const [key, value] of Object.entries(security.config)) {
+      args.push("-c", `${key}=${JSON.stringify(value)}`);
+    }
+  } else {
+    args.push("--dangerously-bypass-approvals-and-sandbox");
+  }
 
   if (model) {
     args.push("--model", model);
@@ -2468,19 +3419,24 @@ function composePrompt(promptText: string, systemPromptAppend: string): string {
   ].join("\n");
 }
 
-async function buildCodexSystemPromptAppend(
+export async function buildCodexSystemPromptAppend(
   cwd: string,
   runtimeSystemPromptAppend: string,
   syncedSkillNames: string[],
+  workspaceInstructionsMode: "load" | "skip" = "load",
 ): Promise<string> {
   const sections = [buildCodexSkillCatalogInstruction(syncedSkillNames)];
   let runtimeInstructions = runtimeSystemPromptAppend.trim();
-  const workspaceInstructions = runtimePromptIncludesWorkspaceInstructions(runtimeInstructions)
-    ? null
-    : await loadWorkspaceInstructions(cwd);
-  const raviRulesSection = runtimePromptIncludesRaviRules(runtimeInstructions)
-    ? null
-    : await buildRaviRulesPromptSection(cwd);
+  // A clean-context session must not get back here what the runtime prompt left out on purpose.
+  const skipWorkspace = workspaceInstructionsMode === "skip";
+  const workspaceInstructions =
+    skipWorkspace || runtimePromptIncludesWorkspaceInstructions(runtimeInstructions)
+      ? null
+      : await loadWorkspaceInstructions(cwd);
+  const raviRulesSection =
+    skipWorkspace || runtimePromptIncludesRaviRules(runtimeInstructions)
+      ? null
+      : await buildRaviRulesPromptSection(cwd);
   if (workspaceInstructions) {
     sections.push(
       [
@@ -2746,10 +3702,14 @@ function extractPromptText(message: RuntimePromptMessage): string | null {
 
 function mapCliUsage(usage: unknown): RuntimeUsage {
   const value = (usage ?? {}) as CodexCliUsage;
+  const inputTokens = toNumber(value.input_tokens);
+  const cacheReadTokens = toNumber(value.cached_input_tokens);
   return {
-    inputTokens: toNumber(value.input_tokens),
+    // Codex reports cached input as a subset of input_tokens. RuntimeUsage
+    // keeps them disjoint (Claude semantics), so only uncached input counts here.
+    inputTokens: Math.max(0, inputTokens - cacheReadTokens),
     outputTokens: toNumber(value.output_tokens),
-    cacheReadTokens: toNumber(value.cached_input_tokens),
+    cacheReadTokens,
     cacheCreationTokens: 0,
   };
 }
@@ -3478,6 +4438,7 @@ function buildCodexApprovalResponse(
   method: string,
   params: Record<string, unknown>,
   result: RuntimeApprovalResult,
+  once = false,
 ): Record<string, unknown> {
   if (method === "item/tool/requestUserInput") {
     return {
@@ -3500,7 +4461,7 @@ function buildCodexApprovalResponse(
   }
 
   if (result.approved) {
-    return { decision: "acceptForSession" };
+    return { decision: once ? "accept" : "acceptForSession" };
   }
 
   return {
@@ -3628,26 +4589,52 @@ function firstArray(...values: unknown[]): unknown[] | undefined {
   return undefined;
 }
 
-function extractAppServerUsage(tokenUsage: unknown): CodexCliUsage | undefined {
+function extractAppServerUsage(tokenUsage: unknown, key: "last" | "total"): CodexCliUsage | undefined {
   const record = asRecord(tokenUsage);
-  const last = asRecord(record?.last);
-  if (!last) {
+  const breakdown = asRecord(record?.[key]);
+  if (!breakdown) {
     return undefined;
   }
 
   return {
-    input_tokens: last.inputTokens,
-    cached_input_tokens: last.cachedInputTokens,
-    output_tokens: last.outputTokens,
+    input_tokens: breakdown.inputTokens,
+    cached_input_tokens: breakdown.cachedInputTokens,
+    output_tokens: breakdown.outputTokens,
   };
 }
 
-function extractAppServerTurnError(turn: Record<string, unknown> | null): string | undefined {
-  const error = asRecord(turn?.error);
-  if (error && typeof error.message === "string" && error.message.trim().length > 0) {
-    return error.message;
+function sameCodexUsage(a: CodexCliUsage, b: CodexCliUsage): boolean {
+  return (
+    toNumber(a.input_tokens) === toNumber(b.input_tokens) &&
+    toNumber(a.cached_input_tokens) === toNumber(b.cached_input_tokens) &&
+    toNumber(a.output_tokens) === toNumber(b.output_tokens)
+  );
+}
+
+// `thread/tokenUsage/updated` reports `last` (the latest model call) and
+// `total` (cumulative for the thread). Add each new call's `last` to the turn;
+// a notification whose `total` did not move reports no new call.
+function accumulateAppServerUsage(
+  turn: { turnUsage?: CodexCliUsage; lastUsageTotal?: CodexCliUsage },
+  tokenUsage: unknown,
+): void {
+  const last = extractAppServerUsage(tokenUsage, "last");
+  const total = extractAppServerUsage(tokenUsage, "total");
+  if (total) {
+    const repeated = turn.lastUsageTotal !== undefined && sameCodexUsage(turn.lastUsageTotal, total);
+    turn.lastUsageTotal = total;
+    if (repeated) {
+      return;
+    }
   }
-  return undefined;
+  if (!last) {
+    return;
+  }
+  turn.turnUsage = {
+    input_tokens: toNumber(turn.turnUsage?.input_tokens) + toNumber(last.input_tokens),
+    cached_input_tokens: toNumber(turn.turnUsage?.cached_input_tokens) + toNumber(last.cached_input_tokens),
+    output_tokens: toNumber(turn.turnUsage?.output_tokens) + toNumber(last.output_tokens),
+  };
 }
 
 function extractJsonRpcError(error: unknown): string | undefined {
@@ -3775,4 +4762,48 @@ function normalizeCodexGoal(value: unknown): RuntimeGoal | null {
     createdAt: toNumber(goal.createdAt) * 1000,
     updatedAt: toNumber(goal.updatedAt) * 1000,
   };
+}
+
+const CODEX_APPROVAL_SHELLS = ["/bin/bash", "/bin/sh", "/bin/zsh", "/usr/bin/bash", "/usr/bin/zsh"];
+
+/** Accept only the native command string or an exact system-shell -c/-lc argv envelope. */
+export function restrictedCodexApprovalCommand(value: unknown): string | null {
+  const original = typeof value === "string" ? value : null;
+  if (original !== null) {
+    value = restrictedLiteralArgv(original);
+    if (!value) return null;
+    if (Array.isArray(value) && !String(value[0]).startsWith("/")) return original;
+    // Direct absolute Ravi invocations also pass through the shared executable check.
+    if (Array.isArray(value) && String(value[0]).split("/").pop() === "ravi") return original;
+  }
+  if (!Array.isArray(value) || value.length !== 3 || !value.every((v) => typeof v === "string")) return null;
+  if (!CODEX_APPROVAL_SHELLS.includes(value[0])) return null;
+  return ["-c", "-lc"].includes(value[1]) ? value[2] : null;
+}
+
+/** The shell an approval envelope names (`/bin/bash -lc '...'`), so a bare `ravi` is resolved where it will run. */
+export function restrictedCodexApprovalShell(value: unknown): { path: string; login: boolean } | undefined {
+  const argv = typeof value === "string" ? restrictedLiteralArgv(value) : value;
+  if (!Array.isArray(argv) || argv.length !== 3 || !argv.every((v) => typeof v === "string")) return undefined;
+  if (!CODEX_APPROVAL_SHELLS.includes(argv[0]) || !["-c", "-lc"].includes(argv[1])) return undefined;
+  return { path: argv[0], login: argv[1] === "-lc" };
+}
+
+/**
+ * The approval policy of one turn. A person confined to the session workspace whose turn runs in the agent's own
+ * sandbox (the default `contactSandbox`) gets `untrusted`: every `apply_patch` and every command that is not
+ * known-safe asks the host first, so the workspace and instruction-file checks of `authorizeCodexFileChange` and the
+ * shell refusal see it. The contact sandbox (`held`) keeps its own policy: the sandbox already stops its writes.
+ */
+export function restrictedCodexApprovalPolicy(
+  held: boolean | undefined,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+): "never" | "on-request" | "untrusted" {
+  if (!held) return env[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1" ? "untrusted" : "never";
+  if (!env.RAVI_CONTEXT_KEY) return "never";
+  const context = resolveRuntimeContext(env.RAVI_CONTEXT_KEY, { touch: false });
+  return canEscalateRestrictedRaviCli(context, env) || hasCallableRestrictedApp(context, { env, cwd })
+    ? "on-request"
+    : "never";
 }

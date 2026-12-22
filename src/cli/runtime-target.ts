@@ -1,6 +1,8 @@
+import { pm2ReadEnv } from "../pm2-env-allowlist.js";
 import { execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { getRaviDbPath, dbGetInstance } from "../router/router-db.js";
+import { parsePm2Jlist } from "../pm2-output.js";
+import { getRaviDbPath, dbGetChannel, dbGetInstance } from "../router/router-db.js";
+import { safeRealpathSync } from "../fs/safe-realpath.js";
 
 type DaemonRuntimeInfo = {
   online: boolean;
@@ -29,7 +31,7 @@ export type CliRuntimeTargetSummary = {
 function safeRealpath(value: string | null | undefined): string | null {
   if (!value) return null;
   try {
-    return realpathSync(value);
+    return safeRealpathSync(value);
   } catch {
     return value;
   }
@@ -62,10 +64,11 @@ export function matchesLiveDaemonRuntime(input: {
 function readDaemonRuntimeInfo(): DaemonRuntimeInfo {
   try {
     const raw = execFileSync("pm2", ["jlist"], {
+      env: pm2ReadEnv(),
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
-    const list = JSON.parse(raw) as Array<Record<string, any>>;
+    const list = parsePm2Jlist(raw);
     const ravi = list.find((entry) => entry?.name === "ravi");
     const status = ravi?.pm2_env?.status;
     const execPath = safeRealpath(ravi?.pm2_env?.pm_exec_path ?? null);
@@ -94,6 +97,9 @@ function readDaemonRuntimeInfo(): DaemonRuntimeInfo {
 
 export function inspectCliRuntimeTarget(instanceName?: string | null): CliRuntimeTargetSummary {
   const instance = instanceName ? dbGetInstance(instanceName) : null;
+  // A native account has no instance row; its channel line is what the account is.
+  const line = instanceName && !instance ? dbGetChannel(instanceName) : null;
+  const lineExists = Boolean(line && !line.deletedAt);
 
   return {
     cliExecPath: safeRealpath(process.env._ ?? null),
@@ -103,10 +109,10 @@ export function inspectCliRuntimeTarget(instanceName?: string | null): CliRuntim
     instance: instanceName
       ? {
           name: instanceName,
-          exists: Boolean(instance),
-          enabled: instance?.enabled !== false,
+          exists: Boolean(instance) || lineExists,
+          enabled: lineExists ? line?.enabled !== false : instance?.enabled !== false,
           instanceId: instance?.instanceId ?? null,
-          channel: instance?.channel ?? null,
+          channel: instance?.channel ?? (lineExists ? (line?.provider ?? null) : null),
           affectsLiveMain: instanceName === "main",
         }
       : null,

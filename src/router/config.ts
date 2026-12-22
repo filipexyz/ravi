@@ -11,6 +11,7 @@ import type { RouterConfig, AgentConfig, AgentUpdateInput } from "./types.js";
 import { logger } from "../utils/logger.js";
 import { ensureAgentInstructionFiles } from "../runtime/agent-instructions.js";
 import { IGNORED_OMNI_INSTANCE_IDS_SETTING, parseIgnoredOmniInstanceIds } from "./omni-ignore.js";
+import { readChannelAccountConfig } from "../channels/account-config.js";
 import {
   dbListAgents,
   dbListRoutes,
@@ -29,6 +30,8 @@ import {
   type ChannelConfig,
   type InstanceConfig,
 } from "./router-db.js";
+// Namespace import: tests that mock router-db partially must still load this module.
+import * as routerDb from "./router-db.js";
 
 const log = logger.child("router:config");
 
@@ -49,6 +52,53 @@ export {
 // ============================================================================
 // Functions with additional logic
 // ============================================================================
+
+/**
+ * Fold the account config stored on channel lines (`defaults.account`) into the instance view the router reads.
+ *
+ * One account, one source: an account with no instance row (a native account) gets a view built from its line; an
+ * account that also has an instance keeps the instance as the base, and the line overrides it key by key only while the
+ * line is `active` (a `shadow` line observes and never decides). A line with no account config changes nothing, so
+ * every existing account reads exactly as before.
+ */
+export function applyChannelAccountConfigs(
+  instances: Record<string, InstanceConfig>,
+  accountAgents: Record<string, string>,
+  channels: ChannelConfig[],
+): void {
+  for (const channel of channels) {
+    if (channel.deletedAt) continue;
+    const account = readChannelAccountConfig(channel.defaults);
+    if (!account) continue;
+    const existing = instances[channel.name];
+    if (existing) {
+      if ((channel.mode ?? "active") !== "active") continue;
+      instances[channel.name] = {
+        ...existing,
+        ...(account.agent ? { agent: account.agent } : {}),
+        ...(account.dmPolicy ? { dmPolicy: account.dmPolicy } : {}),
+        ...(account.groupPolicy ? { groupPolicy: account.groupPolicy } : {}),
+        ...(account.dmScope ? { dmScope: account.dmScope } : {}),
+        ...(account.contactIntakeMode ? { contactIntakeMode: account.contactIntakeMode } : {}),
+      };
+      if (account.agent) accountAgents[channel.name] = account.agent;
+      continue;
+    }
+    instances[channel.name] = {
+      name: channel.name,
+      channel: channel.provider,
+      ...(account.agent ? { agent: account.agent } : {}),
+      dmPolicy: account.dmPolicy ?? "open",
+      groupPolicy: account.groupPolicy ?? "open",
+      contactIntakeMode: account.contactIntakeMode ?? "off",
+      ...(account.dmScope ? { dmScope: account.dmScope } : {}),
+      ...(channel.enabled === false ? { enabled: false } : {}),
+      createdAt: channel.createdAt,
+      updatedAt: channel.updatedAt,
+    };
+    if (account.agent) accountAgents[channel.name] = account.agent;
+  }
+}
 
 /**
  * Load router configuration from SQLite
@@ -84,6 +134,7 @@ export function loadRouterConfig(): RouterConfig {
     if (inst.agent) accountAgents[inst.name] = inst.agent;
     if (inst.instanceId) instanceToAccount[inst.instanceId] = inst.name;
   }
+  applyChannelAccountConfigs(instancesRecord, accountAgents, channelList);
 
   const config: RouterConfig = {
     agents: agentsRecord,
@@ -95,6 +146,7 @@ export function loadRouterConfig(): RouterConfig {
       session: r.session,
       priority: r.priority,
       policy: r.policy,
+      ...(r.channel ? { channel: r.channel } : {}),
     })),
     defaultAgent: getDefaultAgentId(),
     defaultDmScope: getDefaultDmScope(),
@@ -120,6 +172,26 @@ export function loadRouterConfig(): RouterConfig {
 export function updateAgent(id: string, partial: AgentUpdateInput): void {
   const { id: _ignoreId, ...updates } = partial;
   dbUpdateAgent(id, updates);
+}
+
+/**
+ * Merge a defaults patch into an agent (per key, `null` removes a key) in one
+ * write transaction. runtimePermissions is read-only here.
+ */
+export function patchAgentDefaults(id: string, patch: Record<string, unknown>): void {
+  routerDb.dbPatchAgentDefaults(id, patch);
+}
+
+/**
+ * Land a defaults object derived from an earlier read: only the keys that
+ * differ from `base` are applied over the stored row, in one transaction.
+ */
+export function rebaseAgentDefaults(
+  id: string,
+  base: Record<string, unknown> | null | undefined,
+  next: Record<string, unknown> | null | undefined,
+): void {
+  routerDb.dbRebaseAgentDefaults(id, base, next);
 }
 
 /**

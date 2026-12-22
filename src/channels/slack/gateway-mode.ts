@@ -16,6 +16,15 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 export interface SlackGatewayEnvelopeProcessor {
   handleEnvelope(envelope: SlackSocketEnvelope): Promise<"duplicate" | "ignored" | "processed">;
   resumePendingInboundEnvelopes(): Promise<unknown>;
+  /** Optional: start resolving the local bot identity before the first event. */
+  warmLocalBotIdentity?(): void;
+  /** Optional: arm the owner Home refresh, which runs without any inbound event (spec "App Home do Dono"). */
+  startOpsHomeRefresh?(): unknown;
+  beginGatewayRun?(): void;
+  startDecisionReconciler?(): void;
+  requestDrain?(timeoutMs?: number): Promise<unknown>;
+  /** Optional: disarm the owner Home refresh when the gateway stops. */
+  stopOpsHomeRefresh?(): void;
 }
 
 export interface SlackGatewayModeServiceOptions {
@@ -50,19 +59,30 @@ export class SlackGatewayModeService {
 
   start(): void {
     if (this.running) return;
+    // A stopped Gateway can be started again, but a drain alone has not joined the old polling loop.
+    if (this.loopPromise) throw new Error("WORK_DRAIN_ADMISSION_CLOSED");
+    this.options.processor.beginGatewayRun?.();
     this.running = true;
     this.connectedAt = undefined;
     this.reconnectCount = 0;
     this.setLifecycle("connecting", "polling_gateway");
+    this.options.processor.startOpsHomeRefresh?.();
+    this.options.processor.startDecisionReconciler?.();
     this.loopPromise = this.runLoop();
   }
 
-  async stop(): Promise<void> {
+  async requestDrain(timeoutMs?: number): Promise<void> {
     this.running = false;
+    this.options.processor.stopOpsHomeRefresh?.();
     this.activeRequest?.abort();
     this.activeRequest = null;
     this.interruptRetryDelay?.();
     this.interruptRetryDelay = null;
+    await this.options.processor.requestDrain?.(timeoutMs);
+  }
+
+  async stop(): Promise<void> {
+    await this.requestDrain();
     await this.loopPromise?.catch(() => {});
     this.loopPromise = null;
     this.connectedAt = undefined;
@@ -80,6 +100,7 @@ export class SlackGatewayModeService {
   }
 
   private async runLoop(): Promise<void> {
+    this.options.processor.warmLocalBotIdentity?.();
     await this.options.processor.resumePendingInboundEnvelopes().catch(() => {});
     while (this.running) {
       try {

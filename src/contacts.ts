@@ -1,4 +1,8 @@
-import { Database, type SQLQueryBindings } from "bun:sqlite";
+import { reassignContactChatGrantsOnMerge } from "./permissions/contact-merge-grants.js";
+import { assertBlockTransitionAllowed, assertIdentityNotOfBlockedContact } from "./permissions/source/block-policy.js";
+import { configureStateJournalMode, initializeStateSchema } from "./db/schema-owner.js";
+import { assertDatabaseTargetAllowed, openStateDatabase } from "./db/state-boundary.js";
+import { type Database, type SQLQueryBindings } from "bun:sqlite";
 import { join } from "node:path";
 import { existsSync, mkdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -10,11 +14,23 @@ import {
   canonicalTagSlugsForAsset,
   replaceMirroredTagSlugsForAsset,
 } from "./tags/helpers.js";
-import { dbFindTagBindings } from "./tags/tag-db.js";
+import { dbFindTagBindings, dbGetTagDefinition } from "./tags/tag-db.js";
+import {
+  assertBreakGlassStoreWrite,
+  grantProfileBreakGlassReasons,
+  slugBreakGlassReasons,
+  warnOperatorBreakGlass,
+} from "./permissions/break-glass.js";
+import { dbListContactChatGrants } from "./permissions/contact-chat-grants.js";
+import { isPermissionPolicyTag, normalizePermissionTag } from "./permissions/permission-tags.js";
 import { detachTagFromSelector, searchTagBindingsForSelector } from "./tags/service.js";
 import { buildSqlWhereClause, countRows, normalizeLimitOffsetPage, type ListPage } from "./utils/pagination.js";
 import { nats } from "./nats.js";
-import { dbCanonicalizeDmChatForContact } from "./router/router-db.js";
+import {
+  dbCanonicalizeDmChatForContact,
+  dbDetachChatParticipantIdentity,
+  dbIsRetiredInstanceId,
+} from "./router/router-db.js";
 
 // Re-export shared phone helpers.
 export {
@@ -23,7 +39,7 @@ export {
   formatPhone,
 } from "./utils/phone.js";
 
-import { normalizePhone } from "./utils/phone.js";
+import { isPhoneShapedRef, normalizePhone } from "./utils/phone.js";
 
 function resolveDbPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(getRaviStateDir(env), "chat.db");
@@ -98,6 +114,7 @@ const CRM_PIPELINE_STAGE_TOPIC_TYPES = new Set([
 
 function ensureDb(): Database {
   const nextDbPath = resolveDbPath();
+  assertDatabaseTargetAllowed(nextDbPath);
   if (db !== null && dbPath === nextDbPath) {
     return db;
   }
@@ -108,18 +125,25 @@ function ensureDb(): Database {
 
   mkdirSync(getRaviStateDir(), { recursive: true });
 
-  const database = new Database(nextDbPath);
+  const database = openStateDatabase(nextDbPath);
 
   // WAL mode for concurrent read/write access (CLI + daemon)
-  database.exec("PRAGMA journal_mode = WAL");
+  configureStateJournalMode(database);
   // Wait up to 5s for locks to clear instead of failing immediately
   database.exec("PRAGMA busy_timeout = 5000");
   // Enable foreign keys
   database.exec("PRAGMA foreign_keys = ON");
 
-  initializeAccountPendingSchema(database);
-  initializeIdentitySchema(database);
-  initializeCrmSchema(database);
+  try {
+    initializeStateSchema(database, "contacts", () => {
+      initializeAccountPendingSchema(database);
+      initializeIdentitySchema(database);
+      initializeCrmSchema(database);
+    });
+  } catch (error) {
+    database.close();
+    throw error;
+  }
 
   db = database;
   dbPath = nextDbPath;
@@ -1225,20 +1249,28 @@ function deleteCanonicalContactTagBindings(contactId: string): void {
   }
 }
 
+/** Tags that carry no break-glass power (a merge never carries break-glass over, like chat grants). */
+function withoutBreakGlassTags(tags: readonly string[]): string[] {
+  return tags.filter((tag) => slugBreakGlassReasons(tag, dbGetTagDefinition).length === 0);
+}
+
 function moveCanonicalContactTagBindings(sourceContactId: string, targetContactId: string): void {
   for (const binding of searchTagBindingsForSelector({ selector: { target: `contact:${sourceContactId}` } }).bindings) {
-    attachTagSlugsToAsset({
-      assetType: "contact",
-      assetId: targetContactId,
-      tags: [binding.tagSlug],
-      source: binding.source,
-      createdBy: binding.createdBy ?? "contacts",
-      metadata: {
-        ...(binding.metadata ?? {}),
-        source: binding.metadata?.source ?? "contact_merge",
-        mergedFromContactId: sourceContactId,
-      },
-    });
+    // A break-glass tag is dropped with the source, never moved (#952 review N3).
+    const carriesBreakGlass = withoutBreakGlassTags([binding.tagSlug]).length === 0;
+    if (!carriesBreakGlass)
+      attachTagSlugsToAsset({
+        assetType: "contact",
+        assetId: targetContactId,
+        tags: [binding.tagSlug],
+        source: binding.source,
+        createdBy: binding.createdBy ?? "contacts",
+        metadata: {
+          ...(binding.metadata ?? {}),
+          source: binding.metadata?.source ?? "contact_merge",
+          mergedFromContactId: sourceContactId,
+        },
+      });
     detachTagFromSelector({
       slug: binding.tagSlug,
       selector: { target: `contact:${sourceContactId}` },
@@ -1246,6 +1278,92 @@ function moveCanonicalContactTagBindings(sourceContactId: string, targetContactI
       actor: "contacts",
     });
   }
+}
+
+/** Refuse new break-glass tags for a contact from an agent turn, before any write. */
+function assertContactPolicyTagsAllowed(database: Database, contactId: string | null, tags: readonly string[]): void {
+  if (tags.length === 0) return;
+  const spelling = (tag: string) => normalizePermissionTag(tag) ?? tag.trim().toLowerCase();
+  const current = new Set((contactId ? currentContactPolicyTags(database, contactId) : []).map(spelling));
+  assertBreakGlassStoreWrite(
+    `contact policy tags on ${contactId ? `contact:${contactId}` : "a new contact"}`,
+    tags.filter((tag) => !current.has(spelling(tag))).flatMap((tag) => slugBreakGlassReasons(tag, dbGetTagDefinition)),
+  );
+}
+
+/** Break-glass a contact holds or would hold once active: its tags (both stores) and chat grants. */
+function contactPolicyBreakGlassReasons(
+  database: Database,
+  contactId: string,
+  extraTags: readonly string[] = [],
+): string[] {
+  const tags = [...currentContactPolicyTags(database, contactId), ...extraTags];
+  return [
+    ...new Set([
+      ...tags.flatMap((tag) => slugBreakGlassReasons(tag, dbGetTagDefinition)),
+      ...dbListContactChatGrants({ contactId }).flatMap((grant) =>
+        grantProfileBreakGlassReasons(grant.profileSlug, dbGetTagDefinition),
+      ),
+    ]),
+  ];
+}
+
+/**
+ * Refuse, from an agent turn, a policy write that activates a contact holding
+ * break-glass (status becomes allowed, or opt-out is cleared, while it was not
+ * active). Reaches every activation path: approve, allow, add, instances
+ * approve, platform-identity upserts, whichever contact the reference resolves to.
+ */
+/** Spec permissions/block: a status write that blocks or leaves `blocked` is the owner's alone. */
+function assertContactBlockTransitionAllowed(
+  database: Database,
+  input: { contactId: string; status?: ContactStatus | null },
+): void {
+  if (input.status === undefined || input.status === null) return;
+  const previous = database.prepare("SELECT status FROM contact_policies WHERE contact_id = ?").get(input.contactId) as
+    | { status: string | null }
+    | undefined;
+  assertBlockTransitionAllowed({
+    contactId: input.contactId,
+    previousStatus: previous?.status ?? null,
+    nextStatus: input.status,
+    tags: currentContactPolicyTags(database, input.contactId),
+  });
+}
+
+function assertContactActivationAllowed(
+  database: Database,
+  input: { contactId: string; status?: ContactStatus | null; optOut?: boolean | null; tags?: string[] | null },
+): void {
+  if ((input.status === undefined || input.status === null) && (input.optOut === undefined || input.optOut === null))
+    return;
+  const previous = database
+    .prepare("SELECT status, opt_out FROM contact_policies WHERE contact_id = ?")
+    .get(input.contactId) as { status: string | null; opt_out: number | null } | undefined;
+  const wasActive = previous?.status === "allowed" && !previous?.opt_out;
+  const nextStatus = input.status ?? previous?.status ?? null;
+  const nextOptOut = input.optOut ?? Boolean(previous?.opt_out);
+  if (wasActive || nextStatus !== "allowed" || nextOptOut) return;
+  const reasons = contactPolicyBreakGlassReasons(database, input.contactId, input.tags ?? []);
+  assertBreakGlassStoreWrite(`activating contact:${input.contactId}`, reasons);
+  warnOperatorBreakGlass(`activating contact:${input.contactId}`, reasons);
+}
+
+/** Contact ids whose contact policy carries at least one tag (read-only; `ravi tags doctor`). */
+export function listContactIdsWithPolicyTags(): string[] {
+  const rows = ensureDb()
+    .prepare(
+      "SELECT contact_id AS id FROM contact_policies WHERE tags_json IS NOT NULL AND TRIM(tags_json) NOT IN ('', '[]') ORDER BY contact_id",
+    )
+    .all() as Array<{ id: string }>;
+  return rows.map((row) => row.id);
+}
+
+function currentContactPolicyTags(database: Database, contactId: string): string[] {
+  const row = database.prepare("SELECT tags_json FROM contact_policies WHERE contact_id = ?").get(contactId) as
+    | { tags_json: string | null }
+    | undefined;
+  return contactTags(contactId, row?.tags_json ?? null);
 }
 
 function contactTags(contactId: string, tagsJson: string | null): string[] {
@@ -1306,6 +1424,13 @@ function metadataJson(value: Record<string, unknown>): string {
 }
 
 function deleteContactProjection(database: Database, contactId: string): void {
+  // Participant rows are a derived cache of who a sender was; never leave one
+  // naming a contact that no longer exists.
+  if (sqliteTableExists(database, "chat_participants")) {
+    database
+      .prepare("UPDATE chat_participants SET contact_id = NULL, platform_identity_id = NULL WHERE contact_id = ?")
+      .run(contactId);
+  }
   database.prepare("DELETE FROM platform_identities WHERE owner_type = 'contact' AND owner_id = ?").run(contactId);
   database.prepare("DELETE FROM contact_policies WHERE contact_id = ?").run(contactId);
   database.prepare("DELETE FROM contact_contexts WHERE contact_id = ?").run(contactId);
@@ -1339,7 +1464,15 @@ function moveCanonicalPlatformIdentities(
       | { id: string }
       | undefined;
 
+    const participants = sqliteTableExists(database, "chat_participants");
     if (conflict) {
+      if (participants) {
+        database
+          .prepare(
+            "UPDATE chat_participants SET contact_id = NULL, platform_identity_id = NULL WHERE platform_identity_id = ?",
+          )
+          .run(row.id);
+      }
       database.prepare("DELETE FROM platform_identities WHERE id = ?").run(row.id);
       continue;
     }
@@ -1347,6 +1480,11 @@ function moveCanonicalPlatformIdentities(
     database
       .prepare("UPDATE platform_identities SET owner_id = ?, updated_at = datetime('now') WHERE id = ?")
       .run(targetContactId, row.id);
+    if (participants) {
+      database
+        .prepare("UPDATE chat_participants SET contact_id = ? WHERE platform_identity_id = ?")
+        .run(targetContactId, row.id);
+    }
     moved.push(row.id);
   }
 
@@ -1371,6 +1509,34 @@ export type ReplyMode = "auto" | "mention";
 export type ContactSource = "inbound" | "outbound" | "manual" | "discovered";
 export type ContactEventScopeType = "global" | "domain" | "project" | "chat" | "session" | "org" | "agent" | "task";
 export type ContactEventActorType = "user" | "agent" | "system" | "contact" | "unknown";
+
+/**
+ * Who changed a contact's policy, as the runtime verified it. Callers outside a
+ * runtime turn (daemon internals, inbound intake) pass nothing and the event
+ * stays `system`. The CLI derives this from the turn's own context record,
+ * never from text or environment values the agent's shell could change.
+ */
+export interface ContactPolicyActor {
+  actorType: ContactEventActorType;
+  actorId: string | null;
+  /** Session the change ran in. */
+  sessionKey?: string | null;
+  /** Chat the change ran in. */
+  chatId?: string | null;
+  /** Extra provenance stored with the event (agent, session name, context). */
+  evidence?: Record<string, unknown> | null;
+}
+
+function policyEventActor(actor?: ContactPolicyActor | null) {
+  if (!actor) return { actorType: "system" as const };
+  return {
+    actorType: actor.actorType,
+    actorId: actor.actorId,
+    ...(actor.sessionKey ? { sessionKey: actor.sessionKey } : {}),
+    ...(actor.chatId ? { chatId: actor.chatId } : {}),
+    ...(actor.evidence ? { evidence: actor.evidence } : {}),
+  };
+}
 export type CrmEntityType =
   | "contact"
   | "account"
@@ -2948,11 +3114,19 @@ function getCanonicalCompatContactById(database: Database, contactId: string): C
 
 function findCanonicalContactByIdentity(database: Database, identity: string): Contact | null {
   const raw = identity.trim();
-  const normalized = normalizePhone(raw);
+  if (!raw) return null;
+  // Only phone-shaped refs get phone-normalized candidates. A free-form ref
+  // such as `missing-ref-1` must not collapse to `1` and resolve to whatever
+  // legacy contact owns that digit string.
+  const phoneShaped = isPhoneShapedRef(raw);
+  const normalized = phoneShaped ? normalizePhone(raw) : null;
   const emailNormalized = raw.toLowerCase();
-  const candidates = new Set<string>([raw, normalized, emailNormalized]);
-  if (/^\d+$/.test(normalized) && !normalized.startsWith("lid:")) {
-    candidates.add(`lid:${normalized}`);
+  const candidates = new Set<string>([raw, emailNormalized]);
+  if (normalized) {
+    candidates.add(normalized);
+    if (/^\d+$/.test(normalized)) {
+      candidates.add(`lid:${normalized}`);
+    }
   }
 
   const byExactId = getCanonicalCompatContactById(database, raw);
@@ -2987,7 +3161,7 @@ function findCanonicalContactByIdentity(database: Database, identity: string): C
     if (byCompatibilityId) return byCompatibilityId;
   }
 
-  const platformIdentity = findDefaultPlatformIdentityForIdentity(database, raw);
+  const platformIdentity = phoneShaped ? findDefaultPlatformIdentityForIdentity(database, raw) : null;
   if (platformIdentity?.owner_type === "agent") return null;
   if (platformIdentity?.owner_type === "contact" && platformIdentity.owner_id) {
     const byOwner = getCanonicalCompatContactById(database, platformIdentity.owner_id);
@@ -3092,6 +3266,12 @@ function upsertCanonicalContactPolicy(
     source?: ContactSource | null;
   },
 ): void {
+  // Sink guards (spec permissions/break-glass): tags_json is read as contact
+  // policy, and status/opt-out decide whether its tags count. Both are judged
+  // here, before any write, whatever code path calls this.
+  assertContactPolicyTagsAllowed(database, input.contactId, input.tags ?? []);
+  assertContactActivationAllowed(database, input);
+  assertContactBlockTransitionAllowed(database, input);
   database
     .prepare(
       `
@@ -3907,8 +4087,9 @@ function getContactDetailsByCanonicalId(
 }
 
 function findPlatformIdentityByRef(database: Database, platformIdentityRef: string): PlatformIdentityRow | null {
-  const normalized = normalizePhone(platformIdentityRef);
   const emailNormalized = platformIdentityRef.trim().toLowerCase();
+  // Phone-normalize only phone-shaped refs; otherwise compare the ref as-is.
+  const normalized = isPhoneShapedRef(platformIdentityRef) ? normalizePhone(platformIdentityRef) : emailNormalized;
   const row = database
     .prepare(
       `
@@ -7407,6 +7588,38 @@ function assertPlatformIdentityCanBeOwnedBy(
   if (conflict) throw new Error(conflict);
 }
 
+/**
+ * True when the contact still owns a platform identity of one of these chat
+ * participants. Derived copies (a DM chat keyed `contact:<id>`, a participant's
+ * contact_id) are only a hint: after an unlink they keep naming the old owner.
+ */
+export function contactOwnsChatPeer(
+  contactId: string,
+  channel: string,
+  participants: readonly { platformIdentityId?: string | null; normalizedPlatformUserId?: string | null }[],
+): boolean {
+  const identityIds = participants.map((p) => p.platformIdentityId).filter((id): id is string => Boolean(id));
+  const userIds = participants.map((p) => p.normalizedPlatformUserId).filter((id): id is string => Boolean(id));
+  if (identityIds.length === 0 && userIds.length === 0) return false;
+  const idClause = identityIds.length > 0 ? `id IN (${identityIds.map(() => "?").join(", ")})` : "0";
+  const userClause =
+    userIds.length > 0
+      ? `(channel IN (?, ?) AND normalized_platform_user_id COLLATE NOCASE IN (${userIds.map(() => "?").join(", ")}))`
+      : "0";
+  const row = ensureDb()
+    .prepare(
+      `SELECT 1 FROM platform_identities
+        WHERE owner_type = 'contact' AND owner_id = ? AND (${idClause} OR ${userClause})
+        LIMIT 1`,
+    )
+    .get(
+      contactId,
+      ...identityIds,
+      ...(userIds.length > 0 ? [channel, normalizePlatformIdentityChannel(channel), ...userIds] : []),
+    );
+  return Boolean(row);
+}
+
 export function resolvePlatformIdentity(input: {
   channel: string;
   instanceId?: string | null;
@@ -7416,16 +7629,44 @@ export function resolvePlatformIdentity(input: {
   return row ? rowToPlatformIdentity(row) : null;
 }
 
+/**
+ * Owned identities of one channel in the given instance scopes (pass "" for the
+ * legacy empty scope). Used to find who can be asked for something, never to
+ * resolve who someone is: identity resolution keeps its own scope order.
+ */
+export function listOwnedPlatformIdentities(input: {
+  channel: string;
+  instanceIds: readonly string[];
+}): PlatformIdentity[] {
+  const instanceIds = [...new Set(input.instanceIds.map((value) => value.trim()))];
+  if (instanceIds.length === 0) return [];
+  const placeholders = instanceIds.map(() => "?").join(", ");
+  const rows = ensureDb()
+    .prepare(
+      `SELECT * FROM platform_identities
+        WHERE channel = ? AND instance_id IN (${placeholders}) AND owner_type IS NOT NULL
+        ORDER BY normalized_platform_user_id, instance_id`,
+    )
+    .all(input.channel, ...instanceIds) as PlatformIdentityRow[];
+  return rows.map(rowToPlatformIdentity);
+}
+
 export function resolveAgentPlatformIdentity(input: {
   channel: string;
   platformUserId: string;
+  /**
+   * Instance ids whose agent identities no longer count. Defaults to the
+   * soft-deleted instances: an agent stops owning a number when the instance
+   * that registered it is deleted (`omni_instance_connected` rows outlive it).
+   */
+  isRetiredInstanceId?: (instanceId: string) => boolean;
 }): PlatformIdentity | null {
   const database = ensureDb();
   const channel = normalizePlatformIdentityChannel(input.channel);
   const normalized = normalizeIdentityForChannel(channel, input.platformUserId);
   if (!channel || !normalized) return null;
 
-  const rows = database
+  const allRows = database
     .prepare(
       `
       SELECT * FROM platform_identities
@@ -7437,12 +7678,141 @@ export function resolveAgentPlatformIdentity(input: {
     )
     .all(channel, normalized) as PlatformIdentityRow[];
 
+  const isRetired = input.isRetiredInstanceId ?? dbIsRetiredInstanceId;
+  const rows = allRows.filter((row) => !(row.instance_id && isRetired(row.instance_id)));
   if (rows.length === 0) return null;
 
   const ownerIds = new Set(rows.map((row) => row.owner_id).filter((ownerId): ownerId is string => Boolean(ownerId)));
   if (ownerIds.size !== 1) return null;
 
   return rowToPlatformIdentity(rows[0]);
+}
+
+/**
+ * Agent-owned platform identities whose `instance_id` belongs to a
+ * soft-deleted instance. Sender resolution already ignores them; this is the
+ * report the operator cleans up with `ravi contacts unlink-agent <id>`.
+ */
+export function listRetiredAgentPlatformIdentities(
+  isRetiredInstanceId: (instanceId: string) => boolean = dbIsRetiredInstanceId,
+): PlatformIdentity[] {
+  const database = ensureDb();
+  const rows = database
+    .prepare(
+      `
+      SELECT * FROM platform_identities
+      WHERE owner_type = 'agent' AND instance_id <> ''
+      ORDER BY channel, instance_id, id
+    `,
+    )
+    .all() as PlatformIdentityRow[];
+  return rows.filter((row) => isRetiredInstanceId(row.instance_id)).map(rowToPlatformIdentity);
+}
+
+export interface AgentContactIdentityConflict {
+  agentIdentity: PlatformIdentity;
+  contactIdentity: PlatformIdentity;
+}
+
+/**
+ * The same platform user id owned by a counting agent identity and by a
+ * contact identity. Sender resolution checks the receiving instance first, so
+ * the contact row can win and let that agent's messages in as a person's
+ * (e.g. a LID that spoke as a person while the agent's instance was deleted,
+ * and the instance was restored later). Nothing resolves it automatically:
+ * the operator decides with `contacts unlink` or `contacts unlink-agent`.
+ */
+export function listAgentContactIdentityConflicts(
+  isRetiredInstanceId: (instanceId: string) => boolean = dbIsRetiredInstanceId,
+): AgentContactIdentityConflict[] {
+  const database = ensureDb();
+  const rows = database
+    .prepare(
+      `
+      SELECT a.id AS agent_identity_id, c.id AS contact_identity_id
+      FROM platform_identities a
+      JOIN platform_identities c
+        ON c.channel = a.channel
+       AND c.normalized_platform_user_id = a.normalized_platform_user_id
+       AND c.owner_type = 'contact'
+      WHERE a.owner_type = 'agent'
+      ORDER BY a.channel, a.normalized_platform_user_id, c.id
+    `,
+    )
+    .all() as Array<{ agent_identity_id: string; contact_identity_id: string }>;
+  const conflicts: AgentContactIdentityConflict[] = [];
+  for (const row of rows) {
+    const agentIdentity = getPlatformIdentityById(row.agent_identity_id);
+    const contactIdentity = getPlatformIdentityById(row.contact_identity_id);
+    if (!agentIdentity || !contactIdentity) continue;
+    if (agentIdentity.instanceId && isRetiredInstanceId(agentIdentity.instanceId)) continue;
+    conflicts.push({ agentIdentity, contactIdentity });
+  }
+  return conflicts;
+}
+
+export function getPlatformIdentityById(platformIdentityId: string): PlatformIdentity | null {
+  const row = ensureDb().prepare("SELECT * FROM platform_identities WHERE id = ?").get(platformIdentityId) as
+    | PlatformIdentityRow
+    | undefined;
+  return row ? rowToPlatformIdentity(row) : null;
+}
+
+export type UnlinkAgentPlatformIdentityResult =
+  | { status: "unlinked"; identity: PlatformIdentity }
+  | { status: "not_found" }
+  | { status: "not_agent"; identity: PlatformIdentity };
+
+/**
+ * Remove an agent-owned platform identity by its `pi_` id, so the number stops
+ * resolving as that agent. Contact-owned identities are refused here (they go
+ * through `unlinkContactIdentity` and its guards). Writes an `unlink` event.
+ */
+export function unlinkAgentPlatformIdentity(
+  platformIdentityId: string,
+  reason?: string | null,
+  actor?: ContactPolicyActor | null,
+): UnlinkAgentPlatformIdentityResult {
+  const database = ensureDb();
+  const row = database.prepare("SELECT * FROM platform_identities WHERE id = ?").get(platformIdentityId.trim()) as
+    | PlatformIdentityRow
+    | undefined;
+  if (!row) return { status: "not_found" };
+  const identity = rowToPlatformIdentity(row);
+  if (row.owner_type !== "agent") return { status: "not_agent", identity };
+
+  const unlinkReason = reason?.trim() || "manual";
+  database.transaction(() => {
+    database.prepare("DELETE FROM platform_identities WHERE id = ? AND owner_type = 'agent'").run(row.id);
+    database
+      .prepare(
+        `
+        INSERT OR IGNORE INTO identity_link_events (
+          id, event_type, source_owner_type, source_owner_id, platform_identity_id,
+          confidence, reason, actor_type, actor_id, metadata_json
+        )
+        VALUES (?, 'unlink', 'agent', ?, ?, 1.0, ?, ?, ?, ?)
+      `,
+      )
+      .run(
+        stableId("ile", ["unlink", "agent", row.owner_id ?? "", row.id, unlinkReason, String(Date.now())]),
+        row.owner_id,
+        row.id,
+        unlinkReason,
+        actor?.actorType ?? "system",
+        actor?.actorId ?? null,
+        metadataJson({
+          source: "contacts_cli",
+          channel: row.channel,
+          instanceId: row.instance_id || null,
+          linkReason: row.link_reason ?? null,
+          ...(actor?.sessionKey ? { sessionKey: actor.sessionKey } : {}),
+          ...(actor?.chatId ? { chatId: actor.chatId } : {}),
+          ...(actor?.evidence ? { actorEvidence: actor.evidence } : {}),
+        }),
+      );
+  })();
+  return { status: "unlinked", identity };
 }
 
 export function getAgentPlatformIdentity(input: {
@@ -7593,6 +7963,60 @@ function contactStatusFromIntakeMode(mode?: ContactIntakeMode | null): ContactSt
   return null;
 }
 
+function isWhatsAppLidPlatformUserId(value: string): boolean {
+  const trimmed = value.trim().toLowerCase();
+  return trimmed.endsWith("@lid") || trimmed.startsWith("lid:");
+}
+
+/** A provider-resolved phone, not a LID, group, or other channel id. */
+function isResolvablePhoneContactIdentity(value: string): boolean {
+  const normalized = normalizePhone(value);
+  return /^\d+$/.test(normalized);
+}
+
+/**
+ * Intake mode `off` must not create contacts. A WhatsApp LID may still be
+ * linked when the provider resolved a phone that already belongs to a contact.
+ */
+function canAutoLinkWhatsAppLidToExistingContact(
+  channel: string,
+  platformSenderId: string,
+  contactIdentity: string,
+): boolean {
+  return (
+    channel === "whatsapp" &&
+    isWhatsAppLidPlatformUserId(platformSenderId) &&
+    isResolvablePhoneContactIdentity(contactIdentity)
+  );
+}
+
+function findSoleAgentPlatformIdentity(
+  database: Database,
+  channel: string,
+  platformUserId: string,
+): PlatformIdentityRow | "ambiguous" | null {
+  const normalized = normalizeIdentityForChannel(channel, platformUserId);
+  if (!normalized) return null;
+  const allRows = database
+    .prepare(
+      `
+      SELECT * FROM platform_identities
+      WHERE owner_type = 'agent'
+        AND channel = ?
+        AND normalized_platform_user_id = ?
+      ORDER BY is_primary DESC, last_seen_at DESC, updated_at DESC
+    `,
+    )
+    .all(channel, normalized) as PlatformIdentityRow[];
+  // An agent identity registered by a since-deleted instance no longer owns
+  // the number (same rule as resolveAgentPlatformIdentity).
+  const rows = allRows.filter((row) => !(row.instance_id && dbIsRetiredInstanceId(row.instance_id)));
+  if (rows.length === 0) return null;
+  const ownerIds = new Set(rows.map((row) => row.owner_id).filter((ownerId): ownerId is string => Boolean(ownerId)));
+  if (ownerIds.size !== 1) return "ambiguous";
+  return rows[0] ?? null;
+}
+
 function shouldApplyInboundIntakeStatus(policy: ContactPolicy | null, desiredStatus: ContactStatus): boolean {
   if (!policy) return true;
   if (policy.optOut) return false;
@@ -7734,12 +8158,26 @@ export function ensureContactFromInbound(input: EnsureContactFromInboundInput): 
         contact = findCanonicalContactByIdentity(database, contactIdentity);
       }
 
+      const linkLidToExistingContact =
+        !desiredStatus &&
+        contact !== null &&
+        canAutoLinkWhatsAppLidToExistingContact(channel, platformSenderId, contactIdentity);
+
       if (!desiredStatus && !contact) {
         return;
       }
-      if (!desiredStatus && contact) {
+      if (!desiredStatus && contact && !linkLidToExistingContact) {
         policy = getContactPolicyById(database, contact.id);
         return;
+      }
+      if (linkLidToExistingContact) {
+        const agentIdentity = findSoleAgentPlatformIdentity(database, channel, platformSenderId);
+        if (agentIdentity === "ambiguous") return;
+        if (agentIdentity) {
+          platformIdentity = rowToPlatformIdentity(agentIdentity);
+          contact = null;
+          return;
+        }
       }
       if (normalizePhone(contactIdentity).startsWith("group:")) {
         return;
@@ -7794,7 +8232,7 @@ export function ensureContactFromInbound(input: EnsureContactFromInboundInput): 
           evidence,
         });
         eventIds.push(createdEvent.id);
-      } else {
+      } else if (!linkLidToExistingContact) {
         upsertCanonicalContactRecord(database, {
           id: contact.id,
           displayName: input.displayName ?? null,
@@ -7889,7 +8327,9 @@ export function ensureContactFromInbound(input: EnsureContactFromInboundInput): 
         const refreshedContact = getCanonicalCompatContactById(database, contact.id);
         const existingTags = refreshedContact?.tags ?? contact.tags;
         const appliedSlugs: string[] = [];
-        for (const tag of input.defaultTags) {
+        // Instance default tags never carry permission tags (same rule as tag
+        // rules' withoutPermissionTags): a new sender never arrives with power.
+        for (const tag of input.defaultTags.filter((value) => !isPermissionPolicyTag(value))) {
           const slug = attachCanonicalContactTag(contact.id, tag, "inbound_contact_intake_default_tag");
           if (slug) appliedSlugs.push(slug);
         }
@@ -8034,7 +8474,7 @@ function uniqueNonEmptyStrings(values: Array<string | null | undefined>): string
 function openBackfillRouterDb(): Database | null {
   const routerDbPath = resolveRouterDbPath();
   if (!existsSync(routerDbPath)) return null;
-  const database = new Database(routerDbPath);
+  const database = openStateDatabase(routerDbPath);
   database.exec("PRAGMA busy_timeout = 5000");
   database.exec("PRAGMA foreign_keys = ON");
   return database;
@@ -9065,6 +9505,7 @@ export function upsertContact(
   name?: string | null,
   status: ContactStatus = "allowed",
   source?: ContactSource | null,
+  actor?: ContactPolicyActor | null,
 ): void {
   const database = ensureDb();
   const normalized = assertPersonOrOrgIdentity(phone, "upsertContact");
@@ -9096,7 +9537,7 @@ export function upsertContact(
         contactId: existing.id,
         eventType: "policy.status_changed",
         source: source ?? "contacts",
-        actorType: "system",
+        ...policyEventActor(actor),
         confidence: 1,
         payload: { previousStatus: existing.status, status },
       });
@@ -9120,7 +9561,7 @@ export function upsertContact(
       contactId: contact.id,
       eventType: "policy.status_changed",
       source: source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousStatus: null, status },
     });
@@ -9170,6 +9611,8 @@ export function deleteContact(phone: string): boolean {
   const database = ensureDb();
   const contact = resolveContact(phone);
   if (!contact) return false;
+  // Spec permissions/block: removing a blocked contact would drop the block and its identities with it.
+  assertIdentityNotOfBlockedContact("contacts remove", contact.id, contact.status);
   executeWrite(
     database,
     () => {
@@ -9199,7 +9642,7 @@ export function deleteContact(phone: string): boolean {
 /**
  * Set contact status and optionally agent
  */
-export function setContactStatus(phone: string, status: ContactStatus): void {
+export function setContactStatus(phone: string, status: ContactStatus, actor?: ContactPolicyActor | null): void {
   const database = ensureDb();
   // Resolve the original reference first. Non-phone identities (for example a
   // Slack user id) are already canonical platform identities and must not be
@@ -9208,7 +9651,7 @@ export function setContactStatus(phone: string, status: ContactStatus): void {
   const contact = resolveContact(phone);
   if (!contact) {
     const normalized = assertPersonOrOrgIdentity(phone, "setContactStatus");
-    upsertContact(normalized, null, status);
+    upsertContact(normalized, null, status, undefined, actor);
   } else {
     upsertCanonicalContactPolicy(database, {
       contactId: contact.id,
@@ -9219,7 +9662,7 @@ export function setContactStatus(phone: string, status: ContactStatus): void {
         contactId: contact.id,
         eventType: "policy.status_changed",
         source: "contacts",
-        actorType: "system",
+        ...policyEventActor(actor),
         confidence: 1,
         payload: { previousStatus: contact.status, status },
       });
@@ -9230,8 +9673,8 @@ export function setContactStatus(phone: string, status: ContactStatus): void {
 /**
  * Allow a contact
  */
-export function allowContact(phone: string): void {
-  setContactStatus(phone, "allowed");
+export function allowContact(phone: string, actor?: ContactPolicyActor | null): void {
+  setContactStatus(phone, "allowed", actor);
 }
 
 /**
@@ -9245,7 +9688,7 @@ export function getContactReplyMode(phone: string): ReplyMode {
 /**
  * Set reply mode for a contact
  */
-export function setContactReplyMode(phone: string, mode: ReplyMode): void {
+export function setContactReplyMode(phone: string, mode: ReplyMode, actor?: ContactPolicyActor | null): void {
   const database = ensureDb();
   const contact = resolveContact(phone);
   if (contact) {
@@ -9258,7 +9701,7 @@ export function setContactReplyMode(phone: string, mode: ReplyMode): void {
         contactId: contact.id,
         eventType: "policy.reply_mode_changed",
         source: "contacts",
-        actorType: "system",
+        ...policyEventActor(actor),
         confidence: 1,
         payload: { previousReplyMode: contact.reply_mode, replyMode: mode },
       });
@@ -9269,8 +9712,8 @@ export function setContactReplyMode(phone: string, mode: ReplyMode): void {
 /**
  * Block a contact
  */
-export function blockContact(phone: string): void {
-  setContactStatus(phone, "blocked");
+export function blockContact(phone: string, actor?: ContactPolicyActor | null): void {
+  setContactStatus(phone, "blocked", actor);
 }
 
 /**
@@ -9334,6 +9777,8 @@ export function createContact(input: {
   if (existing) {
     throw new Error(`Contact already exists: ${normalized}`);
   }
+  // Judged before the contact record is written, so a refusal leaves nothing behind.
+  assertContactPolicyTagsAllowed(database, null, input.tags ?? []);
 
   const contact = createCanonicalContactForIdentity(database, normalized, {
     name: input.name ?? null,
@@ -9378,9 +9823,12 @@ export function updateContact(
     source?: ContactSource | null;
     allowedAgents?: string[] | null;
   },
+  actor?: ContactPolicyActor | null,
 ): Contact {
   const database = ensureDb();
   const contact = resolveContact(phone);
+  // Judged before any field is written, so a refused tag change leaves the contact untouched.
+  if (contact && updates.tags !== undefined) assertContactPolicyTagsAllowed(database, contact.id, updates.tags ?? []);
   if (!contact) {
     throw new Error(`Contact not found: ${phone}`);
   }
@@ -9434,7 +9882,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "profile.name_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousName: contact.name, name: updates.name },
     });
@@ -9444,7 +9892,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "profile.email_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousEmail: contact.email, email: updates.email },
     });
@@ -9454,7 +9902,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "policy.status_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousStatus: contact.status, status: updates.status },
     });
@@ -9464,7 +9912,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "policy.reply_mode_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousReplyMode: contact.reply_mode, replyMode: updates.reply_mode },
     });
@@ -9474,7 +9922,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "profile.metadata_set",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { key: "tags", previousValue: contact.tags, value: updates.tags },
     });
@@ -9484,7 +9932,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "profile.metadata_set",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { key: "notes", previousValue: contact.notes, value: updates.notes },
     });
@@ -9494,7 +9942,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "policy.opt_out_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousOptOut: contact.opt_out, optOut: updates.opt_out },
     });
@@ -9504,7 +9952,7 @@ export function updateContact(
       contactId: contact.id,
       eventType: "policy.allowed_agents_changed",
       source: updates.source ?? "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { previousAllowedAgents: contact.allowedAgents, allowedAgents: updates.allowedAgents },
     });
@@ -9600,7 +10048,7 @@ export function mergeContactNotes(phone: string, newNotes: Record<string, unknow
 /**
  * Add a tag to a contact
  */
-export function addContactTag(phone: string, tag: string): void {
+export function addContactTag(phone: string, tag: string, actor?: ContactPolicyActor | null): void {
   const database = ensureDb();
   const contact = resolveContact(phone);
   if (!contact) {
@@ -9618,7 +10066,7 @@ export function addContactTag(phone: string, tag: string): void {
     contactId: contact.id,
     eventType: "profile.tag_added",
     source: "contacts",
-    actorType: "system",
+    ...policyEventActor(actor),
     confidence: 1,
     payload: { tag: canonicalSlug, originalTag: tag },
   });
@@ -9627,7 +10075,7 @@ export function addContactTag(phone: string, tag: string): void {
 /**
  * Remove a tag from a contact
  */
-export function removeContactTag(phone: string, tag: string): void {
+export function removeContactTag(phone: string, tag: string, actor?: ContactPolicyActor | null): void {
   const database = ensureDb();
   const contact = resolveContact(phone);
   if (!contact) {
@@ -9653,7 +10101,7 @@ export function removeContactTag(phone: string, tag: string): void {
       contactId: contact.id,
       eventType: "profile.tag_removed",
       source: "contacts",
-      actorType: "system",
+      ...policyEventActor(actor),
       confidence: 1,
       payload: { tag: canonicalSlug, originalTag: tag },
     });
@@ -9713,7 +10161,7 @@ export function isOptedOut(phone: string): boolean {
 /**
  * Set opt-out status for a contact
  */
-export function setOptOut(phone: string, optOut: boolean): void {
+export function setOptOut(phone: string, optOut: boolean, actor?: ContactPolicyActor | null): void {
   const database = ensureDb();
   const contact = resolveContact(phone);
   if (contact) {
@@ -9726,7 +10174,7 @@ export function setOptOut(phone: string, optOut: boolean): void {
         contactId: contact.id,
         eventType: "policy.opt_out_changed",
         source: "contacts",
-        actorType: "system",
+        ...policyEventActor(actor),
         confidence: 1,
         payload: { previousOptOut: contact.opt_out, optOut },
       });
@@ -9888,6 +10336,7 @@ export function upsertContactFromPlatformIdentity(input: {
   name?: string | null;
   status?: ContactStatus;
   source?: ContactSource | null;
+  actor?: ContactPolicyActor | null;
 }): Contact {
   const channel = normalizePlatformIdentityChannel(input.channel);
   if (!channel) throw new Error("Channel is required");
@@ -9905,7 +10354,7 @@ export function upsertContactFromPlatformIdentity(input: {
 
   if (channel === "phone" || channel === "whatsapp") {
     const normalized = assertPersonOrOrgIdentity(platformUserId, "upsertContactFromPlatformIdentity");
-    upsertContact(normalized, input.name ?? null, status, source);
+    upsertContact(normalized, input.name ?? null, status, source, input.actor);
     const contact = getContact(normalized);
     if (!contact) throw new Error("Contact was not created");
     return contact;
@@ -9959,7 +10408,7 @@ export function upsertContactFromPlatformIdentity(input: {
         contactId,
         eventType: "policy.status_changed",
         source,
-        actorType: "system",
+        ...policyEventActor(input.actor),
         confidence: 1,
         payload: { previousStatus: null, status },
       });
@@ -10095,8 +10544,36 @@ export function unlinkContactIdentity(
   }
 
   const contactId = row.owner_id;
+  if (contactId) {
+    // Spec permissions/block: an identity owned by a blocked contact is not detached, or the next message would
+    // open a new, unblocked contact for the same person.
+    const ownerPolicy = database.prepare("SELECT status FROM contact_policies WHERE contact_id = ?").get(contactId) as
+      | { status: string | null }
+      | undefined;
+    assertIdentityNotOfBlockedContact("contacts unlink", contactId, ownerPolicy?.status ?? null);
+  }
 
   database.prepare("DELETE FROM platform_identities WHERE id = ?").run(row.id);
+  // Derived identity copies must not keep resolving the identity to its former
+  // owner: chat participants, and the profile phone/email written from it.
+  dbDetachChatParticipantIdentity(row.id);
+  if (contactId) {
+    database
+      .prepare(
+        `UPDATE contacts
+            SET primary_phone = CASE WHEN primary_phone COLLATE NOCASE IN (?, ?) THEN NULL ELSE primary_phone END,
+                primary_email = CASE WHEN primary_email COLLATE NOCASE IN (?, ?) THEN NULL ELSE primary_email END,
+                updated_at = datetime('now')
+          WHERE id = ?`,
+      )
+      .run(
+        row.normalized_platform_user_id,
+        row.platform_user_id,
+        row.normalized_platform_user_id,
+        row.platform_user_id,
+        contactId,
+      );
+  }
   database
     .prepare(
       `
@@ -10445,11 +10922,21 @@ export function mergeContacts(targetId: string, sourceId: string): { merged: num
           .prepare("UPDATE contacts SET primary_email = ?, updated_at = datetime('now') WHERE id = ?")
           .run(source.email, targetId);
       }
-      const mergedTags = target.tags.length === 0 && source.tags.length > 0 ? source.tags : target.tags;
+      // The source's break-glass tags are dropped, not carried (#952 N3; review N10: tags_json is
+      // written directly here, so it never receives what the sinks would refuse).
+      const sourceTags = withoutBreakGlassTags(source.tags);
+      const droppedTags = source.tags.filter((tag) => !sourceTags.includes(tag));
+      if (droppedTags.length > 0) {
+        // Bindings and policy-only tags alike: say what the merge left behind.
+        process.stderr.write(
+          `warning: contact merge dropped the break-glass tag(s) ${droppedTags.join(", ")} of contact:${sourceId}; re-tag contact:${targetId} from the operator terminal if it should keep them.\n`,
+        );
+      }
+      const mergedTags = target.tags.length === 0 && sourceTags.length > 0 ? sourceTags : target.tags;
       const mergedNotes =
         Object.keys(target.notes).length === 0 && Object.keys(source.notes).length > 0 ? source.notes : target.notes;
-      if (target.tags.length === 0 && source.tags.length > 0) {
-        syncCanonicalContactTags(targetId, source.tags);
+      if (target.tags.length === 0 && sourceTags.length > 0) {
+        syncCanonicalContactTags(targetId, sourceTags);
       }
       database
         .prepare(
@@ -10538,6 +11025,22 @@ export function mergeContacts(targetId: string, sourceId: string): { merged: num
     },
     { label: "contacts:mergeContacts" },
   );
+  // Grants live in ravi.db, outside this chat.db transaction. A failure here
+  // leaves the grants on the deleted source id, where they authorize no one.
+  // The boot repair removes those rows (keeping the last one covering a
+  // scope); it does not move them to the target.
+  try {
+    reassignContactChatGrantsOnMerge(sourceId, targetId);
+  } catch (error) {
+    console.warn(
+      "[contacts] grant reassignment after merge failed; leftover rows stay on the deleted id until the boot repair removes them",
+      {
+        sourceId,
+        targetId,
+        error: error instanceof Error ? error.message : String(error),
+      },
+    );
+  }
   return { merged: sourceIdentities.length };
 }
 
@@ -10670,4 +11173,49 @@ export function closeContacts(): void {
     db = null;
     dbPath = null;
   }
+}
+
+export { ensureDb as ensureContactsDb };
+
+/**
+ * Follows `contact_merge` link events from a contact id that no longer exists
+ * to the contact it was merged into. Returns null when the id was never merged
+ * or the chain ends at a contact that is also gone.
+ */
+export function resolveMergedContactId(contactId: string): string | null {
+  const database = ensureDb();
+  const seen = new Set<string>([contactId]);
+  let current = contactId;
+  // No hop limit: merge events only point forward, and a repeated id (a cycle
+  // in corrupt data) ends the walk.
+  for (;;) {
+    const row = database
+      .prepare(
+        `SELECT target_owner_id FROM identity_link_events
+          WHERE event_type = 'merge' AND source_owner_type = 'contact' AND source_owner_id = ?
+            AND target_owner_type = 'contact'
+          ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(current) as { target_owner_id: string } | undefined;
+    if (!row?.target_owner_id || seen.has(row.target_owner_id)) return null;
+    current = row.target_owner_id;
+    seen.add(current);
+    if (getCanonicalContactById(database, current)) return current;
+  }
+}
+
+export function contactExists(contactId: string): boolean {
+  return getCanonicalContactById(ensureDb(), contactId) !== null;
+}
+
+/** Audit trail for permission grants touched by a contact merge or its repair. */
+export function recordContactPermissionGrantEvent(contactId: string, payload: Record<string, unknown>): void {
+  insertContactEvent(ensureDb(), {
+    contactId,
+    eventType: "permission.grant.merged",
+    source: "permissions",
+    actorType: "system",
+    confidence: 1,
+    payload,
+  });
 }

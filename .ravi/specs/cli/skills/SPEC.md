@@ -81,7 +81,10 @@ the global envelope, exit taxonomy, authorization or transport behavior.
    separate `--execute`; their helpAfter text is the teaching surface for this
    equivalence.
 8. `skills list` and `skills who` MUST accept `--fields a,b,c` for compact
-   output.
+   output. `skills list` without `--limit` MUST use a page of 500 (the CLI
+   maximum), so the whole catalog shows on its default page; `--limit` and
+   `--offset` still page, and `pagination.nextCommand` (and the human "Next
+   page" line) appears only when more matching skills remain.
 9. When invoked from an agent context (`RAVI_*` envs present), a thrown
    `ContractError` MUST preserve its exit code through the registry dispatcher.
 10. Unbraked writes (`sync`, `grant`, `revoke`, `grant-batch`, `revoke-batch`
@@ -101,8 +104,9 @@ the global envelope, exit taxonomy, authorization or transport behavior.
     rendering as "Remote command failed.".
 14. A successful install MUST NOT imply visibility. Its payload lists
     `nextSteps` with the `ravi skills grant <agent> <skill>` command for each
-    installed skill, and `skills grant` on a non-installed skill points to
-    `ravi skills install --source <skill-dir>`.
+    installed skill, and `skills grant` on a skill that is neither in the
+    catalog nor installed points to `ravi skills install --source <skill-dir>`.
+    A catalog skill MUST be grantable without `skills install`.
 
 ## Write classification (brake decision per invocation)
 
@@ -115,6 +119,15 @@ the global envelope, exit taxonomy, authorization or transport behavior.
 | sync | idempotent local re-materialization | immediate |
 | grant / revoke | reversible visibility change | immediate |
 | grant-batch / revoke-batch | bulk reversible visibility change | pre-existing `--dry-run`, exit 0 preview |
+| search / show of a Library skill | read; `show` refreshes the local Library cache | immediate |
+| publish to the Library | new version every agent of the org or project loads | dry-run exit 3 with the plan, then `--execute` |
+| publish inside an agent runtime | none: agents never publish | refused, `LIBRARY_AGENT_CANNOT_PUBLISH`, exit 3 |
+| propose to the Library (new or `--update`) | a draft or a proposal the scope's reviewers are notified of | dry-run exit 3 with the plan, then `--execute` |
+| proposals / proposal | read | immediate |
+| pin a Library skill to an agent | the agent loads and may read the skill in every new session | dry-run exit 3 with the plan, then `--execute` |
+| unpin | reduces what the agent loads | immediate |
+| pin or unpin inside an agent runtime | none: agents never pin | refused, `LIBRARY_AGENT_CANNOT_PIN`, exit 3 |
+| pins / pins `<ref>` | read; refreshes the local pins from the Console | immediate |
 
 `skills install` remains `kind: "mutate"` with
 `requiresConfirmation: true`: it always writes, but confirmation is decided
@@ -133,8 +146,16 @@ per invocation from source kind and overwrite intent.
 | source holds no `SKILL.md` | `SKILL_SOURCE_EMPTY` | 1 |
 | Git clone failed | `SKILL_SOURCE_UNAVAILABLE` (retryable) | 1 |
 | selected skill already installed without `--overwrite` | `SKILL_ALREADY_INSTALLED` (suggests grant or overwrite) | 1 |
-| runtime agent reads a skill outside its allowlist | `SKILL_NOT_AUTHORIZED` (`Skill '<skill>' is not authorized for agent '<agent>'.` + install/grant action) | 1 |
+| runtime agent reads a skill it is not authorized for | `SKILL_NOT_AUTHORIZED` (`Skill '<skill>' is not authorized for agent '<agent>'.` + grant action; `install --source` only for a skill outside Ravi) | 1 |
 | Git install or overwrite without `--execute` | `WRITE_REQUIRES_EXECUTE` + source-appropriate minimal plan | 3 |
+| Library publish or propose without `--execute` | `WRITE_REQUIRES_EXECUTE` + publish or propose plan | 3 |
+| Library publish inside an agent runtime | `LIBRARY_AGENT_CANNOT_PUBLISH` + `ravi skills propose <dir> --scope <scope> --execute` | 3 |
+| Library propose `--update` of another author's or agent's proposal | `LIBRARY_PROPOSAL_NOT_YOURS` | 3 |
+| Library pin without `--execute` | `WRITE_REQUIRES_EXECUTE` + pin plan | 3 |
+| Library pin or unpin inside an agent runtime | `LIBRARY_AGENT_CANNOT_PIN` + `ravi skills pin <ref> --agent <agent> --execute` for the operator | 3 |
+| Library pin or unpin without `--agent` | `USAGE_ERROR` | 2 |
+| malformed Library ref or `--scope`; folder fails a local check; reserved slug | `LIBRARY_REF_INVALID`, `LIBRARY_PACKAGE_INVALID`, `LIBRARY_SLUG_RESERVED` | 2 |
+| Library skill not marked `externalAllowed` in a turn that is not the operator's own; project item outside the agent's view | `LIBRARY_SKILL_EXTERNAL_DENIED`, `LIBRARY_SKILL_OUT_OF_VIEW` | 3 |
 
 ## Domain exceptions and ordering
 
@@ -149,6 +170,9 @@ per invocation from source kind and overwrite intent.
   brake and expose only `skillCount`, never names or content.
 - `grant-batch` and `revoke-batch` intentionally retain the earlier preview
   contract instead of gaining another confirmation spelling.
+
+Library refs, resolution, authorization, cache, proposals and pins are specified in
+`skills/library`; this table only classifies the CLI effects.
 
 ## Internal consumers
 

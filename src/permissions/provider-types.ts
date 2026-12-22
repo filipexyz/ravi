@@ -25,6 +25,7 @@ export interface PermissionProviderCommandAccess {
   requiresContext?: string[];
   resourceId?: string;
   requireConcreteResource?: boolean;
+  retiredLegacyGroups?: string[];
   resourceIdPattern?: string;
   input?: string[];
   redactions?: string[];
@@ -35,7 +36,7 @@ export interface PermissionProviderCommandAccess {
 
 export interface PermissionProviderCliCommandOperation {
   kind: "cli-command";
-  source: "cli" | "tool" | "gateway";
+  source: "cli" | "tool" | "gateway" | "channel-command";
   group: string;
   command: string;
   fullName: string;
@@ -93,6 +94,11 @@ export interface PermissionProvider {
   id: string;
   version: string;
   required: boolean;
+  /**
+   * O provider pode devolver `needs_approval`. Esses providers são consultados
+   * também por `findApprovalRequirement`, fora do curto-circuito da cadeia.
+   */
+  mayRequireApproval?: boolean;
   supports(request: PermissionProviderRequest): boolean;
   authorize(request: PermissionProviderRequest): PermissionProviderDecision;
   materializeCapabilities?(

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { assertAutomationStoreWrite } from "../permissions/user-overlay-automation.js";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { getDb } from "../router/router-db.js";
 import { calculateNextRun, isValidCronExpression } from "../cron/schedule.js";
@@ -136,6 +137,7 @@ export function ensureSessionFollowupTables(): void {
 }
 
 export function createSessionFollowupCadence(input: SessionFollowupCadenceInput): SessionFollowupCadence {
+  assertAutomationStoreWrite("session followup");
   ensureSessionFollowupTables();
   const now = input.now ?? Date.now();
   const id = normalizeId(input.id) ?? `sfup_${randomUUID().replace(/-/g, "").slice(0, 18)}`;
@@ -203,6 +205,10 @@ export function listSessionFollowupCadences(input: SessionFollowupListInput = {}
     where.push("target_type = ?");
     params.push(requireTargetType(input.targetType));
   }
+  if (input.owner) {
+    where.push("owner_type = ? AND owner_id = ?");
+    params.push(input.owner.type, input.owner.id);
+  }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const total = countRows({ db: getDb(), table: "session_followup_cadences", where, params });
   const rows = getDb()
@@ -244,6 +250,8 @@ export function updateSessionFollowupCadenceState(
     now?: number;
   },
 ): SessionFollowupCadence | null {
+  // Pausing is a reduction and always allowed; re-enabling resumes automation.
+  if (input.enabled === true) assertAutomationStoreWrite("session followup");
   ensureSessionFollowupTables();
   const current = getSessionFollowupCadence(id);
   if (!current) return null;
@@ -277,6 +285,7 @@ export function updateSessionFollowupCadence(
   id: string,
   input: SessionFollowupCadenceUpdateInput,
 ): SessionFollowupCadence | null {
+  assertAutomationStoreWrite("session followup");
   ensureSessionFollowupTables();
   const current = getSessionFollowupCadence(id);
   if (!current) return null;
@@ -377,7 +386,11 @@ export function createSessionFollowupRun(input: SessionFollowupRunInput): Sessio
   return { run: rowToRun(row), created: true };
 }
 
-export function listRunnableSessionFollowupRuns(now = Date.now(), limit = 50): SessionFollowupRun[] {
+export function listRunnableSessionFollowupRuns(
+  now = Date.now(),
+  limit = 50,
+  page: { cadenceId?: string; after?: Pick<SessionFollowupRun, "dueAt" | "createdAt" | "id"> } = {},
+): SessionFollowupRun[] {
   ensureSessionFollowupTables();
   const rows = getDb()
     .prepare(
@@ -389,11 +402,24 @@ export function listRunnableSessionFollowupRuns(now = Date.now(), limit = 50): S
           OR (status = 'leased' AND leased_until IS NOT NULL AND leased_until <= ?)
           OR (status = 'failed' AND (next_attempt_at IS NULL OR next_attempt_at <= ?))
         )
-      ORDER BY due_at ASC, created_at ASC
+        AND (? IS NULL OR cadence_id = ?)
+        AND (? IS NULL OR (due_at,created_at,id) > (?,?,?))
+      ORDER BY due_at ASC, created_at ASC, id ASC
       LIMIT ?
       `,
     )
-    .all(now, now, now, Math.max(1, Math.min(500, limit))) as RunRow[];
+    .all(
+      now,
+      now,
+      now,
+      page.cadenceId ?? null,
+      page.cadenceId ?? null,
+      page.after?.id ?? null,
+      page.after?.dueAt ?? null,
+      page.after?.createdAt ?? null,
+      page.after?.id ?? null,
+      Math.max(1, Math.min(500, limit)),
+    ) as RunRow[];
   return rows.map(rowToRun);
 }
 
@@ -438,6 +464,10 @@ export function listSessionFollowupRuns(input: SessionFollowupRunListInput = {})
   if (input.status) {
     where.push("status = ?");
     params.push(requireRunStatus(input.status));
+  }
+  if (input.owner) {
+    where.push("cadence_id IN (SELECT id FROM session_followup_cadences WHERE owner_type = ? AND owner_id = ?)");
+    params.push(input.owner.type, input.owner.id);
   }
   const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const total = countRows({ db: getDb(), table: "session_followup_runs", where, params });

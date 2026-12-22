@@ -20,16 +20,270 @@ on:
       - "LICENSE"
   # Stacked PRs must run the same checks when targeting another feature branch.
   pull_request: {}
+  # The macOS jobs stay off pushes (see `managed-runtime-launcher`); this runs them on demand. A manual
+  # run shares the `ci-<ref>` group below with pushes, where only one run waits: a pending push and a
+  # pending manual run replace each other. It never publishes: no workflow publishes from a CI run.
+  workflow_dispatch: {}
 
+# Every job only checks out and uploads artifacts, so the token needs read access to contents and nothing else.
+permissions:
+  contents: read
+
+# A manual run has its own group, so it never replaces (or is replaced by) the push run that gates `@next`,
+# and a newer manual run of the same ref supersedes the older one instead of queueing behind it.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'auto' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
 
 jobs:
-  quality-gate:
-    name: Quality Gate
-    runs-on: ubuntu-latest
+  # Which of the jobs that are NOT part of `Quality Gate` a pull request needs. It only reads the list of changed
+  # files (no install), so it costs a few seconds, and it only ever turns work OFF for those jobs: a push, a manual
+  # run or any doubt (no diff, an error) runs them all. The required path lists are the ones of the merge rule in
+  # `quality/ci-gates`; a job skipped here is a job whose files the pull request does not touch.
+  changes:
+    name: Which extra jobs this change needs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sdk-node18: ${{ steps.paths.outputs.sdk-node18 }}
+      launcher: ${{ steps.paths.outputs.launcher }}
+      preload: ${{ steps.paths.outputs.preload }}
+      docs-only: ${{ steps.paths.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      - name: Match changed files against each job's paths
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          all() { { echo "sdk-node18=true"; echo "launcher=true"; echo "preload=true"; echo "docs-only=false"; } >> "$GITHUB_OUTPUT"; }
+          if [ "$EVENT" != "pull_request" ]; then all; exit 0; fi
+          # The merge commit of a pull request has the base as first parent: the diff is the pull request's own.
+          # `--no-renames`: a file moved INTO a documentation path is a deletion of code plus an addition, and both paths count.
+          if ! files=$(git diff --name-only --no-renames HEAD^1 HEAD 2>/dev/null) || [ -z "$files" ]; then all; exit 0; fi
+          echo "$files"
+          common='^(\.github/workflows/ci\.yml|package\.json|bun\.lock|tsconfig[^/]*\.json)$'
+          match() { if echo "$files" | grep -Eq "$1|$common"; then echo true; else echo false; fi; }
+          launcher='^(src/daemon-stdin|src/cli/(operator-runtime|env-file)|src/utils/(account-home|paths)|src/managed-runtime|src/pm2|src/runtime-process-identity|src/db/state-boundary|src/threads/schema-fence|src/test/retained-|scripts/test-(retained-preload|direct-interrupted-retention))'
+          preload='^(src/daemon-stdin|src/cli/(operator-runtime|env-file)|src/utils/(account-home|paths)|src/managed-runtime|src/pm2|src/runtime-process-identity|src/db/state-boundary|src/threads/schema-fence|src/test/|scripts/test-(retained-preload|direct-interrupted-retention))'
+          # Documentation only: EVERY changed file is a markdown file in one of these places, and nothing else. A single
+          # file outside the list (code, JSON, a workflow, the lockfile, a script, a fixture) runs every job as before.
+          # Skills and specs are here because they are read by tests: those run in `docs-tests`.
+          # The list lives in `.github/docs-only-paths.regex`, the one definition: line 1 is the allowed paths, line 2 the
+          # paths that are NEVER documentation (CI itself, the lockfile and scripts). `src/ci/docs-fast-path.ts` and the
+          # tests read the same file. It is read from the BASE commit (`HEAD^1`), not from the pull request: a pull request
+          # cannot widen its own rule, and a base without the file (before this rule exists) means no fast path.
+          rules=$(git show HEAD^1:.github/docs-only-paths.regex 2>/dev/null) || rules=''
+          docs=$(echo "$rules" | sed -n 1p)
+          never=$(echo "$rules" | sed -n 2p)
+          # A symlink (mode 120000, before or after) is never documentation: a `*.md` link can point at code.
+          if git diff --raw --no-renames HEAD^1 HEAD 2>/dev/null | awk '{print $1, $2}' | grep -Eq '(^|[: ])120000( |$)'; then symlink=true; else symlink=false; fi
+          if [ -z "$docs" ] || [ -z "$never" ] || [ "$symlink" = true ] || echo "$files" | grep -Eq "$never" || echo "$files" | grep -Evq "$docs"; then docs_only=false; else docs_only=true; fi
+          {
+            echo "sdk-node18=$(match '^packages/ravi-os-sdk/')"
+            echo "launcher=$(match "$launcher")"
+            echo "preload=$(match "$preload")"
+            echo "docs-only=$docs_only"
+          } >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+
+
+  # The four short gated jobs of one run (ratchet and policy, build/typecheck/lint, runtime checks, the WhatsApp
+  # sidecar) run as steps of one job: they share one checkout and one `bun install`, and a run asks for 3 jobs
+  # fewer, which matters because the plan runs 20 jobs at once. Every check still runs for the same code, and a
+  # failed step does not hide the later ones (`!cancelled()`), so one run still reports every failing check.
+  fast-checks:
+    name: Ratchet, build, runtime checks and WhatsApp sidecar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # The immutable ratchet anchor is outside dev's history. Keep it reachable
+      # via this tag and require that tag explicitly, even with full history.
+      - name: Fetch error cause baseline anchor
+        run: git fetch --no-tags origin refs/tags/error-cause-baseline:refs/tags/error-cause-baseline
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.11"
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: sidecars/whatsapp/go.mod
+          cache-dependency-path: sidecars/whatsapp/go.sum
+
+      - name: Isolate Ravi state
+        run: echo "RAVI_STATE_DIR=$RUNNER_TEMP/ravi-ci-state" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        id: install
+        run: bun install --frozen-lockfile
+
+      - name: Error cause ratchet
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: |
+          bun node_modules/typescript/bin/tsc --noEmit --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --types bun-types scripts/error-cause-scan.ts scripts/error-cause-scan.test.ts
+          bun test scripts/error-cause-scan.test.ts
+          bun scripts/error-cause-scan.ts
+        env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          # PR synchronize.before is the old head and may disappear after rebase.
+          ERROR_CAUSE_BASE_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          ERROR_CAUSE_HEAD_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      # The inventory is generated, not versioned: a checked-in copy conflicted on
+      # almost every merge. Read it here.
+      - name: Upload error cause inventory
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: error-cause-inventory
+          path: design/error-cause-inventory.md
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # The quality policy is diff-based and must evaluate the pull request delta.
+      # Push events on long-lived branches can include merge commits or branch
+      # divergence that make `origin/<base>...HEAD` much broader than the change
+      # being validated; build/typecheck/test still run for those pushes.
+      - name: Quality policy (specs + coverage)
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' && github.event_name == 'pull_request' }}
+        run: bun src/ci/run-quality-gate.ts
+        env:
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+          # Reverts delete a feature and its focused tests, so the coverage gate
+          # would never see a test in the diff. This is an explicit signal, opt-in
+          # per PR via the `revert` label or a `revert` title prefix. It only
+          # exempts the focused-coverage check; every other gate is unchanged.
+          QUALITY_GATE_REVERT: ${{ contains(github.event.pull_request.labels.*.name, 'revert') || startsWith(github.event.pull_request.title, 'revert') }}
+
+      - name: Build
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: bun run build
+
+      - name: Typecheck
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: bun run typecheck
+
+      - name: Lint
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: bun run lint
+
+
+      - name: Test shutdown failure propagation
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: >-
+          bun --no-env-file test --preload ./src/test/isolated-runtime-preload.ts
+          src/runtime/shutdown.test.ts src/db/close-all.test.ts src/knowledge/runners.test.ts
+          src/gateway-drain.test.ts src/adapters/session-adapter-bus.test.ts
+          src/leader/shutdown.test.ts src/cli/host-cli-gateway.test.ts
+          src/nats-shutdown.test.ts src/cron/runner-shutdown.test.ts
+          src/triggers/__tests__/runner-shutdown.test.ts src/work-objects/nats-shutdown.test.ts
+
+      - name: Test state ownership
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: bun test src/router/state-boundary.test.ts src/db/schema-owner.test.ts src/db/schema-lock.test.ts src/db/journal-mode-retry.test.ts src/cli/commands/daemon-schema-cutover.test.ts src/test/ravi-state.test.ts
+
+      - name: Test direct interruption with retained memory state
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: bun --no-env-file run test:runtime-direct-interrupted
+
+      - name: Retain direct interruption evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: direct-interrupted-retained-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .ravi-test-artifacts/direct-interrupted/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # The package check resolves the sidecar path with the same module the runner uses (a plain TypeScript file with no
+      # dependencies), so it needs bun but not an install.
+      - name: Format, vet and test the WhatsApp sidecar
+        if: ${{ !cancelled() }}
+        working-directory: sidecars/whatsapp
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race -count=1 ./...
+
+      # The release ships these binaries inside the npm package, so CI builds exactly what the release builds: every
+      # target, with the GPL-3.0 text, the license files and SOURCE.md, then proves the tarball carries them and that the
+      # packaged binary of this runner runs. The sizes it prints are the cost of shipping the four platforms.
+      - name: Build every release target with its licenses
+        if: ${{ !cancelled() }}
+        run: bash scripts/build-whatsapp-sidecar.sh
+
+      - name: Verify the npm package carries the sidecar
+        if: ${{ !cancelled() }}
+        run: bash scripts/verify-whatsapp-sidecar-package.sh
+
+  # The shards are slices of the `test` script (see `test:shard-N` in
+  # package.json). `bun run test` runs all four, so local pre-push and CI cover
+  # the same set; src/ci/quality-gate-shards.test.ts fails if they ever diverge.
+  tests:
+    name: Tests / shard ${{ matrix.shard }}
+    # A documentation-only pull request runs `docs-tests` instead (see `changes`); `Quality Gate` requires exactly one of the two.
+    needs: changes
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+
+    steps:
+      # Full history and tags: the fence adoption tests read legacy tags
+      # (e.g. v3.261113.2) and fail with LEGACY_TAG_MISSING in a shallow clone.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.11"
+
+      - name: Isolate Ravi state
+        run: echo "RAVI_STATE_DIR=$RUNNER_TEMP/ravi-ci-state" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Shard 5 runs `src/channels/`, whose outbound recovery suite starts a real nats-server (it fails, never skips, without one).
+      - name: Install a pinned NATS server
+        if: matrix.shard == 5
+        env:
+          NATS_VERSION: "2.12.5"
+          NATS_SHA256: "f1967bea3fbf6c86273f1a2edf5be65165d795716ae1ac2a14824f19cdc35c20"
+        run: |
+          archive="nats-server-v${NATS_VERSION}-linux-amd64.tar.gz"
+          curl -sSfL --retry 3 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/$archive" "https://github.com/nats-io/nats-server/releases/download/v${NATS_VERSION}/$archive"
+          echo "${NATS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "NATS_SERVER_BIN=$RUNNER_TEMP/nats-server-v${NATS_VERSION}-linux-amd64/nats-server" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: bun run test:shard-${{ matrix.shard }}
+
+  # The tests that read the markdown files a documentation-only pull request can change (skills, specs, plugin
+  # docs). It runs ONLY when `changes` says every changed file is such a markdown file; any other change runs the
+  # full `tests` shards, `swift` and `whatsapp-native-loop` instead. `Quality Gate` requires one side or the other.
+  docs-tests:
+    name: Docs tests (skills and specs)
+    needs: changes
+    if: ${{ needs.changes.outputs.docs-only == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v5
@@ -40,27 +294,217 @@ jobs:
         with:
           bun-version: "1.3.11"
 
+      - name: Isolate Ravi state
+        run: echo "RAVI_STATE_DIR=$RUNNER_TEMP/ravi-ci-state" >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Build
-        run: bun run build
+      - name: Docs tests
+        run: bun run test:docs
 
-      - name: Typecheck
-        run: bun run typecheck
+  swift:
+    name: Swift SDK
+    needs: changes
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
 
-      - name: Test
-        run: bun run test
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.11"
+
+      - name: Isolate Ravi state
+        run: echo "RAVI_STATE_DIR=$RUNNER_TEMP/ravi-ci-state" >> "$GITHUB_ENV"
+
+      - name: Set up Swift
+        uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a # v2.4.0
+        with:
+          swift-version: "6.2.1"
 
       - name: Test Swift SDK
-        run: bun run test:swift-sdk
+        run: |
+          swift --version
+          bun run test:swift-sdk
 
-      # The quality gate is diff-based and must evaluate the pull request delta.
-      # Push events on long-lived branches can include merge commits or branch
-      # divergence that make `origin/<base>...HEAD` much broader than the change
-      # being validated; build/typecheck/test still run for those pushes.
-      - name: Quality Gate (specs + coverage)
-        if: github.event_name == 'pull_request'
-        run: bun src/ci/run-quality-gate.ts
+
+  # The full loop of a native WhatsApp line: every Ravi component real (router and chat databases, the daemon side
+  # with its prompt stream, session dispatcher and gateway, the channel runner with the `whatsapp` driver, the backend,
+  # the outbound consumer and the media router), and only the WhatsApp server fake. The two sides talk over a real
+  # NATS server with JetStream, pinned here by version and checksum. No native WhatsApp change merges without it.
+  whatsapp-native-loop:
+    name: WhatsApp native full loop
+    needs: changes
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.11"
+
+      - name: Isolate Ravi state
+        run: echo "RAVI_STATE_DIR=$RUNNER_TEMP/ravi-ci-state" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install a pinned NATS server
         env:
-          GITHUB_BASE_REF: ${{ github.base_ref }}
+          NATS_VERSION: "2.12.5"
+          NATS_SHA256: "f1967bea3fbf6c86273f1a2edf5be65165d795716ae1ac2a14824f19cdc35c20"
+        run: |
+          archive="nats-server-v${NATS_VERSION}-linux-amd64.tar.gz"
+          curl -sSfL --retry 3 --retry-all-errors --retry-delay 2 -o "$RUNNER_TEMP/$archive" "https://github.com/nats-io/nats-server/releases/download/v${NATS_VERSION}/$archive"
+          echo "${NATS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "NATS_SERVER_BIN=$RUNNER_TEMP/nats-server-v${NATS_VERSION}-linux-amd64/nats-server" >> "$GITHUB_ENV"
+
+      - name: Full loop
+        run: bun run test:whatsapp-native-loop
+
+  quality-gate:
+    name: Quality Gate
+    # Always run: a skipped gate counts as passing for a required check, so the
+    # gate must run and fail by itself when any dependency did not succeed.
+    if: always()
+    needs: [changes, fast-checks, tests, swift, whatsapp-native-loop, docs-tests]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Require every gated job to succeed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        # `changes` and `fast-checks` always succeed. Then exactly one side: a documentation-only pull request
+        # (`docs-only == "true"`, decided from the list of changed files) needs `docs-tests` and skips `tests`,
+        # `swift` and `whatsapp-native-loop`; every other run (and any doubt: `docs-only` empty or not "true") needs
+        # all three of those to succeed and skips `docs-tests`. A skipped job on the wrong side fails the gate.
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e '
+            (.changes.outputs["docs-only"] // "") as $docs
+            | length == 6
+            and .changes.result == "success"
+            and .["fast-checks"].result == "success"
+            and (if $docs == "true"
+                 then .["docs-tests"].result == "success"
+                      and .tests.result == "skipped" and .swift.result == "skipped"
+                      and .["whatsapp-native-loop"].result == "skipped"
+                 else .["docs-tests"].result == "skipped"
+                      and .tests.result == "success" and .swift.result == "success"
+                      and .["whatsapp-native-loop"].result == "success"
+                 end)' > /dev/null
+
+  managed-runtime-launcher:
+    name: Managed runtime launcher / ${{ matrix.os }}
+    needs: changes
+    if: needs.changes.outputs.launcher == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # A hosted macOS runner is sometimes never assigned: the job sits queued with no runner and
+        # no steps, and is cancelled after exactly 15 minutes, which turns the whole run on `dev`
+        # red (7 macOS jobs in 6 push runs on 18-19/11/2026, runs 44306357454 to 44579877250; the
+        # same jobs take 14-40 s when a runner exists). Pushes to dev/main therefore stay on Linux;
+        # pull requests and manual runs keep macOS. Neither macOS job is part of `Quality Gate`, and
+        # the CLI release (`release-signed.yml`) is a manual dispatch that runs no macOS test job:
+        # see the merge rule in quality/ci-gates.
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.11"
+      - name: Install locked dependencies and the regression PM2 version
+        run: |
+          bun install --frozen-lockfile
+          bun add -g pm2@6.0.14
+      - name: Verify package replacement and restart with real isolated PM2
+        env:
+          RAVI_REQUIRE_PM2_TEST: "1"
+          RAVI_STATE_DIR: ${{ runner.temp }}/ravi-launcher-tests
+        run: |
+          command -v pm2
+          command -v openssl
+          bun test --timeout 30000 src/daemon-stdin.test.ts src/cli/operator-runtime.test.ts src/utils/account-home.test.ts
+          bun test --timeout 30000 src/pm2-env-allowlist.test.ts
+
+  retained-preload:
+    name: Retained preload guard contracts
+    # macOS only, so a push to dev/main would wait on the hosted macOS queue and be cancelled after
+    # 15 minutes whenever no runner is assigned. Pull requests and manual runs still run it.
+    needs: changes
+    if: github.event_name != 'push' && needs.changes.outputs.preload == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.11"
+      - name: Test guard contracts behind an independent OS network boundary
+        run: bun --no-env-file run test:retained-preload
+      - name: Retain guard evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retained-preload-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .ravi-test-artifacts/retained-preload/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  sdk-node18-platform:
+    name: SDK emitted package / Node ${{ matrix.node }}
+    needs: changes
+    if: needs.changes.outputs.sdk-node18 == 'true'
+    runs-on: ubuntu-latest
+    container: node:${{ matrix.node }}-bullseye
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["18.0.0", "18.20.8"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.11"
+
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Emit the SDK package only
+        working-directory: packages/ravi-os-sdk
+        run: bun run build
+
+      - name: Consume published files through public package exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk_consumer=$(mktemp -d "$RUNNER_TEMP/ravi-sdk-node18-XXXXXX")
+          sdk_package="$sdk_consumer/node_modules/@ravi-os/sdk"
+          mkdir -p "$sdk_package"
+          cp packages/ravi-os-sdk/package.json packages/ravi-os-sdk/README.md "$sdk_package/"
+          cp -R packages/ravi-os-sdk/dist packages/ravi-os-sdk/platform "$sdk_package/"
+          ln -s "$GITHUB_WORKSPACE/node_modules/zod" "$sdk_consumer/node_modules/zod"
+          cp packages/ravi-os-sdk/tests/platform-handoff.mjs "$sdk_consumer/consumer.mjs"
+          node "$sdk_consumer/consumer.mjs" --expect-node=${{ matrix.node }} --artifacts="$GITHUB_WORKSPACE/.ravi-test-artifacts/sdk-node18"
+
+      - name: Retain SDK platform results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-node18-${{ matrix.node }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .ravi-test-artifacts/sdk-node18/result.json
+          if-no-files-found: error
+          retention-days: 7

@@ -20,17 +20,26 @@
 - Isolated remote `media send` failures with `MEDIA_SEND_FAILED`,
   `OMNI_AUTH_FAILED`, or `FILE_NOT_FOUND` MUST keep the code and replace the
   remote message / `suggestedAction` with the local catalog copy. Generic
-  `COMMAND_FAILED` MUST stay `Remote command failed.` Remote text, keys, and
-  URLs MUST be absent. The same catalog code on another `op` MUST NOT receive
-  media copy.
+  `COMMAND_FAILED` MUST stay `Remote command failed.` The normalized original
+  cause and typed provider/status/code context MUST remain readable. Embedded
+  credentials and raw provider payloads MUST be absent. The same catalog code
+  on another `op` MUST NOT receive media copy.
+- A nested Omni delivery error MUST preserve its provider code, status and
+  failure reason in the normalized diagnostic, without an embedded instance
+  token. A 422 gateway wrapper MUST NOT replace that diagnostic.
 - `media send --execute` MUST authenticate the spawned Omni CLI with the same
   `apiUrl`/`apiKey` `resolveOmniConnection()` would give the Ravi Omni client,
   including writing that key into `servers.list.default` via `OMNI_CONFIG_DIR`
   so a stale server entry cannot win.
+- `media send --execute` MUST run an `omni` that is not on the PATH when
+  `OMNI_CLI_PATH` or the global bun bin holds it, with that binary's directory
+  first on the child's PATH (`src/cli/omni-executable.test.ts`, and the two
+  `sendMediaWithOmniCli` cases in `src/cli/media-send.test.ts`). Reverting the
+  spawn to a bare `omni` with the PATH untouched MUST fail them.
 - The sessions builder `buildCurrentSessionMediaSendCommand` MUST render
   `ravi media send "<file-path>" --execute`.
 - The `sendCommand` field returned by `image generate` and `audio generate`
   MUST include `--execute`.
-- `bun test src/cli/commands/media-json.test.ts src/cli/media-send.test.ts src/cli/media-send-auth.test.ts src/cli/media-send-access.test.ts src/cli/remote-gateway.test.ts src/omni-config.test.ts`
+- `bun test src/cli/commands/media-json.test.ts src/cli/media-send.test.ts src/cli/media-send-auth.test.ts src/cli/media-send-access.test.ts src/cli/omni-executable.test.ts src/cli/remote-gateway.test.ts src/omni-config.test.ts`
   SHOULD pass after any change to the media contract, Omni CLI auth wiring, or
   isolated remote projection.

@@ -60,6 +60,8 @@ Phase 1.
 - The native client MUST NOT execute `sde`, import SDE modules, read SDE credential/token files, or alter the legacy SDE code or runtime.
 - Phase 1 MUST NOT implement OAuth consent/callback/token refresh, use a real token, or perform an authenticated live request.
 - Missing credentials MUST fail closed before `fetch`, with an actionable broker configuration error that contains no secret value or secret path.
+- A broker refusal (any code other than `connection_not_found`, `secret_unavailable`, `backend_unavailable`) MUST reach the caller as `YouTubeCredentialRefusal` with the broker's code, detail and approval cause; the `yt` commands answer it as `YOUTUBE_CREDENTIAL_<CODE>`, exit 3, with a next step that follows the cause.
+- The client's reads (its GET actions) MUST be declared to the broker as YouTube reads (`src/apps/youtube/provider-reads.ts`); its writes stay sensitive and fail in an agent turn.
 - `health` MUST inspect only local credential metadata; it MUST report `authenticated: false` and `externalCheckPerformed: false` until a later authenticated proof phase.
 - Every CLI command MUST declare `@CommandAccess`, a typed `@Returns`, `--json`, and agent-usable help with official-source pointers.
 - Read operations MUST use `youtube:read`; Analytics MUST use `youtube:analytics:read`; captions list/download MUST use `youtube:captions:read` because Google requires an elevated edit-capable scope.

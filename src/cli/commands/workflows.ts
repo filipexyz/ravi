@@ -1,8 +1,10 @@
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import "reflect-metadata";
 import { readFileSync, rmSync } from "node:fs";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
 import { ContractError, contractDryRun, contractFail, pickFields, suggestSimilar } from "../agent-contract.js";
 import { fail } from "../context.js";
+import { resolveCallerPath } from "../caller-cwd.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import {
   WorkflowSpecDefinitionSchema,
@@ -45,7 +47,11 @@ function parseWorkflowDefinition(definition?: string, filePath?: string) {
   if (definition?.trim() && filePath?.trim()) {
     fail("Use either --definition or --file, not both.");
   }
-  const raw = definition?.trim() ? definition : filePath?.trim() ? readFileSync(filePath.trim(), "utf-8") : null;
+  const raw = definition?.trim()
+    ? definition
+    : filePath?.trim()
+      ? readFileSync(resolveCallerPath(filePath, "read"), "utf-8")
+      : null;
   if (!raw) {
     fail("Provide --definition '<json>' or --file <path>.");
   }
@@ -115,11 +121,14 @@ function failWorkflowSpecNotFound(op: string, specId: string, asJson?: boolean):
     .slice(0, 40)
     .flatMap((spec) => [spec.id, spec.title]);
   contractFail(op, "WORKFLOW_SPEC_NOT_FOUND", `Workflow spec not found: ${specId}`, {
-    asJson,
-    details: {
-      suggestedAction: "Check the spec id (see suggestions; list with: ravi workflows specs list --json)",
-      suggestions: suggestSimilar(specId, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: "Check the spec id (see suggestions; list with: ravi workflows specs list --json)",
+        suggestions: suggestSimilar(specId, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`Workflow spec not found: ${specId}`, { operation: op }),
   });
 }
 
@@ -128,11 +137,14 @@ function failWorkflowRunNotFound(op: string, runId: string, asJson?: boolean): n
     .slice(0, 40)
     .flatMap((run) => [run.id, run.title]);
   contractFail(op, "WORKFLOW_RUN_NOT_FOUND", `Workflow run not found: ${runId}`, {
-    asJson,
-    details: {
-      suggestedAction: "Check the workflow run id (see suggestions; list with: ravi workflows runs list --json)",
-      suggestions: suggestSimilar(runId, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: "Check the workflow run id (see suggestions; list with: ravi workflows runs list --json)",
+        suggestions: suggestSimilar(runId, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`Workflow run not found: ${runId}`, { operation: op }),
   });
 }
 
@@ -140,11 +152,14 @@ function failWorkflowNodeNotFound(op: string, runId: string, nodeKey: string, as
   const details = getWorkflowRunDetails(runId);
   const candidates = (details?.nodes ?? []).flatMap((node) => [node.specNodeKey, node.label ?? ""]);
   contractFail(op, "WORKFLOW_NODE_NOT_FOUND", `Workflow node not found in run ${runId}: ${nodeKey}`, {
-    asJson,
-    details: {
-      suggestedAction: "Check the node key (see suggestions; inspect with: ravi workflows runs show <run-id> --json)",
-      suggestions: suggestSimilar(nodeKey, candidates),
+    ...{
+      asJson,
+      details: {
+        suggestedAction: "Check the node key (see suggestions; inspect with: ravi workflows runs show <run-id> --json)",
+        suggestions: suggestSimilar(nodeKey, candidates),
+      },
     },
+    diagnostic: errorDiagnostic(`Workflow node not found in run ${runId}: ${nodeKey}`, { operation: op }),
   });
 }
 
@@ -181,8 +196,11 @@ function rethrowWorkflowCommandError(op: string, error: unknown, asJson?: boolea
   const task = /^Task not found: (.+)$/.exec(message);
   if (task?.[1]) {
     contractFail(op, "TASK_NOT_FOUND", message, {
-      asJson,
-      details: { suggestedAction: "Check the task id (list with: ravi tasks list --json)" },
+      ...{
+        asJson,
+        details: { suggestedAction: "Check the task id (list with: ravi tasks list --json)" },
+      },
+      diagnostic: errorDiagnostic(error, { operation: op }),
     });
   }
   fail(message);
@@ -341,8 +359,8 @@ export class WorkflowRunCommands {
 
       if (execute !== true) {
         // Write brake (Manual v2 7.8): starting a run instantiates real node
-        // runs that gate coordinated work (same class as `projects workflows
-        // start`), so dry-run by default and exit 3 before any write.
+        // runs that gate coordinated work, so dry-run by default and exit 3
+        // before any write.
         contractDryRun(
           "workflows runs start",
           {

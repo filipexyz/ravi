@@ -49,6 +49,7 @@ mock.module("../../router/router-db.js", () => ({
   dbListSettings: () => ({ ...settingsStore }),
   dbGetAgent: (id: string) => (id === "main" || id === "sales" ? { id } : null),
   dbListAgents: () => [{ id: "main" }, { id: "sales" }],
+  dbGetInstance: (name: string) => (name === "wa-main" ? { name: "wa-main", channel: "whatsapp" } : null),
   DmScopeSchema: {
     options: ["main", "per-peer", "per-channel-peer", "per-account-channel-peer"],
     safeParse: (value: string) =>
@@ -58,7 +59,18 @@ mock.module("../../router/router-db.js", () => ({
   },
 }));
 
+let scopeEnforced = false;
+// The agent id of the scope: an admin agent by default; null is the operator's own terminal (no turn, no agent).
+let scopeAgentId: string | null = "some-admin-agent";
+const actualScopeModule = await import("../../permissions/scope.js");
+mock.module("../../permissions/scope.js", () => ({
+  ...actualScopeModule,
+  getScopeContext: () => (scopeAgentId ? { agentId: scopeAgentId } : {}),
+  isScopeEnforced: () => scopeEnforced,
+}));
+
 const { SettingsCommands } = await import("./settings.js");
+const { knowledgeSettings } = await import("../../knowledge/settings.js");
 const { ContractError } = await import("../agent-contract.js");
 const { getCommandAccessMetadata } = await import("../decorators.js");
 
@@ -81,7 +93,62 @@ function captureLogs(run: () => void): string {
 describe("SettingsCommands", () => {
   beforeEach(() => {
     settingsStore = {};
+    scopeEnforced = false;
+    scopeAgentId = "some-admin-agent";
     emitMock.mockClear();
+  });
+
+  it("requires superadmin to set or delete permissions.* settings", () => {
+    scopeEnforced = true;
+    settingsStore = { "permissions.provider_ids": "operator-control,context-capabilities" };
+    const commands = new SettingsCommands();
+
+    expect(() => commands.set("permissions.provider_ids", "external-authority")).toThrow(/superadmin/);
+    expect(() => commands.set("permissions.external_authority.pubkey", "/tmp/k.pem")).toThrow(/superadmin/);
+    expect(() => commands.delete("permissions.provider_ids", false, true)).toThrow(/superadmin/);
+    expect(settingsStore["permissions.provider_ids"]).toBe("operator-control,context-capabilities");
+
+    scopeEnforced = false;
+    captureLogs(() => commands.set("permissions.provider_ids", "external-authority"));
+    expect(settingsStore["permissions.provider_ids"]).toBe("external-authority");
+  });
+
+  it("refuses any permissions.source.* key to a scoped caller, for set and delete (the prefix guard)", () => {
+    scopeEnforced = true;
+    settingsStore = {};
+    const commands = new SettingsCommands();
+
+    for (const area of ["turn", "gateway", "credentials", "automation", "owner", "writes"]) {
+      const key = `permissions.source.${area}`;
+      expect(() => commands.set(key, "source")).toThrow(/superadmin/);
+      expect(() => commands.delete(key, false, true)).toThrow(/superadmin/);
+      expect(settingsStore[key]).toBeUndefined();
+    }
+  });
+
+  it("keeps the no-owner grace period for the installation owner: an admin agent can neither stretch it nor reset its clock", () => {
+    const commands = new SettingsCommands();
+    settingsStore = { "permissions.no_owner.since": "1764000000000" };
+
+    // An agent that holds admin (the scope is not enforced) is still not the owner: it can neither stretch the grace
+    // period or reset its clock.
+    for (const key of ["permissions.no_owner.grace_days", "permissions.no_owner.since"]) {
+      expect(() => commands.set(key, "365")).toThrow(/only the installation owner/);
+      expect(() => commands.delete(key, false, true)).toThrow(/only the installation owner/);
+    }
+    expect(settingsStore["permissions.no_owner.since"]).toBe("1764000000000");
+    expect(settingsStore["permissions.no_owner.grace_days"]).toBeUndefined();
+
+    // The operator at the host terminal (no turn, no agent) may.
+    scopeAgentId = null;
+    captureLogs(() => commands.set("permissions.no_owner.grace_days", "30"));
+    expect(settingsStore["permissions.no_owner.grace_days"]).toBe("30");
+  });
+
+  it("rejects unknown permission provider ids", () => {
+    expect(() => new SettingsCommands().set("permissions.provider_ids", "operator-control,nao-existe")).toThrow(
+      /nao-existe/,
+    );
   });
 
   it("hides legacy account settings from the default list output", () => {
@@ -108,7 +175,7 @@ describe("SettingsCommands", () => {
       new SettingsCommands().list(true);
     });
 
-    expect(output).toContain("Settings (18 returned of 18, limit 50, offset 0):");
+    expect(output).toContain("Settings (31 returned of 31, limit 50, offset 0):");
     expect(output).toContain("account.main.dmPolicy: pairing");
     expect(output).toContain("section: legacy");
   });
@@ -145,6 +212,16 @@ describe("SettingsCommands", () => {
     expect(output).toContain("runtime.defaultModel: opus");
   });
 
+  it("registers the disk bands and refuses a value that is not a positive number of GiB", () => {
+    const output = captureLogs(() => {
+      new SettingsCommands().list(true);
+    });
+    expect(output).toContain("disk.warn_free_gib");
+    expect(output).toContain("disk.critical_free_gib");
+    expect(() => new SettingsCommands().set("disk.warn_free_gib", "abc")).toThrow("positive number of GiB");
+    expect(() => new SettingsCommands().set("disk.critical_free_gib", "0")).toThrow("positive number of GiB");
+  });
+
   it("registers a strict global model-broker-required switch", () => {
     const commands = new SettingsCommands();
     expect(() => commands.set("runtime.model_broker.required", "yes")).toThrow(/true, false/);
@@ -177,6 +254,53 @@ describe("SettingsCommands", () => {
       "Legacy setting shadowed by instances: account.main.dmPolicy. Use `ravi instances set main dmPolicy <value>` instead.",
     );
     expect(settingsStore["account.main.dmPolicy"]).toBeUndefined();
+  });
+
+  it("refuses connectors.mode.* keys, which only `ravi connectors mode` sets behind its brake", () => {
+    const commands = new SettingsCommands();
+
+    expect(() => commands.set("connectors.mode.main.google", "shared")).toThrow(
+      "connectors.mode.main.google is set with `ravi connectors mode <agent> <provider> <owner|person-asking|shared>`, not settings set.",
+    );
+    expect(settingsStore["connectors.mode.main.google"]).toBeUndefined();
+  });
+
+  it("refuses to delete connectors.mode.* keys, which only `ravi connectors mode` changes", () => {
+    settingsStore["connectors.mode.main.google"] = "person_asking";
+    const commands = new SettingsCommands();
+
+    for (const execute of [false, true]) {
+      expect(() => commands.delete("connectors.mode.main.google", false, execute)).toThrow(
+        "connectors.mode.main.google is changed with `ravi connectors mode <agent> <provider> owner`, not settings delete.",
+      );
+    }
+    expect(settingsStore["connectors.mode.main.google"]).toBe("person_asking");
+  });
+
+  it("registers the knowledge.* keys with validators", () => {
+    const commands = new SettingsCommands();
+    expect(() => commands.set("knowledge.digest.time", "8h")).toThrow(/knowledge.digest.time/);
+    expect(() => commands.set("knowledge.owner.target", "whatsapp:wa-main")).toThrow(/knowledge.owner.target/);
+    expect(() => commands.set("knowledge.owner.target", "whatsapp:ghost:5511999")).toThrow(/ghost/);
+    expect(() => commands.set("knowledge.contactMemory.agents", "main,ghost")).toThrow(/ghost/);
+    expect(() => commands.set("knowledge.curator.agent", "ghost")).toThrow(/ghost/);
+    expect(() => commands.set("knowledge.digest.timezone", "Mars/Olympus")).toThrow(/timezone/);
+    for (const bad of ['["a.com"]', '{"wa-main":"a.com"}', '{"wa-main":["not a host"]}', '{"ghost":["a.com"]}']) {
+      expect(() => commands.set("knowledge.egress.allow", bad)).toThrow(/knowledge.egress.allow/);
+    }
+    expect(Object.keys(settingsStore)).toEqual([]);
+
+    captureLogs(() => {
+      commands.set("knowledge.digest.time", "07:30");
+      commands.set("knowledge.owner.target", "whatsapp:wa-main:5511999999999");
+      commands.set("knowledge.contactMemory.agents", "main,sales");
+      commands.set("knowledge.egress.allow", '{"wa-main":["example.com"]}');
+    });
+    expect(knowledgeSettings().egressAllow("wa-main")).toEqual(["example.com"]);
+    expect(knowledgeSettings().contactMemoryAgents).toEqual(["main", "sales"]);
+    expect(knowledgeSettings().digestTime).toBe("07:30");
+    const listed = captureLogs(() => commands.list(false, true));
+    expect(listed).toContain("knowledge.egress.allow");
   });
 });
 

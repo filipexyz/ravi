@@ -37,6 +37,9 @@ interface GhPr {
   isDraft?: boolean;
   headRefOid?: string;
   headRefName?: string;
+  mergeable?: string;
+  baseRefName?: string;
+  baseRefOid?: string;
 }
 
 interface GhRun {
@@ -59,6 +62,20 @@ interface GhWorld {
   prs: GhPr[];
   runs: GhRun[];
   departed: GhDeparted[];
+  comments?: { issue?: GhIssueComment[]; review?: GhReviewComment[] };
+}
+
+interface GhIssueComment {
+  id: number;
+  body?: string;
+  html_url?: string;
+  issue_url?: string;
+  updated_at?: string;
+  user?: { login?: string };
+}
+
+interface GhReviewComment extends Omit<GhIssueComment, "issue_url"> {
+  pull_request_url?: string;
 }
 
 /**
@@ -66,8 +83,8 @@ interface GhWorld {
  * implementação pedir um campo novo, o teste falha aqui em vez de silenciosamente
  * receber `undefined` — foi assim que `headBranch` ficou vazio por semanas.
  */
-function fakeGh(world: GhWorld): (args: string[]) => string {
-  return (args: string[]) => {
+function fakeGh(world: GhWorld): (args: string[]) => Promise<string> {
+  return async (args: string[]) => {
     const [group, command] = args;
     if (group === "pr" && command === "list") {
       const json = args[args.indexOf("--json") + 1] ?? "";
@@ -81,21 +98,49 @@ function fakeGh(world: GhWorld): (args: string[]) => string {
       return JSON.stringify(found);
     }
     if (group === "run" && command === "list") return JSON.stringify(world.runs);
+    if (group === "api") {
+      // Só o que o poller pede: comentários recentes do repo.
+      const endpoint = command ?? "";
+      expect(endpoint.startsWith(`repos/${REPO}/`)).toBe(true);
+      const comments = endpoint.includes("/pulls/comments")
+        ? (world.comments?.review ?? [])
+        : (world.comments?.issue ?? []);
+      return JSON.stringify(comments);
+    }
     throw new Error(`unexpected gh invocation: ${args.join(" ")}`);
   };
 }
 
 /** Percorre o MESMO caminho do poller, só sem NATS nem banco. */
-function produceEvents(before: GhWorld, after: GhWorld): string[] {
+async function produceEvents(before: GhWorld, after: GhWorld): Promise<string[]> {
   const source = createGhLocalWatchSource(fakeGh(after));
-  const previous = snapshotFrom(before);
-  const current = source.readSnapshot(REPO);
-  const departed = source.readDeparted(REPO, departedNumbersBetween(previous, current));
-  return deriveLocalGitHubEvents(REPO, { previous, current, departed }).events.map((event) => event.eventType);
+  const previous = await snapshotFrom(before);
+  const current = await source.readSnapshot(REPO);
+  const departed = await source.readDeparted(REPO, departedNumbersBetween(previous, current));
+  const comments = await source.readComments?.(
+    REPO,
+    after.prs.map((pr) => pr.number),
+  );
+  return deriveLocalGitHubEvents(REPO, {
+    previous,
+    current,
+    departed,
+    ...(comments ? { comments } : {}),
+  }).events.map((event) => event.eventType);
 }
 
-function snapshotFrom(world: GhWorld): LocalWatchSnapshot {
-  return createGhLocalWatchSource(fakeGh(world)).readSnapshot(REPO);
+async function snapshotFrom(world: GhWorld): Promise<LocalWatchSnapshot> {
+  const source = createGhLocalWatchSource(fakeGh(world));
+  const snapshot = await source.readSnapshot(REPO);
+  const observed = await source.readComments?.(
+    REPO,
+    world.prs.map((pr) => pr.number),
+  );
+  if (!observed) return snapshot;
+  return {
+    ...snapshot,
+    comments: Object.fromEntries(observed.map((comment) => [comment.key, { updatedAt: comment.updatedAt }])),
+  };
 }
 
 const BASE: GhWorld = { prs: [], runs: [], departed: [] };
@@ -129,6 +174,16 @@ const SCENARIOS: Record<string, { before: GhWorld; after: GhWorld }> = {
     before: { prs: [{ number: 1, headRefOid: "aaa" }], runs: [], departed: [] },
     after: { prs: [{ number: 1, headRefOid: "bbb" }], runs: [], departed: [] },
   },
+  // A conflict has no webhook: dev moved and the PR stopped merging. The poller
+  // reads mergeability in the same `gh pr list` call.
+  "pull_request.conflict": {
+    before: { prs: [{ number: 1, mergeable: "MERGEABLE", baseRefName: "dev" }], runs: [], departed: [] },
+    after: { prs: [{ number: 1, mergeable: "CONFLICTING", baseRefName: "dev" }], runs: [], departed: [] },
+  },
+  "pull_request.conflict_resolved": {
+    before: { prs: [{ number: 1, mergeable: "CONFLICTING" }], runs: [], departed: [] },
+    after: { prs: [{ number: 1, mergeable: "MERGEABLE" }], runs: [], departed: [] },
+  },
   "workflow_run.succeeded": {
     before: { prs: [], runs: [{ databaseId: 1, status: "in_progress", conclusion: null }], departed: [] },
     after: { prs: [], runs: [{ databaseId: 1, status: "completed", conclusion: "success" }], departed: [] },
@@ -145,6 +200,28 @@ const SCENARIOS: Record<string, { before: GhWorld; after: GhWorld }> = {
     before: { prs: [], runs: [{ databaseId: 1, status: "queued", conclusion: null }], departed: [] },
     after: { prs: [], runs: [{ databaseId: 1, status: "completed", conclusion: "neutral" }], departed: [] },
   },
+  // Comentário é o caso que o follow promete e não entregava: sem leitura de
+  // comentário, nenhum evento desse tipo existia.
+  "pull_request_comment.created": {
+    before: { prs: [{ number: 1 }], runs: [], departed: [], comments: {} },
+    after: {
+      prs: [{ number: 1 }],
+      runs: [],
+      departed: [],
+      comments: {
+        issue: [
+          {
+            id: 9,
+            body: "o teste quebrou no CI",
+            html_url: "https://github.com/owner/repo/pull/1#issuecomment-9",
+            issue_url: "https://api.github.com/repos/owner/repo/issues/1",
+            updated_at: "2026-10-22T19:00:00Z",
+            user: { login: "luis" },
+          },
+        ],
+      },
+    },
+  },
 };
 
 function declaredLocalEventTypes(): string[] {
@@ -156,11 +233,11 @@ function declaredLocalEventTypes(): string[] {
 }
 
 describe("github connector contract", () => {
-  it("declares exactly the events it can produce", () => {
+  it("declares exactly the events it can produce", async () => {
     const declared = declaredLocalEventTypes();
     const produced = new Set<string>();
     for (const scenario of Object.values(SCENARIOS)) {
-      for (const eventType of produceEvents(scenario.before, scenario.after)) produced.add(eventType);
+      for (const eventType of await produceEvents(scenario.before, scenario.after)) produced.add(eventType);
     }
 
     // As duas direções importam: declarar o que não existe mente para quem confia na
@@ -168,16 +245,16 @@ describe("github connector contract", () => {
     expect([...produced].sort()).toEqual(declared);
   });
 
-  it("can produce every declared event on its own", () => {
+  it("can produce every declared event on its own", async () => {
     for (const [eventType, scenario] of Object.entries(SCENARIOS)) {
-      expect(produceEvents(scenario.before, scenario.after)).toContain(eventType);
+      expect(await produceEvents(scenario.before, scenario.after)).toContain(eventType);
     }
   });
 
-  it("keeps every scenario inside the declared set", () => {
+  it("keeps every scenario inside the declared set", async () => {
     const declared = new Set(declaredLocalEventTypes());
     for (const [name, scenario] of Object.entries(SCENARIOS)) {
-      for (const eventType of produceEvents(scenario.before, scenario.after)) {
+      for (const eventType of await produceEvents(scenario.before, scenario.after)) {
         expect({ scenario: name, eventType, declared: declared.has(eventType) }).toMatchObject({ declared: true });
       }
     }
@@ -189,5 +266,58 @@ describe("github connector contract", () => {
     const push = connector?.eventTypes.find((eventType) => eventType.eventType === "push.default_branch");
     expect(push?.consoleSupport).toBe("supported");
     expect(push?.localSupport).toBe("roadmap");
+  });
+});
+
+describe("gh pr list fields the poller keeps", () => {
+  it("asks for mergeability and the base and keeps a known state, never UNKNOWN", async () => {
+    const source = createGhLocalWatchSource(async (args) => {
+      if (args[0] === "pr" && args[1] === "list") {
+        const fields = (args[args.indexOf("--json") + 1] ?? "").split(",");
+        expect(fields).toContain("mergeable");
+        expect(fields).toContain("baseRefName");
+        expect(fields).toContain("baseRefOid");
+        return JSON.stringify([
+          { number: 1, mergeable: "CONFLICTING", baseRefName: "dev", baseRefOid: "base1" },
+          { number: 2, mergeable: "UNKNOWN", baseRefName: "dev" },
+        ]);
+      }
+      return "[]";
+    });
+    const snapshot = await source.readSnapshot(REPO);
+    expect(snapshot.mergeableTracked).toBe(true);
+    expect(snapshot.pullRequests["1"]).toMatchObject({
+      mergeable: "CONFLICTING",
+      baseRefName: "dev",
+      baseSha: "base1",
+    });
+    expect(snapshot.pullRequests["2"]?.mergeable).toBeUndefined();
+  });
+});
+
+describe("gh run list fields the poller keeps", () => {
+  it("asks for the run url and head commit and keeps them in the snapshot", async () => {
+    const source = createGhLocalWatchSource(async (args) => {
+      if (args[0] === "run" && args[1] === "list") {
+        const fields = (args[args.indexOf("--json") + 1] ?? "").split(",");
+        expect(fields).toContain("url");
+        expect(fields).toContain("headSha");
+        return JSON.stringify([
+          {
+            databaseId: 5,
+            name: "CI",
+            status: "completed",
+            conclusion: "success",
+            headBranch: "feat/x",
+            headSha: "abc123",
+            url: "https://github.com/o/r/actions/runs/5",
+          },
+        ]);
+      }
+      return "[]";
+    });
+    const run = (await source.readSnapshot(REPO)).workflowRuns["5"];
+    expect(run?.url).toBe("https://github.com/o/r/actions/runs/5");
+    expect(run?.headSha).toBe("abc123");
   });
 });

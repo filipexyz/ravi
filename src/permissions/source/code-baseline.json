@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "method": "lines that match the family pattern in production .ts files, imports, exports and comments included; tests and src/permissions/source/ left out",
+  "families": {
+    "capability-evaluation": {
+      "src/apps/restricted-turn.ts": 2,
+      "src/bash/hook.ts": 7,
+      "src/bot.live.fixture.ts": 2,
+      "src/bot.runtime-guards.fixture.ts": 2,
+      "src/cli/caller-cwd.ts": 2,
+      "src/cli/commands/permissions.ts": 3,
+      "src/knowledge/prompt-section.ts": 1,
+      "src/permissions/actor-break-glass.ts": 3,
+      "src/permissions/agent-default-capabilities-provider.ts": 2,
+      "src/permissions/capability-context.ts": 4,
+      "src/permissions/capability-snapshot.ts": 3,
+      "src/permissions/chat-only-parity.ts": 6,
+      "src/permissions/context-capabilities-provider.ts": 2,
+      "src/permissions/provider-config-paths.ts": 2,
+      "src/permissions/provider-runtime.ts": 2,
+      "src/permissions/turn-executable.ts": 3,
+      "src/runtime/host-services.ts": 7,
+      "src/runtime/runtime-request-context.ts": 3,
+      "src/runtime/skill-capability-implication.ts": 4
+    },
+    "chat-grants": {
+      "src/cli/commands/permissions.ts": 1,
+      "src/cli/commands/security.ts": 1,
+      "src/cli/commands/tags.ts": 1,
+      "src/contacts.ts": 1,
+      "src/permissions/apply-grant.ts": 1,
+      "src/permissions/break-glass.ts": 1,
+      "src/permissions/contact-chat-grants.ts": 10,
+      "src/permissions/contact-merge-grants.ts": 1,
+      "src/permissions/contact-policy-permissions-provider.ts": 1,
+      "src/permissions/privileged-contact-writes.ts": 1,
+      "src/permissions/user-overlay-automation.ts": 1,
+      "src/tags/doctor.ts": 2,
+      "src/threads/fence-adoption-inventory.ts": 2
+    },
+    "owner-admin-tags": {
+      "src/channels/owner-dm-guard.ts": 2,
+      "src/channels/slack/thread-requester.ts": 3,
+      "src/cli/app-owner-request.ts": 1,
+      "src/cli/commands/doctor.ts": 1,
+      "src/cli/commands/permissions.ts": 1,
+      "src/cli/commands/voice.ts": 2,
+      "src/cloud-agents/chat-people.ts": 3,
+      "src/decisions/service.ts": 3,
+      "src/jobs/continuation.ts": 1,
+      "src/knowledge/curator/runner.ts": 2,
+      "src/knowledge/owner.ts": 4,
+      "src/knowledge/packet/packet.ts": 2,
+      "src/knowledge/safety/exposure.ts": 2,
+      "src/knowledge/turn/audience.ts": 3,
+      "src/permissions/apply-grant.ts": 4,
+      "src/permissions/break-glass.ts": 3,
+      "src/permissions/contact-policy-permissions-provider.ts": 1,
+      "src/permissions/owner-claim/service.ts": 3,
+      "src/permissions/permission-tags.ts": 1,
+      "src/permissions/privileged-contact-writes.ts": 5,
+      "src/security/audit.ts": 1,
+      "src/session-inbox/owner.ts": 3,
+      "src/tags/doctor.ts": 1,
+      "src/voice/approvals.ts": 2
+    },
+    "agent-ceiling": {
+      "src/cli/commands/agents.ts": 6,
+      "src/cli/commands/doctor.ts": 1,
+      "src/cli/commands/operational-return-schemas.ts": 2,
+      "src/knowledge/settings.ts": 1,
+      "src/permissions/agent-default-capabilities-provider.ts": 6,
+      "src/permissions/command-access-kind-migration.ts": 4,
+      "src/permissions/contact-sandbox-mode.ts": 1,
+      "src/router/agent-defaults-patch.ts": 9,
+      "src/router/agent-write-audit.ts": 1,
+      "src/router/config.ts": 1,
+      "src/router/router-db.ts": 14,
+      "src/runtime/codex-provider.ts": 1
+    },
+    "turn-marks": {
+      "src/cli/commands/permissions.ts": 4,
+      "src/permissions/audit-provenance.ts": 16,
+      "src/permissions/delegation.ts": 10,
+      "src/runtime/turn-acting-for.ts": 5
+    }
+  },
+  "allowlist": {
+    "turn-marks": {
+      "src/permissions/audit-provenance.ts": {
+        "lines": 16,
+        "reason": "The audit record copies the marks a turn was issued with into the denial and audit log as data: the field list and its types. It records what happened and decides nothing; the readers that decide are in src/permissions/source/issued-marks.ts, hold.ts and lineage.ts."
+      },
+      "src/runtime/turn-acting-for.ts": {
+        "lines": 5,
+        "reason": "Describes, for the session trace, who a turn acts for and how Ravi verified it (the module says it decides nothing): the owner flag is a field of that description, set from the issued mark, never an input to a guard."
+      },
+      "src/cli/commands/permissions.ts": {
+        "lines": 4,
+        "reason": "`inferResolutionTargets`, used only by `ravi permissions resolve`, picks the subject, the agent and the chat of a grant to plan from the marks recorded in the denial; the operator applies it with `--apply`. It reads the recorded marks to choose a target, it does not decide what the turn may do."
+      },
+      "src/permissions/delegation.ts": {
+        "lines": 10,
+        "reason": "The delegation algebra: `turnCapabilities` is the name of an input of the intersection (`buildEffectiveCapabilities`), the same function the source's issuer calls. It names a parameter of the calculation, it does not read a mark off a context."
+      }
+    }
+  }
+}

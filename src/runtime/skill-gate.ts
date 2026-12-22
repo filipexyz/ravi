@@ -1,14 +1,21 @@
 import { basename } from "node:path";
 import {
   dbListSkillGateRules,
+  getAgent,
   getSession,
   resolveSession,
-  updateProviderSession,
-  updateRuntimeProviderState,
+  type ContextCapability,
   type ContextRecord,
 } from "../router/index.js";
-import { findInstalledSkill, findSkillByName, listCatalogSkills, type RaviSkill } from "../skills/manager.js";
-import { parseBashCommand } from "../bash/parser.js";
+import { getDb } from "../router/router-db.js";
+import { executeWrite } from "../db/write-retry.js";
+import {
+  findInstalledSkill,
+  findSkillByName,
+  listCatalogSkills,
+  listSkillFilePaths,
+  type RaviSkill,
+} from "../skills/manager.js";
 import {
   inferRaviCommandSkillGate,
   resolveRuntimeToolSkillGate,
@@ -17,6 +24,7 @@ import {
 } from "../cli/skill-gates.js";
 import { nats } from "../nats.js";
 import type { SessionEntry } from "../router/types.js";
+import { canRunSkillsShow } from "./skill-capability-implication.js";
 import { isSkillAuthorizedForAgent } from "./skill-authorization.js";
 import { markLoadedFromSkillGate, readSkillVisibilityFromParams, skillIdentifiersMatch } from "./skill-visibility.js";
 import type { RuntimeSkillVisibilitySnapshot } from "./types.js";
@@ -69,8 +77,9 @@ export function runtimeSkillGateForCommand(
   commandLine: string,
   options?: { executables?: readonly string[] },
 ): SkillGateMetadata | undefined {
-  const executables = options?.executables ?? parseBashCommand(commandLine).executables;
-  return inferRaviCommandSkillGate(commandLine, { executables, rules: readConfiguredSkillGateRules() });
+  // The discovery helper keeps command/quote boundaries even when executable
+  // hints are partial. Neither static discovery nor its fallback grants authority.
+  return inferRaviCommandSkillGate(commandLine, { ...options, rules: readConfiguredSkillGateRules() });
 }
 
 export function evaluateRuntimeToolSkillGate(input: EvaluateRuntimeToolSkillGateInput): SkillGateDecision {
@@ -134,7 +143,7 @@ export function evaluateSkillGate(input: EvaluateSkillGateInput): SkillGateDecis
       capabilities: input.context?.capabilities,
     })
   ) {
-    const reason = `RAVI_SKILL_GATE_CONFIG_ERROR: ${input.toolName} requires skill ${input.gate.skill}, but that skill is not visible to agent ${session.agentId}. Grant it via 'ravi skills grant' or a matching command capability.`;
+    const reason = `RAVI_SKILL_GATE_CONFIG_ERROR: ${input.toolName} requires skill ${input.gate.skill}, but that skill is not visible to agent ${session.agentId}. Grant it ('ravi skills grant ${session.agentId} ${input.gate.skill}'), or give the agent the 'use:skill:${input.gate.skill}' capability or a capability for the matching command.`;
     emitSkillGateEvent(session, {
       type: "skill.gate.error",
       toolName: input.toolName,
@@ -175,28 +184,29 @@ export function evaluateSkillGate(input: EvaluateSkillGateInput): SkillGateDecis
     return { allowed: true };
   }
 
-  const nextSkillVisibility = markLoadedFromSkillGate(snapshot, {
-    provider: session.runtimeProvider ?? "unknown",
-    skill: input.gate.skill,
-    source: skill.source,
-    path: skill.skillFilePath,
-    toolName: input.toolName,
-  });
-  const reason = buildSoftGateMessage(input.toolName, input.gate.skill, skill);
-  persistSkillGateVisibility(
+  const footer =
+    getAgent(session.agentId)?.mode === "sentinel"
+      ? null
+      : solutionsGateFooter(input.gate.skill, skill, {
+          agentId: session.agentId,
+          capabilities: input.context?.capabilities,
+          loadedSkills: snapshot.loadedSkills,
+        });
+  const skillVisibility = persistSkillGateVisibility(
     session,
-    nextSkillVisibility,
+    skill,
     input.toolName,
     input.gate,
     `RAVI_SKILL_REQUIRED: ${input.toolName} requires skill ${input.gate.skill}; skill delivered and marked as loaded.`,
   );
+  const reason = buildSoftGateMessage(input.toolName, input.gate.skill, skill, Boolean(skillVisibility), footer);
 
   return {
     allowed: false,
     code: "RAVI_SKILL_REQUIRED",
     skill: input.gate.skill,
     reason,
-    skillVisibility: nextSkillVisibility,
+    ...(skillVisibility ? { skillVisibility } : {}),
   };
 }
 
@@ -232,38 +242,58 @@ function resolveSkillForGate(skillName: string): RaviSkill | null {
 
 function persistSkillGateVisibility(
   session: SessionEntry,
-  skillVisibility: RuntimeSkillVisibilitySnapshot,
+  skill: RaviSkill,
   toolName: string,
   gate: SkillGateMetadata,
   reason: string,
-): void {
-  const runtimeSessionParams: Record<string, unknown> = {
-    ...(session.runtimeSessionParams ?? {}),
-    skillVisibility,
-  };
-  const persistedSessionId =
-    session.runtimeSessionDisplayId ??
-    session.providerSessionId ??
-    session.sdkSessionId ??
-    (typeof runtimeSessionParams.sessionId === "string" ? runtimeSessionParams.sessionId : undefined);
+): RuntimeSkillVisibilitySnapshot | undefined {
+  // Authorization and skill loading can outlive a concurrent provider change.
+  // Compare and merge under the write lock; a stale gate still delivers its
+  // content to the pending turn without changing the newer session state.
+  const persisted = executeWrite(
+    getDb(),
+    (db) => {
+      const current = getSession(session.sessionKey);
+      if (
+        !current ||
+        current.agentId !== session.agentId ||
+        current.createdAt !== session.createdAt ||
+        (current.runtimeProviderConfigRevision ?? 0) !== (session.runtimeProviderConfigRevision ?? 0) ||
+        current.runtimeProvider !== session.runtimeProvider ||
+        current.runtimeProviderOverride !== session.runtimeProviderOverride
+      ) {
+        return null;
+      }
+      const skillVisibility = markLoadedFromSkillGate(readSkillVisibilityFromParams(current.runtimeSessionParams), {
+        provider: current.runtimeProvider ?? "unknown",
+        skill: gate.skill,
+        source: skill.source,
+        path: skill.skillFilePath,
+        toolName,
+      });
+      const runtimeSessionParams = { ...(current.runtimeSessionParams ?? {}), skillVisibility };
+      // Visibility owns only params. Keep native ids, provider and its revision
+      // exactly as they were reread, including distinct SDK/display identities.
+      db.prepare("UPDATE sessions SET runtime_session_json = ?, updated_at = ? WHERE session_key = ?").run(
+        JSON.stringify(runtimeSessionParams),
+        Date.now(),
+        current.sessionKey,
+      );
+      return { session: current, skillVisibility };
+    },
+    { label: "skill_gate_visibility" },
+  );
+  if (!persisted) return undefined;
 
-  if (persistedSessionId) {
-    updateProviderSession(session.sessionKey, session.runtimeProvider, persistedSessionId, {
-      runtimeSessionParams,
-      runtimeSessionDisplayId: session.runtimeSessionDisplayId ?? persistedSessionId,
-    });
-  } else {
-    updateRuntimeProviderState(session.sessionKey, session.runtimeProvider, { runtimeSessionParams });
-  }
-
-  emitSkillGateEvent(session, {
+  emitSkillGateEvent(persisted.session, {
     type: "skill.gate.loaded",
     toolName,
     gate,
     code: "RAVI_SKILL_REQUIRED",
     reason,
-    skillVisibility,
+    skillVisibility: persisted.skillVisibility,
   });
+  return persisted.skillVisibility;
 }
 
 function emitSkillGateEvent(
@@ -297,13 +327,77 @@ function emitSkillGateEvent(
     .catch(() => {});
 }
 
-function buildSoftGateMessage(toolName: string, skillName: string, skill: RaviSkill): string {
+function buildSoftGateMessage(
+  toolName: string,
+  skillName: string,
+  skill: RaviSkill,
+  markedLoaded: boolean,
+  footer?: string | null,
+): string {
   return [
     `RAVI_SKILL_REQUIRED: ${toolName} requires skill ${skillName}.`,
-    `The skill has been delivered and marked as loaded for this session. Read it, then retry the original tool call.`,
+    markedLoaded
+      ? "The skill has been delivered and marked as loaded for this session. Read it, then retry the original tool call."
+      : "The skill has been delivered for this turn. Read it, then retry the original tool call.",
     "",
-    skill.content,
+    ...(footer ? [skill.content.trimEnd(), "", footer] : [skill.content]),
   ].join("\n");
+}
+
+/** Entry skill for solutions that combine bases, pages, triggers and cron. */
+const SOLUTIONS_SKILL = "ravi-system-solucoes";
+/** Gate skills whose delivery points at {@link SOLUTIONS_SKILL}: the pieces its sheet combines. */
+const SOLUTIONS_FOOTER_GATE_SKILLS = [
+  "ravi-system-bases",
+  "ravi-system-pages",
+  "ravi-system-trigger-manager",
+  "ravi-system-cron-manager",
+] as const;
+const REFERENCES_DIR = "references/";
+
+/**
+ * Footer appended to a soft-gate delivery of bases, pages, triggers or cron:
+ * read `solucoes` first when building something with several pieces, then the
+ * delivered skill's references. Only when the context may run `ravi skills
+ * show` and `solucoes` is authorized for the agent (otherwise the suggested
+ * commands fail), and `solucoes` is not loaded yet in this session
+ * (afterwards it is noise).
+ */
+export function solutionsGateFooter(
+  gateSkill: string,
+  skill: RaviSkill,
+  input: {
+    agentId: string;
+    capabilities?: readonly ContextCapability[];
+    loadedSkills: readonly string[];
+  },
+): string | null {
+  if (!SOLUTIONS_FOOTER_GATE_SKILLS.some((candidate) => skillIdentifiersMatch(gateSkill, candidate))) {
+    return null;
+  }
+  if (input.loadedSkills.some((loadedSkill) => loadedSkillMatchesGate(loadedSkill, SOLUTIONS_SKILL))) {
+    return null;
+  }
+  if (!canRunSkillsShow(input.capabilities ?? [])) {
+    return null;
+  }
+  if (!isSkillAuthorizedForAgent(input.agentId, SOLUTIONS_SKILL, { capabilities: input.capabilities })) {
+    return null;
+  }
+
+  const lines = [
+    "Building something with more than one piece (screen, intake, approval, automation)? Read first: ravi skills show solucoes",
+  ];
+  const references = listSkillFilePaths(skill)
+    .filter((path) => path.startsWith(REFERENCES_DIR))
+    .map((path) => path.slice(REFERENCES_DIR.length));
+  if (references.length > 0) {
+    lines.push(
+      `References (open only what you need): ravi skills show ${skill.name} --file ${REFERENCES_DIR}<file>`,
+      `  ${references.join(" · ")}`,
+    );
+  }
+  return lines.join("\n");
 }
 
 export function skillGateErrorPayload(decision: SkillGateDecision): Record<string, unknown> {

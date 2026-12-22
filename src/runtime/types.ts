@@ -1,5 +1,6 @@
 import type { RuntimeEffort } from "./effort.js";
 import type { RuntimeModelBrokerBinding, RuntimeModelBrokerCapabilities } from "./model-broker.js";
+import type { RuntimeControlErrorCode } from "./runtime-control-errors.js";
 
 export type { RuntimeEffort } from "./effort.js";
 
@@ -73,6 +74,13 @@ export interface RuntimePromptMessage {
   replay?: boolean;
   /** Whether reconciliation may retry after the provider reports a failed or interrupted terminal turn. */
   terminalReplayAllowed?: boolean;
+  /**
+   * This turn's model, effort and thinking (task, profile, session or agent).
+   * When present it replaces the start request's values for this turn,
+   * including an absent effort or thinking, so leaving a task drops its
+   * overrides without a relaunch. A model broker session keeps its leased model.
+   */
+  runtimeOptions?: { model?: string; effort?: RuntimeEffort; thinking?: RuntimeThinking };
 }
 
 export interface RuntimeToolUse {
@@ -85,11 +93,18 @@ export interface RuntimeToolPermissionResult {
   behavior: "allow" | "deny";
   updatedInput?: Record<string, unknown>;
   reason?: string;
+  /**
+   * The refusal is an app's decision on this call (tool-before block, respond, or a change that cannot run or that
+   * the guards refused). It holds for the call under every name: a caller that tries other names for the same tool
+   * (Grok's aliases) MUST stop here.
+   */
+  appHookDecision?: true;
 }
 
 export type RuntimeToolPermissionHandler = (
   toolName: string,
   input: Record<string, unknown>,
+  options?: RuntimeAppHookCallOptions,
 ) => Promise<RuntimeToolPermissionResult>;
 
 export type RuntimeApprovalKind = "command_execution" | "file_change" | "permission" | "user_input";
@@ -114,11 +129,15 @@ export interface RuntimeApprovalRequest {
   input?: Record<string, unknown>;
   rawRequest?: Record<string, unknown>;
   metadata?: RuntimeEventMetadata;
+  /** Run the app tool-before chain on this approval (see RuntimeAppHookCallOptions). */
+  runAppHooks?: boolean;
 }
 
 export interface RuntimeApprovalResult {
   approved: boolean;
   reason?: string;
+  /** See `RuntimeToolPermissionResult.appHookDecision`. */
+  appHookDecision?: true;
   updatedInput?: Record<string, unknown>;
   answers?: Record<string, string>;
   permissions?: unknown;
@@ -153,14 +172,35 @@ export interface RuntimeCapabilityAuthorizationResult {
   reason?: string;
 }
 
-export interface RuntimeCommandAuthorizationRequest {
+/**
+ * App tool-before hooks on one authorization (spec apps/hooks). The chain runs only where a provider authorizes a
+ * call the model really made (`runAppHooks`), never on a capability probe (Grok asks `canUseTool(name, {})` to build
+ * its rules) nor on the second check of the same shell call. A hook may change the input; the change only counts if
+ * the caller actually runs the changed input (`inputRewritable`); otherwise a change is refused instead of letting
+ * the input the app did not want run.
+ */
+export interface RuntimeAppHookCallOptions {
+  /** This authorization is for a call the model made: run the app tool-before chain on it. */
+  runAppHooks?: boolean;
+  /** The caller runs `updatedInput` (Claude `canUseTool`, Pi's shell rewrite). */
+  inputRewritable?: boolean;
+  /** The provider's id for the call, repeated to the hook and kept in the trace. */
+  callId?: string;
+  /**
+   * Other names the provider gives the same tool (Grok's aliases). An app whose `match.tools` names any of them sees
+   * the call, so an app cannot miss a call because the provider asked under another name.
+   */
+  toolAliases?: readonly string[];
+}
+
+export interface RuntimeCommandAuthorizationRequest extends RuntimeAppHookCallOptions {
   command: string;
   input?: Record<string, unknown>;
   eventData?: Record<string, unknown>;
   beforeExternalApproval?: RuntimeBeforeExternalApproval;
 }
 
-export interface RuntimeToolUseAuthorizationRequest {
+export interface RuntimeToolUseAuthorizationRequest extends RuntimeAppHookCallOptions {
   toolName: string;
   input?: Record<string, unknown>;
   eventData?: Record<string, unknown>;
@@ -270,6 +310,8 @@ export interface RuntimeControlState {
   turnId?: string;
   activeTurn?: boolean;
   supportedOperations?: RuntimeControlOperation[];
+  /** Operations the provider implements but the host refuses (see runtime-control-errors.ts). */
+  disabledOperations?: RuntimeControlOperation[];
 }
 
 export interface RuntimeControlRequest {
@@ -301,6 +343,11 @@ export interface RuntimeControlResult {
   goal?: RuntimeGoal | null;
   state?: RuntimeControlState;
   error?: string;
+  /** Typed refusal code (RUNTIME_*), set on every host refusal. */
+  code?: RuntimeControlErrorCode;
+  retryable?: boolean;
+  suggestedAction?: string;
+  disabledReason?: string;
 }
 
 export interface RuntimeControlCapabilities {
@@ -335,10 +382,35 @@ export interface RuntimeToolCapabilities {
 
 export interface RuntimeSystemPromptCapabilities {
   mode: RuntimeSystemPromptMode;
+  /**
+   * With setting source `project`, the runtime reads the workspace's instruction file (CLAUDE.md and its `@` imports)
+   * on its own. When it reads the very file Ravi would carry, Ravi leaves its copy out of `systemPromptAppend`, so
+   * the model gets the instructions once (see `claudeCodeLoadsWorkspaceInstructions`).
+   * Asked with the environment the runtime will start with: a variable in it can switch the reading off (Claude Code's
+   * simple and safe modes do), so the answer depends on the request, not on the provider alone.
+   */
+  readsProjectInstructions?: (env: Readonly<Record<string, string>>) => boolean;
 }
 
 export interface RuntimeTerminalEventCapabilities {
   guarantee: RuntimeTerminalEventGuarantee;
+}
+
+/**
+ * What a provider promises about a live turn, so the host can tell a dead stream from a slow one.
+ * Omitted: the host only applies the generic idle watchdog and never re-runs a silent turn.
+ */
+export interface RuntimeTurnLivenessCapabilities {
+  /**
+   * A healthy turn shows model output (text, a tool call, or thinking activity) within this window
+   * of the last runtime event. Silence past it, before any output, means the provider stream is dead.
+   */
+  firstOutputTimeoutMs: number;
+  /**
+   * Every tool call passes a host gate that durably marks the turn attempt before the tool may run,
+   * so an attempt with no tool marker provably ran no tool and may be re-run once.
+   */
+  toolGate: "durable_before_execute";
 }
 
 export interface RuntimeSkillVisibilityCapabilities {
@@ -385,6 +457,7 @@ export interface RuntimePlugin {
 }
 
 export interface RuntimePrepareSessionRequest {
+  humanBridge?: boolean;
   agentId: string;
   cwd: string;
   plugins?: RuntimePlugin[];
@@ -441,6 +514,45 @@ interface RuntimeEventBase {
   metadata?: RuntimeEventMetadata;
 }
 
+/** One MCP server a turn declares to its runtime, as the runtime trace lists it. */
+export interface RuntimeMcpServerDetail {
+  name: string;
+  /** `host`: a server Ravi itself provides; `gateway`: a facade of a registered server. */
+  kind: "host" | "gateway";
+  /** `in-process` for host servers; the registered transport for gateway servers. */
+  transport: string;
+  era: string | null;
+  /** Tools the turn may list (gateway); null when Ravi does not count them (host). */
+  toolCount: number | null;
+  status: string;
+}
+
+/** What the runtime itself reported loading (Claude Code `system/init.mcp_servers`). */
+export interface RuntimeReportedMcpServers {
+  declared: string[];
+  /** False when the runtime sent no server list (an older Claude Code). */
+  reported: boolean;
+  servers: Array<{ name: string; source?: string; status?: string }>;
+  /** Reported but not declared (the turn fails). */
+  extra: Array<{ name: string; source?: string; status?: string }>;
+  /** Declared but not reported. */
+  missing: string[];
+}
+
+/** The gateway facades of a session; see `RuntimeStartRequest.gatewayMcpServers`. */
+export interface RuntimeGatewayMcpServers {
+  /** Rebuild the facades for the turn about to start; returns the detail of what was built. */
+  prepareTurn(): RuntimeMcpServerDetail[];
+  /** The facades of the current turn, keyed by server name (`{type:'sdk', name, instance}`). */
+  current(): Record<string, Record<string, unknown>>;
+  /** The names of `current()`. */
+  names(): readonly string[];
+  /** The runtime reports which servers it loaded; the host traces it. */
+  reportRuntimeServers?(report: RuntimeReportedMcpServers): void;
+  /** Gateway servers the runtime left out of a turn because a host server holds their names; the host traces it. */
+  reportNameOverlap?(names: string[]): void;
+}
+
 export interface RuntimeStartRequest {
   prompt: AsyncGenerator<RuntimePromptMessage>;
   model: string;
@@ -454,12 +566,26 @@ export interface RuntimeStartRequest {
   systemPromptAppend: string;
   env?: Record<string, string>;
   settingSources?: ("user" | "project")[];
+  /**
+   * `skip`: the session was opened with a clean context (`create-thread --clean-context`).
+   * The provider must not load the workspace's own instruction files (AGENTS.md,
+   * CLAUDE.md, project settings) natively; Ravi already left them out of
+   * `systemPromptAppend`. Absent means the normal behavior: load them.
+   */
+  workspaceInstructions?: "load" | "skip";
   permissionOptions?: Record<string, unknown>;
   canUseTool?: RuntimeToolPermissionHandler;
   approveRuntimeRequest?: RuntimeApprovalHandler;
   dynamicTools?: RuntimeDynamicToolSpec[];
   handleRuntimeToolCall?: RuntimeDynamicToolCallHandler;
   mcpServers?: Record<string, unknown>;
+  /**
+   * The gateway facades of the session (spec mcp, Claude Facade): in-process
+   * forwarding servers for registered MCP servers, rebuilt by the host for
+   * every turn. A provider that supports MCP servers registers `current()`
+   * beside `mcpServers` on each query; the names never overlap.
+   */
+  gatewayMcpServers?: RuntimeGatewayMcpServers;
   hooks?: Record<string, RuntimeHookMatcher[]>;
   plugins?: RuntimePlugin[];
   remoteSpawn?: unknown;
@@ -478,6 +604,19 @@ export interface RuntimeStartRequest {
    * "load every discovered skill" behavior (Invariant F — grandfather).
    */
   allowedSkills?: string[];
+  /**
+   * Hard tool allowlist for this turn. Providers that can narrow their tool
+   * catalog expose only these names. Observation turns use it so an observer
+   * grant cannot be bypassed with a native tool (bash/edit) from the agent
+   * ceiling.
+   */
+  allowedTools?: string[];
+  /**
+   * Skills a provider with one shared skills directory (Codex) must disable
+   * for this session even without an allowlist: pinned Library skills that
+   * are not this agent's, or not for this turn (spec skills/library).
+   */
+  hiddenSkills?: string[];
   /**
    * CLI-only bootstrap: skip the advertised skill-name catalog. The Ravi system
    * prompt remains large; this does not claim a 23k-token reduction.
@@ -512,6 +651,15 @@ export type RuntimeEvent =
       rawEvent?: Record<string, unknown>;
     } & RuntimeEventBase)
   | ({
+      /**
+       * Content-free liveness signal: the provider is still producing output
+       * (thinking, streamed tool input) that has no canonical event of its own.
+       * It only feeds inactivity watchdogs; it carries no text and is never
+       * projected, persisted, or delivered.
+       */
+      type: "provider.activity";
+    } & RuntimeEventBase)
+  | ({
       type: "text.delta";
       text: string;
     } & RuntimeEventBase)
@@ -529,6 +677,13 @@ export type RuntimeEvent =
       type: "tool.started";
       toolUse: RuntimeToolUse;
       rawEvent?: Record<string, unknown>;
+    } & RuntimeEventBase)
+  // In-process only. A host-approved edit after tool.started, before any transport wrapper.
+  | ({
+      type: "tool.command_rewritten";
+      toolUseId: string;
+      originalCommand: string;
+      command: string;
     } & RuntimeEventBase)
   | ({
       type: "tool.progress";
@@ -558,14 +713,30 @@ export type RuntimeEvent =
     } & RuntimeEventBase)
   | ({
       type: "turn.interrupted";
+      usage?: RuntimeUsage;
       rawEvent?: Record<string, unknown>;
     } & RuntimeEventBase)
   | ({
       type: "turn.failed";
+      /** Affirmative provider evidence that this attempt executed no model/tool work. */
+      preExecutionRejected?: boolean;
+      providerSessionId?: string;
+      session?: RuntimeSessionState;
+      usage?: RuntimeUsage;
       error: string;
       recoverable?: boolean;
       /** Canonical failure class used by the host to apply bounded, replay-safe recovery. */
-      failureKind?: "transport";
+      failureKind?: "transport" | "provider_capacity_exhausted" | "provider_capacity_retry_unsafe";
+      /** Typed failure code (e.g. RUNTIME_PROVIDER_UNAVAILABLE) and the operator action that fixes it. */
+      code?: string;
+      suggestedAction?: string;
+      /**
+       * Structured provider limit that rejected this attempt (Claude
+       * `rate_limit_event` with `status: "rejected"`). `resetAt` is epoch
+       * milliseconds; the host passes it to the credential classifier so the
+       * cooldown ends at the provider's real reset.
+       */
+      providerLimit?: RuntimeProviderLimitRejection;
       rawEvent?: Record<string, unknown>;
     } & RuntimeEventBase)
   | ({
@@ -576,6 +747,13 @@ export type RuntimeEvent =
       usage: RuntimeUsage;
       rawEvent?: Record<string, unknown>;
     } & RuntimeEventBase);
+
+export interface RuntimeProviderLimitRejection {
+  /** Epoch milliseconds at which the provider says the rejected limit resets. */
+  resetAt?: number;
+  /** Provider name of the limit window (Claude: five_hour, seven_day, seven_day_opus, ...). */
+  limitType?: string;
+}
 
 export interface RuntimeSessionHandle {
   provider: RuntimeProviderId;
@@ -607,6 +785,8 @@ export interface RuntimeCapabilities {
   skillVisibility: RuntimeSkillVisibilityCapabilities;
   /** Omitted when unsupported; `principalIsolation: "none"` is explicitly disabled. */
   modelBroker?: RuntimeModelBrokerCapabilities;
+  /** Omitted when the provider makes no liveness promise; see RuntimeTurnLivenessCapabilities. */
+  turnLiveness?: RuntimeTurnLivenessCapabilities;
   supportsSessionResume: boolean;
   supportsSessionFork: boolean;
   supportsPartialText: boolean;

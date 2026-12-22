@@ -1,4 +1,6 @@
+import { chosenThreadChildAgentId } from "../threads/child-agent.js";
 import { configStore } from "../config-store.js";
+import { DecisionError, DecisionDispatchRejectedError } from "../decisions/model.js";
 import {
   clearProviderSession,
   expandHome,
@@ -13,7 +15,8 @@ import type { RuntimeProviderId } from "./types.js";
 import { resolveRuntimeDefaults } from "./runtime-defaults.js";
 import { isExplicitRuntimeProviderSource, resolveRequestedRuntimeProvider } from "./runtime-selection.js";
 import { resolveStoredRuntimeProvider } from "./host-session.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { assertRecoveryTarget } from "./debounce-store.js";
+import { isThreadAttentionPrompt, assertThreadAttentionSession, type RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeCapabilities, SessionRuntimeProvider } from "./types.js";
 import { validateRuntimeSessionState, type RuntimeSessionStateInvalidReason } from "./session-state.js";
 
@@ -63,6 +66,7 @@ export interface RuntimeResumeDecision {
     | "provider_mismatch"
     | "provider_resume_unsupported"
     | "session_state_invalid"
+    | "stateless_observation"
     | "unknown";
   staleCleared: boolean;
 }
@@ -114,7 +118,11 @@ export function resolveRuntimeSession(options: {
     storedRuntimeSessionParams,
     sessionCwd,
   });
+  // A stateless observer delivery (`memory: none`) never resumes. The publisher clears the stored
+  // conversation, but a live observer turn that ends while the delivery waits writes its id back.
+  const statelessObservation = options.prompt._observation?.memory === "none";
   const canResumeStoredSession =
+    !statelessObservation &&
     !!storedProviderSessionId &&
     providerMatches &&
     runtimeCapabilities.supportsSessionResume &&
@@ -134,6 +142,7 @@ export function resolveRuntimeSession(options: {
       providerMatches,
       supportsSessionResume: runtimeCapabilities.supportsSessionResume,
       sessionStateValid: sessionStateValidation.valid,
+      statelessObservation,
       canResume: canResumeStoredSession,
     }),
     staleCleared: false,
@@ -192,10 +201,51 @@ export function resolveRuntimeSessionIdentity(options: {
 }): RuntimeSessionIdentity | null {
   const routerConfig = configStore.getConfig();
   const sessionEntry = getSessionByName(options.sessionName);
-  const agentId = options.prompt._agentId ?? sessionEntry?.agentId ?? routerConfig.defaultAgent;
-  const agent = routerConfig.agents[agentId] ?? routerConfig.agents[routerConfig.defaultAgent];
+  assertRecoveryTarget(options.prompt, options.sessionName, sessionEntry?.sessionKey);
+  assertThreadAttentionSession(options.prompt, sessionEntry);
+  // Dispatch preflight can await I/O. A renamed/replaced session must not inherit its queued answer.
+  if (
+    options.prompt._decisionDeliveryId &&
+    (!sessionEntry || sessionEntry.sessionKey !== options.prompt._decisionSessionKey)
+  ) {
+    throw new DecisionError("DECISION_ORIGIN_MISMATCH", "The waiting session changed before runtime launch.");
+  }
+  if (
+    (options.prompt._taskAssignmentId || options.prompt._taskAssigneeInput) &&
+    (!sessionEntry ||
+      sessionEntry.sessionKey !== options.prompt._taskSessionKey ||
+      sessionEntry.agentId !== options.prompt._agentId)
+  ) {
+    throw new Error("Task assignment session changed before runtime launch");
+  }
+  // A thread child opened with `create-thread --agent` runs as that agent whatever agent a queued prompt names (a
+  // relay or notice addressed by the parent's agent): following the prompt would move the child back to the parent.
+  const chosenChildAgentId = sessionEntry ? chosenThreadChildAgentId(sessionEntry.sessionKey) : null;
+  if (chosenChildAgentId && sessionEntry?.agentId === chosenChildAgentId && !routerConfig.agents[chosenChildAgentId]) {
+    // Never the default or the parent's agent in its place: the thread was opened to run as this one.
+    throw new Error(
+      `The agent this thread runs as no longer exists: ${chosenChildAgentId}. Open the thread again with an existing agent.`,
+    );
+  }
+  const agentId =
+    (chosenChildAgentId && sessionEntry?.agentId === chosenChildAgentId ? chosenChildAgentId : undefined) ??
+    options.prompt._agentId ??
+    sessionEntry?.agentId ??
+    routerConfig.defaultAgent;
+  const agent =
+    routerConfig.agents[agentId] ??
+    (options.prompt._decisionDeliveryId ||
+    options.prompt._taskAssignmentId ||
+    options.prompt._taskAssigneeInput ||
+    isThreadAttentionPrompt(options.prompt)
+      ? undefined
+      : routerConfig.agents[routerConfig.defaultAgent]);
 
   if (!agent) {
+    if (options.prompt._decisionDeliveryId) throw new DecisionDispatchRejectedError();
+    if (options.prompt._taskAssignmentId || options.prompt._taskAssigneeInput)
+      throw new Error("Task assignment agent is unavailable");
+    if (isThreadAttentionPrompt(options.prompt)) throw new Error("Thread attention agent is unavailable");
     log.error("No agent found", { sessionName: options.sessionName, agentId });
     return null;
   }
@@ -224,10 +274,12 @@ function resolveResumeDecisionReason(input: {
   providerMatches: boolean;
   supportsSessionResume: boolean;
   sessionStateValid: boolean;
+  statelessObservation: boolean;
   canResume: boolean;
 }): RuntimeResumeDecision["reason"] {
   if (input.canResume) return "resuming";
   if (!input.hasStoredProviderSessionId) return "missing_provider_session";
+  if (input.statelessObservation) return "stateless_observation";
   if (!input.providerMatches) return "provider_mismatch";
   if (!input.supportsSessionResume) return "provider_resume_unsupported";
   if (!input.sessionStateValid) return "session_state_invalid";

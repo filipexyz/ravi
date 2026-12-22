@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import { z } from "zod";
 import { Arg, Command, CommandAccess, Group, Option, Returns } from "../decorators.js";
-import { fail, getContext } from "../context.js";
+import { fail, getContext, hasRuntimeInvocationContext } from "../context.js";
 import { buildCliOffsetPagination, paginateCliItems } from "../pagination.js";
 import { enforceRaviAppRunResult, throwRaviAppContractError } from "../../apps/error-contract.js";
 import {
@@ -12,15 +12,23 @@ import {
   getAppManifest,
   importCliApp,
   normalizeAppSource,
+  normalizeAppId,
   RaviAppError,
   scaffoldApp,
   printAppRunResult,
   runAppOperation,
+  APPS_RUN_REMOTE_TIMEOUT_MS,
   assertCanUseApp,
   filterVisibleAppChecks,
   filterVisibleAppManifests,
   type RaviAppManifestRecord,
 } from "../../apps/index.js";
+
+import { contractDryRun, contractFail, errorDiagnostic } from "../agent-contract.js";
+import { AppRequestPlanError, buildAppTrustPlan } from "../../apps/owner-request.js";
+import { appsOwnerRequestReturnSchema, failAppRequestPlan, sendAppOwnerRequest } from "../app-owner-request.js";
+import type { AppTrustGrantPlan } from "../../permissions/grant-requests/types.js";
+import { trustApp, untrustApp } from "../../apps/trust.js";
 
 function printJson(payload: unknown): void {
   console.log(JSON.stringify(payload, null, 2));
@@ -52,7 +60,7 @@ const appPermissionProviderSchemaSummarySchema = z.object({
 const appPermissionProviderSchema = z.object({
   id: z.string(),
   version: z.string(),
-  interface: z.enum(["builtin", "cli"]),
+  interface: z.enum(["builtin", "cli", "script"]),
   operation: z.string(),
   decisionSchema: appPermissionProviderSchemaSummarySchema,
   requestSchema: appPermissionProviderSchemaSummarySchema,
@@ -220,7 +228,7 @@ const appsRunReturnSchema = z.object({
   appId: z.string().nullable(),
   operation: z.string().nullable(),
   operationId: z.string().nullable(),
-  interface: z.enum(["builtin", "cli"]).nullable(),
+  interface: z.enum(["builtin", "cli", "script"]).nullable(),
   mutating: z.boolean(),
   status: z.enum(["completed", "blocked", "failed"]),
   durationMs: z.number(),
@@ -232,7 +240,7 @@ const appsRunReturnSchema = z.object({
     .object({
       appId: z.string(),
       operationId: z.string(),
-      interface: z.enum(["builtin", "cli"]),
+      interface: z.enum(["builtin", "cli", "script"]),
       mutating: z.literal(true),
       argumentCount: z.number(),
     })
@@ -250,7 +258,7 @@ const appsRunReturnSchema = z.object({
       providerId: z.string(),
       providerVersion: z.string(),
       providerOperationId: z.string(),
-      interface: z.enum(["builtin", "cli"]),
+      interface: z.enum(["builtin", "cli", "script"]),
       requestId: z.string(),
       decision: z.enum(["allow", "deny", "needs_grant", "not_applicable", "error", "invalid"]),
       reasonCode: z.string().nullable(),
@@ -346,6 +354,78 @@ function printAppLine(record: z.infer<typeof appSummarySchema>): void {
   scope: "open",
 })
 export class AppsCommands {
+  @Command({
+    name: "trust",
+    description:
+      "Trust this exact app manifest for restricted turns. From the operator's terminal it applies; from a turn it asks the installation owner, who approves in their channel",
+  })
+  @CommandAccess({ kind: "mutate", resource: "apps", action: "trust", risk: "high", requiresConfirmation: true })
+  @Returns(
+    z.union([z.object({ id: z.string(), trusted: z.boolean(), changed: z.boolean() }), appsOwnerRequestReturnSchema]),
+  )
+  trust(
+    @Arg("id", { description: "App id" }) id: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+    @Option({
+      flags: "--execute",
+      description:
+        "Trust it (terminal), or send the request to the owner (turn). Without it, prints the plan and exits 3",
+    })
+    execute?: boolean,
+  ) {
+    if (hasRuntimeInvocationContext()) {
+      // A turn never writes trust itself and is never sent to a terminal: the owner approves the exact plan.
+      let plan: AppTrustGrantPlan;
+      try {
+        plan = buildAppTrustPlan(id);
+      } catch (error) {
+        if (error instanceof AppRequestPlanError) failAppRequestPlan("apps trust", error, asJson);
+        failAppsCommand("apps trust", error, asJson);
+      }
+      return sendAppOwnerRequest("apps trust", plan, { asJson, execute: execute === true });
+    }
+    let record: RaviAppManifestRecord;
+    try {
+      record = getAppManifest(id);
+    } catch (error) {
+      failAppsCommand("apps trust", error, asJson);
+    }
+    if (!record.valid || record.manifest?.sandbox?.callableFromRestrictedTurns !== true) {
+      contractFail(
+        "apps trust",
+        "APP_TRUST_NOT_REQUESTED",
+        "A valid manifest must request sandbox.callableFromRestrictedTurns.",
+        {
+          asJson,
+          exitCode: 3,
+          diagnostic: errorDiagnostic("Manifest did not request restricted-turn calls", { operation: "apps trust" }),
+        },
+      );
+    }
+    if (execute !== true) contractDryRun("apps trust", { id: record.id, manifest: record.path }, { asJson });
+    const result = { id: record.id, trusted: true, changed: trustApp(record).changed };
+    if (asJson) printJson(result);
+    else console.log(`Trusted ${record.id}. Changing its manifest revokes this trust.`);
+    return result;
+  }
+
+  @Command({
+    name: "untrust",
+    description: "Revoke restricted-turn app trust. It only takes power away, so a turn may run it too",
+  })
+  @CommandAccess({ kind: "mutate", resource: "apps", action: "untrust", risk: "high" })
+  @Returns(z.object({ id: z.string(), trusted: z.boolean(), changed: z.boolean() }))
+  untrust(
+    @Arg("id", { description: "App id" }) id: string,
+    @Option({ flags: "--json", description: "Print raw JSON result" }) asJson?: boolean,
+  ) {
+    id = normalizeAppId(id);
+    const result = { id, trusted: false, changed: untrustApp(id).changed };
+    if (asJson) printJson(result);
+    else console.log(`Revoked trust for ${id}.`);
+    return result;
+  }
+
   @Command({ name: "list", description: "List discovered Ravi apps" })
   @CommandAccess({ kind: "read", resource: "apps", action: "list", risk: "low" })
   @Returns(appsListReturnSchema)
@@ -478,7 +558,13 @@ export class AppsCommands {
     }
   }
 
-  @Command({ name: "run", description: "Run a Ravi app operation through the runtime app router" })
+  @Command({
+    name: "run",
+    description: "Run a Ravi app operation through the runtime app router",
+    // App CLI operations have no time bound of their own (a blog publish renders, ships a Page and waits on GitHub).
+    // The gateway's 30 s default cut the wait while the app kept running; see APPS_RUN_REMOTE_TIMEOUT_MS.
+    remoteTimeoutMs: APPS_RUN_REMOTE_TIMEOUT_MS,
+  })
   @CommandAccess({
     kind: "mutate",
     resource: "apps",

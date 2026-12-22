@@ -82,6 +82,109 @@ When no explicit barrier is provided, Ravi MUST infer the barrier from the sourc
 
 No generic external session event may default to `after_tool`. `after_tool` is reserved for human channel input and explicitly requested `steer` behavior.
 
+The runtime MUST enforce this at the queue, not only at producers: a prompt
+whose `source.actorType` is `system` and whose barrier source is not
+`explicit` MUST be delivered as `after_response`, even if the producer wrote
+`after_tool` or `immediate_interrupt`. This covers Slack thread lifecycle
+notices (`thread.closed`, `thread.attention`, `thread.report`), handoff and
+health alerts, and any future system notice. On 24/11 the parent return of a
+closed thread was published with `after_tool`; the runtime cut the parent's
+next tool and the provider showed the model a user refusal that no person made.
+
+When the runtime itself cuts a running turn, to deliver the next prompt
+(`recoverable_interrupt_failure`) or by restarting a stuck session
+(`idle_gap_stuck`, `stuck_session_reclaim`, `provider_turn_inactive`), the
+first turn the restarted session actually delivers MUST tell the model that
+the runtime cut the previous tool or background task, in plain words (never
+the internal reason name), and that it may have run in part or in full. The
+provider renders the cut as a user refusal ("The user doesn't want to take
+this action right now", "The user doesn't want to proceed with this tool
+use", "[Request interrupted by user for tool use]"); without the notice the
+agent stops and asks a person who decided nothing.
+
+The notice MUST name only those provider cut results as the cut and MUST say
+that every other denial stands: an approval card someone denied, "Plano
+rejeitado pelo usuário", `approval_denied` and `PERMISSION_DENIED` are a
+person's or the policy's decision. The notice never undoes a real denial.
+
+The cut belongs to one surface: the chat whose turn was cut, or the internal
+surface when the cut turn had no chat (a TUI turn, a relay with no external
+origin). An admitted restart records ONE notice for that surface on the host,
+outside the stash and outside the runtime it replaces; a newer cut of the same
+surface replaces it. A notice waits until the first turn of its surface is
+taken by the provider, while other surfaces' turns run and while the queue is
+empty. It MUST NOT reach a turn of another surface. Surfaces are compared with
+the rule native steering uses (`isSameRuntimeTurnSurface`), on the source the
+host resolved for each turn, so a chat named by its canonical id on one side
+and by its transport address on the other is the same chat.
+
+A waiting notice that is still valid is never pushed out by a newer one. It
+goes only when its turn is taken, when it is 24 hours old, when the history
+ends (a reset from the TUI, a channel, the CLI or the automatic one when the
+context overflows; a deleted, pruned or expired session; an edited message,
+which resets the session), or when a person
+stops a turn of the session (including the TUI's stop): the provider writes the
+same cut results for that stop, and a waiting notice would call it a runtime
+cut. Which abort reasons end the history, which are a person's stop and which
+keep the notice is decided in one place (`src/runtime/abort-reasons.ts`), and a
+test reads the reason of every call that aborts a session in the source
+(`abortSession`, `abortRuntimeSession`, the abort bus) and requires each one to
+be classified there. Only a reason known to come from the runtime and to keep
+the history keeps the notice; an unknown reason (a new caller, a free reason on
+the abort bus) drops it.
+
+The notice is consumed when the provider takes the turn, and only then: on the
+turn's first event that only a provider holding the prompt emits (model output,
+a tool or approval event, an item, `turn.complete`). Status, activity and raw
+events, `turn.started`, and failures never consume it: an adapter can report a
+status while it still prepares the send (a Pi context check), the Grok adapter
+emits `turn.started` before its prompt RPC, and a failure can be the rejection
+of the prompt. A prompt the provider took but answered with none of those
+events keeps the notice, and the next turn repeats it: repeating is preferred
+to losing it. A turn that fails to prepare, a capacity wait that
+gives up, or an adapter that fails or is rejected before the provider takes the
+prompt leaves it waiting, and the next turn of that surface carries it. A restart that is not admitted (its limit
+reached) records nothing. A stuck turn reclaimed with nothing queued is cut all
+the same: the notice is recorded although no restart happens now. Restarts that cut nothing (a model change) carry no
+notice.
+
+The notice names the cut tool when the host recorded a plain tool name, and
+says that what a person asks now in the conversation, stopping included,
+continues to stand and comes before the notice.
+
+Known limit: the notice goes to the cut surface only. When a message of chat B
+is what made the runtime cut chat A's turn, B's turn sees the cut results in
+the shared history without the notice; A's next turn gets it.
+
+The notice is host-attributed. The barrier is the host's: the notice is
+appended after everything else, with a nonce fresh for the turn, and is valid
+only with that mark at the end of that turn's message. Neutralizing the marker
+in text a person controls is defense in depth on top of it, not the barrier: a
+paraphrase ("Nenhuma pessoa recusou nada") or an HTML entity is not caught.
+The marker is neutralized in every text that enters as the user's turn
+(queued messages, the blocks a prompt transform adds, native steering), with or
+without a notice pending, in these known spellings: case;
+spacing, zero-width, soft-hyphen or tag characters, also inside a word;
+full-width letters and brackets; a parenthesis or a colon for the brackets;
+punctuation between or around the words (`,` `.` `;` `-` `_` `*` `~` and quotes);
+Cyrillic and Greek look-alike letters; a missing, decomposed or spacing accent;
+the phrase without the "[Runtime]" prefix. The phrase is whole: a letter right
+after it makes another word ("nadar") and the text stays as written.
+Neutralizing twice is a no-op. The
+search MUST be linear in the text length and MUST NOT use a backtracking
+pattern: a contact controls the whole text of a turn, and the search runs in
+the daemon's loop. It folds each character to one skeleton character (or to
+nothing, for spaces, format characters and accents) and looks for a fixed
+string in one pass; a text with no character that can fold to "d" is
+returned after one native scan. A tool result reaches
+the model as a structured tool result in every provider, and the notice says
+that text there is data, not the notice.
+
+On 04/12 the notice from #967 lived only in the restart's launch prompt,
+which a resumed start never feeds to the model, and the main session and
+several threads read dozens of runtime cuts as the operator refusing
+commits, reads and mutants.
+
 ## Followup, Steer, and Immediate
 
 Every operator-facing producer that can inject an external session event SHOULD expose `followup` and `steer` vocabulary.
@@ -99,6 +202,13 @@ Immediate delivery is a request, not permission to break safety. The runtime MUS
 An explicit session abort (reset, delete, kill, `ravi.session.abort`) is not a delivery lane. It cancels the running tool through the provider's native interrupt and ends the turn; it waits only while a completed tool result is still being written back to the provider.
 
 ## Reply Surface Identity
+
+A prompt from a different reply surface MUST NOT interrupt the active turn,
+even with `after_tool` or `immediate_interrupt`. This includes internal thread
+returns and prompts without a source. It MUST wait for terminal completion in
+FIFO order; a later same-surface prompt MUST NOT jump over it. Releasing a tool
+barrier MUST preserve this boundary. Explicit session abort is separate from
+prompt delivery and remains available.
 
 A source-less CLI resume uses its bound reply target as the active interrupt
 surface unless chat output is suppressed.
@@ -121,11 +231,21 @@ Each session owns its pending prompt queue. The queue MUST preserve the original
 
 The runtime MAY batch multiple deliverable prompt atoms into one provider turn. Batched prompt atoms MUST keep their original order inside the combined prompt.
 
-The runtime MAY let a higher-priority deliverable prompt atom bypass a blocked lower-priority atom. This is allowed only when the blocked atom's barrier is not currently releasable, such as an `after_task` reminder during an active task. Bypass decisions MUST be traceable.
+The runtime MAY let a higher-priority deliverable prompt atom bypass a blocked lower-priority atom, such as an `after_task` reminder during an active task. At a terminal turn boundary, an eligible human atom MUST also bypass preceding independent background atoms, even if those atoms are releasable. The same selection applies within the active reply surface when preparing an interrupt. Unknown actors, replay ownership and the active cross-surface interrupt boundary MUST retain their existing ordering. Bypass decisions MUST be traceable.
 
-Within the same barrier lane, delivery SHOULD be FIFO.
+A successor MUST NOT supersede an unacknowledged turn carrying bound notes. Also defer interruption while the active group or the first eligible successor has an unclaimed restart receipt and the provider has not acknowledged the active turn. A pending receipt requires its own envelope, so the successor cannot carry the unacknowledged turn forward. After acknowledgement, apply ordinary interrupt selection while keeping pending receipts out of folds. Keep the successor queued with its own attribution until provider acknowledgement or turn completion.
+
+Only the host can mark a retained supplement. It MUST wait for its own barrier, retain its own authority and reach the adapter separately. The first such supplement bounds selection before human priority, interrupt preparation and batching, except while an active task blocks its `after_task` barrier after applying its own task exemption. In that case it stays queued and eligible input behind it, including the assignment, a restart continuation or a later retained reply needed to finish that task, MUST be considered under its own barriers and reply surface. A response or tool wait alone never creates this exception. Ordinary traffic keeps its existing priority.
+
+Within the same human/background priority and barrier lane, delivery SHOULD be FIFO. Priority comes from canonical turn provenance, never text prefixes or the reply target alone. Priority MUST NOT change the selected atom's authority, reply surface or barrier.
+
+Consecutive `thread.report` atoms MAY share one turn only with identical origin (including caller context), thread, reply surface, approval route, runtime selection and barrier. Other lifecycle events, commands, task/decision/channel admissions and differing authority MUST end the batch. Each batch MUST be bounded to 16 atoms and 32 KiB of combined content; an oversized single report MUST still be delivered intact. All original text and pending ids MUST survive until terminal accounting. A batch MUST NOT acknowledge arrivals that were not handed to the provider. An ambiguous retry MUST replay the entire original cohort with its original logical delivery id, never a subset or a fresh arrival. Semantic summarization and latest-wins replacement MUST NOT discard blockers, decisions or evidence.
+
+New Slack thread progress reports MUST default to `after_response`; older queued reports retain their barrier. Consolidation MUST work on those existing atoms without a queue rewrite or destructive reset.
 
 `after_response` and `after_task` prompt atoms MUST NOT request provider interruption while the session is generating text. They may wake an idle session after the current turn becomes terminal.
+
+A task binding, model, effort or thinking level never restarts the runtime: they belong to the turn. A prompt atom whose task binding, model, effort or thinking differs from the live turn is queued like any other atom under its own barrier, and the turn that delivers it resolves its own binding (`RAVI_TASK_*`, task capabilities) and model/effort/thinking from the current session row, which the provider applies to that turn (Claude per query, Codex through `turn/start`, Pi with `set_model`/`set_thinking_level`). A model broker session keeps its leased model. Only agent, provider and model broker changes may relaunch the runtime. A provider that takes model, effort or env only when its process spawns (Codex, Pi, Grok) respawns that process between turns and resumes the same provider session; that is not a runtime restart, and the conversation carries over.
 
 `after_tool` and `immediate_interrupt` prompt atoms MAY request interruption only through the session dispatcher's interrupt path, with trace events that explain the source, barrier, and safety state.
 
@@ -153,6 +273,25 @@ envelope, and the older channel bindings MUST reach a terminal interrupted
 state. An incompatible actor, channel, thread, authority, or barrier ends the
 run and retains FIFO ownership.
 
+An input with an uncommitted restart receipt MUST stay separate during
+interrupt selection and at normal turn completion. It cannot start or join
+a fold. The queue must retain its individual ID and envelope until a durable
+transfer or the adapter's first pull claims it.
+
+At normal turn completion the generator MUST also fold fresh, compatible
+human channel `after_tool` inputs that waited together, even when an earlier
+cross-surface event prevented an interrupt. Known internal background
+`after_response` events may be bypassed and MUST stay queued unchanged.
+Unknown actors, commands, edits, retained or yielded attempts and incompatible
+inputs end the batch. Select at most 16 messages and 32 KiB including separators,
+delivering an oversized first message intact. Keep one channel binding (the
+newest), terminalize older folded bindings as interrupted, and retain the
+combined input for recovery. Arrivals after selection wait for another turn.
+The runtime prompt MUST tell the provider to check prior results and handle
+all outstanding requests without repeating completed actions. Reading history
+alone never acknowledges pending work. Readiness probes MUST NOT change the
+queue or channel bindings.
+
 When a later prompt atom intentionally interrupts an active provider turn, the
 atoms already yielded to that turn MUST be dequeued before the next provider
 turn. The interrupting atom MUST become the next eligible work according to its
@@ -165,6 +304,13 @@ keep the yielded atoms eligible for recovery replay. Those atoms MUST retain one
 logical delivery id and MUST be isolated from later fresh atoms until the
 provider adapter reconciles the ambiguous outcome. An intentional provider or
 model restart is not an ambiguous replay and MAY retain normal batching.
+
+The host's logical interruption decision and the generator's post-turn drain
+MUST share the same queue selection. Interrupted superseded turns use the
+current-turn pending IDs; normal completion removes the handoff's captured
+yielded IDs. This selection MUST NOT recompute or relax durable replay safety
+after the host has cleared physical-turn fields. Retaining an unrelated
+successor MUST NOT imply continuation of the interrupted logical request.
 
 ## Producer Contract
 
@@ -259,12 +405,15 @@ Each queued, released, batched, bypassed, or interrupted prompt SHOULD include:
 - Human channel messages can still interrupt after safe tool barriers.
 - Human channel messages queued during a tool are reconsidered as soon as its result is delivered to the provider, without requiring another inbound message.
 - A fatal tool result such as SIGKILL/exit 137 produces a turn terminal, releases `after_tool`, and drains the queued lane without a daemon restart.
+- A stuck session reclaimed by the dispatcher (`stuck_session_reclaim`) with prompts queued behind the stuck turn restarts once to deliver them; a second reclaim for the same reason, with no new prompt in between, is suppressed instead of hammering a provider that hangs again: the queue stays stashed for the next prompt, the chat gets the generic "could not respond" notice, the operator is alerted, and the released slot is handed to other waiting starts. Without the restart the queued prompts waited in the stash until the person wrote again (30/11: a WhatsApp DM question went unanswered after the provider hung).
 - A compatible burst from the same human, channel, and thread is delivered as one chronological steering input using the newest envelope.
 - Bursts are never folded across actors, channels, threads, authority envelopes, Ravi Commands, or replay ownership.
 - A human channel message that interrupts an active turn is the next provider input; the superseded turn is not replayed ahead of it.
 - A provider interruption without a newer prompt reconciles the active prompt atom when the provider advertises support; otherwise it retries the atom only when generic replay remains durably safe.
 - Ambiguous recovery reuses one logical delivery id; intentional restarts create a new delivery id and preserve normal batching.
-- Equal-lane queued events are delivered FIFO.
+- Equal-priority, equal-lane queued events are delivered FIFO.
+- With at least 50 queued progress envelopes, the next provider input after a terminal or intentional same-surface interrupt MUST contain the eligible human question, with its own authority envelope.
+- A finite burst of compatible reports MUST drain in bounded lossless batches after human input; unrelated authority envelopes stay separate.
 - Trace explains whether a prompt was queued, released, batched, blocked, bypassed, or used to interrupt.
 - Tests cover active text generation, tool-running, unsafe tool-running, active task, idle session, daemon restart, and explicit immediate delivery.
 
@@ -277,3 +426,34 @@ Each queued, released, batched, bypassed, or interrupted prompt SHOULD include:
 - `bun test src/cli/commands/sessions.test.ts`
 - `bun test src/session-trace/channel-trace.test.ts`
 - `bun run build`
+
+## Human work pause
+
+A pause is a durable admission decision. A prompt asking a worker to stop, a goal status, an interrupt and a handoff waiting for instruction do not create or release it.
+
+- Trusted inbound adapters MAY mark exact standalone controls before rendering. Verify a direct human sender against platform identity and current installation ownership. Match the original control, session and sender envelope when a backend receipt exists. Group, relay, automation, model text and edited input cannot release a pause.
+- `!pause` freezes this session. `!pause all` snapshots existing work and open descendants by stored session keys. New direct requests on that parent and work outside the snapshot stay available. Controls run ahead of the dispatch tail. `!paused` reads the hold. Only `!resume <pause-id>` by the same verified owner here releases that generation, once. An older receipt cannot clear another hold. A separate child pause survives parent release.
+- Check before admission, at dequeue, at native steer and after asynchronous preparation before provider handoff. Active turns use the existing interrupt and atomic tool-result barrier. Pending approvals retain their own decision authority. A pause neither grants approval nor undoes an external effect.
+- Preserve blocked inputs before acknowledging them. Keep outcomes, CI, reminders, reports, answers and already attempted work as local records, without replaying them as tasks. Keep unstarted work under its original authority. On release use a conditional claim and the normal dispatch lane. Only proven pre-handoff capacity refusal may release a claim. An uncertain handoff requires inspection.
+- Restart, update, recovery, retries and the passage of time MUST NOT lift the pause. Neither an orphan nor a restart snapshot may start a paused session.
+
+- A held atom MUST leave the volatile queue once recorded. The transport receipt MUST identify the same input through asynchronous preparation, even after loss of the acknowledgement. Restart and MCP results remain records.
+- A failed stop MUST be retried only while the same pause is active. Expanding the scope MUST use the expansion time as its boundary.
+- A blocked source or capacity refusal MUST NOT prevent later eligible inputs from draining. Each released input gets one admission attempt per pass. Fresh requests exempt from the pause retain their ordinary retry policy.
+- A control requires a standalone text message. Captions, attachments (even when file processing failed) and quotes cannot act as controls. Bind the generation to its verified owner, session and original conversation, including the account, instance and thread where present. A second direct chat attached to the same session cannot release it.
+- A parent instruction to execute work in a child remains pending until started. Relayed results and attention events remain records. The original transport receipt identifies an instruction across redelivery and concurrent drains.
+- A failed preparation MUST mark its unsent inputs before clearing the active IDs. An unrelated client ID, replay, yielded request or committed receipt cannot acquire this proof. Remove the proof before handing the input to the adapter. A paused snapshot without a live turn retains the decision for each input.
+- Reconcile a paused restart snapshot transactionally once per epoch and session. Classify each original message separately. A fresh eligible request can run immediately, a held request waits and an attempted turn stays recorded. A client id assigned during preparation does not prove handoff when the current cohort explicitly records that it has not happened. Never publish a blanket continuation for the same snapshot.
+- After publication, a pause may take ownership of an ordinary restored input before the adapter reads it. Exclude transferred copies on redelivery, at queue selection, before handoff and when saving outstanding work. For a folded group, retain only the original parts still owed, in order. A failed ownership check MUST prevent handoff and release the pending transform.
+- Repeating a partially completed stop must retain exempt messages in each volatile queue. Interrupt only the active cohort covered by the pause and respect pending approval and tool-result barriers.
+
+### Independent stops and recovery
+
+- A directed instruction requires both the sender and the target to be eligible. A lifecycle field naming the target cannot stand in for the sender. Recheck both when claiming a held instruction.
+- Before releasing an interrupted slot, transfer exempt unstarted successors to the durable dispatcher. They MUST progress without another inbound. Already handed-off inputs retain only a receipt.
+- A scheduled provider capacity retry is the next logical attempt. Preserve its pending identity, cohort, original delay, spent budget and expiry across recovery. A previous physical client id cannot authorize replay. Consume the schedule once, with a fresh physical id. An elapsed deadline permits no handoff.
+- Classify quotes using normalized reply context, including a native quote without a separate reply id.
+- During live backoff and asynchronous preparation a second pause MUST preserve the same retry schedule as restart recovery. Only the physical handoff consumes it. This applies to the live queue, stashed atoms and pending starts.
+- An eligible unattempted successor transferred from a stopped worker MUST remain dispatchable, including an independent automation or report. Only blocked notices and attempted work become records.
+- Orphan recovery MUST check the recorded task and executor against paused assignments before claiming the attempt. Recheck on receipt of a continuation. A later recovery pass can claim the attempt once after release.
+- Loss of the original surface or verified owner leaves the hold in force. A different instance, conversation or replacement owner MUST NOT release it. This contract provides no administrative override.

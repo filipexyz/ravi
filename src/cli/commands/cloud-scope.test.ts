@@ -1,9 +1,11 @@
+import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { afterEach, describe, expect, it, mock } from "bun:test";
 import type { ConsoleApiClient } from "../../cloud-auth/client.js";
 import type { CloudCredentials } from "../../cloud-auth/types.js";
 import { closeConsoleScopeStore } from "../../console-scope/store.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { ContractError } from "../agent-contract.js";
+import { getReturnsMetadata } from "../decorators.js";
 import { CloudScopeCommands } from "./cloud-scope.js";
 
 let stateDir: string | null = null;
@@ -44,6 +46,10 @@ describe("cloud scope CLI commands", () => {
         },
       },
     });
+
+    // The gateway validates this payload against the declared return schema;
+    // a saved default has no resolved `source`.
+    expect(getReturnsMetadata(CloudScopeCommands).get("set")?.safeParse(setPayload).success).toBe(true);
 
     const { output: showOutput } = await captureConsole(() => command.show(undefined, true));
     const showPayload = JSON.parse(showOutput);
@@ -187,7 +193,10 @@ describe("cloud scope CLI commands", () => {
 
   it("rethrows ContractError instead of wrapping it in the CloudAuthError funnel", async () => {
     stateDir = await createIsolatedRaviState("ravi-cloud-scope-contract-test-");
-    const boom = new ContractError("cloud scope set", "SOME_CONTRACT_CODE", "boom", 3, { dryRun: true });
+    const boom = new ContractError("cloud scope set", "SOME_CONTRACT_CODE", "boom", 3, {
+      ...errorDiagnostic("boom", { operation: "cloud scope set" }),
+      ...{ dryRun: true },
+    });
     const command = new CloudScopeCommands({
       client: makeClient(),
       readCredentials: makeReadCredentials(),

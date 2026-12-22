@@ -1,10 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { AckPolicy, DeliverPolicy, RetentionPolicy, StringCodec, type JetStreamManager } from "nats";
 import { ensureConnected, getNats } from "../nats.js";
-import type { MessageTarget, ResponseMessage } from "../runtime/message-types.js";
+import type { ChannelAutomaticOutputOrigin, MessageTarget, ResponseMessage } from "../runtime/message-types.js";
+import { isSilentTokenText } from "../silent-token.js";
 import { logger } from "../utils/logger.js";
 import type { ChannelChatActionContent } from "./chat-actions.js";
-import { markdownToSlackMrkdwn } from "./slack/mrkdwn.js";
+import type { ChannelMediaDescriptor, ChannelMediaOutboundContent } from "./outbound-media-staging.js";
 
 const log = logger.child("channels:outbound-stream");
 const sc = StringCodec();
@@ -13,7 +14,9 @@ export const CHANNEL_OUTBOUND_STREAM = "CHANNEL_OUTBOUND";
 export const CHANNEL_OUTBOUND_SUBJECT_FILTER = "ravi.channel.outbound.*";
 export const CHANNEL_OUTBOUND_CONSUMER = "ravi-channel-outbound";
 
-const MAX_AGE_NS = 7 * 24 * 60 * 60 * 1_000_000_000;
+/** How long the stream keeps a job (and so how long a job can still be redelivered). */
+export const CHANNEL_OUTBOUND_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
+const MAX_AGE_NS = CHANNEL_OUTBOUND_MAX_AGE_MS * 1_000_000;
 const MAX_BYTES = 256 * 1024 * 1024;
 const PUBLISH_ACK_TIMEOUT_MS = 10_000;
 const PUBLISH_RETRY_ATTEMPTS = 3;
@@ -43,18 +46,29 @@ export interface ChannelOutboundRequest {
   origin: {
     sessionName: string;
     emitId: string;
+    traceTurnId?: string;
     responseVersion?: number;
     runtimePid?: number;
     responsePhase?: string;
     canonicalMessageId?: string;
+    automatic?: ChannelAutomaticOutputOrigin;
+    automaticTerminalResponseId?: string;
   };
   content:
     | {
         type: "text";
         text: string;
+        /** `markdown`: the delivering adapter renders `text` (Slack: Block Kit). */
+        format?: "markdown";
       }
-    | ChannelChatActionContent;
+    | ChannelChatActionContent
+    | ChannelMediaOutboundContent;
   idempotencyKey: string;
+  /**
+   * Keep this send's receipt (and the platform message id it records) after the receipt retention: the sender needs to
+   * know later that the message went out and where it is (a notice it edits in place). Never pruned.
+   */
+  retainReceipt?: true;
   policyHints?: Record<string, unknown>;
   target: MessageTarget;
   metadata?: ResponseMessage["metadata"];
@@ -76,15 +90,21 @@ export interface ChannelOutboundJob {
 }
 
 export interface ChannelTextOutboundJobInput {
+  traceTurnId?: string;
   requestId: string;
   sessionName: string;
   emitId: string;
   idempotencyKey: string;
   target: MessageTarget;
   text: string;
+  format?: "markdown";
   responsePhase?: string;
   canonicalMessageId?: string;
+  automatic?: ChannelAutomaticOutputOrigin;
+  automaticTerminalResponseId?: string;
   metadata?: ResponseMessage["metadata"];
+  /** See `ChannelOutboundRequest.retainReceipt`. */
+  retainReceipt?: true;
   now?: number;
 }
 
@@ -216,6 +236,42 @@ export async function ensureChannelOutboundInfrastructure(existingJsm?: JetStrea
   return channelOutboundInfrastructureInFlight;
 }
 
+/**
+ * True when JetStream says the CHANNEL_OUTBOUND stream or its durable consumer is gone: API error 404 or
+ * `err_code` 10059 (stream not found) / 10014 (consumer not found), the `stream not found` and `consumer not found`
+ * messages, or a `503` "no responders" on publish (no stream owns the subject any more). A missing resource is
+ * recoverable by recreating it; any other error is not, and must not be treated as one.
+ */
+export function isChannelOutboundMissingResourceError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { message?: unknown; code?: unknown; err_code?: unknown; api_error?: unknown };
+  const api = (typeof record.api_error === "object" && record.api_error ? record.api_error : {}) as {
+    code?: unknown;
+    err_code?: unknown;
+  };
+  const codes = [record.code, record.err_code, api.code, api.err_code].map((value) => String(value ?? ""));
+  if (codes.some((code) => code === "404" || code === "503" || code === "10059" || code === "10014")) return true;
+  const message = error instanceof Error ? error.message : String(record.message ?? "");
+  return /stream not found|consumer not found|no responders available|no stream matches subject/i.test(message);
+}
+
+/**
+ * Forgets that the stream and consumer exist so the next `ensureChannelOutboundInfrastructure()` checks again and
+ * recreates what is missing. The ready flag is a cache of "this process already checked"; a stream deleted while
+ * the process lives (restored or swapped NATS, wiped JetStream: the 31/10 incident) makes that cache wrong, and
+ * without this the consume loop retries `stream not found` forever while no reply is delivered.
+ */
+export function invalidateChannelOutboundInfrastructureCache(reason: { phase: string; error?: unknown }): void {
+  const wasReady = channelOutboundInfrastructureReady;
+  channelOutboundInfrastructureReady = false;
+  log.warn("CHANNEL_OUTBOUND stream or consumer is missing; will recreate it", {
+    phase: reason.phase,
+    wasReady,
+    error: reason.error === undefined ? undefined : formatErrorMessage(reason.error),
+    nextStep: "the infrastructure check runs again on the next attempt; no restart is needed",
+  });
+}
+
 export function resetChannelOutboundInfrastructureCacheForTests(): void {
   channelOutboundInfrastructureInFlight = null;
   channelOutboundInfrastructureReady = false;
@@ -247,6 +303,17 @@ export async function publishChannelOutboundJob(job: ChannelOutboundJob): Promis
       return;
     } catch (error) {
       lastError = error;
+      if (isChannelOutboundMissingResourceError(error) && attempt < PUBLISH_RETRY_ATTEMPTS) {
+        // The stream vanished under a live process: recreate it and publish again with the same idempotent msgID.
+        invalidateChannelOutboundInfrastructureCache({ phase: "publish", error });
+        try {
+          await ensureChannelOutboundInfrastructure();
+        } catch (recreateError) {
+          lastError = recreateError;
+          break;
+        }
+        continue;
+      }
       if (!isPublishAckTimeout(error) || attempt === PUBLISH_RETRY_ATTEMPTS) break;
       log.warn("CHANNEL_OUTBOUND publish ack timed out; retrying with idempotent msgID", {
         jobId: job.jobId,
@@ -262,6 +329,13 @@ export async function publishChannelOutboundJob(job: ChannelOutboundJob): Promis
   throw lastError;
 }
 
+/**
+ * Builds, but does not publish, a text job; returns a reason when target, emit
+ * ID or text is missing, or the text is a silence-only marker. Slack Markdown
+ * travels unchanged and automatic origin metadata is copied for later checks.
+ * The wrapper key derives from session, emit and destination; it is distinct
+ * from the canonical automatic part identity validated by the consumer.
+ */
 export function buildChannelOutboundJobFromResponse(
   sessionName: string,
   response: ResponseMessage,
@@ -275,8 +349,11 @@ export function buildChannelOutboundJobFromResponse(
 
   const rawText = response.error ? `Error: ${response.error}` : response.response;
   if (!rawText) return { ok: false, reason: "empty_response" };
-  if (rawText.trim() === "@@SILENT@@") return { ok: false, reason: "silent_response" };
-  const text = formatChannelOutboundText(target.channel, rawText);
+  // Last boundary before the channel job: a marker-only delivery is silence,
+  // including whitespace/truncated variants. Mixed prose is left untouched.
+  if (isSilentTokenText(rawText)) return { ok: false, reason: "silent_response" };
+  // Slack renders the agent's Markdown at delivery (Block Kit), so it travels as written.
+  const markdown = isSlackChannel(target.channel);
 
   const now = options.now ?? Date.now();
   const requestId = `runtime:${sessionName}:${emitId}`;
@@ -301,15 +378,21 @@ export function buildChannelOutboundJobFromResponse(
         origin: {
           sessionName,
           emitId,
+          traceTurnId: response.traceTurnId,
           responseVersion:
             typeof (response as { _v?: unknown })._v === "number" ? (response as { _v: number })._v : undefined,
           runtimePid:
             typeof (response as { _pid?: unknown })._pid === "number" ? (response as { _pid: number })._pid : undefined,
           responsePhase: response.metadata?.item?.phase,
+          ...(response._automaticOutputOrigin ? { automatic: structuredClone(response._automaticOutputOrigin) } : {}),
+          ...(response._automaticTerminalResponseId
+            ? { automaticTerminalResponseId: response._automaticTerminalResponseId }
+            : {}),
         },
         content: {
           type: "text",
-          text,
+          text: rawText,
+          ...(markdown ? { format: "markdown" as const } : {}),
         },
         idempotencyKey,
         target,
@@ -319,6 +402,12 @@ export function buildChannelOutboundJobFromResponse(
   };
 }
 
+/**
+ * Builds an unsent job, trimming required identifiers and rejecting blank text
+ * while retaining the original text bytes and target object. Copies automatic
+ * origin metadata but does not validate a terminal manifest or grant frozen
+ * target treatment/authority; those checks belong to the delivery boundary.
+ */
 export function buildChannelTextOutboundJob(input: ChannelTextOutboundJobInput): ChannelOutboundJob {
   const requestId = input.requestId.trim();
   const sessionName = input.sessionName.trim();
@@ -349,14 +438,21 @@ export function buildChannelTextOutboundJob(input: ChannelTextOutboundJobInput):
       origin: {
         sessionName,
         emitId,
+        ...(input.traceTurnId ? { traceTurnId: input.traceTurnId } : {}),
         ...(input.responsePhase ? { responsePhase: input.responsePhase } : {}),
         ...(canonicalMessageId ? { canonicalMessageId } : {}),
+        ...(input.automatic ? { automatic: structuredClone(input.automatic) } : {}),
+        ...(input.automaticTerminalResponseId
+          ? { automaticTerminalResponseId: input.automaticTerminalResponseId }
+          : {}),
       },
       content: {
         type: "text",
         text: input.text,
+        ...(input.format ? { format: input.format } : {}),
       },
       idempotencyKey,
+      ...(input.retainReceipt ? { retainReceipt: true as const } : {}),
       target: input.target,
       ...(input.metadata ? { metadata: input.metadata } : {}),
     },
@@ -410,6 +506,59 @@ export function buildChannelChatActionJob(input: {
   };
 }
 
+/**
+ * A media delivery job. `media` is what `stageOutboundMedia` returned plus the caption and kind: the job names a file in
+ * the outbound media area, never a path of the agent's, so the consumer can verify what it sends. The idempotency key
+ * is stable per request (a retry of the same request is one message; sending the same file twice on purpose is two
+ * requests).
+ */
+export function buildChannelMediaOutboundJob(input: {
+  sessionName: string;
+  target: MessageTarget;
+  media: ChannelMediaDescriptor;
+  requestId?: string;
+  idempotencyKey?: string;
+  emitId?: string;
+  responsePhase?: string;
+  canonicalMessageId?: string;
+  now?: number;
+}): ChannelOutboundJob {
+  const sessionName = input.sessionName.trim();
+  if (!sessionName) throw new Error("sessionName is required");
+  const now = input.now ?? Date.now();
+  const requestId = input.requestId?.trim() || `media:${randomUUID()}`;
+  const channelId = input.target.channel.trim().toLowerCase() || "unknown";
+  const idempotencyKey =
+    input.idempotencyKey?.trim() ||
+    [requestId, channelId, input.target.accountId, input.target.chatId, "media"].join(":");
+  const canonicalMessageId = input.canonicalMessageId?.trim();
+
+  return {
+    jobId: requestId,
+    status: "queued",
+    attemptCount: 0,
+    createdAt: now,
+    updatedAt: now,
+    request: {
+      requestId,
+      channelId,
+      ...(input.target.instanceId ? { instanceId: input.target.instanceId } : {}),
+      accountId: input.target.accountId,
+      targetChatId: input.target.chatId,
+      ...(input.target.threadId ? { targetThreadId: input.target.threadId } : {}),
+      origin: {
+        sessionName,
+        emitId: input.emitId?.trim() || requestId,
+        responsePhase: input.responsePhase ?? "media",
+        ...(canonicalMessageId ? { canonicalMessageId } : {}),
+      },
+      content: { type: "media", media: { ...input.media } },
+      idempotencyKey,
+      target: input.target,
+    },
+  };
+}
+
 export function subjectForChannel(channelId: string): string {
   return `ravi.channel.outbound.${toNatsToken(channelId)}`;
 }
@@ -431,8 +580,8 @@ function isPublishAckTimeout(error: unknown): boolean {
   return code === "TIMEOUT" || name === "TIMEOUT" || message === "TIMEOUT" || message.includes("TIMEOUT");
 }
 
-function formatChannelOutboundText(channelId: string, text: string): string {
-  return channelId.trim().toLowerCase() === "slack" ? markdownToSlackMrkdwn(text) : text;
+function isSlackChannel(channelId: string): boolean {
+  return channelId.trim().toLowerCase() === "slack";
 }
 
 function formatErrorMessage(error: unknown): string {
@@ -459,4 +608,17 @@ async function ensureConsumerExistsAfterRace(jsm: JetStreamManager, originalErro
   } catch {
     throw originalError;
   }
+}
+
+export function channelOutboundRequestFingerprint(job: ChannelOutboundJob): string {
+  const canonicalRequest = JSON.stringify(job.request, (_key, value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).sort(([left], [right]) =>
+        left < right ? -1 : left > right ? 1 : 0,
+      ),
+    );
+  });
+  if (!canonicalRequest) throw new Error("Outbound request cannot be fingerprinted");
+  return createHash("sha256").update(canonicalRequest).digest("hex");
 }

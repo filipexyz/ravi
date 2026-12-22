@@ -1,5 +1,13 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { basename } from "node:path";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import {
+  providerUnavailableTerminalInput,
+  spawnProviderProcess,
+  RuntimeProviderUnavailableError,
+} from "./provider-unavailable.js";
+import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { logger } from "../utils/logger.js";
 import type {
@@ -7,6 +15,7 @@ import type {
   RuntimeControlRequest,
   RuntimeControlResult,
   RuntimeControlState,
+  RuntimeDynamicToolCallResult,
   RuntimeEvent,
   RuntimeEventMetadata,
   RuntimeExecutionMetadata,
@@ -21,9 +30,11 @@ import type {
   RuntimeUsage,
   SessionRuntimeProvider,
 } from "./types.js";
+import { RUNTIME_OPERATION_UNSUPPORTED } from "./runtime-control-errors.js";
 import { coalesceAssistantTextBlocks } from "./assistant-transcript.js";
 import { createRuntimeTerminalEventTracker } from "./terminality.js";
 import { buildPluginSkillVisibilitySnapshot } from "./skill-visibility.js";
+import { discoverSkills } from "../skills/manager.js";
 import {
   materializeRuntimeModelBroker,
   resolveRuntimeModelBrokerLocalProviderId,
@@ -36,15 +47,34 @@ import {
   isPiPermissionBridgeError,
   isPiPermissionHooksReadyEvent,
   materializePiPermissionExtensionFile,
+  formatPiDynamicToolUiResponse,
+  isPiDynamicToolUiTitle,
+  parsePiDynamicToolUiRequest,
   PI_PERMISSION_BRIDGE_UNAVAILABLE_MESSAGE,
   PI_PERMISSION_EXTENSION_FILENAME,
   PiPermissionBridgeError,
   resolvePiExtensionUiResponse,
 } from "./pi-tool-permissions.js";
+import {
+  classifyPiContextSaturation,
+  createPiRpcTimeoutError,
+  DEFAULT_PI_RESPONSE_TIMEOUT_MS,
+  explainPiCommandFailure,
+  formatPiCompactionStallFailure,
+  formatPiContextSaturationRefusal,
+  formatPiContextSaturationWarning,
+  isPiRpcTimeoutError,
+  piContextSaturationRawEvent,
+  readPiContextUsage,
+  readPiModelContextWindow,
+  resolvePiRpcResponseTimeoutMs,
+  type PiContextSaturation,
+  type PiContextSaturationLevel,
+} from "./pi-context-saturation.js";
+import { classifyTransportFailureKind } from "./transport-failure.js";
 
 const log = logger.child("runtime:pi");
 const DEFAULT_PI_COMMAND = "pi";
-const DEFAULT_PI_RESPONSE_TIMEOUT_MS = 30_000;
 const PI_INTERRUPT_GRACE_MS = 1_000;
 // Backoff schedule for retrying a prompt rejected with "Agent is already processing".
 // Pi's internal isStreaming flag can lag behind the agent_end event ravi observes,
@@ -67,6 +97,17 @@ const PI_RUNTIME_CONTROL_OPERATIONS: RuntimeControlOperation[] = [
 ];
 
 type PiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+
+class PiThinkingLevelSwitchError extends Error {
+  constructor(
+    readonly level: PiThinkingLevel,
+    cause: unknown,
+  ) {
+    super(`Pi could not switch thinking to ${level}: ${cause instanceof Error ? cause.message : String(cause)}`, {
+      cause,
+    });
+  }
+}
 
 interface PiModel {
   id?: unknown;
@@ -127,6 +168,14 @@ export interface PiRpcStartInput {
    * never told about skills the permission gate would deny.
    */
   disableNativeSkillDiscovery?: boolean;
+  /**
+   * Pass `--no-context-files` so Pi does not load AGENTS.md / CLAUDE.md from the
+   * working directory: set for a clean-context session, whose runtime prompt
+   * leaves the workspace instructions out on purpose.
+   */
+  disableContextFiles?: boolean;
+  /** Hard allowlist of tool names for this turn (Pi `--tools`). */
+  allowedTools?: string[];
 }
 
 export interface PiRpcCommand extends Record<string, unknown> {
@@ -168,7 +217,7 @@ interface AsyncQueue<T> extends AsyncIterable<T> {
 interface PendingRequest {
   resolve(response: PiRpcResponse): void;
   reject(error: unknown): void;
-  timeout: ReturnType<typeof setTimeout>;
+  timeout?: ReturnType<typeof setTimeout>;
 }
 
 interface PiSessionRuntimeState {
@@ -184,14 +233,25 @@ interface PiSessionRuntimeState {
   currentState?: PiRpcSessionState;
   started: boolean;
   requestedModel?: string;
+  /** The model the live Pi process runs with, set after a spawn or a successful `set_model`. */
+  appliedModel?: string;
+  requestedThinkingLevel?: PiThinkingLevel;
+  /** Last accepted preference; Pi may clamp the effective level in currentState. */
+  appliedThinkingLevel?: PiThinkingLevel;
   transport?: PiRpcTransport;
   pendingSteers: string[];
+  /** Latest context fill, used to rewrite a prompt timeout that is really saturation. */
+  contextSaturation?: PiContextSaturation | null;
+  /** Warn notice already delivered for this level until fill drops below it. */
+  saturationNoticeLevel?: PiContextSaturationLevel | null;
 }
 
 interface CreatePiRpcSubprocessTransportOptions {
   command?: string;
   commandArgs?: string[];
   responseTimeoutMs?: number;
+  /** Budget for `compact`. Independent of the short prompt/control RPC timeout. */
+  compactTimeoutMs?: number;
 }
 
 export interface CreatePiRuntimeProviderOptions extends CreatePiRpcSubprocessTransportOptions {
@@ -215,7 +275,7 @@ export function createPiRuntimeProvider(options: CreatePiRuntimeProviderOptions 
           operations: PI_RUNTIME_CONTROL_OPERATIONS,
         },
         dynamicTools: {
-          mode: "none",
+          mode: "host",
         },
         execution: {
           mode: "subprocess-rpc",
@@ -245,6 +305,12 @@ export function createPiRuntimeProvider(options: CreatePiRuntimeProviderOptions 
         modelBroker: {
           protocols: ["openai-completions"],
           principalIsolation: "none",
+        },
+        turnLiveness: {
+          firstOutputTimeoutMs: resolvePiFirstOutputTimeoutMs(),
+          // The Ravi permission extension hooks Pi's agent-level beforeToolCall, which every tool
+          // passes, and the host marks the attempt durably before it answers allow.
+          toolGate: "durable_before_execute",
         },
         supportsSessionResume: true,
         supportsSessionFork: false,
@@ -277,6 +343,7 @@ export function createPiRuntimeProvider(options: CreatePiRuntimeProviderOptions 
                 command: options.command,
                 commandArgs: options.commandArgs,
                 responseTimeoutMs: options.responseTimeoutMs,
+                compactTimeoutMs: options.compactTimeoutMs,
               }));
       const canRestartTransport = Boolean(options.transportFactory) || !options.transport;
       const initialTransport = createTransport();
@@ -301,8 +368,11 @@ export function createPiRuntimeProvider(options: CreatePiRuntimeProviderOptions 
         permissionHooksReady: false,
         started: false,
         requestedModel: input.model,
+        requestedThinkingLevel: toPiThinkingLevel(input.effort, input.thinking),
         transport: initialTransport,
         pendingSteers: [],
+        contextSaturation: null,
+        saturationNoticeLevel: null,
       };
 
       const requireTransport = () => {
@@ -369,9 +439,12 @@ export function buildPiSkillCatalogSystemPrompt(
     return basePrompt;
   }
 
+  const baseline = piBaselineSkillSlugs();
   const catalog = skillVisibility.skills.map((skill) => {
     const alias = piManagedSkillAlias(skill);
-    return alias === skill.id ? `- ${alias}` : `- ${alias} (skill: ${skill.id})`;
+    const entry = alias === skill.id ? `- ${alias}` : `- ${alias} (skill: ${skill.id})`;
+    const summary = isPiBaselineSkill(skill, baseline) ? piSkillSummary(skill) : null;
+    return summary ? `${entry} — ${summary}` : entry;
   });
 
   return [
@@ -399,6 +472,47 @@ function piManagedSkillAlias(skill: RuntimeSkillVisibilitySnapshot["skills"][num
   return `${piSkillSlug(sourceMatch[1] ?? "")}-${piSkillSlug(sourceMatch[2] ?? skill.id)}`;
 }
 
+function piBaselineSkillSlugs(): readonly string[] {
+  // Lazy: `allowed-skills` loads `router-db`, which command tests mock partially.
+  const { BASELINE_SYSTEM_SKILL_SLUGS } = require("./allowed-skills.js") as typeof import("./allowed-skills.js");
+  return BASELINE_SYSTEM_SKILL_SLUGS;
+}
+
+function isPiBaselineSkill(
+  skill: RuntimeSkillVisibilitySnapshot["skills"][number],
+  baseline: readonly string[],
+): boolean {
+  const sourceMatch = /^plugin:([^/]+)\/([^/]+)$/.exec(skill.source ?? "");
+  if (!sourceMatch) return false;
+  const plugin = piSkillSlug(sourceMatch[1] ?? "");
+  return [sourceMatch[2] ?? "", skill.id].some((name) => baseline.includes(`${plugin}-${piSkillSlug(name)}`));
+}
+
+const PI_SKILL_SUMMARY_MAX_LENGTH = 120;
+
+/**
+ * First sentence of the indexed SKILL.md description, for baseline skills
+ * only: this list is Pi's whole skill catalog, and a bare name rarely says
+ * when to load the skill.
+ */
+function piSkillSummary(skill: RuntimeSkillVisibilitySnapshot["skills"][number]): string | null {
+  const skillFile = skill.evidence?.find((evidence) => evidence.path)?.path;
+  if (!skillFile) return null;
+  try {
+    const skillDir = dirname(skillFile);
+    const [parsed] = discoverSkills({ source: { type: "local", input: skillDir }, rootPath: skillDir });
+    const line = parsed?.description?.split("\n")[0]?.trim();
+    if (!line) return null;
+    const end = line.search(/[.!?](?:\s|$)/);
+    const sentence = end >= 0 ? line.slice(0, end + 1) : line;
+    return sentence.length > PI_SKILL_SUMMARY_MAX_LENGTH
+      ? `${sentence.slice(0, PI_SKILL_SUMMARY_MAX_LENGTH - 3)}...`
+      : sentence;
+  } catch {
+    return null;
+  }
+}
+
 function piSkillSlug(value: string): string {
   return value
     .trim()
@@ -407,10 +521,11 @@ function piSkillSlug(value: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-function createPiRpcSubprocessTransport(options: CreatePiRpcSubprocessTransportOptions = {}): PiRpcTransport {
+export function createPiRpcSubprocessTransport(options: CreatePiRpcSubprocessTransportOptions = {}): PiRpcTransport {
   const command = options.command ?? process.env.RAVI_PI_COMMAND ?? DEFAULT_PI_COMMAND;
   const commandArgs = options.commandArgs ?? [];
   const responseTimeoutMs = options.responseTimeoutMs ?? DEFAULT_PI_RESPONSE_TIMEOUT_MS;
+  const compactTimeoutMs = options.compactTimeoutMs;
   const queue = createAsyncQueue<PiRpcEvent>();
   const pending = new Map<string, PendingRequest>();
 
@@ -453,7 +568,7 @@ function createPiRpcSubprocessTransport(options: CreatePiRpcSubprocessTransportO
 
   const failPending = (error: unknown) => {
     for (const request of pending.values()) {
-      clearTimeout(request.timeout);
+      if (request.timeout) clearTimeout(request.timeout);
       request.reject(error);
     }
     pending.clear();
@@ -479,7 +594,7 @@ function createPiRpcSubprocessTransport(options: CreatePiRpcSubprocessTransportO
     if (parsed.type === "response" && typeof parsed.id === "string" && pending.has(parsed.id)) {
       const request = pending.get(parsed.id)!;
       pending.delete(parsed.id);
-      clearTimeout(request.timeout);
+      if (request.timeout) clearTimeout(request.timeout);
       request.resolve(parsed as PiRpcResponse);
       return;
     }
@@ -498,12 +613,13 @@ function createPiRpcSubprocessTransport(options: CreatePiRpcSubprocessTransportO
       }
 
       const args = buildPiRpcProcessArgs(input, commandArgs);
+      const releaseSpilledPrompt = spillPiSystemPromptAppend(args);
       stderr = "";
       closeFailure = null;
       closed = false;
       intentionalClose = false;
       stdinWrites = Promise.resolve();
-      child = spawn(command, args, {
+      child = spawnProviderProcess("pi", command, args, {
         cwd: input.cwd,
         env: buildPiRpcSpawnEnv(input),
         stdio: ["pipe", "pipe", "pipe"],
@@ -516,11 +632,13 @@ function createPiRpcSubprocessTransport(options: CreatePiRpcSubprocessTransportO
       child.once("error", (error) => {
         closed = true;
         closeFailure = error;
+        releaseSpilledPrompt();
         queue.fail(error);
         failPending(error);
       });
       child.once("close", (code, signal) => {
         closed = true;
+        releaseSpilledPrompt();
         if (intentionalClose) {
           queue.end();
           failPending(new Error("Pi RPC process closed"));
@@ -549,16 +667,23 @@ function createPiRpcSubprocessTransport(options: CreatePiRpcSubprocessTransportO
 
       const id = `pi-${nextRequestId++}`;
       const commandWithId: PiRpcCommand = { ...commandBody, id };
+      const timeoutMs = resolvePiRpcResponseTimeoutMs(commandBody.type, {
+        responseTimeoutMs,
+        compactTimeoutMs,
+      });
 
       return new Promise<PiRpcResponse>((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          pending.delete(id);
-          reject(new Error(`Timeout waiting for Pi RPC response to ${commandBody.type}`));
-        }, responseTimeoutMs);
+        const timeout =
+          timeoutMs > 0
+            ? setTimeout(() => {
+                pending.delete(id);
+                reject(createPiRpcTimeoutError(commandBody.type));
+              }, timeoutMs)
+            : undefined;
         pending.set(id, { resolve, reject, timeout });
         writeStdin(`${JSON.stringify(commandWithId)}\n`).catch((error) => {
           pending.delete(id);
-          clearTimeout(timeout);
+          if (timeout) clearTimeout(timeout);
           reject(error);
         });
       });
@@ -607,9 +732,125 @@ export function buildPiRpcSpawnEnv(input: Pick<PiRpcStartInput, "env">): NodeJS.
 }
 
 function resolvePiRpcProcessEnv(input: RuntimeStartRequest): NodeJS.ProcessEnv {
-  return buildPiRpcSpawnEnv({
+  const env = buildPiRpcSpawnEnv({
     env: input.modelBroker ? (input.env ?? {}) : (input.env ?? process.env),
   });
+  const dynamicToolsEnv = buildPiDynamicToolsEnv(input.dynamicTools);
+  applyPiDynamicToolsEnv(env, dynamicToolsEnv);
+  return env;
+}
+
+/**
+ * Point the Pi process at exactly one catalog source. Never leave both selectors
+ * set: the extension prefers the file, so an inherited RAVI_PI_DYNAMIC_TOOLS_FILE
+ * from the parent env would silently win over this turn's inline catalog.
+ */
+export function applyPiDynamicToolsEnv(
+  env: NodeJS.ProcessEnv,
+  dynamicToolsEnv: string | undefined,
+  options: { limit?: number; dir?: string } = {},
+): void {
+  if (!dynamicToolsEnv) {
+    delete env.RAVI_PI_DYNAMIC_TOOLS;
+    delete env.RAVI_PI_DYNAMIC_TOOLS_FILE;
+    return;
+  }
+  const spilledPath = spillPiDynamicToolsToFile(dynamicToolsEnv, options);
+  if (spilledPath) {
+    env.RAVI_PI_DYNAMIC_TOOLS_FILE = spilledPath;
+    delete env.RAVI_PI_DYNAMIC_TOOLS;
+  } else {
+    env.RAVI_PI_DYNAMIC_TOOLS = dynamicToolsEnv;
+    delete env.RAVI_PI_DYNAMIC_TOOLS_FILE;
+  }
+}
+
+/**
+ * The host tool catalog is a single JSON env var. Linux caps one argv/env string
+ * at 128 KiB, so a large catalog (the full CLI surface is >500 KiB) makes
+ * posix_spawn fail with E2BIG. Above the inline budget we write the catalog to a
+ * content-addressed file and let the permission extension read it from disk.
+ */
+export const PI_DYNAMIC_TOOLS_INLINE_BYTE_LIMIT = 60_000;
+const PI_SPILL_FILE_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+
+/**
+ * Publish a spill file atomically: write a restrictive temp file in the same
+ * directory, then rename it over the destination. Readers either see the whole
+ * previous file or the whole new one, never a truncated catalog.
+ */
+function publishSpillFile(path: string, contents: string): void {
+  const tmp = join(dirname(path), `.${basename(path)}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    writeFileSync(tmp, contents, { encoding: "utf8", mode: 0o600 });
+    renameSync(tmp, path);
+  } catch (error) {
+    // The prune only matches published names, so a failed write must not leave
+    // partial prompt or catalog content lying around.
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // Nothing was written.
+    }
+    throw error;
+  }
+}
+
+function pruneSpillFiles(dir: string, prefix: string, suffix: string): void {
+  try {
+    const cutoff = Date.now() - PI_SPILL_FILE_TTL_MS;
+    for (const entry of readdirSync(dir)) {
+      if (!entry.startsWith(prefix) || !entry.endsWith(suffix)) continue;
+      const path = join(dir, entry);
+      try {
+        if (statSync(path).mtimeMs < cutoff) unlinkSync(path);
+      } catch {
+        // Another process may have pruned it already.
+      }
+    }
+  } catch {
+    // Pruning is best-effort.
+  }
+}
+
+export function spillPiDynamicToolsToFile(
+  payload: string,
+  options: { limit?: number; dir?: string } = {},
+): string | null {
+  const limit = options.limit ?? PI_DYNAMIC_TOOLS_INLINE_BYTE_LIMIT;
+  if (Buffer.byteLength(payload, "utf8") <= limit) return null;
+
+  try {
+    const dir = options.dir ?? join(homedir(), ".ravi", "pi-tools");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const digest = createHash("sha256").update(payload).digest("hex").slice(0, 16);
+    const path = join(dir, `tools-${digest}.json`);
+    publishSpillFile(path, payload);
+    pruneSpillFiles(dir, "tools-", ".json");
+    return path;
+  } catch (error) {
+    log.warn("Pi dynamic tools catalog too large for env and could not be spilled to disk", {
+      error: error instanceof Error ? error.message : error,
+      bytes: Buffer.byteLength(payload, "utf8"),
+    });
+    return null;
+  }
+}
+/** Serialize the host tool catalog the Pi bridge registers as custom tools. */
+export function buildPiDynamicToolsEnv(
+  dynamicTools: RuntimeStartRequest["dynamicTools"] | undefined,
+): string | undefined {
+  if (!dynamicTools || dynamicTools.length === 0) {
+    return undefined;
+  }
+  return JSON.stringify(
+    dynamicTools.map((tool) => ({
+      name: tool.name,
+      label: tool.name,
+      description: tool.description,
+      parameters: tool.inputSchema ?? { type: "object", properties: {}, additionalProperties: true },
+    })),
+  );
 }
 
 /** Snapshot of managed Ravi authority env that must stay live in the Pi process. */
@@ -638,15 +879,16 @@ async function* runPiTurns(
     permissionHooksReadyTimeoutMs: number;
   },
 ): AsyncGenerator<RuntimeEvent> {
-  const thinkingLevel = toPiThinkingLevel(input.effort, input.thinking);
   const abortSignal = input.abortController.signal;
   const startInput: PiRpcStartInput = {
     cwd: input.cwd,
     env: resolvePiRpcProcessEnv(input),
-    thinkingLevel,
+    thinkingLevel: state.requestedThinkingLevel,
     systemPromptAppend: input.systemPromptAppend,
     extensionPath: materializePiPermissionExtensionFile(),
     ...(input.allowedSkills && input.allowedSkills.length > 0 ? { disableNativeSkillDiscovery: true } : {}),
+    ...(input.workspaceInstructions === "skip" ? { disableContextFiles: true } : {}),
+    ...(input.allowedTools && input.allowedTools.length > 0 ? { allowedTools: input.allowedTools } : {}),
   };
   refreshPiStartInputModel(startInput, state.requestedModel ?? input.model, input.modelBroker);
   let transport = state.transport ?? createTransport();
@@ -656,6 +898,18 @@ async function* runPiTurns(
   // Last env that actually reached a live Pi process. Do not update this until
   // start/handshake succeeds — a failed respawn must retry the new key.
   let appliedManagedEnvSignature: string | undefined;
+  let transportNeedsReplacement = false;
+
+  const discardTransport = async () => {
+    transportNeedsReplacement = true;
+    state.started = false;
+    state.permissionHooksReady = false;
+    state.appliedModel = undefined;
+    state.appliedThinkingLevel = undefined;
+    await transport.close().catch((error) => {
+      log.warn("Pi transport cleanup failed", { error });
+    });
+  };
 
   const takeNextPiEvent = async (): Promise<IteratorResult<PiRpcEvent>> => {
     if (pendingStartupEvents.length > 0) {
@@ -678,13 +932,18 @@ async function* runPiTurns(
   const startTransport = async () => {
     const nextEnv = snapshotDesiredPiRpcSpawn();
     refreshPiStartInputModel(startInput, state.requestedModel ?? input.model, input.modelBroker);
+    startInput.thinkingLevel = state.requestedThinkingLevel;
     try {
       await transport.start(startInput);
       state.permissionHooksReady = false;
       eventIterator = transport.events[Symbol.asyncIterator]();
       const resumed = await resumePiSessionIfNeeded(transport, input, state.currentState);
       state.currentState = await readPiState(transport, state.currentState);
+      state.appliedThinkingLevel = startInput.thinkingLevel;
       await applyPiRequestedModelAfterStart(transport, state, input.modelBroker, { force: resumed });
+      if (resumed && state.requestedThinkingLevel) {
+        await applyPiThinkingLevel(transport, state, state.requestedThinkingLevel);
+      }
       await configurePiQueueModes(transport, state);
       await flushPendingPiSteers(transport, state);
       if (!transport.writeMessage) {
@@ -698,7 +957,7 @@ async function* runPiTurns(
       );
       state.permissionHooksReady = true;
     } catch (error) {
-      await transport.close().catch(() => {});
+      await discardTransport();
       throw error;
     }
     appliedManagedEnvSignature = buildPiManagedRuntimeEnvSignature(nextEnv);
@@ -709,16 +968,37 @@ async function* runPiTurns(
     if (!options.canRestartTransport || abortSignal.aborted) {
       return false;
     }
-    await transport.close().catch(() => {});
+    await discardTransport();
     transport = createTransport();
     state.transport = transport;
+    transportNeedsReplacement = false;
     await startTransport();
     return true;
+  };
+
+  // The binary can disappear between turns. Recovery must not throw from the turn's
+  // cleanup: keep the session alive and let the next prompt re-run the start, which
+  // fails that turn with the typed error.
+  const restartTransportOrMarkUnavailable = async (): Promise<boolean> => {
+    try {
+      return await restartTransport();
+    } catch (error) {
+      if (!(error instanceof RuntimeProviderUnavailableError)) throw error;
+      log.warn("Pi runtime binary unavailable during recovery respawn", { reason: error.reason });
+      transportNeedsReplacement = true;
+      return false;
+    }
   };
 
   // Codex-parity ensure: compare against the last *successful* spawn, rematerialize
   // hooks, and respawn when managed RAVI_* (including RAVI_CONTEXT_KEY) changed.
   const ensurePiRpcReady = async (): Promise<boolean> => {
+    if (transportNeedsReplacement) {
+      if (!(await restartTransport())) {
+        throw new Error("Pi RPC transport cannot replace its closed process");
+      }
+      return true;
+    }
     const nextSignature = desiredManagedEnvSignature();
     const envChanged = appliedManagedEnvSignature !== undefined && appliedManagedEnvSignature !== nextSignature;
     if (state.started && !envChanged) {
@@ -751,13 +1031,74 @@ async function* runPiTurns(
         continue;
       }
 
+      // Effort and thinking are per turn: a (re)spawn starts with this turn's
+      // level, a live process switches with `set_thinking_level`.
+      const turnThinkingLevel = promptMessage.runtimeOptions
+        ? toPiThinkingLevel(promptMessage.runtimeOptions.effort, promptMessage.runtimeOptions.thinking)
+        : undefined;
+      if (turnThinkingLevel) {
+        state.requestedThinkingLevel = turnThinkingLevel;
+        startInput.thinkingLevel = turnThinkingLevel;
+      }
+      // The model is per turn too, unless a model broker leases it. A (re)spawn
+      // starts with it, a live process switches with `set_model`.
+      const turnModel =
+        promptMessage.runtimeOptions?.model && !input.modelBroker ? promptMessage.runtimeOptions.model : undefined;
+      if (turnModel && turnModel !== (state.requestedModel ?? input.model)) {
+        state.requestedModel = turnModel;
+        input.model = turnModel;
+        refreshPiStartInputModel(startInput, turnModel, input.modelBroker);
+      }
+
       // Start (or respawn) after the host has applied this turn's runtime env.
       // Eager spawn at session open would bake the pre-rotation context key,
       // which refreshRuntimeRequestContextForTurn then revokes.
       try {
-        await ensurePiRpcReady();
+        const spawned = await ensurePiRpcReady();
+        if (spawned) {
+          state.appliedModel = state.requestedModel ?? input.model;
+        } else if (turnModel && turnModel !== state.appliedModel) {
+          // A turn must not run on a model it did not ask for: a failed switch
+          // fails the turn and the next turn with this model retries it.
+          try {
+            await applyPiSetModel(transport, state, turnModel, input.modelBroker, { verify: true });
+          } catch (error) {
+            log.warn("pi model switch failed; failing the turn", { model: turnModel, error });
+            yield {
+              type: "turn.failed",
+              error: `Pi could not switch to ${turnModel}: ${error instanceof Error ? error.message : String(error)}`,
+              recoverable: true,
+              rawEvent: { type: "model.switch_failed", model: turnModel },
+            };
+            continue;
+          }
+        }
+        if (state.requestedThinkingLevel && state.requestedThinkingLevel !== state.appliedThinkingLevel) {
+          await applyPiThinkingLevel(transport, state, state.requestedThinkingLevel);
+        }
       } catch (error) {
-        const firstStart = !state.started;
+        if (error instanceof PiThinkingLevelSwitchError) {
+          const disconnected = isPiTransportDisconnectedError(error.cause);
+          if (disconnected && !transportNeedsReplacement) await discardTransport();
+          yield {
+            type: "turn.failed",
+            error: error.message,
+            recoverable: true,
+            ...(disconnected ? { failureKind: "transport" as const } : {}),
+            rawEvent: { type: "thinking.switch_failed", level: error.level },
+          };
+          if (transportNeedsReplacement && !options.canRestartTransport) return;
+          continue;
+        }
+        const unavailable = error instanceof RuntimeProviderUnavailableError ? error : null;
+        if (unavailable) {
+          // Missing or non-executable binary: one typed, final turn failure instead of a thrown error.
+          log.warn("Pi runtime binary unavailable", { reason: unavailable.reason, error });
+          const terminal = createRuntimeTerminalEventTracker().fail(providerUnavailableTerminalInput(unavailable));
+          if (terminal) yield terminal;
+          return;
+        }
+        const firstStart = appliedManagedEnvSignature === undefined;
         if (!isPiPermissionBridgeError(error) && firstStart) {
           throw error;
         }
@@ -776,6 +1117,10 @@ async function* runPiTurns(
           return;
         }
         continue;
+      }
+      // An abort during the switch above must not start this turn.
+      if (abortSignal.aborted) {
+        break;
       }
 
       const terminalTracker = createRuntimeTerminalEventTracker();
@@ -800,23 +1145,43 @@ async function* runPiTurns(
       let lastTerminalInterrupted = false;
 
       try {
+        const contextGate = await gatePiPromptForContextSaturation(transport, state);
+        context.contextWindow = contextGate.contextWindow;
+        for (const gateEvent of contextGate.events) {
+          if (gateEvent.type === "turn.failed") lastTerminalFailed = true;
+          yield gateEvent;
+        }
+        if (contextGate.stop) {
+          continue;
+        }
+
         let promptResponse: PiRpcResponse;
         try {
-          promptResponse = await sendPiPromptOrRecover(transport, prompt, abortSignal, restartTransport, state);
-        } catch (error) {
-          if (!isPiTransportDisconnectedError(error) || !(await restartTransport())) {
-            throw error;
+          try {
+            promptResponse = await sendPiPromptOrRecover(transport, prompt, abortSignal, restartTransport, state);
+          } catch (error) {
+            if (!isPiTransportDisconnectedError(error) || !(await restartTransport())) {
+              throw error;
+            }
+            state.ignoreStaleTerminals = false;
+            context.ignoreStaleTerminals = false;
+            context.lifecycleStarted = true;
+            promptResponse = await sendPiPromptOrRecover(
+              state.transport ?? transport,
+              prompt,
+              abortSignal,
+              restartTransport,
+              state,
+            );
           }
-          state.ignoreStaleTerminals = false;
-          context.ignoreStaleTerminals = false;
-          context.lifecycleStarted = true;
-          promptResponse = await sendPiPromptOrRecover(
-            state.transport ?? transport,
-            prompt,
-            abortSignal,
-            restartTransport,
-            state,
-          );
+        } catch (error) {
+          // A respawn during prompt handling can also find the binary gone.
+          const unavailable = error instanceof RuntimeProviderUnavailableError ? error : null;
+          if (!unavailable) throw error;
+          log.warn("Pi runtime binary unavailable", { reason: unavailable.reason, error });
+          const terminal = terminalTracker.fail(providerUnavailableTerminalInput(unavailable));
+          if (terminal) yield terminal;
+          return;
         }
         if (!promptResponse.success) {
           lastTerminalFailed = true;
@@ -872,7 +1237,7 @@ async function* runPiTurns(
             break;
           }
           if (event.type === "extension_ui_request") {
-            await answerPiExtensionUiRequest(state.transport ?? transport, event, input);
+            yield* answerPiExtensionUiRequest(state.transport ?? transport, event, input);
           }
           if (event.type === "agent_start" || event.type === "turn_start") {
             context.lifecycleStarted = true;
@@ -921,15 +1286,25 @@ async function* runPiTurns(
 
         const disconnected = isPiTransportDisconnectedError(error);
         const permissionBridgeFailed = isPiPermissionBridgeError(error);
+        const saturationFailure =
+          !disconnected &&
+          !permissionBridgeFailed &&
+          isPiRpcTimeoutError(error) &&
+          state.contextSaturation?.level === "critical";
         const terminal = terminalTracker.fail({
-          error: error instanceof Error ? error.message : String(error),
+          error: explainPiCommandFailure(error, "prompt", state.contextSaturation ?? null),
           recoverable: true,
           ...(disconnected || permissionBridgeFailed ? { failureKind: "transport" as const } : {}),
           rawEvent: disconnected
             ? { type: "transport.disconnected" }
             : permissionBridgeFailed
               ? { type: "permission.bridge_unavailable" }
-              : undefined,
+              : saturationFailure
+                ? piContextSaturationRawEvent(
+                    state.contextSaturation!,
+                    explainPiCommandFailure(error, "prompt", state.contextSaturation ?? null),
+                  )
+                : undefined,
           metadata: buildPiEventMetadata(
             {
               type: disconnected
@@ -956,7 +1331,7 @@ async function* runPiTurns(
           const idle = await recoverPiAfterInterrupt(transport, state);
           state.ignoreStaleTerminals = true;
           context.ignoreStaleTerminals = true;
-          if (!idle && (await restartTransport())) {
+          if (!idle && (await restartTransportOrMarkUnavailable())) {
             state.ignoreStaleTerminals = false;
             context.ignoreStaleTerminals = false;
           }
@@ -984,6 +1359,19 @@ interface PiEventContext {
   lastAssistantMessage?: PiAgentMessage;
   ignoreStaleTerminals?: boolean;
   lifecycleStarted?: boolean;
+  contextWindow?: number;
+}
+
+export const PI_FIRST_OUTPUT_TIMEOUT_MS_ENV = "RAVI_PI_FIRST_OUTPUT_TIMEOUT_MS";
+/**
+ * Healthy Pi turns showed model output within 78 s (39 turns, 30/11/2026); the 18 dead ones showed
+ * none in 15 min. Three minutes keeps a wide margin over the slowest healthy start.
+ */
+export const DEFAULT_PI_FIRST_OUTPUT_TIMEOUT_MS = 3 * 60 * 1000;
+
+export function resolvePiFirstOutputTimeoutMs(value = process.env[PI_FIRST_OUTPUT_TIMEOUT_MS_ENV]): number {
+  const parsed = Number.parseInt(value?.trim() ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_PI_FIRST_OUTPUT_TIMEOUT_MS;
 }
 
 function normalizePiEvent(event: PiRpcEvent, context: PiEventContext): RuntimeEvent[] {
@@ -1017,6 +1405,8 @@ function normalizePiEvent(event: PiRpcEvent, context: PiEventContext): RuntimeEv
         }
       } else if (eventType === "thinking_delta") {
         events.push({ type: "status", status: "thinking", rawEvent, metadata });
+        // The model is producing this turn: a long think is alive, not a dead stream.
+        events.push({ type: "provider.activity" });
       }
       break;
     }
@@ -1097,9 +1487,16 @@ async function maybeBuildPiTerminalEvent(
       });
     }
     if (stopReason === "error") {
+      const errorMessage = firstString(message?.errorMessage) ?? "Pi turn failed";
+      // OpenAI-compatible clients (pi with DeepSeek/OpenRouter/...) report a
+      // transport drop as a plain turn_error with a provider-generated message
+      // and zeroed usage. Without the transport kind the host treats it as a
+      // fatal visible failure and never runs the silent stash + restart path.
+      const failureKind = classifyTransportFailureKind(errorMessage);
       return terminalTracker.fail({
-        error: firstString(message?.errorMessage) ?? "Pi turn failed",
+        error: errorMessage,
         recoverable: true,
+        ...(failureKind ? { failureKind } : {}),
         rawEvent,
         metadata: buildPiEventMetadata(rawEvent, context),
       });
@@ -1114,7 +1511,7 @@ async function maybeBuildPiTerminalEvent(
   const lastAssistant = findLastAssistantMessage(messages) ?? context.lastAssistantMessage;
   context.lastAssistantMessage = lastAssistant;
   context.state = await readPiState(transport, context.state);
-  const sessionState = buildPiRuntimeSessionState(context.state, context.cwd);
+  const sessionState = buildPiRuntimeSessionState(context.state, context.cwd, context.contextWindow);
   const providerSessionId = readPiProviderSessionId(context.state);
   const metadata = buildPiEventMetadata(rawEvent, context);
 
@@ -1214,18 +1611,33 @@ async function controlPiRuntime(
             buildState(),
           );
         }
-        return okControl(
-          request,
-          await sendPiCommand(transport, resolvePiSetModelCommand(model, modelBroker)),
-          buildState(),
-        );
+        const response = await sendPiCommand(transport, resolvePiSetModelCommand(model, modelBroker));
+        state.appliedModel = model;
+        state.appliedThinkingLevel = undefined;
+        return okControl(request, response, buildState());
       }
       case "thinking.set": {
         const level = normalizePiThinkingLevel(firstString(request.params?.level, request.text));
         if (!level) {
           return failControl(request, "Missing or invalid thinking level for Pi thinking.set", buildState());
         }
-        return okControl(request, await sendPiCommand(transport, { type: "set_thinking_level", level }), buildState());
+        if (!state.started) {
+          state.requestedThinkingLevel = level;
+          return okControl(
+            request,
+            {
+              type: "response",
+              command: "set_thinking_level",
+              success: true,
+              queued: true,
+              data: { queued: true, reason: "provider_starting" },
+            },
+            buildState(),
+          );
+        }
+        const response = await applyPiThinkingLevel(transport, state, level);
+        state.requestedThinkingLevel = level;
+        return okControl(request, response, buildState());
       }
       case "session.new":
         return okControl(request, await sendPiCommand(transport, { type: "new_session" }), buildState());
@@ -1246,16 +1658,27 @@ async function controlPiRuntime(
         );
       }
       case "session.compact":
-        return okControl(
-          request,
-          await sendPiCommand(transport, {
-            type: "compact",
-            customInstructions: firstString(request.params?.customInstructions, request.text),
-          }),
-          buildState(),
-        );
+        try {
+          return okControl(
+            request,
+            await sendPiCommand(transport, {
+              type: "compact",
+              customInstructions: firstString(request.params?.customInstructions, request.text),
+            }),
+            buildState(),
+          );
+        } catch (error) {
+          return failControl(
+            request,
+            explainPiCommandFailure(error, "compact", state.contextSaturation ?? null),
+            buildState(),
+          );
+        }
       default:
-        return failControl(request, `Pi runtime does not support ${request.operation}`, buildState());
+        return {
+          ...failControl(request, `Pi runtime does not support ${request.operation}`, buildState()),
+          code: RUNTIME_OPERATION_UNSUPPORTED,
+        };
     }
   } catch (error) {
     return failControl(request, error instanceof Error ? error.message : String(error), buildState());
@@ -1317,6 +1740,22 @@ async function readPiState(
   }
 }
 
+async function applyPiThinkingLevel(
+  transport: PiRpcTransport,
+  state: PiSessionRuntimeState,
+  level: PiThinkingLevel,
+): Promise<PiRpcResponse> {
+  let response: PiRpcResponse;
+  try {
+    response = await sendPiCommand(transport, { type: "set_thinking_level", level });
+  } catch (error) {
+    throw new PiThinkingLevelSwitchError(level, error);
+  }
+  state.appliedThinkingLevel = level;
+  state.currentState = await readPiState(transport, state.currentState);
+  return response;
+}
+
 async function configurePiQueueModes(transport: PiRpcTransport, state: PiSessionRuntimeState): Promise<void> {
   // Pi defaults steering to one-at-a-time. Ravi channel prompts should not become
   // serial assistant turns; they should be drained together at Pi's next steer poll.
@@ -1346,6 +1785,116 @@ async function sendPiCommand(transport: PiRpcTransport, command: PiRpcCommand): 
     throw new Error(response.error ?? `Pi RPC command ${command.type} failed`);
   }
   return response;
+}
+
+interface PiPromptContextGate {
+  stop: boolean;
+  contextWindow?: number;
+  events: RuntimeEvent[];
+}
+
+/**
+ * Read Pi's context estimate before the prompt RPC.
+ * Compaction is a blocking LLM call that Pi runs inside prompt preflight, so a
+ * near-full session must compact on the dedicated budget (or refuse) before
+ * the short prompt timeout starts.
+ */
+async function gatePiPromptForContextSaturation(
+  transport: PiRpcTransport,
+  state: PiSessionRuntimeState,
+): Promise<PiPromptContextGate> {
+  const saturation = await readPiPromptSaturation(transport, state);
+  state.contextSaturation = saturation;
+  if (saturation && saturation.level === "ok") {
+    state.saturationNoticeLevel = null;
+  }
+  const contextWindow = saturation?.limitTokens;
+  if (!saturation || saturation.level === "ok") {
+    return { stop: false, contextWindow, events: [] };
+  }
+
+  const events: RuntimeEvent[] = [];
+  if (saturation.level === "warn") {
+    pushPiSaturationNotice(events, state, saturation);
+    return { stop: false, contextWindow, events };
+  }
+
+  let compactError: unknown;
+  try {
+    await sendPiCommand(transport, { type: "compact" });
+  } catch (error) {
+    compactError = error;
+  }
+  drainPendingPiEvents(transport);
+
+  if (compactError) {
+    const message = explainPiCommandFailure(compactError, "compact", saturation);
+    events.push(piContextSaturationFailureEvent(message, saturation));
+    return { stop: true, contextWindow, events };
+  }
+
+  const after = await readPiPromptSaturation(transport, state);
+  state.contextSaturation = after ?? saturation;
+  const nextWindow = after?.limitTokens ?? contextWindow;
+  if (after?.level === "critical") {
+    events.push(piContextSaturationFailureEvent(formatPiContextSaturationRefusal(after), after));
+    return { stop: true, contextWindow: nextWindow, events };
+  }
+  if (after?.level === "warn") {
+    pushPiSaturationNotice(events, state, after);
+  }
+  return { stop: false, contextWindow: nextWindow, events };
+}
+
+async function readPiPromptSaturation(
+  transport: PiRpcTransport,
+  state: PiSessionRuntimeState,
+): Promise<PiContextSaturation | null> {
+  try {
+    const response = await transport.send({ type: "get_session_stats" });
+    if (!response.success) return null;
+    const reading = readPiContextUsage(response.data) ?? {
+      tokens: null,
+      contextWindow: readPiModelContextWindow(state.currentState),
+      percent: null,
+    };
+    if (reading.contextWindow === null) {
+      reading.contextWindow = readPiModelContextWindow(state.currentState);
+    }
+    return classifyPiContextSaturation(reading);
+  } catch (error) {
+    if (isPiRpcTimeoutError(error)) {
+      log.warn("Pi context stats timed out before prompt", { error: error instanceof Error ? error.message : error });
+    }
+    return null;
+  }
+}
+
+function pushPiSaturationNotice(
+  events: RuntimeEvent[],
+  state: PiSessionRuntimeState,
+  saturation: PiContextSaturation,
+): void {
+  if (state.saturationNoticeLevel === saturation.level) return;
+  state.saturationNoticeLevel = saturation.level;
+  const message = formatPiContextSaturationWarning(saturation);
+  events.push({
+    type: "status",
+    status: "thinking",
+    rawEvent: piContextSaturationRawEvent(saturation, message),
+  });
+}
+
+function piContextSaturationFailureEvent(message: string, saturation: PiContextSaturation): RuntimeEvent {
+  return {
+    type: "turn.failed",
+    error: message,
+    recoverable: true,
+    rawEvent: piContextSaturationRawEvent(
+      saturation,
+      message.startsWith("Context compaction stalled") ? formatPiCompactionStallFailure(saturation) : message,
+    ),
+  };
 }
 
 function resolvePiSetModelCommand(
@@ -1420,6 +1969,8 @@ async function applyPiSetModel(
   ) {
     throw new Error(`Pi set_model did not apply ${model}`);
   }
+  state.appliedModel = model;
+  state.appliedThinkingLevel = undefined;
 }
 
 async function applyPiRequestedModelAfterStart(
@@ -1564,6 +2115,44 @@ async function safePiCommand(transport: PiRpcTransport, command: PiRpcCommand): 
   }
 }
 
+/**
+ * Linux caps a single argv/env string at 128 KiB (MAX_ARG_STRLEN) and the whole
+ * argv+env block at 128 KiB (MAX_ARG_PAGES). A large system-prompt append — the
+ * tool catalog advertised on CLI turns can push it past half a megabyte — makes
+ * posix_spawn fail with E2BIG before Pi ever starts. Pi accepts a path for
+ * --append-system-prompt and reads the file contents, so above this budget we
+ * spill the append to disk and keep only the path in argv.
+ */
+export const PI_INLINE_PROMPT_BYTE_LIMIT = 60_000;
+
+export function spillPiSystemPromptAppend(args: string[], options: { limit?: number; dir?: string } = {}): () => void {
+  const noop = () => undefined;
+  const limit = options.limit ?? PI_INLINE_PROMPT_BYTE_LIMIT;
+  const index = args.indexOf("--append-system-prompt");
+  if (index < 0 || index + 1 >= args.length) return noop;
+  const prompt = args[index + 1] ?? "";
+  if (Buffer.byteLength(prompt, "utf8") <= limit) return noop;
+
+  try {
+    const dir = options.dir ?? join(homedir(), ".ravi", "pi-prompts");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const digest = createHash("sha256").update(prompt).digest("hex").slice(0, 16);
+    const path = join(dir, `prompt-${digest}.md`);
+    publishSpillFile(path, prompt);
+    pruneSpillFiles(dir, "prompt-", ".md");
+    args[index + 1] = path;
+    // Content-addressed: another transport may be spawning with the same path,
+    // so the file is kept until the age-based prune reclaims it.
+    return noop;
+  } catch (error) {
+    log.warn("Pi system prompt append too large for argv and could not be spilled to disk", {
+      error: error instanceof Error ? error.message : error,
+      bytes: Buffer.byteLength(prompt, "utf8"),
+    });
+    return noop;
+  }
+}
+
 export function buildPiRpcProcessArgs(input: PiRpcStartInput, commandArgs: string[] = []): string[] {
   const args = [...commandArgs, "--mode", "rpc"];
   const modelArg = input.modelArg ?? input.model;
@@ -1586,6 +2175,12 @@ export function buildPiRpcProcessArgs(input: PiRpcStartInput, commandArgs: strin
   }
   if (input.disableNativeSkillDiscovery) {
     args.push("--no-skills");
+  }
+  if (input.disableContextFiles) {
+    args.push("--no-context-files");
+  }
+  if (input.allowedTools && input.allowedTools.length > 0) {
+    args.push("--tools", input.allowedTools.join(","));
   }
 
   return args;
@@ -1654,16 +2249,75 @@ async function awaitPiPermissionHooksReady(
   throw new PiPermissionBridgeError(PI_PERMISSION_BRIDGE_UNAVAILABLE_MESSAGE);
 }
 
-async function answerPiExtensionUiRequest(
+async function* answerPiExtensionUiRequest(
   transport: PiRpcTransport,
   event: PiRpcEvent,
   input: RuntimeStartRequest,
-): Promise<void> {
+): AsyncGenerator<RuntimeEvent> {
+  const dynamicRequest = parsePiDynamicToolUiRequest(event);
+  if (dynamicRequest) {
+    if (!transport.writeMessage) {
+      throw new Error("Pi RPC transport cannot answer extension UI dynamic tool requests");
+    }
+    let result: RuntimeDynamicToolCallResult;
+    try {
+      result = input.handleRuntimeToolCall
+        ? await input.handleRuntimeToolCall({
+            toolName: dynamicRequest.toolName,
+            callId: dynamicRequest.toolCallId,
+            arguments: dynamicRequest.arguments,
+          })
+        : {
+            success: false,
+            contentItems: [],
+            reason: "Ravi host tool execution is unavailable for this turn.",
+          };
+    } catch (error) {
+      result = {
+        success: false,
+        contentItems: [],
+        reason: error instanceof Error ? error.message : "Ravi host tool execution failed.",
+      };
+    }
+    log.info("Answered Pi dynamic tool request", {
+      toolName: dynamicRequest.toolName,
+      success: result.success,
+    });
+    await transport.writeMessage(formatPiDynamicToolUiResponse(dynamicRequest, result));
+    return;
+  }
+  if (isPiDynamicToolUiTitle(event) && typeof event.id === "string" && event.id) {
+    // A host-tool request we cannot read must still get an answer the bridge
+    // understands; cancelling it reads as "bridge did not answer" in the turn.
+    if (!transport.writeMessage) {
+      throw new Error("Pi RPC transport cannot answer extension UI dynamic tool requests");
+    }
+    log.warn("Unreadable Pi dynamic tool request", {
+      method: typeof event.method === "string" ? event.method : undefined,
+      fields: Object.keys(event).filter((key) => key !== "type" && key !== "id"),
+    });
+    await transport.writeMessage(
+      formatPiDynamicToolUiResponse(
+        { id: event.id, toolName: "unknown", arguments: {} },
+        {
+          success: false,
+          contentItems: [],
+          reason: "Ravi could not read this dynamic tool request (no toolName in the bridge payload).",
+        },
+      ),
+    );
+    return;
+  }
+  let rewrite: Extract<RuntimeEvent, { type: "tool.command_rewritten" }> | undefined;
   const response = await resolvePiExtensionUiResponse(event, {
+    onCommandRewrite(toolUseId, originalCommand, command) {
+      rewrite = { type: "tool.command_rewritten", toolUseId, originalCommand, command };
+    },
     canUseTool: input.canUseTool,
     approveRuntimeRequest: input.approveRuntimeRequest,
     allowedSkills: input.allowedSkills,
     agentId: input.agentId,
+    dynamicToolNames: new Set((input.dynamicTools ?? []).map((tool) => tool.name)),
   });
   if (!response) {
     return;
@@ -1671,6 +2325,9 @@ async function answerPiExtensionUiRequest(
   if (!transport.writeMessage) {
     throw new Error("Pi RPC transport cannot answer extension UI permission requests");
   }
+  // Pin the approved observation before releasing the shell. Only the input()
+  // bridge can apply an edit. Legacy boolean dialogs cannot.
+  if (rewrite && event.method === "input") yield rewrite;
   await transport.writeMessage(response);
 }
 
@@ -1817,6 +2474,8 @@ function normalizePiThinkingLevel(value?: string): PiThinkingLevel | undefined {
     return undefined;
   }
   const normalized = value.trim().toLowerCase();
+  if (normalized === "none") return "off";
+  if (normalized === "max" || normalized === "ultra") return "xhigh";
   if (
     normalized === "off" ||
     normalized === "minimal" ||
@@ -1888,15 +2547,16 @@ function buildPiToolUse(event: PiRpcEvent): RuntimeToolUse | null {
 function buildPiRuntimeSessionState(
   state: PiRpcSessionState | undefined,
   cwd: string,
+  contextWindow?: number,
 ): RuntimeSessionState | undefined {
-  if (!state) {
+  if (!state && !contextWindow) {
     return undefined;
   }
 
-  const sessionFile = firstString(state.sessionFile);
-  const sessionId = firstString(state.sessionId);
-  const sessionName = firstString(state.sessionName);
-  const model = isRecord(state.model) ? state.model : undefined;
+  const sessionFile = firstString(state?.sessionFile);
+  const sessionId = firstString(state?.sessionId);
+  const sessionName = firstString(state?.sessionName);
+  const model = isRecord(state?.model) ? state.model : undefined;
   const modelProvider = firstString(model?.provider);
   const modelId = firstString(model?.id);
   const displayId = sessionName ?? sessionId ?? (sessionFile ? basename(sessionFile) : undefined);
@@ -1910,7 +2570,8 @@ function buildPiRuntimeSessionState(
       ...(sessionName ? { sessionName } : {}),
       ...(modelProvider ? { modelProvider } : {}),
       ...(modelId ? { modelId } : {}),
-      ...(firstString(state.thinkingLevel) ? { thinkingLevel: firstString(state.thinkingLevel) } : {}),
+      ...(firstString(state?.thinkingLevel) ? { thinkingLevel: firstString(state?.thinkingLevel) } : {}),
+      ...(contextWindow ? { contextWindow } : {}),
     },
     displayId: displayId ?? null,
   };

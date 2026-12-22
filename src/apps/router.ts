@@ -1,3 +1,6 @@
+import { AppError as OmieAppError } from "./omie-orders/domain.js";
+import { omieDelegation } from "./omie-orders/delegation.js";
+import { OMIE_APP_ID } from "./omie-orders/scope.js";
 import { spawn } from "node:child_process";
 import { dirname } from "node:path";
 import { discoverAppManifests, getAppManifest, RAVI_APP_BUILTIN_OPERATION_HANDLERS } from "./service.js";
@@ -18,13 +21,17 @@ import type {
 import { RaviAppError } from "./types.js";
 import { runWithCliAudit } from "../cli/audit.js";
 import { getContext } from "../cli/context.js";
+import { getCallerCwd } from "../cli/caller-cwd.js";
+import { CliExpectedError } from "../cli/expected-error.js";
 import { AppPermissionProviderDeniedError, evaluateAppPermissionProvider } from "../permissions/provider-runtime.js";
+import { askResourceSourceOrRefuse } from "../permissions/source/resource-ask.js";
 import {
   getRuntimeContextFromEnv,
   issueRuntimeContext,
+  revokeRuntimeContext,
   type IssueRuntimeContextInput,
 } from "../runtime/context-registry.js";
-import type { ContextRecord } from "../router/router-db.js";
+import { dbGetContext, type ContextRecord } from "../router/router-db.js";
 import {
   assertCanRunAppOperation,
   assertCanUseApp,
@@ -32,6 +39,27 @@ import {
   RaviAppPermissionDeniedError,
 } from "./permissions.js";
 import { enforceRaviAppRunResult } from "./error-contract.js";
+import { RaviAppRefusalError } from "./refusal.js";
+import { maskedSecretForms, projectAppCliFailure } from "./failure.js";
+import {
+  RaviAppCompositionError,
+  callerOf,
+  assertOperationProvided,
+  composedContextAllow,
+  declaresProvides,
+  declaresRequires,
+  describeUnavailableDependency,
+  participatesInComposition,
+  resolveDependencyClosure,
+} from "./composition.js";
+import { logger } from "../utils/logger.js";
+import { assertStoreAppRunnable } from "./store/run-guard.js";
+import { AppStoreError } from "./store/types.js";
+import { appLivesInHeldWorkspace, heldInLineage } from "../permissions/source/held-workspace.js";
+import { AppScriptError, runAppScript } from "./script-sandbox.js";
+import { checkThenArgs, collectScriptInput, readScriptSource, stageScriptOutput } from "./script-operation.js";
+import { rmSync } from "node:fs";
+import { isAppHookOperation } from "./hooks/manifest.js";
 
 interface ResolvedOperation {
   id: string;
@@ -45,6 +73,30 @@ interface ResolvedOperationInvocation {
 
 const DEFAULT_STATIC_ROOT_COMMANDS = new Set(["apps"]);
 
+const log = logger.child("apps-router");
+
+/**
+ * What composition changes about one CLI run. An app that does not offer or need a service gets the default: its own
+ * `context.allow`, and a credential that lives until its TTL, exactly as before composition existed.
+ */
+interface CompositionPlan {
+  /** The capabilities for the child context, when they are more than the app's own `context.allow`. */
+  allow?: string[];
+  /** The service another app called this one through, and that app. Recorded on the child context. */
+  service?: string;
+  callerAppId?: string;
+  /** The child credential is revoked when the process ends. */
+  operationScoped: boolean;
+}
+
+/**
+ * How long a CLI in a turn waits for `ravi apps run` through the gateway before reporting GATEWAY_TIMEOUT. App CLI
+ * operations have no time bound of their own (a blog publish renders, ships a Page and waits on GitHub); the gateway
+ * client's 30 s default cut the wait while the app kept running. Lives here, not in the command module: every export
+ * of `cli/commands/index.ts` is read as a command class.
+ */
+export const APPS_RUN_REMOTE_TIMEOUT_MS = 600_000;
+
 export async function runAppOperation(options: RaviAppRunOptions): Promise<RaviAppRunResult> {
   const startedAt = Date.now();
   const operationName = options.operation?.trim() || null;
@@ -55,10 +107,28 @@ export async function runAppOperation(options: RaviAppRunOptions): Promise<RaviA
     assertCanUseApp(options.appId);
     const app = getAppManifest(options.appId, options);
     if (!app.valid) {
-      throw new Error(`App manifest is invalid: ${app.errors.join("; ")}`);
+      // The validation errors can name host paths and an app store's free-text quarantine reason, and the manifest was
+      // REJECTED, so none of it crosses to the caller: the operator reads it with `ravi apps check` (spec apps/router).
+      throw new RaviAppRefusalError(
+        "APP_MANIFEST_INVALID",
+        `App manifest is invalid. Run \`ravi apps check ${options.appId}\` for the details.`,
+      );
     }
     if (!app.manifest) {
-      throw new Error(`App manifest is missing for ${app.id}`);
+      throw new RaviAppRefusalError("APP_MANIFEST_INVALID", `App manifest is missing for ${app.id}`);
+    }
+    assertStoreAppRunnable(app, options.env);
+    if (
+      callerContext &&
+      heldInLineage(callerContext) &&
+      appLivesInHeldWorkspace(app, callerContext, { cwd: options.cwd })
+    ) {
+      throw new AppStoreError(
+        "APP_IN_HELD_WORKSPACE",
+        `App ${app.id} lives inside the agent's workspace, which this turn can edit, so it does not run from this turn. Keep the app's code outside the workspace (for example in the Ravi state apps directory) or run it from a turn that is not held.`,
+        3,
+        { appId: app.id },
+      );
     }
 
     const invocation = resolveOperationInvocation(app, operationName, options.args ?? []);
@@ -76,13 +146,19 @@ export async function runAppOperation(options: RaviAppRunOptions): Promise<RaviA
   } catch (error) {
     const errorCode = classifyAppRunError(error);
     const message =
-      errorCode === "not_found"
-        ? "Ravi app was not found."
-        : errorCode === "PERMISSION_DENIED"
-          ? "Ravi app operation was denied."
-          : errorCode === "APP_PERMISSION_PROVIDER_FAILED"
-            ? "Ravi app permission provider failed."
-            : "Ravi app operation failed.";
+      error instanceof AppStoreError || error instanceof AppScriptError || error instanceof RaviAppRefusalError
+        ? error.message
+        : errorCode === "not_found"
+          ? "Ravi app was not found."
+          : errorCode === "PERMISSION_DENIED"
+            ? "Ravi app operation was denied."
+            : errorCode === "APP_PERMISSION_PROVIDER_FAILED"
+              ? "Ravi app permission provider failed."
+              : errorCode === "APP_DEPENDENCY_UNAVAILABLE"
+                ? "Ravi app dependency is unavailable."
+                : errorCode === "APP_OPERATION_NOT_PROVIDED"
+                  ? "Ravi app operation is not offered to this caller."
+                  : "Ravi app operation failed.";
     result = {
       ok: false,
       appId: options.appId,
@@ -96,6 +172,10 @@ export async function runAppOperation(options: RaviAppRunOptions): Promise<RaviA
       errorCode,
       ...(callerContext ? { callerContextId: callerContext.contextId } : {}),
       ...(error instanceof AppPermissionProviderDeniedError ? { permissionProvider: error.audit } : {}),
+      ...(error instanceof OmieAppError && error.exitCode === 2 ? { usageError: true as const } : {}),
+      ...(error instanceof RaviAppCompositionError && error.unavailable.length > 0
+        ? { unavailableDependencies: error.unavailable }
+        : {}),
     };
   }
 
@@ -104,6 +184,12 @@ export async function runAppOperation(options: RaviAppRunOptions): Promise<RaviA
 
 function classifyAppRunError(error: unknown): string {
   if (error instanceof RaviAppError) return error.code;
+  if (error instanceof RaviAppRefusalError) return error.code;
+  if (error instanceof AppStoreError) return error.code;
+  if (error instanceof AppScriptError) return error.code;
+  if (error instanceof CliExpectedError && error.code === "PERMISSION_DENIED") return "PERMISSION_DENIED";
+  if (error instanceof RaviAppCompositionError) return error.code;
+  if (error instanceof OmieAppError && /^(OMIE_[A-Z0-9_]+|INVALID_INPUT)$/.test(error.code)) return error.code;
   if (error instanceof RaviAppPermissionDeniedError) return "PERMISSION_DENIED";
   if (error instanceof AppPermissionProviderDeniedError) {
     return ["deny", "needs_grant", "not_applicable"].includes(error.audit.decision)
@@ -119,6 +205,14 @@ export function resolveAppAliasInvocation(
     staticRootCommands?: Set<string>;
     cwd?: string;
     env?: NodeJS.ProcessEnv;
+    /**
+     * Name the app without asking the local permission store which apps this
+     * caller may use. A process that carries a runtime context only rewrites
+     * the alias into `apps run`; the gateway (the daemon that owns the context)
+     * authorizes that run. The local store is real state, which such a process
+     * may not open (`REAL_STATE_ACCESS_REFUSED`).
+     */
+    skipVisibility?: boolean;
   } = {},
 ): RaviAppAliasInvocation | null {
   if (argv.length === 0) return null;
@@ -126,8 +220,9 @@ export function resolveAppAliasInvocation(
   if (!first || first.startsWith("-")) return null;
   if (mergeStaticRootCommands(options.staticRootCommands).has(first)) return null;
 
+  const discovered = discoverAppManifests({ cwd: options.cwd, env: options.env });
   const appIds = new Set(
-    filterVisibleAppManifests(discoverAppManifests({ cwd: options.cwd, env: options.env }))
+    (options.skipVisibility === true ? discovered : filterVisibleAppManifests(discovered))
       .map((record) => record.manifest?.id ?? record.id)
       .filter((id): id is string => typeof id === "string" && id.length > 0),
   );
@@ -222,7 +317,7 @@ function resolveOperation(app: RaviAppManifestRecord, operationName: string | nu
   if (resolved) return resolved;
 
   const appId = app.manifest?.id ?? app.id;
-  throw new Error(`Operation not found for app ${appId}: ${operationName}`);
+  throw new RaviAppRefusalError("APP_OPERATION_UNKNOWN", `Operation not found for app ${appId}: ${operationName}`);
 }
 
 function resolveOperationInvocation(
@@ -322,14 +417,30 @@ async function dispatchResolvedOperation(
   const mutating = operation.mutating === true;
 
   if (isPermissionProviderOperation(app, resolved.id)) {
-    throw new Error(
+    throw new RaviAppRefusalError(
+      "APP_OPERATION_RESERVED",
       `Operation ${resolved.id} is reserved for app permission provider decisions and cannot be run directly.`,
     );
   }
-  if (mutating && !hasDeclaredOperationPermission(operation)) {
-    throw new Error(`Mutating operation ${resolved.id} must declare permission or permissions.`);
+  if (isAppHookOperation(app, resolved.id)) {
+    throw new RaviAppRefusalError(
+      "APP_OPERATION_RESERVED",
+      `Operation ${resolved.id} is reserved for the app's turn hook and cannot be run directly; the runtime calls it on each turn of an agent the hook is on for (ravi apps hooks list).`,
+    );
   }
+  if (mutating && !hasDeclaredOperationPermission(operation)) {
+    throw new RaviAppRefusalError(
+      "APP_MANIFEST_INVALID",
+      `Mutating operation ${resolved.id} must declare permission or permissions.`,
+    );
+  }
+  // Composition (spec apps/router): another app may call an app that offers services only through them, and an app
+  // that needs services runs only when they are there. Both read the manifests and start nothing, so they sit before
+  // anything with a side effect. Apps that neither offer nor need a service do not discover anything here.
+  const records = lazyManifests(options);
+  const calledThrough = assertCallerMayCall(app, resolved.id, options.callerContext, records);
   assertCanRunAppOperation(appId, resolved.id, mutating);
+  const composition = planComposition(app, interfaceName, calledThrough, records, options.callerContext);
   if (mutating && !options.execute) {
     return {
       ok: false,
@@ -360,7 +471,10 @@ async function dispatchResolvedOperation(
   if (interfaceName === "builtin") {
     const handler = operation.handler?.trim();
     if (!handler || !RAVI_APP_BUILTIN_OPERATION_HANDLERS.has(handler)) {
-      throw new Error(`Unsupported builtin app operation handler: ${handler ?? "(missing)"}`);
+      throw new RaviAppRefusalError(
+        "APP_MANIFEST_INVALID",
+        `Unsupported builtin app operation handler: ${handler ?? "(missing)"}`,
+      );
     }
     return withPermissionProvider(
       {
@@ -374,7 +488,7 @@ async function dispatchResolvedOperation(
         durationMs: Date.now() - options.startedAt,
         ...(options.callerContext ? { callerContextId: options.callerContext.contextId } : {}),
         handler,
-        result: runBuiltinHandler(handler, app, options.args),
+        result: await runBuiltinHandler(handler, app, options.args),
       },
       permissionProvider,
     );
@@ -382,15 +496,176 @@ async function dispatchResolvedOperation(
 
   if (interfaceName === "cli") {
     if (!operation.command?.trim()) {
-      throw new Error(`CLI operation ${resolved.id} is missing command.`);
+      throw new RaviAppRefusalError("APP_MANIFEST_INVALID", `CLI operation ${resolved.id} is missing command.`);
     }
     if (isRecursiveCliCommand(appId, operation.command, options.staticRootCommands)) {
-      throw new Error(`CLI operation ${resolved.id} recursively invokes ravi ${appId.split("/").join(" ")}.`);
+      throw new RaviAppRefusalError(
+        "APP_MANIFEST_INVALID",
+        `CLI operation ${resolved.id} recursively invokes ravi ${appId.split("/").join(" ")}.`,
+      );
     }
-    return withPermissionProvider(await runCliOperation(app, resolved, options), permissionProvider);
+    return withPermissionProvider(
+      await runCliOperation(app, resolved, { ...options, composition }),
+      permissionProvider,
+    );
   }
 
-  throw new Error(`App operation interface is not supported by the router: ${interfaceName}`);
+  if (interfaceName === "script") {
+    return withPermissionProvider(
+      await runScriptOperation(app, resolved, { ...options, composition }),
+      permissionProvider,
+    );
+  }
+
+  throw new RaviAppRefusalError(
+    "APP_MANIFEST_INVALID",
+    `App operation interface is not supported by the router: ${interfaceName}`,
+  );
+}
+
+/**
+ * Run a script operation (spec apps/router, "Script Operations"): the script runs in the QuickJS sandbox with the
+ * declared input folder; with `handoff`, its files go to a fresh private folder handed to the declared command, which
+ * runs exactly like a CLI operation (child context, redacted failure). The folder is removed afterwards.
+ */
+async function runScriptOperation(
+  app: RaviAppManifestRecord,
+  resolved: ResolvedOperation,
+  options: {
+    args: string[];
+    json: boolean;
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    runtime?: RaviAppRunOptions["runtime"];
+    callerContext?: ContextRecord;
+    startedAt: number;
+    composition: CompositionPlan;
+  },
+): Promise<RaviAppRunResult> {
+  const appId = app.manifest?.id ?? app.id;
+  const operation = resolved.operation;
+  const base = {
+    appId,
+    operation: localOperationName(appId, resolved.id),
+    operationId: resolved.id,
+    interface: "script" as const,
+    mutating: operation.mutating === true,
+    ...(options.callerContext ? { callerContextId: options.callerContext.contextId } : {}),
+  };
+  const source = readScriptSource(dirname(app.path), operation.script ?? "");
+  const input = collectScriptInput(options.args, operation.input?.dir, options.cwd ?? getCallerCwd());
+  const output = await runAppScript(source, { args: input.args, files: input.files });
+  const handoff = operation.handoff;
+  if (!handoff) {
+    return {
+      ...base,
+      ok: true,
+      status: "completed",
+      durationMs: Date.now() - options.startedAt,
+      result: { result: output.result, files: output.files, log: output.log },
+    };
+  }
+  const thenArgs = checkThenArgs(output.args, handoff.flags ?? []);
+  if (Object.keys(output.files).length === 0) {
+    throw new AppScriptError("APP_SCRIPT_OUTPUT_INVALID", "The script returned no files for its handoff command.");
+  }
+  const outputDir = stageScriptOutput(output.files);
+  try {
+    const run = await runCliOperation(
+      app,
+      { ...resolved, operation: { ...operation, command: handoff.command } },
+      { ...options, args: [...thenArgs, handoff.outputFlag, outputDir] },
+    );
+    return {
+      ...run,
+      interface: "script",
+      ...(run.ok && options.json ? { result: { result: output.result, log: output.log, handoff: run.result } } : {}),
+    };
+  } finally {
+    rmSync(outputDir, { recursive: true, force: true });
+  }
+}
+
+function lazyManifests(options: { cwd?: string; env?: NodeJS.ProcessEnv }): () => RaviAppManifestRecord[] {
+  let discovered: RaviAppManifestRecord[] | undefined;
+  return () => {
+    discovered ??= discoverAppManifests({ cwd: options.cwd, env: options.env });
+    return discovered;
+  };
+}
+
+/**
+ * When the caller is a process another app's operation launched (or a credential that process derived), and this app
+ * offers services, the call must go through one of them. A caller whose lineage cannot be followed to its origin is
+ * refused too: it could be an app, and nothing says it is not. An app that offers nothing keeps the earlier rule:
+ * whatever the caller's `use:app:<id>` capability lets it do.
+ */
+function assertCallerMayCall(
+  app: RaviAppManifestRecord,
+  operationId: string,
+  callerContext: ContextRecord | undefined,
+  records: () => RaviAppManifestRecord[],
+): { service: string; callerAppId: string } | null {
+  if (!declaresProvides(app.manifest)) return null;
+  const calleeId = app.manifest?.id ?? app.id;
+  const caller = callerOf(callerContext, dbGetContext);
+  if (caller.kind === "direct") return null;
+  if (caller.kind === "unknown") {
+    throw new RaviAppCompositionError(
+      "APP_OPERATION_NOT_PROVIDED",
+      `${operationId} on ${calleeId}, which offers services, was called by a context whose lineage cannot be followed to its origin.`,
+    );
+  }
+  if (caller.appId === calleeId) return null;
+  return { ...assertOperationProvided(app, operationId, caller.appId, records()), callerAppId: caller.appId };
+}
+
+/**
+ * Decide, before anything starts, how this run composes: refuse when a service the app needs is not there, and widen
+ * the child context to the composed ceiling (the app's own `context.allow`, its providers', and the right to call
+ * them) so each provider's context can be issued from it.
+ */
+function planComposition(
+  app: RaviAppManifestRecord,
+  interfaceName: string,
+  calledThrough: { service: string; callerAppId: string } | null,
+  records: () => RaviAppManifestRecord[],
+  invoker: ContextRecord | undefined,
+): CompositionPlan {
+  const plan: CompositionPlan = {
+    operationScoped: participatesInComposition(app.manifest),
+    ...(calledThrough ? { service: calledThrough.service, callerAppId: calledThrough.callerAppId } : {}),
+  };
+  // Only an operation that starts the app's own process needs what the app needs. `help`, `show` and `check` are how a
+  // missing provider gets diagnosed, so they keep answering.
+  if ((interfaceName !== "cli" && interfaceName !== "script") || !declaresRequires(app.manifest)) return plan;
+  const closure = resolveDependencyClosure(app, records());
+  if (closure.unavailable.length > 0) {
+    throw new RaviAppCompositionError(
+      "APP_DEPENDENCY_UNAVAILABLE",
+      closure.unavailable.map(describeUnavailableDependency).join(" "),
+      closure.unavailable,
+    );
+  }
+  return { ...plan, allow: composedContextAllow(app, closure, publicRoutingCapability(invoker)) };
+}
+
+/**
+ * What `apps run` is asked for at the gateway, in the forms that are about `run` and nothing else. A composed app
+ * reaches its providers through the public CLI, which becomes `apps run`, so its credential carries the form its
+ * invoker holds. The wider forms that also satisfy the gateway (`execute:group:apps`, `mutate:apps:*`) are never
+ * passed on: they open `apps delete`, `apps scaffold` and `apps import-cli` too. An invoker that holds none of these
+ * gets the semantic one named, and the child context is refused: it could not have run an app through the gateway.
+ */
+export const APPS_RUN_ACCESS_FORMS = ["mutate:apps:run", "mutate:apps.run:*", "execute:group:apps_run"] as const;
+
+export function publicRoutingCapability(invoker: ContextRecord | undefined): string | undefined {
+  if (!invoker) return undefined;
+  const held = APPS_RUN_ACCESS_FORMS.find((form) => {
+    const [permission, objectType, objectId] = form.split(":") as [string, string, string];
+    return askResourceSourceOrRefuse({ kind: "context", context: invoker }, permission, objectType, [objectId]);
+  });
+  return held ?? APPS_RUN_ACCESS_FORMS[0];
 }
 
 function withPermissionProvider(
@@ -412,22 +687,37 @@ async function runCliOperation(
     runtime?: RaviAppRunOptions["runtime"];
     callerContext?: ContextRecord;
     startedAt: number;
+    composition: CompositionPlan;
   },
 ): Promise<RaviAppRunResult> {
   const appId = app.manifest?.id ?? app.id;
   const invocation = resolveRaviAppCommand(resolved.operation.command ?? "", options.args, options.runtime);
   const appRoot = dirname(app.path);
-  const childContext = issueAppChildContext(app, resolved.id, options.callerContext);
-  const run = await spawnExecutable(invocation.executable, invocation.argv, {
-    cwd: appRoot,
-    env: buildRaviAppProcessEnv(options.env ?? process.env, {
-      appId,
-      operationId: resolved.id,
-      appRoot,
-      contextKey: childContext?.contextKey,
-    }),
-    capture: options.json,
-  });
+  const childContext = issueAppChildContext(
+    app,
+    resolved.id,
+    options.callerContext,
+    options.composition,
+    resolved.operation.permission,
+    options.args,
+  );
+  let run: Awaited<ReturnType<typeof spawnExecutable>>;
+  try {
+    run = await spawnExecutable(invocation.executable, invocation.argv, {
+      cwd: appRoot,
+      env: buildRaviAppProcessEnv(options.env ?? process.env, {
+        appId,
+        operationId: resolved.id,
+        appRoot,
+        contextKey: childContext?.contextKey,
+      }),
+      capture: options.json,
+    });
+  } finally {
+    // An app that offers or needs a service holds its credential for the operation, not for the TTL. Whatever the
+    // process handed to a provider ends with it too (the revocation cascades down the lineage).
+    if (childContext && options.composition.operationScoped) revokeAppChildContext(childContext);
+  }
   const parsed = options.json ? parseJsonOutput(run.stdout) : undefined;
 
   const base = {
@@ -441,12 +731,18 @@ async function runCliOperation(
     ...(childContext ? { childContextId: childContext.contextId } : {}),
   };
   if (run.exitCode !== 0) {
+    // The child's output never crosses raw: only a redacted, bounded projection of its error does
+    // (spec apps/router, "Failed App Output"). The child key is masked by value, in every form an app may log it in,
+    // on top of the patterns.
     return {
       ...base,
       ok: false,
       status: "failed",
       errorCode: "APP_OPERATION_FAILED",
       error: "Ravi app operation failed.",
+      failure: projectAppCliFailure(run, {
+        secrets: childContext?.contextKey ? maskedSecretForms(childContext.contextKey) : [],
+      }),
     };
   }
   return {
@@ -465,7 +761,41 @@ async function runCliOperation(
   };
 }
 
-function runBuiltinHandler(handler: string, app: RaviAppManifestRecord, args: string[] = []): unknown {
+function declaresOperationHelp(help: Record<string, unknown>): boolean {
+  const hasText = ["usage", "routedUsage", "summary", "backingRequest"].some((key) => {
+    const value = help[key];
+    return typeof value === "string" && value.trim() !== "";
+  });
+  const hasList = ["arguments", "options", "examples", "sections"].some((key) => {
+    const value = help[key];
+    return Array.isArray(value) && value.length > 0;
+  });
+  return hasText || hasList;
+}
+
+function cliPassthroughHelpCommand(operation: RaviAppOperationDeclaration): string | null {
+  if (operation.interface !== "cli") return null;
+  const command = typeof operation.command === "string" ? operation.command.trim() : "";
+  if (!command || !command.includes("{args}")) return null;
+  return command.replace("{args}", "--help");
+}
+
+function undeclaredOperationHelpHint(
+  app: RaviAppManifestRecord,
+  operationId: string,
+  appHelpCommand: string | null,
+): string {
+  if (appHelpCommand) {
+    return `Este app nao declara ajuda para ${operationId}. A operacao repassa para o comando do app: rode ${appHelpCommand} para ler a ajuda dele.`;
+  }
+  return `Este app nao declara ajuda para ${operationId}. Rode ravi apps show ${app.id} --json para ver o manifesto.`;
+}
+
+async function runBuiltinHandler(handler: string, app: RaviAppManifestRecord, args: string[] = []): Promise<unknown> {
+  if (handler === "apps.omie-orders.read") {
+    const { runOmieOrdersHost } = await import("./omie-orders/native.js");
+    return runOmieOrdersHost(app.id, "read", args);
+  }
   if (handler === "apps.help") {
     const operationIds = visibleOperationIdsForHelp(app);
     const perOpHint = `ravi ${app.id.split("/").join(" ")} help <op> — help enxuto por operacao`;
@@ -478,6 +808,8 @@ function runBuiltinHandler(handler: string, app: RaviAppManifestRecord, args: st
         const operation = (operations[match] ?? {}) as RaviAppOperationDeclaration & Record<string, unknown>;
         const help = (operation.help ?? {}) as Record<string, unknown>;
         const safety = operation.safety as Record<string, unknown> | undefined;
+        const helpDeclared = declaresOperationHelp(help);
+        const appHelpCommand = cliPassthroughHelpCommand(operation);
         return {
           app: app.id,
           operation: match,
@@ -502,6 +834,13 @@ function runBuiltinHandler(handler: string, app: RaviAppManifestRecord, args: st
           inputSchema: operation.inputSchema,
           summary: help.summary,
           sections: help.sections ?? [],
+          helpDeclared,
+          ...(helpDeclared
+            ? {}
+            : {
+                hint: undeclaredOperationHelpHint(app, match, appHelpCommand),
+                ...(appHelpCommand ? { appHelpCommand } : {}),
+              }),
           dica: perOpHint,
         };
       }
@@ -570,7 +909,7 @@ function runBuiltinHandler(handler: string, app: RaviAppManifestRecord, args: st
       message: "This scaffolded app does not have a domain list implementation yet.",
     };
   }
-  throw new Error(`Unsupported builtin app operation handler: ${handler}`);
+  throw new RaviAppRefusalError("APP_MANIFEST_INVALID", `Unsupported builtin app operation handler: ${handler}`);
 }
 
 function manifestOperations(app: RaviAppManifestRecord): Record<string, unknown> {
@@ -582,7 +921,7 @@ function manifestOperations(app: RaviAppManifestRecord): Record<string, unknown>
 
 function visibleOperationIdsForHelp(app: RaviAppManifestRecord): string[] {
   return Object.keys(manifestOperations(app))
-    .filter((id) => !isPermissionProviderOperation(app, id))
+    .filter((id) => !isPermissionProviderOperation(app, id) && !isAppHookOperation(app, id))
     .sort();
 }
 
@@ -792,17 +1131,23 @@ function isRecursiveCliCommand(appId: string, command: string, staticRootCommand
 }
 
 function resolveCallerContext(env?: NodeJS.ProcessEnv): ContextRecord | undefined {
-  return getRuntimeContextFromEnv(env ?? process.env) ?? getContext()?.context;
+  return (
+    getContext({ localOnly: true })?.context ?? getRuntimeContextFromEnv(env ?? process.env) ?? getContext()?.context
+  );
 }
 
 function issueAppChildContext(
   app: RaviAppManifestRecord,
   operationId: string,
   parent: ContextRecord | undefined,
+  composition: CompositionPlan,
+  operationPermission?: string,
+  args: string[] = [],
 ): ContextRecord | undefined {
   if (!parent) return undefined;
   const appId = app.manifest?.id ?? app.id;
-  const allow = app.manifest?.context?.allow ?? [];
+  const ceiling = composition.allow ?? app.manifest?.context?.allow ?? [];
+  const allow = appId === OMIE_APP_ID ? omieDelegation(operationId, operationPermission, args, ceiling) : ceiling;
   const capabilities = allow.map(parseRaviAppCapability);
   const input: IssueRuntimeContextInput = {
     parent,
@@ -814,9 +1159,33 @@ function issueAppChildContext(
       appId,
       operationId,
       source: "app-router",
+      // Why this app runs for another one: the service it was called through, so the lineage explains itself.
+      ...(composition.service && composition.callerAppId
+        ? { composition: { service: composition.service, consumerAppId: composition.callerAppId } }
+        : {}),
+      ...(appId === OMIE_APP_ID
+        ? {
+            actorPrincipal: parent.metadata?.actorPrincipal,
+            actorResolution: parent.metadata?.actorResolution,
+            surfacePrincipal: parent.metadata?.surfacePrincipal,
+          }
+        : {}),
     },
   };
   return issueRuntimeContext(input);
+}
+
+function revokeAppChildContext(context: ContextRecord): void {
+  try {
+    revokeRuntimeContext(context.contextId, { cascade: true, reason: "app_operation_finished" });
+  } catch (error) {
+    // The operation already ran and its result stands. The credential then lives until its TTL, which is the bounded
+    // behavior apps had before composition; say so rather than change what the caller is told.
+    log.warn("Could not revoke the app child context at the end of its operation", {
+      contextId: context.contextId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 function resolveCommandTokens(command: string): string[] {

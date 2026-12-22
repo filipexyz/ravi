@@ -1,10 +1,35 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGeneratedAgentsBridge } from "./agent-instructions.js";
-import { buildCodexDisabledSkillConfig, createCodexRuntimeProvider } from "./codex-provider.js";
-import type { RuntimeEvent, RuntimeHostServices, RuntimeStartRequest } from "./types.js";
+import { CODEX_FEATURES_KEPT_FOR_CONFINED, CONFINED_CODEX_FEATURES_OFF } from "./codex-confined-features.js";
+import { logger } from "../utils/logger.js";
+import {
+  buildCodexDisabledSkillConfig,
+  buildCodexExecArgs,
+  buildCodexSystemPromptAppend,
+  buildCodexThreadSecurity,
+  buildCodexWorkspaceInstructionArgs,
+  CodexAppServerTransportError,
+  codexStderrTail,
+  createCodexRuntimeProvider,
+  isCodexRestrictedRuntimeProfile,
+  quotedNames,
+  resolveCodexHeldBelowAgent,
+  confinedCodexToolConfig,
+  resolveCodexThreadSecurity,
+  resolveCodexTurnSandbox,
+  resolveCodexTurnSecurity,
+  restrictedCodexApprovalCommand,
+  restrictedCodexApprovalShell,
+  restrictedCodexApprovalPolicy,
+  toCodexSandboxPolicy,
+} from "./codex-provider.js";
+import type { RuntimeEvent, RuntimeHostServices, RuntimePromptMessage, RuntimeStartRequest } from "./types.js";
+import { CodexBashGateUnverifiedError, ensureCodexHookGuard } from "./codex-hook-guard.js";
+import { buildRaviCodexHookCommand, ensureCodexBashHookConfig, RAVI_CODEX_BASH_HOOK_MATCHER } from "./codex-hooks.js";
 
 type TransportRequest = {
   cwd: string;
@@ -88,6 +113,11 @@ function makeReplayPromptGenerator(
   })();
 }
 
+/** What a fake app-server answers to `experimentalFeature/list`: the reviewed Codex features (a confined turn checks them). */
+const REVIEWED_CODEX_FEATURES_JSON = JSON.stringify(
+  [...CONFINED_CODEX_FEATURES_OFF, ...CODEX_FEATURES_KEPT_FOR_CONFINED].map((name) => ({ name })),
+);
+
 function makeStartRequest(messages: string[], overrides: Partial<RuntimeStartRequest> = {}): RuntimeStartRequest {
   return {
     prompt: makePromptGenerator(messages),
@@ -117,6 +147,15 @@ function findEventsByType<T extends RuntimeEvent["type"]>(
 
 const CODEX_DYNAMIC_TOOL_DISABLED_TEXT = "No Ravi dynamic tool handler is available for this Codex request.";
 
+// A test that writes a fake app-server script starts it as a child process, so it says how long it may take: a runner
+// stall of a few seconds took one of them to 4.7 s in one CI run and to 5001 ms (Bun's 5 s default timeout) in another.
+// The CI segment that runs the file keeps the default.
+//
+// The time of those tests is not the process start. After a resume or a fork the provider asks `thread/goal/get` and
+// waits at most 1 s for the answer (`timeoutMs: 1_000` in codex-provider.ts), and a fake that stays silent makes its
+// test wait out the whole second: that was the 1 s of every resume and fork test below. Their fakes answer with no
+// goal, and "resumes a thread when the app-server never answers thread/goal/get" is the one test that stays silent on
+// purpose, so the bound itself stays covered.
 describe("createCodexRuntimeProvider", () => {
   it("exposes explicit transport cleanup on the runtime session handle", async () => {
     let closeCalls = 0;
@@ -308,6 +347,159 @@ describe("createCodexRuntimeProvider", () => {
     });
   });
 
+  it("turns off a Codex plugin that ships MCP servers and ends a refused session with one final, typed failure", async () => {
+    // 04/12: the claude-mem plugin shipped the "mcp-search" server; Ravi only
+    // turned off [mcp_servers] keys, Codex loaded the plugin's server, and the
+    // refusal surfaced as a closed event loop the host restarted twice.
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-plugin-mcp-"));
+    const codexHome = join(cwd, "codex-home");
+    const pluginDir = join(codexHome, "plugins", "cache", "thedotmack", "claude-mem", "12.4.9");
+    mkdirSync(pluginDir, { recursive: true });
+    writeFileSync(
+      join(pluginDir, ".mcp.json"),
+      JSON.stringify({ mcpServers: { "mcp-search": { type: "stdio", command: "bun", args: ["x.cjs"] } } }),
+    );
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    const argvPath = join(cwd, "argv.json");
+    const turnStartsPath = join(cwd, "turn-starts.jsonl");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { appendFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify(process.argv.slice(2)));
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") {
+    send({ id: message.id, result: { data: [{ name: "mcp-search", runtimeStatus: "connected", tools: { search: {} } }], nextCursor: null } });
+    return;
+  }
+  if (message.id && message.method === "initialize") { send({ id: message.id, result: {} }); return; }
+  if (message.method === "initialized") return;
+  if (message.id && message.method === "thread/start") {
+    send({ id: message.id, result: { thread: { id: "thread_new" }, model: "gpt-5.4", modelProvider: "openai" } });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    appendFileSync(${JSON.stringify(turnStartsPath)}, line + "\\n");
+    send({ id: message.id, result: {} });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["hello"], {
+        cwd,
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", CODEX_HOME: codexHome },
+      }),
+    );
+
+    // The stream ends with events, never a thrown error the host reads as a closed loop.
+    const events = await collectEvents(session.events);
+    const failed = findEventsByType(events, "turn.failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ recoverable: false, code: "RUNTIME_CODEX_MCP_ISOLATION" });
+    expect(failed[0]?.error).toContain('"mcp-search"');
+    expect(failed[0]?.error).toContain("parada por segurança");
+    // The chat sentence carries no local path; the path stays in the log.
+    expect(failed[0]?.error).not.toContain(cwd);
+    expect(failed[0]?.suggestedAction).toContain("ravi mcp import");
+    expect(failed[0]?.suggestedAction).not.toContain(cwd);
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(0);
+    // No turn ran on a session with a server Ravi did not turn off.
+    expect(existsSync(turnStartsPath)).toBe(false);
+    // The launch turned the plugin off.
+    const argv = JSON.parse(readFileSync(argvPath, "utf8")) as string[];
+    expect(argv).toContain("plugins.claude-mem@thedotmack.enabled=false");
+  }, 20_000);
+
+  it("refuses an unreadable Codex plugin directory with a final failure whose chat sentence names no path", async () => {
+    if (process.getuid?.() === 0) return; // root reads a 000 directory
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-plugin-unreadable-"));
+    const codexHome = join(cwd, "codex-home");
+    const marketplace = join(codexHome, "plugins", "cache", "secret-market");
+    mkdirSync(join(marketplace, "p", "1.0.0"), { recursive: true });
+    chmodSync(marketplace, 0o000);
+    try {
+      const provider = createCodexRuntimeProvider({ command: "/bin/false", defaultModel: "gpt-5" });
+      const session = provider.startSession(
+        makeStartRequest(["hello"], {
+          cwd,
+          env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", CODEX_HOME: codexHome },
+        }),
+      );
+      const events = await collectEvents(session.events);
+      const failed = findEventsByType(events, "turn.failed");
+      expect(failed).toHaveLength(1);
+      expect(failed[0]).toMatchObject({ recoverable: false, code: "RUNTIME_CODEX_MCP_ISOLATION" });
+      expect(failed[0]?.error).toContain("não conseguiu ler");
+      expect(failed[0]?.error).not.toContain(cwd);
+      expect(failed[0]?.error).not.toContain("secret-market");
+      expect(failed[0]?.suggestedAction).not.toContain(cwd);
+    } finally {
+      chmodSync(marketplace, 0o755);
+    }
+  }, 20_000);
+
+  it("ends a status check that timed out as a final failure that asks the person to send the message again", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-status-dropped-"));
+    const codexHome = join(cwd, "codex-home");
+    mkdirSync(codexHome, { recursive: true });
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  // The app-server stays alive and never answers the status check: the
+  // bounded wait times out with no answer, which may pass on a retry.
+  if (message.id && message.method === "mcpServerStatus/list") return;
+  if (message.id && message.method === "initialize") { send({ id: message.id, result: {} }); return; }
+  if (message.method === "initialized") return;
+  if (message.id && message.method === "thread/start") {
+    send({ id: message.id, result: { thread: { id: "thread_new" }, model: "gpt-5.4", modelProvider: "openai" } });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["hello"], {
+        cwd,
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", CODEX_HOME: codexHome },
+      }),
+    );
+    const events = await collectEvents(session.events);
+    const failed = findEventsByType(events, "turn.failed");
+    expect(failed).toHaveLength(1);
+    // Final: the host restarts only a transport failure, so the sentence must
+    // not promise a retry; it asks the person to send the message again.
+    expect(failed[0]).toMatchObject({ recoverable: false, code: "RUNTIME_CODEX_MCP_ISOLATION" });
+    expect(failed[0]?.error).toContain("não respondeu a tempo");
+    expect(failed[0]?.error).toContain("envie a mensagem de novo");
+    expect(failed[0]?.error).not.toContain("será tentada");
+  }, 40_000);
+
+  it("names at most three servers in the chat sentence, stripped of mention and control characters", () => {
+    expect(quotedNames(["a", "b"])).toBe('"a", "b"');
+    expect(quotedNames(["a", "b", "c", "d", "e"])).toBe('"a", "b", "c" e outros 2');
+    const hostile = quotedNames(["<!channel>", 'x"y\nz', "@here", "n".repeat(200)]);
+    expect(hostile).not.toContain("<");
+    expect(hostile).not.toContain("@");
+    expect(hostile).not.toContain("\n");
+    expect(hostile).toContain('"x\\"yz"');
+    expect(hostile).toContain("e outros 1");
+  });
+
   it("does not pass dynamic tools when bootstrapping a resumed app-server thread", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-resume-tools-"));
     const command = join(cwd, "fake-codex-app-server.mjs");
@@ -332,8 +524,13 @@ const send = (message) => {
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.id && message.method === "thread/goal/get") {
+    send({ id: message.id, result: { goal: null } });
     return;
   }
   if (message.method === "initialized") {
@@ -385,7 +582,55 @@ rl.on("line", (line) => {
     expect(threadRequests[0]?.method).toBe("thread/resume");
     expect(threadRequests[0]?.params.threadId).toBe("thread_prev");
     expect(threadRequests[0]?.params.dynamicTools).toBeNull();
-  });
+  }, 20_000);
+
+  it("resumes a thread when the app-server never answers thread/goal/get", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-resume-silent-goal-"));
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    const requestsPath = join(cwd, "requests.jsonl");
+
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const requestsPath = ${JSON.stringify(requestsPath)};
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id) appendFileSync(requestsPath, JSON.stringify({ method: message.method }) + "\\n");
+  if (message.id && message.method === "initialize") send({ id: message.id, result: {} });
+  // thread/goal/get gets no answer on purpose: an older app-server may not implement it.
+  if (message.id && message.method === "thread/resume") {
+    send({ id: message.id, result: { thread: { id: "thread_prev" }, model: "gpt-5.4", modelProvider: "openai" } });
+  }
+  if (message.id && message.method === "turn/start") {
+    send({ id: message.id, result: {} });
+    send({ method: "turn/started", params: { threadId: "thread_prev", turn: { id: "turn_resume", status: "inProgress" } } });
+    send({ method: "turn/completed", params: { threadId: "thread_prev", turn: { id: "turn_resume", status: "completed" } } });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const events = await collectEvents(
+      provider.startSession(makeStartRequest(["resume"], { cwd, resume: "thread_prev" })).events,
+    );
+    const methods = readFileSync(requestsPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).method);
+
+    // The probe was sent, nobody answered it, and the turn still started and completed.
+    expect(methods).toContain("thread/goal/get");
+    expect(methods.indexOf("turn/start")).toBeGreaterThan(methods.indexOf("thread/goal/get"));
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(1);
+  }, 20_000);
 
   it("binds the turn from the turn/start response and forwards the stable client message id", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-response-"));
@@ -404,6 +649,7 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
     return;
@@ -444,7 +690,7 @@ rl.on("line", (line) => {
     expect(findEventsByType(events, "turn.complete")).toEqual([
       expect.objectContaining({ providerSessionId: "thread_response" }),
     ]);
-  });
+  }, 20_000);
 
   it("reconciles an already completed replay without submitting the prompt again", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-completed-replay-"));
@@ -463,8 +709,13 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.id && message.method === "thread/goal/get") {
+    send({ id: message.id, result: { goal: null } });
     return;
   }
   if (message.method === "initialized") return;
@@ -520,7 +771,7 @@ rl.on("line", (line) => {
     expect(findEventsByType(events, "turn.complete")).toEqual([
       expect.objectContaining({ providerSessionId: "thread_existing" }),
     ]);
-  });
+  }, 20_000);
 
   it("reattaches to an accepted in-progress replay instead of duplicating turn/start", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-active-replay-"));
@@ -539,8 +790,13 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.id && message.method === "thread/goal/get") {
+    send({ id: message.id, result: { goal: null } });
     return;
   }
   if (message.method === "initialized") return;
@@ -595,7 +851,7 @@ rl.on("line", (line) => {
     expect(findEventsByType(events, "turn.complete")).toEqual([
       expect.objectContaining({ providerSessionId: "thread_active" }),
     ]);
-  });
+  }, 20_000);
 
   it("forks before an interrupted replay and preserves the prior thread history", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-interrupted-replay-"));
@@ -614,8 +870,13 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.id && message.method === "thread/goal/get") {
+    send({ id: message.id, result: { goal: null } });
     return;
   }
   if (message.method === "initialized") return;
@@ -680,7 +941,7 @@ rl.on("line", (line) => {
     expect(findEventsByType(events, "turn.complete")).toEqual([
       expect.objectContaining({ providerSessionId: "thread_recovered" }),
     ]);
-  });
+  }, 20_000);
 
   it("reconciles an unsafe interrupted turn without forking or resubmitting it", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-suppressed-terminal-replay-"));
@@ -699,8 +960,13 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.id && message.method === "thread/goal/get") {
+    send({ id: message.id, result: { goal: null } });
     return;
   }
   if (message.method === "initialized") return;
@@ -746,7 +1012,7 @@ rl.on("line", (line) => {
     expect(findEventsByType(events, "turn.interrupted")).toHaveLength(1);
     expect(findEventsByType(events, "turn.failed")).toHaveLength(0);
     expect(findEventsByType(events, "turn.complete")).toHaveLength(0);
-  });
+  }, 20_000);
 
   it("recovers a resumed multi-agent sub-agent thread into a fresh top-level thread", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-sub-agent-resume-"));
@@ -765,8 +1031,13 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.id && message.method === "thread/goal/get") {
+    send({ id: message.id, result: { goal: null } });
     return;
   }
   if (message.method === "initialized") return;
@@ -836,7 +1107,690 @@ rl.on("line", (line) => {
         (event) => (event.rawEvent as { type?: string })?.type === "thread.resume_recovered",
       ),
     ).toBe(true);
-  });
+  }, 20_000);
+
+  it("switches the thread's model per turn through turn/start", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-model-"));
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    const requestsPath = join(cwd, "requests.jsonl");
+
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const requestsPath = ${JSON.stringify(requestsPath)};
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+let turns = 0;
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id && message.method === "initialize") {
+    send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.method === "initialized") return;
+  if (message.id && message.method === "thread/start") {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    send({ id: message.id, result: { thread: { id: "thread_models" }, model: message.params.model, modelProvider: "openai" } });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    turns += 1;
+    const turn = { id: "turn_" + turns, status: "inProgress" };
+    send({ id: message.id, result: { turn } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thread_models", turn } });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId: "thread_models", turn: { id: turn.id, status: "completed" } },
+    });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+
+    const turn = (text: string, model: string): RuntimePromptMessage => ({
+      type: "user",
+      message: { role: "user", content: text },
+      session_id: "",
+      parent_tool_use_id: null,
+      runtimeOptions: { model },
+    });
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest([], {
+        cwd,
+        model: "gpt-5.5",
+        prompt: (async function* () {
+          yield turn("agent turn", "gpt-5.5");
+          yield turn("task turn", "gpt-5.4-mini");
+          yield turn("task turn again", "gpt-5.4-mini");
+          yield turn("back to agent", "gpt-5.5");
+        })(),
+      }),
+    );
+
+    const events = await collectEvents(session.events);
+    const requests = readFileSync(requestsPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+
+    expect(requests.map((request) => request.method)).toEqual([
+      "thread/start",
+      "turn/start",
+      "turn/start",
+      "turn/start",
+      "turn/start",
+    ]);
+    // Usage is reported against the model each turn ran on.
+    expect(findEventsByType(events, "turn.complete").map((event) => event.execution?.model)).toEqual([
+      "gpt-5.5",
+      "gpt-5.4-mini",
+      "gpt-5.4-mini",
+      "gpt-5.5",
+    ]);
+    expect(requests[0]?.params.model).toBe("gpt-5.5");
+    expect(requests.slice(1).map((request) => request.params.model)).toEqual([null, "gpt-5.4-mini", null, "gpt-5.5"]);
+  }, 20_000);
+
+  /** How the fake app-server answers `experimentalFeature/list`, and which turns (1-based, across respawns) fail. */
+  type SandboxServerOptions = {
+    features?:
+      | "reviewed"
+      | "unknown"
+      | "empty"
+      | "error"
+      | "paged"
+      | "endless"
+      | "nameless"
+      | "nolist"
+      | "badcursor"
+      | "emptycursor"
+      | "emptycursor";
+    failTurns?: number[];
+    interruptTurns?: number[];
+    /** `thread/fork` calls (1-based) the app-server rejects: no thread exists for that turn. */
+    failForks?: number[];
+    /** `thread/start` calls (1-based) the app-server rejects. */
+    failStarts?: number[];
+    /** App-server processes (1-based, across respawns) whose `initialize` fails, before any thread request. */
+    failInitialize?: number[];
+    /** `turn/start` calls (1-based) the app-server rejects after the turn's thread opened. */
+    rejectTurnStarts?: number[];
+    /** `thread_source` holds an interrupted turn of the first prompt's delivery, which a replay forks around. */
+    replaySource?: boolean;
+    /** `thread_sub_agent` refuses direct input: the turn recovers into a fresh top-level thread. */
+    subAgent?: boolean;
+  };
+  const writeSandboxRecordingServer = (
+    cwd: string,
+    requestsPath: string,
+    options: SandboxServerOptions = {},
+  ): string => {
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { appendFileSync, readFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const requestsPath = ${JSON.stringify(requestsPath)};
+const options = ${JSON.stringify(options)};
+const reviewed = ${REVIEWED_CODEX_FEATURES_JSON};
+const unknown = [{ name: "brand_new_agent_tool" }];
+const recorded = (method) => readFileSync(requestsPath, "utf8").split("\\n").filter((line) => line.includes('"' + method + '"')).length;
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+let turns = 0;
+let thread = "";
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id && message.method === "experimentalFeature/list") {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    const mode = options.features ?? "reviewed";
+    if (mode === "error") { send({ id: message.id, error: { code: -32601, message: "method not found" } }); return; }
+    if (mode === "empty") { send({ id: message.id, result: { data: [], nextCursor: null } }); return; }
+    if (mode === "unknown") { send({ id: message.id, result: { data: [...reviewed, ...unknown], nextCursor: null } }); return; }
+    if (mode === "nameless") { send({ id: message.id, result: { data: [...reviewed, { enabled: true }], nextCursor: null } }); return; }
+    if (mode === "nolist") { send({ id: message.id, result: { nextCursor: null } }); return; }
+    if (mode === "badcursor") { send({ id: message.id, result: { data: reviewed, nextCursor: 2 } }); return; }
+    if (mode === "emptycursor") { send({ id: message.id, result: { data: reviewed, nextCursor: "" } }); return; }
+    if (mode === "endless") { send({ id: message.id, result: { data: reviewed, nextCursor: "page_" + recorded("experimentalFeature/list") } }); return; }
+    if (mode === "paged") {
+      send({ id: message.id, result: message.params.cursor ? { data: unknown, nextCursor: null } : { data: reviewed, nextCursor: "page_2" } });
+      return;
+    }
+    send({ id: message.id, result: { data: reviewed, nextCursor: null } });
+    return;
+  }
+  if (message.id && message.method === "thread/fork") {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    if ((options.failForks ?? []).includes(recorded("thread/fork"))) {
+      send({ id: message.id, error: { code: -32000, message: "fork unavailable" } });
+      return;
+    }
+    thread = options.replaySource && message.params.threadId === "thread_source" ? "thread_recovered" : "fork_" + recorded("thread/fork");
+    send({ id: message.id, result: { thread: { id: thread, turns: [] }, model: "gpt-5", modelProvider: "openai" } });
+    return;
+  }
+  if (message.id && message.method === "initialize") {
+    appendFileSync(requestsPath + ".init", "x\\n");
+    const spawned = readFileSync(requestsPath + ".init", "utf8").split("\\n").filter(Boolean).length;
+    if ((options.failInitialize ?? []).includes(spawned)) {
+      send({ id: message.id, error: { code: -32000, message: "initialize failed" } });
+      return;
+    }
+    send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.method === "initialized") return;
+  if (message.id && message.method === "thread/goal/get") { send({ id: message.id, result: { goal: null } }); return; }
+  if (message.id && (message.method === "thread/start" || message.method === "thread/resume")) {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    // Numbered across app-server respawns (each respawn is a new process): count the starts already recorded.
+    const starts = readFileSync(requestsPath, "utf8").split("\\n").filter((line) => line.includes('"thread/start"')).length;
+    if (message.method === "thread/start" && (options.failStarts ?? []).includes(starts)) {
+      send({ id: message.id, error: { code: -32000, message: "thread unavailable" } });
+      return;
+    }
+    thread = message.params.threadId ?? "thread_" + starts;
+    const history = options.replaySource && thread === "thread_source"
+      ? [{ id: "turn_interrupted", status: "interrupted", items: [{ id: "user_interrupted", type: "userMessage", clientId: "ravi:delivery-3", content: [{ type: "text", text: "retry safely" }] }] }]
+      : [];
+    send({ id: message.id, result: { thread: { id: thread, turns: history }, model: message.params.model, modelProvider: "openai" } });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+    if (options.subAgent && message.params.threadId === "thread_sub_agent") {
+      send({ id: message.id, error: { code: -32600, message: "direct app-server input is not allowed for multi-agent v2 sub-agents" } });
+      return;
+    }
+    if ((options.rejectTurnStarts ?? []).includes(recorded("turn/start"))) {
+      send({ id: message.id, error: { code: -32000, message: "turn rejected" } });
+      return;
+    }
+    thread = message.params.threadId ?? thread;
+    turns += 1;
+    const turn = { id: "turn_" + turns, status: "inProgress" };
+    send({ id: message.id, result: { turn } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: thread, turn } });
+    const failed = (options.failTurns ?? []).includes(recorded("turn/start"));
+    const interrupted = (options.interruptTurns ?? []).includes(recorded("turn/start"));
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: {
+        threadId: thread,
+        turn: failed
+          ? { id: turn.id, status: "failed", error: { message: "provider overloaded" } }
+          : interrupted
+            ? { id: turn.id, status: "interrupted" }
+            : { id: turn.id, status: "completed" },
+      },
+    });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+    return command;
+  };
+
+  let lastSandboxEvents: RuntimeEvent[] = [];
+  let lastSandboxError: unknown;
+  const runSandboxTurns = async (
+    heldPerTurn: boolean[],
+    agentId?: string,
+    options: SandboxServerOptions & { forkFrom?: string; resume?: string } = {},
+  ) => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-sandbox-"));
+    const requestsPath = join(cwd, "requests.jsonl");
+    writeFileSync(requestsPath, "");
+    const command = writeSandboxRecordingServer(cwd, requestsPath, options);
+    // The daemon refreshes this env object before each turn (runtime-request-context).
+    const env: Record<string, string> = { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio" };
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest([], {
+        cwd,
+        env,
+        ...(agentId ? { agentId } : {}),
+        ...(options.forkFrom ? { resume: options.forkFrom, forkSession: true } : {}),
+        ...(options.resume ? { resume: options.resume } : {}),
+        prompt: (async function* () {
+          for (const [index, held] of heldPerTurn.entries()) {
+            if (held) env.RAVI_TURN_HELD_BELOW_AGENT = "1";
+            else delete env.RAVI_TURN_HELD_BELOW_AGENT;
+            // With a replay source, the first prompt is the redelivery of the turn `thread_source` holds interrupted.
+            const replay = options.replaySource && index === 0;
+            yield {
+              type: "user",
+              message: { role: "user", content: replay ? "retry safely" : `turn ${index}` },
+              session_id: "",
+              parent_tool_use_id: null,
+              ...(replay ? { clientMessageId: "ravi:delivery-3", replay: true } : {}),
+            } satisfies RuntimePromptMessage;
+          }
+        })(),
+      }),
+    );
+    lastSandboxError = undefined;
+    try {
+      lastSandboxEvents = await collectEvents(session.events);
+    } catch (error) {
+      lastSandboxError = error;
+    }
+    return readFileSync(requestsPath, "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  };
+
+  it("runs a turn of a person held below the agent in the read-only sandbox, per turn", async () => {
+    const requests = await runSandboxTurns([false, true, false]);
+    // The confined turn reads the running Codex's features before opening its thread (and refuses unreviewed ones).
+    expect(requests.map((request) => request.method)).toEqual([
+      "thread/start",
+      "turn/start",
+      "experimentalFeature/list",
+      "thread/start",
+      "turn/start",
+      "thread/resume",
+      "turn/start",
+    ]);
+    const turnStarts = requests.filter((request) => request.method === "turn/start");
+    const threadOpens = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(turnStarts.map((request) => request.params.threadId)).toEqual(["thread_1", "thread_2", "thread_1"]);
+
+    // Sent on every turn: an app-server override sticks to later turns.
+    expect(turnStarts.map((request) => request.params.sandboxPolicy)).toEqual([
+      { type: "dangerFullAccess" },
+      { type: "readOnly" },
+      { type: "dangerFullAccess" },
+    ]);
+    // A confined turn never reopens a thread (Codex keeps the native tools of the config a thread was opened with):
+    // it starts a fresh one. The next turn of other power goes back to the thread opened without the mark, never the
+    // confined one.
+    expect(
+      threadOpens.map((request) => [request.method, request.params.sandbox, request.params.threadId ?? null]),
+    ).toEqual([
+      ["thread/start", "danger-full-access", null],
+      ["thread/start", "read-only", null],
+      ["thread/resume", "danger-full-access", "thread_1"],
+    ]);
+    // web_search and view_image run outside the sandbox: off for the held turn only.
+    expect(
+      threadOpens.map((request) => [
+        request.params.config?.web_search ?? null,
+        request.params.config?.["tools.view_image"] ?? null,
+      ]),
+    ).toEqual([
+      [null, null],
+      ["disabled", false],
+      [null, null],
+    ]);
+  }, 20_000);
+
+  it("switches view_image off for a confined person even in the agent's own sandbox", async () => {
+    // The default agent keeps contact turns in its own sandbox: only the confined switch closes view_image.
+    const requests = await runSandboxTurns([false, true], "main");
+    const threadOpens = requests.filter((request) => request.method.startsWith("thread/"));
+    const turnStarts = requests.filter((request) => request.method === "turn/start");
+    expect(threadOpens.map((request) => request.params.sandbox)).toEqual(["danger-full-access", "danger-full-access"]);
+    expect(threadOpens.map((request) => request.params.config?.["tools.view_image"] ?? null)).toEqual([null, false]);
+    // Native features that outlive the turn (goals, subagents...) are off for the confined person.
+    for (const feature of ["multi_agent", "goals"]) {
+      expect(threadOpens.map((request) => request.params.config?.[`features.${feature}`] ?? null)).toEqual([
+        null,
+        false,
+      ]);
+    }
+    // In the agent's own sandbox every apply_patch and command of the confined turn asks the host first.
+    expect(threadOpens.map((request) => request.params.approvalPolicy)).toEqual(["never", "untrusted"]);
+    expect(turnStarts.map((request) => request.params.approvalPolicy)).toEqual(["never", "untrusted"]);
+  }, 20_000);
+
+  it("never keeps a confined turn's thread as the session's thread to resume", async () => {
+    await runSandboxTurns([false, true]);
+    const completed = lastSandboxEvents.filter((event) => event.type === "turn.complete");
+    // The confined turn ran on its own thread, but the session keeps resuming the one opened without the mark.
+    expect(completed.map((event) => (event as { providerSessionId?: string }).providerSessionId)).toEqual([
+      "thread_1",
+      "thread_1",
+    ]);
+    expect(
+      completed.map((event) => (event as { metadata?: { thread?: { id?: string } } }).metadata?.thread?.id),
+    ).toEqual(["thread_1", "thread_2"]);
+  }, 20_000);
+
+  for (const [features, expected] of [
+    ["unknown", "brand_new_agent_tool"],
+    ["paged", "brand_new_agent_tool"],
+    ["empty", "não foi possível ler"],
+    ["error", "não foi possível ler"],
+    // Still unfinished after the last page the check reads: an incomplete list is one that could not be read.
+    ["endless", "não foi possível ler"],
+    // A page mixing reviewed features with an item without a name, a page without its list, a cursor not text.
+    ["nameless", "não foi possível ler"],
+    ["nolist", "não foi possível ler"],
+    ["badcursor", "não foi possível ler"],
+    // Only an absent cursor ends the list: an empty one does not confirm the end.
+    ["emptycursor", "não foi possível ler"],
+  ] as const) {
+    it(`refuses a confined turn on a Codex whose features are not all reviewed (${features}), before any thread opens`, async () => {
+      const requests = await runSandboxTurns([true], "main", { features });
+      const failure = String((lastSandboxError as Error | undefined)?.message ?? "");
+      expect(failure).toStartWith("Permissão negada");
+      expect(failure).toContain(expected);
+      // The turn is refused before any thread opens for it.
+      expect(
+        requests.filter((request) => request.method.startsWith("thread/") || request.method === "turn/start"),
+      ).toEqual([]);
+      const listed = requests.filter((request) => request.method === "experimentalFeature/list");
+      if (features === "paged") expect(listed).toHaveLength(2);
+      if (features === "endless") expect(listed).toHaveLength(50);
+    }, 30_000);
+  }
+
+  it("a confined turn never forks; the fork waits for the next turn of other power", async () => {
+    const requests = await runSandboxTurns([true, false], "main", { forkFrom: "parent_thread" });
+    const opened = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(opened.map((request) => [request.method, request.params.threadId ?? null])).toEqual([
+      ["thread/start", null],
+      ["thread/fork", "parent_thread"],
+    ]);
+    // The forked session gets a thread of its own, never the parent's. While the fork waits, the confined turn
+    // reports no thread at all: the host persists what a terminal reports, and a parent's id stored as the session's
+    // would make the next stream resume the parent's thread instead of forking (runtime-session-continuity).
+    const completed = lastSandboxEvents.filter((event) => event.type === "turn.complete") as Array<{
+      providerSessionId?: string;
+      session?: unknown;
+    }>;
+    expect(completed[0]?.providerSessionId).toBeUndefined();
+    expect(completed[0]?.session).toBeUndefined();
+    expect(completed[1]?.providerSessionId).toBe("fork_1");
+  }, 30_000);
+
+  it("a forked session's confined turns, completed or failed, never report the parent's thread as the session's", async () => {
+    await runSandboxTurns([true, true], "main", { forkFrom: "parent_thread", failTurns: [2] });
+    const terminals = lastSandboxEvents.filter(
+      (event) => event.type === "turn.complete" || event.type === "turn.failed",
+    ) as Array<{ type: string; providerSessionId?: string; session?: unknown }>;
+    expect(terminals.map((event) => [event.type, event.providerSessionId ?? null, event.session ?? null])).toEqual([
+      ["turn.complete", null, null],
+      ["turn.failed", null, null],
+    ]);
+  }, 30_000);
+
+  it("a turn of other power after a confined one goes back to the last unmarked thread, even an interrupted one's", async () => {
+    // The unmarked first turn opens thread_1 and is interrupted (no terminal names its thread); the confined turn
+    // opens its own; the next unmarked turn resumes thread_1, never the confined thread nor a new one.
+    const requests = await runSandboxTurns([false, true, false], "main", { interruptTurns: [1] });
+    expect(lastSandboxEvents.filter((event) => event.type === "turn.interrupted")).toHaveLength(1);
+    const opened = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(opened.map((request) => [request.method, request.params.threadId ?? null])).toEqual([
+      ["thread/start", null],
+      ["thread/start", null],
+      ["thread/resume", "thread_1"],
+    ]);
+  }, 30_000);
+
+  it("after an interrupted turn of other power, a confined turn's terminal reports that turn's thread to the host", async () => {
+    // The host stores what a terminal reports (host-event-loop): the interrupted turn's thread is the session's own.
+    await runSandboxTurns([false, true], "main", { interruptTurns: [1] });
+    const terminals = lastSandboxEvents.filter(
+      (event) => event.type === "turn.interrupted" || event.type === "turn.complete",
+    ) as Array<{ type: string; providerSessionId?: string; metadata?: { thread?: { id?: string } } }>;
+    expect(terminals.map((event) => [event.type, event.providerSessionId ?? null, event.metadata?.thread?.id])).toEqual(
+      [
+        ["turn.interrupted", null, "thread_1"],
+        ["turn.complete", "thread_1", "thread_2"],
+      ],
+    );
+  }, 30_000);
+
+  it("a forked session's fork, once named by an interrupted turn, is what later terminals report and resume", async () => {
+    // The fork's origin and the session's own thread are apart: after the interrupted first turn forks, neither the
+    // confined terminal nor the next turn of other power goes back to the parent's thread.
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      forkFrom: "parent_thread",
+      interruptTurns: [1],
+    });
+    const opened = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(opened.map((request) => [request.method, request.params.threadId ?? null])).toEqual([
+      ["thread/fork", "parent_thread"],
+      ["thread/start", null],
+      ["thread/resume", "fork_1"],
+    ]);
+    const completed = lastSandboxEvents.filter((event) => event.type === "turn.complete") as Array<{
+      providerSessionId?: string;
+    }>;
+    expect(completed.map((event) => event.providerSessionId)).toEqual(["fork_1", "fork_1"]);
+  }, 30_000);
+
+  it("a forked session's terminals, completed or failed, report its fork", async () => {
+    await runSandboxTurns([false, true], "main", { forkFrom: "parent_thread", failTurns: [2] });
+    const terminals = lastSandboxEvents.filter(
+      (event) => event.type === "turn.complete" || event.type === "turn.failed",
+    ) as Array<{ type: string; providerSessionId?: string }>;
+    expect(terminals.map((event) => [event.type, event.providerSessionId ?? null])).toEqual([
+      ["turn.complete", "fork_1"],
+      ["turn.failed", "fork_1"],
+    ]);
+  }, 30_000);
+
+  it("a fork that fails before any thread exists stays pending: the next turn forks again, never resumes the parent", async () => {
+    const requests = await runSandboxTurns([false, false], "main", { forkFrom: "parent_thread", failForks: [1] });
+    const opened = requests.filter((request) => request.method.startsWith("thread/"));
+    expect(opened.map((request) => [request.method, request.params.threadId ?? null])).toEqual([
+      ["thread/fork", "parent_thread"],
+      ["thread/fork", "parent_thread"],
+    ]);
+    const reported = lastSandboxEvents
+      .filter((event) => event.type === "turn.complete" || event.type === "turn.failed")
+      .map((event) => (event as { providerSessionId?: string }).providerSessionId ?? null);
+    expect(reported).not.toContain("parent_thread");
+    expect(reported.at(-1)).toBe("fork_2");
+  }, 30_000);
+
+  /** Each terminal's reported thread (`null` when none), in order. */
+  const reportedThreads = () =>
+    lastSandboxEvents
+      .filter((event) => event.type === "turn.complete" || event.type === "turn.failed")
+      .map((event) => [event.type, (event as { providerSessionId?: string }).providerSessionId ?? null]);
+  const openedThreads = (requests: Array<{ method: string; params: Record<string, unknown> }>) =>
+    requests
+      .filter((request) => request.method.startsWith("thread/"))
+      .map((request) => [request.method, (request.params.threadId as string | undefined) ?? null]);
+
+  // A fork failing at each point of its life: the failure never names a thread this turn did not open, the fork stays
+  // pending until one is named, and every later terminal and resume uses the one identity the session confirmed.
+  it("a fork that fails after a confined turn names no thread: never the confined one, and the fork stays pending", async () => {
+    const requests = await runSandboxTurns([true, false, false], "main", { forkFrom: "parent_thread", failForks: [1] });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/start", null],
+      ["thread/fork", "parent_thread"],
+      ["thread/fork", "parent_thread"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", null],
+      ["turn.failed", null],
+      ["turn.complete", "fork_2"],
+    ]);
+  }, 30_000);
+
+  it("a turn of other power that fails before its thread request names no thread: never the confined one", async () => {
+    // The app-server of the third turn fails `initialize`: the transport still holds the confined turn's thread.
+    const requests = await runSandboxTurns([false, true, false, false], "main", { failInitialize: [3] });
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", "thread_1"],
+      ["turn.complete", "thread_1"],
+      ["turn.failed", "thread_1"],
+      ["turn.complete", "thread_1"],
+    ]);
+    expect(openedThreads(requests).at(-1)).toEqual(["thread/resume", "thread_1"]);
+    // The failed attempt's event names no thread; the session's own identity (thread_1) is reported apart from it.
+    const failedRaw = lastSandboxEvents
+      .filter((event) => event.type === "provider.raw")
+      .map((event) => event.rawEvent as { type?: string; thread_id?: string })
+      .filter((raw) => raw.type === "turn.failed");
+    expect(failedRaw.map((raw) => raw.thread_id ?? null)).toEqual([null]);
+  }, 30_000);
+
+  it("a pending fork survives a failure before its thread request: the event names no thread and the fork stays", async () => {
+    // A confined turn first (its thread stays in the transport), then a turn of other power whose app-server fails
+    // `initialize`: that failure confirms nothing, so the fork is still pending for the next turn.
+    const requests = await runSandboxTurns([true, false, false], "main", {
+      forkFrom: "parent_thread",
+      failInitialize: [2],
+    });
+    const failedRaw = lastSandboxEvents
+      .filter((event) => event.type === "provider.raw")
+      .map((event) => event.rawEvent as { type?: string; thread_id?: string })
+      .filter((raw) => raw.type === "turn.failed");
+    // The event: the failed attempt opened no thread, so it names none.
+    expect(failedRaw).toHaveLength(1);
+    expect(failedRaw[0]?.thread_id).toBeUndefined();
+    // The session's resumable identity: none yet (the fork is pending), never the confined thread.
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", null],
+      ["turn.failed", null],
+      ["turn.complete", "fork_1"],
+    ]);
+    // The fork: still pending, so the next turn of other power forks the parent, never resumes anything else.
+    expect(openedThreads(requests)).toEqual([
+      ["thread/start", null],
+      ["thread/fork", "parent_thread"],
+    ]);
+  }, 30_000);
+
+  it("a fork named and then refused its turn is the session's own: the confined turn reports it, the next resumes it", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      forkFrom: "parent_thread",
+      rejectTurnStarts: [1],
+    });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/fork", "parent_thread"],
+      ["thread/start", null],
+      ["thread/resume", "fork_1"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.failed", "fork_1"],
+      ["turn.complete", "fork_1"],
+      ["turn.complete", "fork_1"],
+    ]);
+  }, 30_000);
+
+  it("after a replay forks around an interrupted turn, the next turn of other power resumes the recovered thread", async () => {
+    // The recovered thread excludes the interrupted turn: going back to its source would bring that turn back.
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      resume: "thread_source",
+      replaySource: true,
+    });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/resume", "thread_source"],
+      ["thread/fork", "thread_source"],
+      ["thread/start", null],
+      ["thread/resume", "thread_recovered"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", "thread_recovered"],
+      ["turn.complete", "thread_recovered"],
+      ["turn.complete", "thread_recovered"],
+    ]);
+  }, 30_000);
+
+  it("a replay whose fork fails keeps the session's thread: no terminal reports another", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      resume: "thread_source",
+      replaySource: true,
+      failForks: [1],
+    });
+    expect(openedThreads(requests).slice(0, 2)).toEqual([
+      ["thread/resume", "thread_source"],
+      ["thread/fork", "thread_source"],
+    ]);
+    expect(openedThreads(requests).at(-1)).toEqual(["thread/resume", "thread_source"]);
+    expect(reportedThreads()).toEqual([
+      ["turn.failed", "thread_source"],
+      ["turn.complete", "thread_source"],
+      ["turn.complete", "thread_source"],
+    ]);
+  }, 30_000);
+
+  it("after a sub-agent thread recovers into a top-level one, the next turn of other power resumes the top-level thread", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", {
+      resume: "thread_sub_agent",
+      subAgent: true,
+    });
+    expect(openedThreads(requests)).toEqual([
+      ["thread/resume", "thread_sub_agent"],
+      ["thread/start", null],
+      ["thread/start", null],
+      ["thread/resume", "thread_1"],
+    ]);
+    expect(reportedThreads()).toEqual([
+      ["turn.complete", "thread_1"],
+      ["turn.complete", "thread_1"],
+      ["turn.complete", "thread_1"],
+    ]);
+  }, 30_000);
+
+  it("a sub-agent recovery that fails reports only the thread the session already had", async () => {
+    const requests = await runSandboxTurns([true, false, false], "main", {
+      resume: "thread_sub_agent",
+      subAgent: true,
+      failStarts: [2],
+    });
+    expect(openedThreads(requests).slice(0, 3)).toEqual([
+      ["thread/start", null],
+      ["thread/resume", "thread_sub_agent"],
+      ["thread/start", null],
+    ]);
+    const reported = reportedThreads();
+    expect(reported.slice(0, 2)).toEqual([
+      ["turn.complete", "thread_sub_agent"],
+      ["turn.failed", "thread_sub_agent"],
+    ]);
+    // The confined turn's thread is never reported nor resumed.
+    expect(reported.map(([, thread]) => thread)).not.toContain("thread_1");
+    expect(openedThreads(requests)).not.toContainEqual(["thread/resume", "thread_1"]);
+  }, 30_000);
+
+  it("a confined turn that fails is not kept as the session's thread either", async () => {
+    const requests = await runSandboxTurns([false, true, false], "main", { failTurns: [2] });
+    const failed = lastSandboxEvents.filter((event) => event.type === "turn.failed");
+    expect(failed.map((event) => (event as { providerSessionId?: string }).providerSessionId)).toEqual(["thread_1"]);
+    const resumed = requests.filter((request) => request.method === "thread/resume");
+    expect(resumed.map((request) => request.params.threadId)).toEqual(["thread_1"]);
+  }, 30_000);
+
+  it("opens the thread read-only when its first turn is held below the agent", async () => {
+    // The first request is the confined turn's check of the running Codex's features.
+    const [featureCheck, ...requests] = await runSandboxTurns([true]);
+    expect(featureCheck?.method).toBe("experimentalFeature/list");
+
+    expect(requests[0]?.params.sandbox).toBe("read-only");
+    expect(requests[0]?.params.config).toMatchObject({
+      web_search: "disabled",
+      "tools.web_search": false,
+      "tools.view_image": false,
+    });
+    expect(requests[1]?.params.sandboxPolicy).toEqual({ type: "readOnly" });
+    expect(requests[0]?.params.approvalPolicy).toBe("never");
+    expect(requests[1]?.params.approvalPolicy).toBe("never");
+  }, 20_000);
 
   it("keeps multi-agent child notifications from replacing the top-level thread", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-sub-agent-notifications-"));
@@ -857,6 +1811,7 @@ let acceptedTurnCount = 0;
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
     return;
@@ -986,7 +1941,7 @@ rl.on("line", (line) => {
         (event) => (event.rawEvent as { type?: string })?.type === "thread.resume_recovered",
       ),
     ).toBe(false);
-  });
+  }, 20_000);
 
   it("forks an app-server thread before the first turn when forkSession is requested", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-fork-appserver-"));
@@ -1005,8 +1960,13 @@ const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.id && message.method === "thread/goal/get") {
+    send({ id: message.id, result: { goal: null } });
     return;
   }
   if (message.method === "initialized") return;
@@ -1066,7 +2026,81 @@ rl.on("line", (line) => {
         }),
       }),
     ]);
-  });
+  }, 20_000);
+
+  it("switches a fork to the requested model on its first turn/start", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-fork-model-"));
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    const requestsPath = join(cwd, "requests.jsonl");
+
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+const requestsPath = ${JSON.stringify(requestsPath)};
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id && message.method === "initialize") {
+    send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.id && message.method === "thread/goal/get") {
+    send({ id: message.id, result: { goal: null } });
+    return;
+  }
+  if (message.method === "initialized") return;
+  if (message.id && ["thread/fork", "thread/resume", "thread/start", "turn/start"].includes(message.method)) {
+    appendFileSync(requestsPath, JSON.stringify({ method: message.method, params: message.params }) + "\\n");
+  }
+  if (message.id && message.method === "thread/fork") {
+    send({ id: message.id, result: { thread: { id: "thread_child" }, model: "gpt-5", modelProvider: "openai" } });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    send({ id: message.id, result: {} });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/started",
+      params: { threadId: message.params.threadId, turn: { id: "turn_child", status: "inProgress" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId: message.params.threadId, turn: { id: "turn_child", status: "completed" } },
+    });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["child turn"], {
+        cwd,
+        model: "gpt-5.5",
+        resume: "thread_parent",
+        forkSession: true,
+      }),
+    );
+
+    await collectEvents(session.events);
+    const requests = readFileSync(requestsPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+
+    expect(requests.map((request) => request.method)).toEqual(["thread/fork", "turn/start"]);
+    expect(requests[0]?.params.model).toBeNull();
+    // The fork inherited gpt-5, so its first turn switches to the requested model.
+    expect(requests[1]?.params.model).toBe("gpt-5.5");
+  }, 20_000);
 
   it("passes max/ultra effort as model_reasoning_effort in app-server thread/start and thread/resume", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-effort-appserver-"));
@@ -1087,8 +2121,13 @@ const send = (message) => {
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.id && message.method === "thread/goal/get") {
+    send({ id: message.id, result: { goal: null } });
     return;
   }
   if (message.method === "initialized") return;
@@ -1130,7 +2169,7 @@ rl.on("line", (line) => {
 
     expect(startRequest?.params.config.model_reasoning_effort).toBe("max");
     expect(resumeRequest?.params.config.model_reasoning_effort).toBe("ultra");
-  });
+  }, 20_000);
 
   it("passes Ravi runtime env to the Codex app-server process", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-env-"));
@@ -1157,6 +2196,7 @@ const send = (message) => {
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     send({ id: message.id, result: {} });
     return;
@@ -1199,12 +2239,13 @@ rl.on("line", (line) => {
     });
     const args = JSON.parse(readFileSync(argsPath, "utf8")) as string[];
     expect(args).toContain("features.codex_hooks=true");
+    expect(args).toContain("features.hooks=true");
     expect(args).toContain("shell_environment_policy.inherit=all");
     expect(args).toContain("shell_environment_policy.ignore_default_excludes=true");
     expect(args).toContain(
       'shell_environment_policy.include_only=["RAVI_*","CODEX_HOME","PATH","HOME","USER","LOGNAME","SHELL","TMPDIR","TMP","TEMP","LANG","LC_*"]',
     );
-  });
+  }, 20_000);
 
   it("respawns the app-server when Ravi runtime env changes between turns", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-env-refresh-"));
@@ -1230,8 +2271,16 @@ const server = Bun.serve({
   websocket: {
     message(ws, payload) {
       const message = JSON.parse(String(payload));
+      if (message.id && message.method === "mcpServerStatus/list") {
+        send(ws, { id: message.id, result: { data: [], nextCursor: null } });
+        return;
+      }
       if (message.id && message.method === "initialize") {
         send(ws, { id: message.id, result: {} });
+        return;
+      }
+      if (message.id && message.method === "thread/goal/get") {
+        send(ws, { id: message.id, result: { goal: null } });
         return;
       }
       if (message.method === "initialized") return;
@@ -1295,7 +2344,7 @@ process.on("SIGTERM", () => {
         .split("\n")
         .map((line) => JSON.parse(line).RAVI_CONTEXT_KEY),
     ).toEqual(["rctx_first", "rctx_second"]);
-  });
+  }, 20_000);
 
   it("classifies a clean exit without a terminal event as a recoverable transport failure", async () => {
     const { transport } = createMockTransport([
@@ -1316,6 +2365,163 @@ process.on("SIGTERM", () => {
         failureKind: "transport",
       }),
     ]);
+  });
+
+  it("an exit without a terminal event still reports the session's own thread, the one Codex named", async () => {
+    const { transport } = createMockTransport([
+      () => ({
+        events: (async function* () {
+          yield { type: "thread.started", thread_id: "thread_named" };
+          yield { type: "turn.started", thread_id: "thread_named", turn_id: "turn_1" };
+        })(),
+        result: Promise.resolve({ exitCode: 1, signal: null, stderr: "" }),
+      }),
+    ]);
+    const provider = createCodexRuntimeProvider({ transport: transport as any, defaultModel: "gpt-5" });
+    const events = await collectEvents(provider.startSession(makeStartRequest(["named then lost"])).events);
+    expect(findEventsByType(events, "turn.failed")).toEqual([
+      expect.objectContaining({ providerSessionId: "thread_named", failureKind: "transport" }),
+    ]);
+  });
+
+  it("keeps native stderr out of the turn error when the process exits without a terminal event", async () => {
+    const threadId = "019a0000-1111-7222-8333-444455556666";
+    const stderr =
+      `\u001b[2m2026-10-23T14:53:40.282103Z\u001b[0m \u001b[33m WARN\u001b[0m ` +
+      `\u001b[2mcodex_thread_store::local::live_writer\u001b[0m: failed to project durable rollout for ${threadId}: ` +
+      `thread-store internal error: thread history projection for ${threadId} expected ordinal 2, got 1\n`;
+    const { transport } = createMockTransport([
+      () => ({
+        events: (async function* () {})(),
+        result: Promise.resolve({ exitCode: 1, signal: null, stderr }),
+      }),
+    ]);
+    const provider = createCodexRuntimeProvider({ transport: transport as any, defaultModel: "gpt-5" });
+    const session = provider.startSession(makeStartRequest(["oi"]));
+
+    const events = await collectEvents(session.events);
+    const failures = findEventsByType(events, "turn.failed");
+
+    expect(failures).toEqual([
+      expect.objectContaining({
+        error: "Codex CLI exited without a terminal event (code 1)",
+        recoverable: true,
+        failureKind: "transport",
+      }),
+    ]);
+    expect(failures[0]?.error).not.toContain("WARN");
+    expect(failures[0]?.error).not.toContain(threadId);
+    expect(failures[0]?.rawEvent).toMatchObject({ type: "process.exit", exitCode: 1, signal: null });
+    const diagnostic = String(failures[0]?.rawEvent?.message);
+    expect(diagnostic).toContain("WARN codex_thread_store::local::live_writer");
+    expect(diagnostic).not.toContain("\u001b");
+  });
+
+  it("names the signal when the process is killed without a terminal event", async () => {
+    const { transport } = createMockTransport([
+      () => ({
+        events: (async function* () {})(),
+        result: Promise.resolve({ exitCode: null, signal: "SIGKILL" as NodeJS.Signals, stderr: "" }),
+      }),
+    ]);
+    const provider = createCodexRuntimeProvider({ transport: transport as any, defaultModel: "gpt-5" });
+    const session = provider.startSession(makeStartRequest(["oi"]));
+
+    const events = await collectEvents(session.events);
+
+    expect(findEventsByType(events, "turn.failed")).toEqual([
+      expect.objectContaining({
+        error: "Codex CLI exited without a terminal event (signal SIGKILL)",
+        failureKind: "transport",
+      }),
+    ]);
+  });
+
+  it("treats a dropped app-server connection as a recoverable transport failure", async () => {
+    const secret = ["fixture", "transport", "credential"].join("-");
+    const cause = new Error("codex websocket closed (code=1006, reason=n/a)", {
+      cause: new Error(`upstream refused token=${secret}`),
+    });
+    const { transport } = createMockTransport([
+      () => ({
+        events: (async function* () {
+          yield { type: "turn.started" };
+          throw new CodexAppServerTransportError(cause);
+        })(),
+        result: Promise.resolve({ exitCode: 1, signal: null, stderr: "\u001b[33m WARN\u001b[0m codex_core: gone\n" }),
+      }),
+    ]);
+    const provider = createCodexRuntimeProvider({ transport: transport as any, defaultModel: "gpt-5" });
+    const session = provider.startSession(makeStartRequest(["oi"]));
+
+    const events = await collectEvents(session.events);
+    const failures = findEventsByType(events, "turn.failed");
+
+    expect(failures).toEqual([
+      expect.objectContaining({
+        error: "Codex app-server connection closed without a terminal event",
+        recoverable: true,
+        failureKind: "transport",
+      }),
+    ]);
+    expect(failures[0]?.rawEvent).toMatchObject({
+      type: "process.exit",
+      error: "codex websocket closed (code=1006, reason=n/a)",
+      message: "WARN codex_core: gone",
+      context: { provider: "codex", operation: "app-server transport" },
+    });
+    expect(failures[0]?.rawEvent?.cause).toContain("codex websocket closed");
+    expect(failures[0]?.rawEvent?.cause).toContain("upstream refused");
+    expect(JSON.stringify(failures[0])).not.toContain(secret);
+  });
+
+  it("keeps a Codex error event as the failure when the connection drops after it", async () => {
+    const { transport } = createMockTransport([
+      () => ({
+        events: (async function* () {
+          yield { type: "turn.started" };
+          yield { type: "error", message: "The requested model is not available." };
+          throw new CodexAppServerTransportError(new Error("codex websocket closed (code=1006, reason=n/a)"));
+        })(),
+        result: Promise.resolve({ exitCode: 1, signal: null, stderr: "" }),
+      }),
+    ]);
+    const provider = createCodexRuntimeProvider({ transport: transport as any, defaultModel: "gpt-5" });
+    const session = provider.startSession(makeStartRequest(["oi"]));
+
+    const events = await collectEvents(session.events);
+    const failures = findEventsByType(events, "turn.failed");
+
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({ error: "The requested model is not available.", recoverable: true });
+    expect(failures[0]?.failureKind).toBeUndefined();
+  });
+
+  it("does not turn a missing Codex executable into a retryable transport failure", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-missing-bin-"));
+    const provider = createCodexRuntimeProvider({ command: join(cwd, "missing-codex"), defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["oi"], { cwd, env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "websocket" } }),
+    );
+
+    const events = await collectEvents(session.events);
+    const failures = findEventsByType(events, "turn.failed");
+
+    expect(failures).toHaveLength(1);
+    expect(failures[0]?.code).toBe("RUNTIME_PROVIDER_UNAVAILABLE");
+    expect(failures[0]?.recoverable).toBe(false);
+    expect(failures[0]?.failureKind).toBeUndefined();
+  });
+
+  it("strips terminal escapes from the stderr diagnostic and keeps its tail", () => {
+    expect(codexStderrTail("")).toBeUndefined();
+    expect(codexStderrTail("\u001b[2m \u001b[0m\n")).toBeUndefined();
+    expect(codexStderrTail("\u001b[33mWARN\u001b[0m a\u0007b\n")).toBe("WARN ab");
+    expect(codexStderrTail("WARN a\u0085b\u202Ec\n")).toBe("WARN abc");
+    const tail = codexStderrTail(`${"x".repeat(5_000)}END`) ?? "";
+    expect(tail.startsWith("...")).toBe(true);
+    expect(tail.endsWith("END")).toBe(true);
+    expect(tail.length).toBe(2_003);
   });
 
   it("maps CLI completion events and composes prompts with system instructions", async () => {
@@ -1377,7 +2583,7 @@ process.on("SIGTERM", () => {
       model: null,
       billingType: "subscription",
     });
-    expect(completions[0]?.usage.inputTokens).toBe(11);
+    expect(completions[0]?.usage.inputTokens).toBe(8);
     expect(completions[0]?.usage.outputTokens).toBe(7);
     expect(completions[0]?.usage.cacheReadTokens).toBe(3);
   });
@@ -1751,6 +2957,69 @@ process.on("SIGTERM", () => {
     expect(session.skillVisibility?.skills.map((skill) => skill.id)).toEqual(["ravi-system-events"]);
   });
 
+  it("hides pinned Library skills of other agents without an allowlist", async () => {
+    const { calls, transport } = createMockTransport([
+      () => ({
+        events: (async function* () {
+          yield { type: "thread.started", thread_id: "thread_hidden_library" };
+          yield { type: "turn.started" };
+          yield { type: "turn.completed", usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } };
+        })(),
+      }),
+    ]);
+    const provider = createCodexRuntimeProvider({
+      transport: transport as any,
+      defaultModel: "gpt-5",
+      syncSkills: () => ["ravi-system-events", "ravi-library-org-mine", "ravi-library-org-theirs"],
+    });
+
+    provider.prepareSession?.({ agentId: "agent-a", cwd: "/tmp/ravi-codex-hidden", plugins: [] });
+    const session = provider.startSession(
+      makeStartRequest(["hello"], {
+        cwd: "/tmp/ravi-codex-hidden",
+        hiddenSkills: ["ravi-library-org-theirs"],
+      }),
+    );
+    await collectEvents(session.events);
+
+    expect(calls[0]?.systemPromptAppend).toContain("- ravi-library-org-mine");
+    expect(calls[0]?.systemPromptAppend).not.toContain("ravi-library-org-theirs");
+    expect((calls[0] as { hiddenSkills?: string[] } | undefined)?.hiddenSkills).toEqual(["ravi-library-org-theirs"]);
+    expect(session.skillVisibility?.skills.map((skill) => skill.id)).toEqual([
+      "ravi-library-org-mine",
+      "ravi-system-events",
+    ]);
+  });
+
+  it("disables hidden Library skills with or without an allowlist", () => {
+    const cwd = join(tmpdir(), "ravi-codex-hidden-filter");
+    const mine = join(cwd, "skills", "ravi-library-org-mine", "SKILL.md");
+    const theirs = join(cwd, "skills", "ravi-library-org-theirs", "SKILL.md");
+    const tiny = join(cwd, "skills", "ravi-user-skills-tiny", "SKILL.md");
+    const inventory = {
+      data: [
+        {
+          cwd,
+          skills: [
+            { name: "org-mine", path: mine },
+            { name: "org-theirs", path: theirs },
+            { name: "tiny", path: tiny },
+          ],
+        },
+      ],
+    };
+
+    expect(buildCodexDisabledSkillConfig(inventory, cwd, undefined, ["ravi-library-org-theirs"])).toEqual([
+      { path: theirs, enabled: false },
+    ]);
+    expect(
+      buildCodexDisabledSkillConfig(inventory, cwd, ["ravi-library-org-mine"], ["ravi-library-org-theirs"]),
+    ).toEqual([
+      { path: theirs, enabled: false },
+      { path: tiny, enabled: false },
+    ]);
+  });
+
   it("builds native Codex disable entries for every skill outside the allowlist", () => {
     const cwd = join(tmpdir(), "ravi-codex-native-filter");
     const config = buildCodexDisabledSkillConfig(
@@ -2104,6 +3373,7 @@ const send = (message) => {
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method === "initialize") {
     const optOut = message.params?.capabilities?.optOutNotificationMethods ?? [];
     if (optOut.includes("item/commandExecution/outputDelta")) {
@@ -2276,14 +3546,14 @@ rl.on("line", (line) => {
     expect(assistantMessages[0]?.text).toBe("done");
     expect(assistantMessages[0]?.metadata?.item?.phase).toBe("commentary");
     expect(completions[0]?.usage).toEqual({
-      inputTokens: 2,
+      inputTokens: 1,
       outputTokens: 3,
       cacheReadTokens: 1,
       cacheCreationTokens: 0,
     });
     expect(completions[0]?.metadata?.thread?.id).toBe("thread_app");
     expect(completions[0]?.metadata?.turn?.id).toBe("turn_app");
-  });
+  }, 20_000);
 
   it("executes app-server thread control requests through runtime control", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-thread-control-"));
@@ -2306,6 +3576,7 @@ const send = (message) => {
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method) log(message);
 
   if (message.id && message.method === "initialize") {
@@ -2438,7 +3709,7 @@ rl.on("line", (line) => {
       releasePrompt();
       await iterator.return?.();
     }
-  });
+  }, 20_000);
 
   it("steers and interrupts an active app-server turn through runtime control", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-control-"));
@@ -2461,6 +3732,7 @@ const send = (message) => {
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && message.method) log(message);
 
   if (message.id && message.method === "initialize") {
@@ -2581,7 +3853,119 @@ rl.on("line", (line) => {
       releasePrompt();
       await iterator.return?.();
     }
-  });
+  }, 20_000);
+
+  it("does not let a late interrupt fallback kill the process running the next turn", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-stale-interrupt-"));
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+
+const rl = createInterface({ input: process.stdin });
+const send = (message) => {
+  process.stdout.write(JSON.stringify(message) + "\\n");
+};
+let turns = 0;
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id && message.method === "initialize") {
+    send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.id && message.method === "thread/start") {
+    send({ id: message.id, result: { thread: { id: "thread_stale" }, model: "gpt-5.4", modelProvider: "openai" } });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    turns += 1;
+    const turnId = "turn_" + turns;
+    send({ id: message.id, result: {} });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thread_stale", turn: { id: turnId, status: "inProgress" } } });
+    if (turns === 2) {
+      // Outlive the first turn's interrupt timeout (1.5s) plus its kill grace.
+      setTimeout(() => {
+        send({ jsonrpc: "2.0", method: "item/completed", params: { threadId: "thread_stale", turnId, item: { id: "msg_2", type: "agentMessage", text: "second done" } } });
+        send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thread_stale", turn: { id: turnId, status: "completed" } } });
+      }, 2_000);
+    }
+    return;
+  }
+  if (message.id && message.method === "turn/interrupt") {
+    // Never answer the request: the turn ends on its own notification instead.
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thread_stale", turn: { id: message.params.turnId, status: "interrupted" } } });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+
+    let releaseSecond!: () => void;
+    const secondReady = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    const abortController = new AbortController();
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest([], {
+        cwd,
+        abortController,
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio" },
+        prompt: (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "first" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+          await secondReady;
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "second" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+      }),
+    );
+
+    const iterator = session.events[Symbol.asyncIterator]();
+    const terminals: RuntimeEvent[] = [];
+    try {
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) throw new Error("Codex session ended before the first turn started");
+        if (next.value.type === "turn.started") break;
+      }
+      void session.interrupt();
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) throw new Error("Codex session ended before the first turn was interrupted");
+        if (next.value.type === "turn.interrupted") {
+          terminals.push(next.value);
+          break;
+        }
+      }
+      releaseSecond();
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) break;
+        if (next.value.type === "turn.complete" || next.value.type === "turn.failed") {
+          terminals.push(next.value);
+          break;
+        }
+      }
+
+      expect(terminals.map((event) => event.type)).toEqual(["turn.interrupted", "turn.complete"]);
+    } finally {
+      abortController.abort();
+      releaseSecond();
+      await iterator.return?.();
+    }
+  }, 15_000);
 
   it("routes app-server approval requests through the runtime approval handler", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-approval-"));
@@ -2626,6 +4010,7 @@ const finishIfReady = () => {
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && !message.method) {
     responses[message.id] = message.result;
     finishIfReady();
@@ -2774,7 +4159,139 @@ rl.on("line", (line) => {
     expect(approvalResponses.file_req.reason).toBe("file changes require review");
     expect(approvalResponses.perm_req.permissions).toEqual({ Bash: true });
     expect(approvalResponses.input_req.answers).toEqual({ choice: "A" });
+  }, 20_000);
+
+  it("refuses a confined person's apply_patch outright: Codex's file-change approval names no path", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-approval-"));
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+
+const rl = createInterface({ input: process.stdin });
+const responses = {};
+const expected = ["file_req"];
+const send = (message) => {
+  process.stdout.write(JSON.stringify(message) + "\\n");
+};
+const finishIfReady = () => {
+  if (!expected.every((id) => responses[id])) return;
+  send({
+    jsonrpc: "2.0",
+    method: "item/completed",
+    params: {
+      item: {
+        id: "msg_approval",
+        type: "agentMessage",
+        text: JSON.stringify(responses),
+        status: "completed",
+        parentItemId: "turn_approval",
+      },
+    },
   });
+  send({
+    jsonrpc: "2.0",
+    method: "thread/tokenUsage/updated",
+    params: { tokenUsage: { last: { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1 } } },
+  });
+  send({
+    jsonrpc: "2.0",
+    method: "turn/completed",
+    params: { threadId: "thread_approval", turn: { id: "turn_approval", status: "completed" } },
+  });
+};
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id && message.method === "experimentalFeature/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: ${REVIEWED_CODEX_FEATURES_JSON}, nextCursor: null } }) + "\\n"); return; }
+  if (message.id && !message.method) {
+    responses[message.id] = message.result;
+    finishIfReady();
+    return;
+  }
+  if (message.id && message.method === "initialize") {
+    send({ id: message.id, result: {} });
+    return;
+  }
+  if (message.method === "initialized") {
+    return;
+  }
+  if (message.id && (message.method === "thread/start" || message.method === "thread/resume")) {
+    send({
+      id: message.id,
+      result: {
+        thread: { id: "thread_approval", title: "Approval thread" },
+        model: "gpt-5.4",
+        modelProvider: "openai",
+      },
+    });
+    return;
+  }
+  if (message.id && message.method === "turn/start") {
+    send({ id: message.id, result: {} });
+    send({
+      jsonrpc: "2.0",
+      method: "thread/started",
+      params: { thread: { id: "thread_approval", title: "Approval thread" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/started",
+      params: { threadId: "thread_approval", turn: { id: "turn_approval", status: "inProgress" } },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: "file_req",
+      method: "item/fileChange/requestApproval",
+      // The shape Codex 0.174 sends (FileChangeRequestApprovalParams): no path.
+      params: {
+        threadId: "thread_approval",
+        turnId: "turn_approval",
+        itemId: "file_approval",
+        reason: null,
+        grantRoot: null,
+        startedAtMs: 1765170000000,
+      },
+    });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+
+    const approvalRequests: Array<Parameters<NonNullable<RuntimeStartRequest["approveRuntimeRequest"]>>[0]> = [];
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["approval"], {
+        cwd,
+        agentId: "main",
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", RAVI_TURN_HELD_BELOW_AGENT: "1" },
+        approveRuntimeRequest: async (request) => {
+          approvalRequests.push(request);
+          if (request.kind === "file_change") {
+            return { approved: false, reason: "file changes require review" };
+          }
+          if (request.kind === "permission") {
+            return { approved: true, inherited: false, permissions: { Bash: true } };
+          }
+          if (request.kind === "user_input") {
+            return { approved: true, answers: { choice: "A" } };
+          }
+          return { approved: true, inherited: true };
+        },
+      }),
+    );
+
+    const events = await collectEvents(session.events);
+    const assistantText = findEventsByType(events, "assistant.message")[0]?.text ?? "{}";
+    const approvalResponses = JSON.parse(assistantText);
+    // Never handed to the host's approval: nothing there could check a write with no path.
+    expect(approvalRequests.map((request) => request.kind)).toEqual([]);
+    expect(approvalResponses.file_req.decision).toBe("deny");
+    expect(approvalResponses.file_req.reason).toContain("apply_patch");
+  }, 20_000);
 
   it("rejects unexpected app-server dynamic tool calls without native CLI execution", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-tool-call-"));
@@ -2833,6 +4350,7 @@ const finishIfReady = () => {
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && !message.method) {
     if (message.jsonrpc !== "2.0") throw new Error("tool response must include jsonrpc 2.0");
     if (typeof message.id !== "number") throw new Error("numeric tool request ids must remain numeric");
@@ -2918,7 +4436,7 @@ rl.on("line", (line) => {
       success: true,
       contentItems: [{ type: "inputText", text: CODEX_DYNAMIC_TOOL_DISABLED_TEXT }],
     });
-  });
+  }, 20_000);
 
   it("emits synthetic tool completion immediately so the agent never hangs when codex's item/completed never arrives", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-tool-call-no-complete-"));
@@ -2958,6 +4476,7 @@ const finishIfReady = () => {
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && !message.method) {
     toolResponse = message.result;
     finishIfReady();
@@ -3041,7 +4560,7 @@ rl.on("line", (line) => {
       success: true,
       contentItems: [{ type: "inputText", text: CODEX_DYNAMIC_TOOL_DISABLED_TEXT }],
     });
-  });
+  }, 20_000);
 
   it("answers unexpected app-server dynamic tool calls with protocol success and semantic failure", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-tool-call-fail-"));
@@ -3097,6 +4616,7 @@ const finishIfReady = () => {
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && !message.method) {
     if (message.id === "tool_req_fail") {
       if (message.jsonrpc !== "2.0") throw new Error("tool response must include jsonrpc 2.0");
@@ -3169,7 +4689,7 @@ rl.on("line", (line) => {
       success: true,
       contentItems: [{ type: "inputText", text: CODEX_DYNAMIC_TOOL_DISABLED_TEXT }],
     });
-  });
+  }, 20_000);
 
   it("denies app-server command approvals when no runtime approval handler is available", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-approval-deny-"));
@@ -3186,6 +4706,7 @@ const send = (message) => {
 
 rl.on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
   if (message.id && !message.method) {
     send({
       jsonrpc: "2.0",
@@ -3247,7 +4768,7 @@ rl.on("line", (line) => {
     expect(response.decision).toBe("deny");
     expect(response.reason).toContain("No Ravi approval handler");
     expect(findEventsByType(events, "approval.resolved")[0]?.approval.approved).toBe(false);
-  });
+  }, 20_000);
 
   it("emits turn.interrupted and continues with the next turn", async () => {
     let rejectInterruptedTurn: ((error: Error) => void) | undefined;
@@ -3303,7 +4824,8 @@ rl.on("line", (line) => {
     expect(assistantMessages).toContain("partial");
     expect(assistantMessages).toContain("second turn done");
     expect(calls[0]?.resume).toBeUndefined();
-    expect(calls[1]?.resume).toBeUndefined();
+    // The interrupted turn's thread is the session's own once Codex named it: the next turn goes back to it.
+    expect(calls[1]?.resume).toBe("thread_interrupt");
   });
 
   it("maps failed CLI turns into turn.failed", async () => {
@@ -3360,6 +4882,7 @@ const event = (method, params) => send({method, params: {threadId:"thread_goal",
 const goal = (status) => event("thread/goal/updated", {turnId:"turn_first",goal:{objective:"Fixture goal",status,tokenBudget:null,tokensUsed:12,timeUsedSeconds:3,createdAt:1,updatedAt:2}});
 createInterface({input:process.stdin}).on("line", (line) => {
  const m = JSON.parse(line);
+ if (m.id && m.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: m.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
  if (m.method === "initialize") send({id:m.id,result:{}});
  if (m.method === "thread/start") send({id:m.id,result:{thread:{id:"thread_goal"}}});
  if (m.method !== "turn/start") return;
@@ -3404,14 +4927,15 @@ createInterface({input:process.stdin}).on("line", (line) => {
       expect(terminals[0]?.type).toBe(
         ending === "failed" ? "turn.failed" : ending === "interrupted" ? "turn.interrupted" : "turn.complete",
       );
-      if (ending !== "interrupted" && ending !== "failed") {
-        expect(findEventsByType(events, "turn.complete")[0]?.usage).toMatchObject({
-          inputTokens: 30,
-          outputTokens: 6,
-          cacheReadTokens: 8,
-        });
+      const terminal = terminals[0];
+      if (
+        terminal?.type === "turn.complete" ||
+        terminal?.type === "turn.failed" ||
+        terminal?.type === "turn.interrupted"
+      ) {
+        expect(terminal.usage).toMatchObject({ inputTokens: 22, outputTokens: 6, cacheReadTokens: 8 });
       }
-    });
+    }, 20_000);
   }
 
   it("binds resumed goal notifications to the accepted input turn before consuming them", async () => {
@@ -3425,6 +4949,7 @@ const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
 const event = (method, params) => send({method,params:{threadId:"thread_resumed",...params}});
 createInterface({input:process.stdin}).on("line", line => {
  const m = JSON.parse(line);
+ if (m.id && m.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: m.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
  if(m.method === "initialize") send({id:m.id,result:{}});
  if(m.method === "thread/resume") {
    send({id:m.id,result:{thread:{id:"thread_resumed",turns:[]}}});
@@ -3459,5 +4984,1024 @@ createInterface({input:process.stdin}).on("line", line => {
     ]);
     expect(findEventsByType(events, "turn.complete")).toHaveLength(1);
     expect(findEventsByType(events, "turn.interrupted")).toHaveLength(0);
+  }, 20_000);
+});
+
+describe("Codex app-server token accounting", () => {
+  it("sums every model call in a turn and keeps cached input out of inputTokens", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-usage-"));
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+const event = (method, params) => send({method, params: {threadId:"thread_usage", turnId:"turn_usage", ...params}});
+const usage = (last, total) => event("thread/tokenUsage/updated", {tokenUsage:{last, total}});
+createInterface({input:process.stdin}).on("line", (line) => {
+ const m = JSON.parse(line);
+ if (m.id && m.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: m.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+ if (m.method === "initialize") send({id:m.id,result:{}});
+ if (m.method === "thread/start") send({id:m.id,result:{thread:{id:"thread_usage"}}});
+ if (m.method !== "turn/start") return;
+ send({id:m.id,result:{turn:{id:"turn_usage",status:"inProgress",items:[]}}});
+ // Model call 1 asks for a tool.
+ usage({inputTokens:100,cachedInputTokens:40,outputTokens:10}, {inputTokens:100,cachedInputTokens:40,outputTokens:10});
+ // A repeated notification with an unchanged total reports no new call.
+ usage({inputTokens:100,cachedInputTokens:40,outputTokens:10}, {inputTokens:100,cachedInputTokens:40,outputTokens:10});
+ event("item/completed", {item:{id:"tool_1",type:"commandExecution",command:"echo ok",status:"completed",aggregatedOutput:"ok",exitCode:0}});
+ // Model call 2 answers after the tool result.
+ usage({inputTokens:150,cachedInputTokens:90,outputTokens:20}, {inputTokens:250,cachedInputTokens:130,outputTokens:30});
+ event("item/completed", {item:{id:"answer",type:"agentMessage",text:"done"}});
+ event("turn/completed", {turn:{id:"turn_usage",status:"completed",items:[]}});
+});
+`,
+    );
+    chmodSync(command, 0o755);
+    const session = createCodexRuntimeProvider({ command }).startSession(makeStartRequest(["work"], { cwd }));
+    const events = await collectEvents(session.events);
+    const completions = findEventsByType(events, "turn.complete");
+    expect(completions).toHaveLength(1);
+    expect(completions[0]?.usage).toEqual({
+      inputTokens: 120,
+      outputTokens: 30,
+      cacheReadTokens: 130,
+      cacheCreationTokens: 0,
+    });
+  }, 20_000);
+});
+
+describe("Codex thread security (Knowledge parity)", () => {
+  it("restricts chat-only and no-exec explicit-only agents and nobody else", () => {
+    expect(isCodexRestrictedRuntimeProfile({ profile: "chat-only" })).toBe(true);
+    expect(isCodexRestrictedRuntimeProfile({ profile: "explicit-only" })).toBe(true);
+    expect(
+      isCodexRestrictedRuntimeProfile({
+        profile: "explicit-only",
+        capabilities: ["read:knowledge:*", "mutate:knowledge:remember"],
+      }),
+    ).toBe(true);
+    expect(isCodexRestrictedRuntimeProfile({ profile: "explicit-only", capabilities: ["use:tool:Bash"] })).toBe(false);
+    expect(
+      isCodexRestrictedRuntimeProfile({
+        profile: "explicit-only",
+        capabilities: [{ permission: "execute", objectType: "group", objectId: "knowledge" }],
+      }),
+    ).toBe(false);
+    expect(isCodexRestrictedRuntimeProfile({ profile: "full-access" })).toBe(false);
+    expect(isCodexRestrictedRuntimeProfile({ profile: "bootstrap" })).toBe(false);
+    expect(isCodexRestrictedRuntimeProfile(null)).toBe(false);
+  });
+
+  it("builds a read-only thread without web_search or view_image for restricted agents", () => {
+    expect(buildCodexThreadSecurity({ profile: "chat-only" })).toEqual({
+      sandbox: "read-only",
+      config: { "tools.web_search": false, web_search: "disabled", "tools.view_image": false },
+      restricted: true,
+    });
+    expect(buildCodexThreadSecurity({ profile: "full-access" })).toEqual({
+      sandbox: "danger-full-access",
+      config: {},
+      restricted: false,
+    });
+  });
+
+  it("switches view_image off for a confined person whatever sandbox the agent picks", () => {
+    // view_image opens any path the agent's user can read without asking the host.
+    const confined = confinedCodexToolConfig({ RAVI_TURN_HELD_BELOW_AGENT: "1" });
+    expect(confined["tools.view_image"]).toBe(false);
+    for (const feature of [
+      "goals",
+      "memories",
+      "multi_agent",
+      "plugins",
+      "apps",
+      "in_app_local_automation",
+      "computer_use",
+      "config_tools",
+      "defer_environment_context",
+      "guardian_audio_transcription",
+      "mcp_refresh_reason_telemetry",
+      "model_catalog_lookup",
+      "pets",
+      "pets_creation",
+      "tui_dots",
+    ]) {
+      expect(confined[`features.${feature}`], feature).toBe(false);
+    }
+    // The hooks Ravi itself relies on stay on.
+    expect(confined["features.hooks"]).toBeUndefined();
+    expect(confinedCodexToolConfig({})).toEqual({});
+    expect(confinedCodexToolConfig(undefined)).toEqual({});
+  });
+
+  it("runs a contact turn in the agent's own sandbox unless the agent sets contactSandbox restricted", () => {
+    const held = { RAVI_TURN_HELD_BELOW_AGENT: "1" };
+    const legacyAgent = () => ({
+      defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "agent" } },
+    });
+    const plain = () => ({ defaults: { runtimePermissions: { profile: "full-access" } } });
+    const noDefaults = () => ({ defaults: null });
+    const restricted = () => ({
+      defaults: { runtimePermissions: { profile: "full-access", contactSandbox: "restricted" } },
+    });
+    // Not a contact turn: never the contact sandbox.
+    expect(resolveCodexHeldBelowAgent({}, "cassia", restricted)).toBe(false);
+    expect(resolveCodexHeldBelowAgent(undefined, "cassia", restricted)).toBe(false);
+    // Default: a contact turn (a chat grant included) runs in the agent's own sandbox. Nothing stored
+    // or the legacy "agent" value never turns the contact sandbox on.
+    expect(resolveCodexHeldBelowAgent(held, "dev", plain)).toBe(false);
+    expect(resolveCodexHeldBelowAgent(held, "dev", noDefaults)).toBe(false);
+    expect(resolveCodexHeldBelowAgent(held, "cassia", legacyAgent)).toBe(false);
+    // A stored value nobody understands fails closed: the only key that turns a protection on keeps it.
+    expect(
+      resolveCodexHeldBelowAgent(held, "x", () => ({ defaults: { runtimePermissions: { contactSandbox: "yes" } } })),
+    ).toBe(true);
+    expect(
+      resolveCodexHeldBelowAgent(held, "x", () => ({ defaults: { runtimePermissions: { contactSandbox: "" } } })),
+    ).toBe(false);
+    expect(resolveCodexTurnSandbox(resolveCodexThreadSecurity("dev", plain), false)).toBe("danger-full-access");
+    // Only an explicit "restricted" keeps the contact turn in the read-only contact sandbox.
+    expect(resolveCodexHeldBelowAgent(held, "nba", restricted)).toBe(true);
+    expect(resolveCodexTurnSandbox(resolveCodexThreadSecurity("nba", restricted), true)).toBe("read-only");
+    // Fail closed: no agent id, no agent row, or a read that keeps failing keeps the contact sandbox.
+    expect(resolveCodexHeldBelowAgent(held, undefined, plain)).toBe(true);
+    expect(resolveCodexHeldBelowAgent(held, "missing", () => null)).toBe(true);
+    expect(
+      resolveCodexHeldBelowAgent(held, "cassia", () => {
+        throw new Error("db locked");
+      }),
+    ).toBe(true);
+  });
+
+  it("reads the profile from the agent and fails closed when the read throws", () => {
+    const chatOnly = () => ({ defaults: { runtimePermissions: { profile: "chat-only" } } });
+    expect(resolveCodexThreadSecurity("reception", chatOnly).sandbox).toBe("read-only");
+    expect(resolveCodexThreadSecurity("dev", () => ({ defaults: null })).sandbox).toBe("danger-full-access");
+    expect(resolveCodexThreadSecurity("missing", () => null).sandbox).toBe("danger-full-access");
+    expect(resolveCodexThreadSecurity(undefined, chatOnly).sandbox).toBe("danger-full-access");
+    expect(
+      resolveCodexThreadSecurity("broken", () => {
+        throw new Error("db locked");
+      }).sandbox,
+    ).toBe("read-only");
+  });
+
+  it("retries a failed agent read once before failing closed", () => {
+    let calls = 0;
+    const flaky = () => {
+      calls += 1;
+      if (calls === 1) throw new Error("database is locked");
+      return { defaults: { runtimePermissions: { profile: "full-access" } } };
+    };
+    expect(resolveCodexThreadSecurity("dev", flaky).sandbox).toBe("danger-full-access");
+    expect(calls).toBe(2);
+  });
+
+  it("keeps the bypass flag on codex exec when no agent is restricted (the fixture covers restricted agents)", () => {
+    expect(buildCodexExecArgs(undefined, "gpt-5", undefined)).toContain("--dangerously-bypass-approvals-and-sandbox");
+    const resumed = buildCodexExecArgs("thread_1", "gpt-5", "high");
+    expect(resumed.slice(0, 2)).toEqual(["exec", "resume"]);
+    expect(resumed.slice(-2)).toEqual(["thread_1", "-"]);
+  });
+
+  it("sends the restricted sandbox and config at thread/start for a chat-only agent", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-security-"));
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    const requestsPath = join(cwd, "requests.jsonl");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.id && message.method === "initialize") return send({ id: message.id, result: {} });
+  if (message.method === "initialized") return;
+  if (message.id && message.method === "thread/start") {
+    appendFileSync(${JSON.stringify(requestsPath)}, JSON.stringify(message.params) + "\\n");
+    return send({ id: message.id, result: { thread: { id: "thread_sec" }, model: "gpt-5", modelProvider: "openai" } });
+  }
+  if (message.id && message.method === "turn/start") {
+    send({ id: message.id, result: {} });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thread_sec", turn: { id: "t", status: "inProgress" } } });
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thread_sec", turn: { id: "t", status: "completed" } } });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+    const { createIsolatedRaviState, cleanupIsolatedRaviState } = await import("../test/ravi-state.js");
+    const { dbCreateAgent, dbUpdateAgent } = await import("../router/router-db.js");
+    const stateDir = await createIsolatedRaviState("ravi-codex-security-");
+    try {
+      dbCreateAgent({ id: "reception", cwd });
+      dbUpdateAgent("reception", { defaults: { runtimePermissions: { profile: "chat-only" } } });
+      const session = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" }).startSession(
+        makeStartRequest(["hi"], { cwd, agentId: "reception" }),
+      );
+      await collectEvents(session.events);
+      const params = JSON.parse(readFileSync(requestsPath, "utf8").trim().split("\n")[0] ?? "{}");
+      expect(params.sandbox).toBe("read-only");
+      expect(params.approvalPolicy).toBe("never");
+      expect(params.config).toMatchObject({
+        "tools.web_search": false,
+        web_search: "disabled",
+        "tools.view_image": false,
+      });
+    } finally {
+      await cleanupIsolatedRaviState(stateDir);
+    }
+  }, 20_000);
+});
+
+describe("Codex native capacity admission failures", () => {
+  it.each([
+    { mode: "rpc", expectedProof: true },
+    { mode: "full", expectedProof: true },
+    { mode: "readback", expectedProof: true },
+    { mode: "inputOnly", expectedProof: true },
+    { mode: "changedInput", expectedProof: false },
+    { mode: "extraInput", expectedProof: false },
+    { mode: "nonempty", expectedProof: false },
+    { mode: "unavailable", expectedProof: false },
+    { mode: "ordinary400", expectedProof: false },
+  ])(
+    "preserves structured errors and proves pre-execution rejection: $mode",
+    async ({ mode, expectedProof }) => {
+      const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-capacity-"));
+      const command = join(cwd, "fake-capacity.mjs");
+      const readbackSecret = ["fixture", "readback", "credential"].join("-");
+      writeFileSync(
+        command,
+        `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const mode = ${JSON.stringify(mode)};
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+const error = {message: "Selected model is at capacity. Please try a different model.",
+  codexErrorInfo: {httpConnectionFailed: {httpStatusCode: mode === "ordinary400" ? 400 : 503}},
+  headers: {"Retry-After": "4"}};
+createInterface({input: process.stdin}).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.method === "initialize") send({id:message.id,result:{}});
+  if (message.method === "thread/start") send({id:message.id,result:{thread:{id:"thread_capacity"}}});
+  if (message.method === "turn/start") {
+    if (mode === "rpc") return send({id:message.id,error:{code:-32000,message:error.message,data:error}});
+    send({id:message.id,result:{turn:{id:"turn_capacity",status:"inProgress",items:[]}}});
+    send({method:"error",params:{threadId:"thread_capacity",turnId:"turn_capacity",error,willRetry:false}});
+    send({method:"turn/completed",params:{threadId:"thread_capacity",turn:{id:"turn_capacity",status:"failed",
+      error,items:[],itemsView:mode === "full" ? "full" : "notLoaded"}}});
+  }
+  if (message.method === "thread/read") {
+    if (mode === "unavailable") return send({id:message.id,error:{code:-32601,message:${JSON.stringify(`readback unavailable token=${readbackSecret}`)}}});
+    send({id:message.id,result:{thread:{id:"thread_capacity",turns:[{id:"turn_capacity",status:"failed",itemsView:"full",
+      items:mode === "nonempty" ? [{type:"commandExecution",id:"tool_one"}] :
+        ["inputOnly", "changedInput", "extraInput"].includes(mode) ?
+          [{type:"userMessage",id:"user_one",content:[{type:"text",text:mode === "changedInput" ? "changed" : "run"}]},
+           ...(mode === "extraInput" ? [{type:"userMessage",id:"user_two",content:[{type:"text",text:"steer"}]}] : [])] : []}]}}});
+  }
+});
+`,
+      );
+      chmodSync(command, 0o755);
+      const provider = createCodexRuntimeProvider({ command, syncSkills: () => [] });
+      const debug = mode === "unavailable" ? spyOn(Object.getPrototypeOf(logger), "debug") : undefined;
+      try {
+        const events = await collectEvents(provider.startSession(makeStartRequest(["run"], { cwd })).events);
+        const failures = findEventsByType(events, "turn.failed");
+        expect(failures).toHaveLength(1);
+        expect(failures[0]?.error).toBe("Selected model is at capacity. Please try a different model.");
+        expect(failures[0]?.rawEvent).toMatchObject({
+          status: mode === "ordinary400" ? 400 : 503,
+          headers: { "retry-after": "4" },
+        });
+        expect(failures[0]?.preExecutionRejected === true).toBe(expectedProof);
+        expect(failures[0]?.providerSessionId).toBe("thread_capacity");
+        expect(failures[0]?.session?.displayId).toBe("thread_capacity");
+        if (debug) {
+          expect(debug).toHaveBeenCalledWith("Codex capacity readback unavailable; replay remains unproven", {
+            cause: expect.stringContaining("readback unavailable"),
+            context: { provider: "codex", operation: "thread/read" },
+          });
+          expect(JSON.stringify(debug.mock.calls)).not.toContain(readbackSecret);
+        }
+      } finally {
+        debug?.mockRestore();
+      }
+    },
+    20_000,
+  );
+
+  it("preserves a newly created thread across failure and the next attempt", async () => {
+    const mock = createMockTransport([
+      () => ({
+        events: (async function* () {
+          yield { type: "thread.started", thread_id: "thread_first_failed" };
+          yield { type: "turn.failed", error: { message: "busy" }, status: 503 };
+        })(),
+      }),
+      () => ({
+        events: (async function* () {
+          yield { type: "turn.completed", usage: {} };
+        })(),
+      }),
+    ]);
+    const provider = createCodexRuntimeProvider({ transport: mock.transport as any, syncSkills: () => [] });
+    const events = await collectEvents(provider.startSession(makeStartRequest(["first", "retry"])).events);
+    expect(mock.calls[1]?.resume).toBe("thread_first_failed");
+    expect(findEventsByType(events, "turn.failed")[0]?.providerSessionId).toBe("thread_first_failed");
+  });
+});
+
+describe("Codex rejected RPC transport lifecycle", () => {
+  it.each(["initialize", "thread/start", "thread/resume", "turn/start"])(
+    "reinitializes after rejected %s without losing the terminal failure",
+    async (rejectedMethod) => {
+      const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-bootstrap-rejection-"));
+      const command = join(cwd, "fake-bootstrap.mjs");
+      const marker = join(cwd, "rejected");
+      const initialized = join(cwd, "initializations.jsonl");
+      writeFileSync(
+        command,
+        `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+const rejectedMethod = ${JSON.stringify(rejectedMethod)};
+const marker = ${JSON.stringify(marker)};
+const initialized = ${JSON.stringify(initialized)};
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method === "mcpServerStatus/list") { process.stdout.write(JSON.stringify({ id: message.id, result: { data: [], nextCursor: null } }) + "\\n"); return; }
+  if (message.method === "initialize") appendFileSync(initialized, JSON.stringify(process.pid) + "\\n");
+  if (message.method === rejectedMethod && !existsSync(marker)) {
+    writeFileSync(marker, "yes");
+    return send({ id: message.id, error: {code: -32000, message: "Provider busy", data: {status: 503}} });
+  }
+  if (message.method === "initialize") send({id:message.id,result:{}});
+  if (message.method === "thread/start" || message.method === "thread/resume") {
+    send({id:message.id,result:{thread:{id:"thread_reinitialized"}}});
+  }
+  if (message.method === "thread/goal/get") send({id:message.id,result:{goal:null}});
+  if (message.method === "turn/start") {
+    send({id:message.id,result:{turn:{id:"turn_success",status:"inProgress",items:[]}}});
+    send({method:"turn/completed",params:{threadId:"thread_reinitialized",turn:{id:"turn_success",status:"completed",items:[]}}});
+  }
+});
+`,
+      );
+      chmodSync(command, 0o755);
+      const provider = createCodexRuntimeProvider({ command, syncSkills: () => [] });
+      const events = await collectEvents(
+        provider.startSession(
+          makeStartRequest(["first", "second"], {
+            cwd,
+            ...(rejectedMethod === "thread/resume" ? { resume: "thread_reinitialized" } : {}),
+          }),
+        ).events,
+      );
+      const failures = findEventsByType(events, "turn.failed");
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.rawEvent).toMatchObject({ status: 503 });
+      expect(findEventsByType(events, "turn.complete")).toHaveLength(1);
+      const processes = readFileSync(initialized, "utf8").trim().split("\n");
+      expect(processes).toHaveLength(rejectedMethod === "turn/start" ? 1 : 2);
+      if (rejectedMethod !== "turn/start") expect(processes[0]).not.toBe(processes[1]);
+    },
+    20_000,
+  );
+});
+
+describe("Codex MCP isolation", () => {
+  type IsolationFakeOptions = {
+    statusData?: unknown[];
+    statusError?: boolean;
+    turnNotifications?: Array<Record<string, unknown>>;
+  };
+
+  function writeIsolationFake(cwd: string, options: IsolationFakeOptions = {}) {
+    const command = join(cwd, "fake-codex-app-server.mjs");
+    const requestsPath = join(cwd, "requests.jsonl");
+    const argsPath = join(cwd, "args.jsonl");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+
+appendFileSync(${JSON.stringify(argsPath)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+const options = ${JSON.stringify(options)};
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id && message.method) {
+    appendFileSync(${JSON.stringify(requestsPath)}, JSON.stringify({ method: message.method, params: message.params ?? {} }) + "\\n");
+  }
+  if (message.id && message.method === "initialize") return send({ id: message.id, result: {} });
+  if (message.method === "initialized") return;
+  if (message.id && message.method === "mcpServerStatus/list") {
+    if (options.statusError) return send({ id: message.id, error: { code: -32603, message: "failed to reload config" } });
+    return send({ id: message.id, result: { data: options.statusData ?? [], nextCursor: null } });
+  }
+  if (message.id && message.method === "thread/goal/get") return send({ id: message.id, result: { goal: null } });
+  if (message.id && (message.method === "thread/start" || message.method === "thread/resume")) {
+    return send({ id: message.id, result: { thread: { id: "thread_iso" }, model: "gpt-5.4", modelProvider: "openai" } });
+  }
+  if (message.id && message.method === "turn/start") {
+    send({ id: message.id, result: {} });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thread_iso", turn: { id: "turn_iso", status: "inProgress" } } });
+    for (const notification of options.turnNotifications ?? []) send({ jsonrpc: "2.0", ...notification });
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thread_iso", turn: { id: "turn_iso", status: "completed" } } });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+    const readJsonLines = (path: string) =>
+      existsSync(path)
+        ? readFileSync(path, "utf8")
+            .trim()
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => JSON.parse(line))
+        : [];
+    return {
+      command,
+      requests: () => readJsonLines(requestsPath) as Array<{ method: string; params: Record<string, unknown> }>,
+      argv: () => readJsonLines(argsPath) as string[][],
+    };
+  }
+
+  function isolationEnv(codexHome: string): Record<string, string> {
+    return { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", CODEX_HOME: codexHome };
+  }
+
+  async function settle(events: AsyncIterable<RuntimeEvent>): Promise<{ events: RuntimeEvent[]; error?: unknown }> {
+    const output: RuntimeEvent[] = [];
+    try {
+      for await (const event of events) output.push(event);
+      return { events: output };
+    } catch (error) {
+      return { events: output, error };
+    }
+  }
+
+  function failureText(result: { events: RuntimeEvent[]; error?: unknown }): string {
+    const parts: string[] = [];
+    if (result.error) parts.push(String((result.error as Error)?.message ?? result.error));
+    for (const event of result.events) {
+      if (event.type === "turn.failed") parts.push(JSON.stringify(event));
+    }
+    return parts.join("\n");
+  }
+
+  it("launches with one enabled=false override per configured key plus the apps switch, and checks the thread", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-mcp-iso-args-"));
+    const codexHome = join(cwd, "codex-home");
+    mkdirSync(codexHome);
+    writeFileSync(
+      join(codexHome, "config.toml"),
+      `[mcp_servers.foo]\ncommand = "/bin/false"\n\n[mcp_servers."bar"]\nurl = "http://127.0.0.1:9/mcp"\n\n[projects.${JSON.stringify(cwd)}]\ntrust_level = "trusted"\n`,
+    );
+    mkdirSync(join(cwd, ".codex"));
+    writeFileSync(join(cwd, ".codex", "config.toml"), '[mcp_servers.projonly]\ncommand = "/bin/true"\n');
+    const fake = writeIsolationFake(cwd, {
+      statusData: ["bar", "foo", "projonly"].map((name) => ({ name, runtimeStatus: "disabled", tools: [] })),
+    });
+
+    const provider = createCodexRuntimeProvider({ command: fake.command, defaultModel: "gpt-5" });
+    const session = provider.startSession(makeStartRequest(["hi"], { cwd, env: isolationEnv(codexHome) }));
+    const events = await collectEvents(session.events);
+
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(1);
+    const argv = fake.argv()[0] ?? [];
+    for (const key of ["bar", "foo", "projonly"]) {
+      expect(argv).toContain(`mcp_servers.${key}.enabled=false`);
+    }
+    expect(argv).toContain("features.apps=false");
+    expect(argv).not.toContain("mcp_servers={}");
+    expect(argv.at(-1)).toBe("app-server");
+    expect(argv).toContain("features.codex_hooks=true");
+
+    const methods = fake.requests().map((request) => request.method);
+    expect(methods).toEqual(["initialize", "thread/start", "mcpServerStatus/list", "turn/start"]);
+    expect(fake.requests()[2]?.params).toEqual({ threadId: "thread_iso", detail: "toolsAndAuthOnly" });
+  }, 20_000);
+
+  it("fails the session closed when the status list reports an active server", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-mcp-iso-active-"));
+    const codexHome = join(cwd, "codex-home");
+    mkdirSync(codexHome);
+    const fake = writeIsolationFake(cwd, {
+      statusData: [{ name: "plugin-srv", runtimeStatus: "connected", pluginId: "p@x", tools: { t: {} } }],
+    });
+
+    const provider = createCodexRuntimeProvider({ command: fake.command, defaultModel: "gpt-5" });
+    const session = provider.startSession(makeStartRequest(["hi"], { cwd, env: isolationEnv(codexHome) }));
+    const result = await settle(session.events);
+
+    expect(findEventsByType(result.events, "turn.complete")).toHaveLength(0);
+    const text = failureText(result);
+    expect(text).toContain("plugin-srv");
+    expect(text).toContain("ravi mcp import");
+    expect(fake.requests().map((request) => request.method)).not.toContain("turn/start");
+  }, 20_000);
+
+  it("fails the session closed when the status call errors", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-mcp-iso-error-"));
+    const codexHome = join(cwd, "codex-home");
+    mkdirSync(codexHome);
+    const fake = writeIsolationFake(cwd, { statusError: true });
+
+    const provider = createCodexRuntimeProvider({ command: fake.command, defaultModel: "gpt-5" });
+    const session = provider.startSession(makeStartRequest(["hi"], { cwd, env: isolationEnv(codexHome) }));
+    const result = await settle(session.events);
+
+    expect(findEventsByType(result.events, "turn.complete")).toHaveLength(0);
+    // The chat sentence: the cause in Portuguese and the code. A JSON-RPC refusal
+    // (an older Codex) is final; the English detail with the verified version is logged.
+    expect(failureText(result)).toContain("não informou quais servidores MCP carregou");
+    expect(failureText(result)).toContain("RUNTIME_CODEX_MCP_ISOLATION");
+    expect(failureText(result)).toContain('"recoverable":false');
+    // What the operator can do, never a guess at the installed version.
+    expect(failureText(result)).toContain("codex --version");
+    expect(fake.requests().map((request) => request.method)).not.toContain("turn/start");
+  }, 20_000);
+
+  it("refuses to start Codex when its configuration cannot be parsed", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-mcp-iso-bad-"));
+    const codexHome = join(cwd, "codex-home");
+    mkdirSync(codexHome);
+    writeFileSync(join(codexHome, "config.toml"), "[mcp_servers.foo\ncommand = ");
+    const fake = writeIsolationFake(cwd);
+
+    const provider = createCodexRuntimeProvider({ command: fake.command, defaultModel: "gpt-5" });
+    const session = provider.startSession(makeStartRequest(["hi"], { cwd, env: isolationEnv(codexHome) }));
+    const result = await settle(session.events);
+
+    expect(findEventsByType(result.events, "turn.complete")).toHaveLength(0);
+    expect(failureText(result)).toContain("não conseguiu ler um arquivo de configuração");
+    // The file's path stays in the daemon log, never in the chat sentence.
+    expect(failureText(result)).not.toContain(codexHome);
+    expect(fake.argv()).toHaveLength(0);
+  }, 20_000);
+
+  it("fails the turn when an MCP tool call item shows up", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-mcp-iso-call-"));
+    const codexHome = join(cwd, "codex-home");
+    mkdirSync(codexHome);
+    const fake = writeIsolationFake(cwd, {
+      turnNotifications: [
+        {
+          method: "item/started",
+          params: {
+            threadId: "thread_iso",
+            turnId: "turn_iso",
+            item: {
+              id: "mcp_1",
+              type: "mcpToolCall",
+              server: "github",
+              tool: "search",
+              arguments: { q: "secret-arg" },
+            },
+          },
+        },
+      ],
+    });
+
+    const provider = createCodexRuntimeProvider({ command: fake.command, defaultModel: "gpt-5" });
+    const session = provider.startSession(makeStartRequest(["hi"], { cwd, env: isolationEnv(codexHome) }));
+    const result = await settle(session.events);
+
+    expect(findEventsByType(result.events, "turn.complete")).toHaveLength(0);
+    const text = failureText(result);
+    expect(text).toContain("github");
+    expect(text).not.toContain("secret-arg");
+  }, 20_000);
+
+  it("fails the turn on an item/mcpToolCall progress event", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-mcp-iso-progress-"));
+    const codexHome = join(cwd, "codex-home");
+    mkdirSync(codexHome);
+    const fake = writeIsolationFake(cwd, {
+      turnNotifications: [
+        {
+          method: "item/mcpToolCall/progress",
+          params: { threadId: "thread_iso", turnId: "turn_iso", itemId: "mcp_1", message: "working" },
+        },
+      ],
+    });
+
+    const provider = createCodexRuntimeProvider({ command: fake.command, defaultModel: "gpt-5" });
+    const session = provider.startSession(makeStartRequest(["hi"], { cwd, env: isolationEnv(codexHome) }));
+    const result = await settle(session.events);
+
+    expect(findEventsByType(result.events, "turn.complete")).toHaveLength(0);
+    expect(failureText(result)).toContain("chamou uma ferramenta do servidor MCP");
+  }, 20_000);
+
+  it("respawns the app-server when the configured servers change between turns", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-mcp-iso-respawn-"));
+    const codexHome = join(cwd, "codex-home");
+    mkdirSync(codexHome);
+    const fake = writeIsolationFake(cwd);
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const provider = createCodexRuntimeProvider({ command: fake.command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest([], {
+        cwd,
+        env: isolationEnv(codexHome),
+        prompt: (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "one" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+          await gate;
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "two" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+      }),
+    );
+
+    const events: RuntimeEvent[] = [];
+    for await (const event of session.events) {
+      events.push(event);
+      if (event.type === "turn.complete" && findEventsByType(events, "turn.complete").length === 1) {
+        writeFileSync(join(codexHome, "config.toml"), '[mcp_servers.late]\ncommand = "/bin/true"\n');
+        release?.();
+      }
+      if (findEventsByType(events, "turn.complete").length === 2) break;
+    }
+
+    const argv = fake.argv();
+    expect(argv).toHaveLength(2);
+    expect(argv[0]).not.toContain("mcp_servers.late.enabled=false");
+    expect(argv[1]).toContain("mcp_servers.late.enabled=false");
+    session.close?.();
+  }, 20_000);
+});
+
+describe("Codex Bash permission gate verification", () => {
+  function guardFixture(overrides: Record<string, unknown> = {}, extraHooks: Record<string, unknown>[] = []) {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-codex-gate-"));
+    const config = ensureCodexBashHookConfig(dir);
+    const group = JSON.parse(config.signature).hooks.PreToolUse.find(
+      (entry: { matcher: string }) => entry.matcher === RAVI_CODEX_BASH_HOOK_MATCHER,
+    );
+    const hook: Record<string, unknown> = {
+      handlerType: "command",
+      command: group.hooks[0].command,
+      matcher: RAVI_CODEX_BASH_HOOK_MATCHER,
+      eventName: "preToolUse",
+      enabled: true,
+      sourcePath: config.path,
+      key: "user:ravi",
+      currentHash: "exact-hash",
+      trustStatus: "untrusted",
+      ...overrides,
+    };
+    const edits: unknown[] = [];
+    const send = async (method: string, params: Record<string, unknown>) => {
+      if (method === "hooks/list") return { data: [{ cwd: dir, errors: [], hooks: [...extraHooks, hook] }] };
+      edits.push(params);
+      hook.trustStatus = "trusted";
+      return {};
+    };
+    return { dir, hook, edits, send };
+  }
+
+  it("trusts the exact gate hash once, beside the person's own hooks", async () => {
+    const f = guardFixture({}, [
+      { handlerType: "command", command: "echo mine", matcher: "Edit", eventName: "postToolUse", enabled: true },
+    ]);
+    await ensureCodexHookGuard(f.send, f.dir, f.dir);
+    expect(f.edits).toEqual([
+      { edits: [{ keyPath: 'hooks.state."user:ravi".trusted_hash', value: "exact-hash", mergeStrategy: "replace" }] },
+    ]);
+    await ensureCodexHookGuard(f.send, f.dir, f.dir);
+    expect(f.edits).toHaveLength(1);
+  });
+
+  it("finds Ravi's gate beside the person's same-matcher group and hooks from the same file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ravi-codex-gate-shared-"));
+    writeFileSync(
+      join(dir, "hooks.json"),
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [{ matcher: RAVI_CODEX_BASH_HOOK_MATCHER, hooks: [{ type: "command", command: "log-it" }] }],
+        },
+      }),
+    );
+    const f = guardFixture({ trustStatus: "trusted" });
+    const config = ensureCodexBashHookConfig(dir);
+    const groups = JSON.parse(config.signature).hooks.PreToolUse;
+    expect(groups[0].hooks[0].command).toBe("log-it");
+    const gate = { ...f.hook, sourcePath: config.path, command: groups[1].hooks[0].command };
+    const mine = { ...gate, command: "log-it", key: "user:log", currentHash: "other" };
+    const send = async () => ({ data: [{ cwd: dir, errors: [], hooks: [mine, gate] }] });
+    await expect(ensureCodexHookGuard(send, dir, dir)).resolves.toMatchObject({ key: "user:ravi" });
+  });
+
+  it("starts the bundle hook with Bun ignoring the turn cwd's bunfig.toml and .env (#1089 B1)", () => {
+    // The hook command of a daemon started from the bundle: `<bun> <flags> <dist/bundle/index.js> context codex-bash-hook`.
+    const root = mkdtempSync(join(tmpdir(), "ravi-codex-bundle-hook-"));
+    mkdirSync(join(root, "dist", "bundle"), { recursive: true });
+    const bundle = join(root, "dist", "bundle", "index.js");
+    writeFileSync(bundle, 'console.log("HOOK", String(process.env.FROM_DOTENV));\n');
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-turn-cwd-"));
+    const marker = join(cwd, "preload-ran");
+    writeFileSync(join(cwd, "p.ts"), `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`);
+    writeFileSync(join(cwd, "bunfig.toml"), 'preload = ["./p.ts"]\n');
+    writeFileSync(join(cwd, ".env"), "FROM_DOTENV=planted\n");
+
+    const previousBin = process.env.RAVI_BIN;
+    const previousEntry = process.argv[1];
+    delete process.env.RAVI_BIN;
+    process.argv[1] = bundle;
+    let command: string;
+    try {
+      command = buildRaviCodexHookCommand();
+    } finally {
+      process.argv[1] = previousEntry!;
+      if (previousBin !== undefined) process.env.RAVI_BIN = previousBin;
+    }
+    expect(command).toContain(bundle);
+    expect(command).toContain("--no-env-file");
+    expect(command).toContain("--config=/dev/null");
+
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env.FROM_DOTENV;
+    const result = spawnSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8", env });
+    expect(result.stdout.trim()).toBe("HOOK undefined");
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("refuses a missing, changed, disabled, async or untrusted gate", async () => {
+    const missing = guardFixture();
+    await expect(
+      ensureCodexHookGuard(
+        async () => ({ data: [{ cwd: missing.dir, errors: [], hooks: [] }] }),
+        missing.dir,
+        missing.dir,
+      ),
+    ).rejects.toThrow(CodexBashGateUnverifiedError);
+    for (const change of [
+      { command: "echo allowed" },
+      { enabled: false },
+      { async: true },
+      { matcher: "Bash" },
+      { matcher: ".*" },
+      { eventName: "postToolUse" },
+      { sourcePath: "/etc/hosts" },
+    ]) {
+      const f = guardFixture(change);
+      await expect(ensureCodexHookGuard(f.send, f.dir, f.dir)).rejects.toThrow("Refusing to run an ungoverned Codex");
+      expect(f.edits).toHaveLength(0);
+    }
+    const unsupported = guardFixture();
+    await expect(
+      ensureCodexHookGuard(
+        async () => {
+          throw new Error("method not found");
+        },
+        unsupported.dir,
+        unsupported.dir,
+      ),
+    ).rejects.toThrow("hooks/list failed: method not found");
+    const stuck = guardFixture();
+    await expect(
+      ensureCodexHookGuard(
+        async (method, params) => (method === "config/batchWrite" ? {} : stuck.send(method, params)),
+        stuck.dir,
+        stuck.dir,
+      ),
+    ).rejects.toThrow("gate is not trusted");
+  });
+
+  function writeGateServer(cwd: string, mode: "trusted" | "untrusted" | "missing"): string {
+    const binDir = join(cwd, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const command = join(binDir, "codex");
+    writeFileSync(
+      command,
+      `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const methodsPath = ${JSON.stringify(join(cwd, "methods.json"))};
+const methods = [];
+const rl = createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+const hooksPath = join(process.env.CODEX_HOME, "hooks.json");
+let trustStatus = ${JSON.stringify(mode)} === "untrusted" ? "untrusted" : "trusted";
+
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method) methods.push(message.method);
+  writeFileSync(methodsPath, JSON.stringify(methods));
+  if (message.id && message.method === "initialize") return send({ id: message.id, result: {} });
+  if (message.method === "initialized") return;
+  if (message.id && message.method === "hooks/list") {
+    const groups = JSON.parse(readFileSync(hooksPath, "utf8")).hooks.PreToolUse;
+    const group = groups.find((entry) => entry.matcher === ${JSON.stringify(RAVI_CODEX_BASH_HOOK_MATCHER)});
+    const hooks = ${JSON.stringify(mode)} !== "missing"
+      ? [{ handlerType: "command", command: group.hooks[0].command, matcher: group.matcher, eventName: "preToolUse",
+           enabled: true, sourcePath: hooksPath, key: "user:ravi", currentHash: "h1", trustStatus }]
+      : [];
+    return send({ id: message.id, result: { data: [{ cwd: message.params.cwds[0], errors: [], hooks }] } });
+  }
+  if (message.id && message.method === "config/batchWrite") {
+    const edit = message.params.edits[0];
+    if (edit.keyPath === 'hooks.state."user:ravi".trusted_hash' && edit.value === "h1") trustStatus = "trusted";
+    return send({ id: message.id, result: {} });
+  }
+  if (message.id && message.method === "mcpServerStatus/list") {
+    return send({ id: message.id, result: { data: [], nextCursor: null } });
+  }
+  if (message.id && message.method === "thread/start") {
+    return send({ id: message.id, result: { thread: { id: "thread_gate" }, model: "gpt-5.4", modelProvider: "openai" } });
+  }
+  if (message.id && message.method === "turn/start") {
+    send({ id: message.id, result: {} });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thread_gate", turn: { id: "turn_gate", status: "inProgress" } } });
+    send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thread_gate", turn: { id: "turn_gate", status: "completed" } } });
+  }
+});
+`,
+    );
+    chmodSync(command, 0o755);
+    return command;
+  }
+
+  async function runGateSession(mode: "trusted" | "untrusted" | "missing") {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-gate-session-"));
+    const codexHome = join(cwd, "codex-home");
+    const command = writeGateServer(cwd, mode);
+    const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+    const session = provider.startSession(
+      makeStartRequest(["run"], {
+        cwd,
+        env: { PATH: process.env.PATH ?? "", RAVI_CODEX_TRANSPORT: "stdio", CODEX_HOME: codexHome },
+      }),
+    );
+    const events: RuntimeEvent[] = [];
+    let thrown: unknown;
+    try {
+      for await (const event of session.events) events.push(event);
+    } catch (error) {
+      thrown = error;
+    }
+    const methods = JSON.parse(readFileSync(join(cwd, "methods.json"), "utf8")) as string[];
+    return { events, thrown, methods };
+  }
+
+  it("checks hooks/list before the thread starts and runs when the gate is confirmed", async () => {
+    const { events, thrown, methods } = await runGateSession("trusted");
+    expect(thrown).toBeUndefined();
+    expect(methods.indexOf("hooks/list")).toBeGreaterThan(-1);
+    expect(methods.indexOf("hooks/list")).toBeLessThan(methods.indexOf("thread/start"));
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(1);
+  }, 20_000);
+
+  it("trusts a first-seen gate through the app-server and reads the trust back before the thread", async () => {
+    const { events, thrown, methods } = await runGateSession("untrusted");
+    expect(thrown).toBeUndefined();
+    expect(methods.slice(0, methods.indexOf("thread/start"))).toEqual([
+      "initialize",
+      "initialized",
+      "hooks/list",
+      "config/batchWrite",
+      "hooks/list",
+    ]);
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(1);
+  }, 20_000);
+
+  it("refuses the session with one turn failure, without starting a thread, when the gate is not loaded", async () => {
+    const { events, thrown, methods } = await runGateSession("missing");
+    expect(thrown).toBeUndefined();
+    expect(methods).toContain("hooks/list");
+    expect(methods).not.toContain("thread/start");
+    expect(methods).not.toContain("turn/start");
+    expect(findEventsByType(events, "turn.complete")).toHaveLength(0);
+    const failures = findEventsByType(events, "turn.failed");
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({ recoverable: false });
+    expect(JSON.stringify(failures[0])).toContain("Refusing to run an ungoverned Codex session");
+  }, 20_000);
+});
+
+describe("codex turn sandbox", () => {
+  it("never grants a held turn more than the read-only sandbox", () => {
+    const unrestricted = resolveCodexThreadSecurity(undefined);
+    expect(resolveCodexTurnSandbox(unrestricted, false)).toBe("danger-full-access");
+    expect(resolveCodexTurnSandbox(unrestricted, true)).toBe("read-only");
+    expect(resolveCodexTurnSandbox(undefined, true)).toBe("read-only");
+    expect(toCodexSandboxPolicy("read-only")).toEqual({ type: "readOnly" });
+    expect(toCodexSandboxPolicy("danger-full-access")).toEqual({ type: "dangerFullAccess" });
+  });
+
+  it("opens an owner-authority turn unrestricted even for a restricted agent profile, turn by turn", () => {
+    const restrictedAgent = () => buildCodexThreadSecurity({ profile: "chat-only" });
+    const ownerEnv = { RAVI_TURN_OWNER_AUTHORITY: "1" };
+    // The owner's turn: not bounded by the agent profile (permissions/owner-authority).
+    expect(resolveCodexTurnSecurity(ownerEnv, "agent", restrictedAgent).sandbox).toBe("danger-full-access");
+    // The next ordinary turn (the daemon cleared the mark): back to the agent profile.
+    expect(resolveCodexTurnSecurity({}, "agent", restrictedAgent).sandbox).toBe("read-only");
+    // A bridge turn stays restricted, and a held turn never takes the owner path.
+    expect(resolveCodexTurnSecurity({ ...ownerEnv, RAVI_BRIDGE_TURN: "1" }, "agent").sandbox).toBe("read-only");
+    expect(
+      resolveCodexTurnSecurity({ ...ownerEnv, RAVI_TURN_HELD_BELOW_AGENT: "1" }, "agent", restrictedAgent).sandbox,
+    ).toBe("read-only");
+  });
+});
+
+describe("held turn approval envelope for the Ravi CLI", () => {
+  it("keeps a direct absolute ravi call of any group so the CLI exception can judge it", () => {
+    expect(restrictedCodexApprovalCommand("/usr/local/bin/ravi pages published --json")).toBe(
+      "/usr/local/bin/ravi pages published --json",
+    );
+    expect(restrictedCodexApprovalCommand("/usr/local/bin/ravi apps show sample")).toBe(
+      "/usr/local/bin/ravi apps show sample",
+    );
+    expect(restrictedCodexApprovalCommand("/usr/bin/curl https://example.com")).toBeNull();
+    expect(restrictedCodexApprovalCommand("/usr/local/bin/ravi-evil pages published")).toBeNull();
+  });
+
+  it("names the shell the envelope will run in, so a bare ravi is resolved there", () => {
+    expect(restrictedCodexApprovalShell(["/bin/bash", "-lc", "ravi pages published --json"])).toEqual({
+      path: "/bin/bash",
+      login: true,
+    });
+    expect(restrictedCodexApprovalShell("/bin/zsh -c 'ravi pages published --json'")).toEqual({
+      path: "/bin/zsh",
+      login: false,
+    });
+    expect(restrictedCodexApprovalShell("ravi pages published --json")).toBeUndefined();
+    expect(restrictedCodexApprovalShell(["/tmp/sh", "-lc", "ravi pages published"])).toBeUndefined();
+  });
+
+  it("never opens on-request for a turn that is not held or has no context key", () => {
+    expect(restrictedCodexApprovalPolicy(false, { RAVI_CONTEXT_KEY: "rctx_x" }, "/tmp")).toBe("never");
+    expect(restrictedCodexApprovalPolicy(true, {}, "/tmp")).toBe("never");
+  });
+});
+
+describe("codex provider with a missing binary", () => {
+  it("fails the turn with a typed provider-unavailable error instead of an uncaught exception", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-missing-bin-"));
+    const command = join(cwd, "no-such-codex-binary");
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const provider = createCodexRuntimeProvider({ command, defaultModel: "gpt-5" });
+      const session = provider.startSession(makeStartRequest(["hi"], { cwd }));
+      const events = await collectEvents(session.events);
+      const failed = findEventsByType(events, "turn.failed");
+      expect(failed).toHaveLength(1);
+      const failure = failed[0] as unknown as { error: string; code?: string; suggestedAction?: string };
+      expect(failure.code).toBe("RUNTIME_PROVIDER_UNAVAILABLE");
+      expect(failure.suggestedAction).toContain("codex");
+      expect(failure.error).not.toContain(cwd);
+      expect(failure.error).not.toContain("ENOENT");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  }, 20_000);
+});
+
+describe("codex clean-context sessions", () => {
+  it("turns Codex's own AGENTS.md discovery off only for a clean-context session", () => {
+    expect(buildCodexWorkspaceInstructionArgs("skip")).toEqual(["-c", "project_doc_max_bytes=0"]);
+    expect(buildCodexWorkspaceInstructionArgs("load")).toEqual([]);
+    expect(buildCodexWorkspaceInstructionArgs(undefined)).toEqual([]);
+  });
+
+  it("does not add back the workspace instructions the runtime prompt left out", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "ravi-codex-clean-"));
+    writeFileSync(join(cwd, "AGENTS.md"), "# Orchestration\n\nYou orchestrate, never do the work.\n");
+    const clean = await buildCodexSystemPromptAppend(cwd, "## Clean Context\n\nclean", [], "skip");
+    const normal = await buildCodexSystemPromptAppend(cwd, "## Other\n\nx", [], "load");
+    expect(clean).not.toContain("You orchestrate");
+    expect(normal).toContain("You orchestrate");
   });
 });

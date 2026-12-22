@@ -96,5 +96,7 @@ bun run build
 
 - Verify generated SDK version matches `packages/ravi-os-dart-sdk/pubspec.yaml`
   or an explicit release version input.
-- Verify `ravi_version.generated.dart` registry hash matches the live registry.
+- Build the package with `ravi sdk dart generate --stamp` so
+  `ravi_version.generated.dart` carries the live registry hash; never commit
+  the stamped file (the committed one says `"unstamped"`).
 - Never edit `.generated.dart` files by hand.

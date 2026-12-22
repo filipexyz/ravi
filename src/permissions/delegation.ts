@@ -1,6 +1,8 @@
 import { resolveToolGroup } from "../cli/tool-registry.js";
 import type { ContextCapability } from "../router/router-db.js";
-import { canWithCapabilities } from "./capability-snapshot.js";
+import { toolObjectIdsReachOneTool } from "./capability-snapshot.js";
+import { isCompleteCandidate } from "./source/candidate.js";
+import { askSnapshotSource } from "./source/snapshot-ask.js";
 
 export const DELEGATED_AUTHORITY_MODE = "delegated";
 export const TURN_SCOPED_AUTHORITY_KIND = "turn-runtime";
@@ -174,19 +176,37 @@ export function hasAnyCapability(capabilities: ContextCapability[] | undefined):
   return Boolean(capabilities && capabilities.length > 0);
 }
 
+/** Whether `capabilities` cover every one of `required`, by the core permission matcher (wildcards included). */
+export function capabilitySetCovers(capabilities: ContextCapability[], required: ContextCapability[]): boolean {
+  return required.every((candidate) => capabilitySetAllows(capabilities, candidate));
+}
+
 function capabilitySetAllows(capabilities: ContextCapability[], candidate: ContextCapability): boolean {
-  if (canWithCapabilities(capabilities, candidate.permission, candidate.objectType, candidate.objectId)) {
+  // Asked of the permission source (the snapshot rule is its own). A half-asked capability is covered by nobody.
+  if (!isCompleteCandidate(candidate)) return false;
+  if (askSnapshotSource(capabilities, [candidate])) {
     return true;
   }
 
   if (candidate.permission === "use" && candidate.objectType === "toolgroup" && candidate.objectId !== "*") {
     const members = resolveToolGroup(candidate.objectId);
     return Boolean(
-      members?.length && members.every((toolName) => canWithCapabilities(capabilities, "use", "tool", toolName)),
+      members?.length &&
+        members.every((toolName) =>
+          askSnapshotSource(capabilities, [{ permission: "use", objectType: "tool", objectId: toolName }]),
+        ),
     );
   }
 
   return false;
+}
+
+/**
+ * Whether a deny in `capabilities` (raw, `deny_*` permissions) reaches any part of `candidate`: a deny of one object
+ * reaches a wildcard grant that includes it, as the effective set drops that wildcard.
+ */
+export function capabilityDeniedInPart(capabilities: ContextCapability[], candidate: ContextCapability): boolean {
+  return capabilitySetDenies(denyCapabilities(capabilities), candidate);
 }
 
 function capabilitySetDenies(capabilities: ContextCapability[], candidate: ContextCapability): boolean {
@@ -194,11 +214,27 @@ function capabilitySetDenies(capabilities: ContextCapability[], candidate: Conte
 }
 
 function capabilityOverlaps(left: ContextCapability, right: ContextCapability): boolean {
+  // A wildcard object type (`deny_execute:*:git`) is every type, as the core matcher applies it: compare it as the
+  // other side's type.
+  if (left.objectType === "*" && right.objectType !== "*") {
+    return capabilityOverlaps({ ...left, objectType: right.objectType }, right);
+  }
+  if (right.objectType === "*" && left.objectType !== "*") {
+    return capabilityOverlaps(left, { ...right, objectType: left.objectType });
+  }
   if (capabilitySetAllows([left], right)) return true;
   if (capabilitySetAllows([right], left)) return true;
 
   if (left.permission !== right.permission) return false;
   if (left.objectType === right.objectType && (left.objectId === "*" || right.objectId === "*")) return true;
+  // Two patterns can reach one tool under its two names while neither covers the other (`Ag*` and `Task*`).
+  if (
+    left.objectType === "tool" &&
+    right.objectType === "tool" &&
+    toolObjectIdsReachOneTool(left.objectId, right.objectId)
+  ) {
+    return true;
+  }
   if (left.permission === "use" && isToolOrToolGroup(left.objectType) && isToolOrToolGroup(right.objectType)) {
     return left.objectId === "*" || right.objectId === "*";
   }

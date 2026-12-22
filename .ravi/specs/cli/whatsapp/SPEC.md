@@ -15,8 +15,15 @@ tags:
 applies_to:
   - src/cli/commands/group.ts
   - src/cli/commands/whatsapp-dm.ts
+  - src/cli/whatsapp-account.ts
+  - src/omni/mentions.ts
+  - src/omni/client.ts
   - src/cli/agent-contract.ts
   - src/cli/registry.ts
+  - src/cli/commands/whatsapp-pair.ts
+  - src/channels/whatsapp/link-from-turn.ts
+  - src/channels/whatsapp/link-from-turn-authority.ts
+  - src/channels/slack/private-notice.ts
   - src/plugins/internal/ravi-system/skills/whatsapp/SKILL.md
 owners:
   - ravi-dev
@@ -79,6 +86,62 @@ immediate authority reduction.
    operation and always requires `--execute`.
 10. `group demote` MUST execute immediately because it reduces authority. It
     remains a `mutate` operation and MUST call the provider exactly once.
+11. `whatsapp group create --agent` (including `--create-agent`) MUST publish
+    the introduction as an immediate interactive-lane `session.bootstrap`
+    (`_interactiveStart: true`). It MUST NOT set `_deferRuntimeStart`.
+    Success text and JSON `Inform: sent` mean the greeting was dispatched
+    for a real turn. The agent MUST NOT stay mute until the first group
+    message.
+
+12. The WhatsApp account of `group` and `dm` commands MUST be chosen by channel, never by the
+    account name of the turn alone: `--account` wins (and one naming a non-WhatsApp account MUST be
+    refused, listing the WhatsApp accounts); a turn whose channel is WhatsApp uses its own account;
+    otherwise the single enabled WhatsApp account is used; with several WhatsApp accounts a turn from
+    another channel MUST fail naming them (`Pass --account <id>`) instead of guessing, and so MUST a
+    command with no turn at all (terminal, cron, script): instances are listed by name, so "the first
+    account" is whichever sorts first, which can be one nobody uses or one that is disconnected, and a
+    send through the wrong account reaches real people. Channel names MUST be compared through `canonicalChannelId`: instances are stored as
+    `whatsapp` while the Omni consumer publishes turns as `whatsapp-baileys`. "No omni instance mapped"
+    errors MUST list the WhatsApp accounts. Each refusal MUST reach the command envelope with its own
+    code (`AMBIGUOUS_WHATSAPP_ACCOUNT`, `ACCOUNT_NOT_WHATSAPP`, `NO_WHATSAPP_ACCOUNT`), exit 1 and a
+    `--account <id>` advice, not as a generic `COMMAND_FAILED`.
+13. `group send here|current|.` means the chat of the current turn and MUST only resolve in a WhatsApp
+    turn. From any other channel it MUST fail before the plan with a message asking for a group ID or
+    JID, never plan a send to a non-WhatsApp chat id.
+14. `group info` MUST take its participants from the live member list WhatsApp reports
+    (`participantsSource: "omni.group-members"`); Omni's chat model only adds display names. The JID
+    used for that request MUST be the one of the group that matched, also when the caller passed the
+    subject. When the live list fails or is empty it MAY fall back to the people Omni has seen
+    (`participantsSource: "omni.chat-model"`), MUST set `participantsComplete: false` (equal counts do
+    not prove the same members) and MUST explain why in `participantsNote`.
+15. An explicit `--mention` target whose placeholder is already written in the message text MUST NOT be
+    prefixed again, and one person MUST produce exactly one mention entry, whether the id came from the
+    text (`<phone>@s.whatsapp.net`) or from `--mention` (bare digits). The same holds for one member
+    written as `@lid` and as a phone (text and `--mention`, or two `--mention` targets) whenever the group
+    metadata links the two forms (`platformUserId` plus a phone alias, which may be stored with
+    formatting); a `<phone>@s.whatsapp.net` reference MUST also match a member carried as a bare number,
+    and that member MUST be mentioned by the native id. When the member is a bare number and nothing
+    proves its suffix (no distinct phone alias), the JID the caller supplied (`<lid>@lid` from the live
+    roster) MUST be kept instead of a guessed `@s.whatsapp.net`. Without metadata that links the forms nothing can
+    tell they are one person and two mentions go out; the skill tells the agent to use one form.
+16. A command that fails by throwing a `ContractError` it never rendered (the `whatsapp pair` flow, a channel
+    control refusal) MUST still print it: the registry renders every `ContractError` that
+    `wasContractErrorRendered` does not know, so no failure exits 1 with empty output.
+17. `whatsapp link <account> --phone <digits>` is the turn entry of pairing and MUST: refuse every caller but the
+    operator as the verified sender of the turn (`LINK_NOT_OPERATOR`, before anything reaches the runner); refuse
+    without `--phone` or with anything but digits; refuse a chat whose channel has no private notice
+    (`PRIVATE_NOTICE_UNAVAILABLE`, nothing opened); deliver the pairing code only in a private notice to that person,
+    sent from the daemon process (never through `ravi.outbound.deliver`, which the replay stream keeps); keep the code
+    out of the command result, the session Inform, logs and control arguments; cancel the window when the notice cannot
+    be delivered; scrub copies the platform keeps when the window closes; and report the outcome to the session that
+    asked with a stable lower-snake reason. The QR stays terminal-only (`whatsapp pair`).
+18. `whatsapp link` MUST keep one watcher per account in the daemon: a second `link` while a window is watched joins it
+    (the runner is not asked again, the code goes out once, the session hears one outcome); a window the terminal opened
+    in QR mode MUST be refused (`PAIRING_WINDOW_BUSY`) without sending anything.
+19. `whatsapp pair` MUST be refused in every agent turn by the Bash hook (`terminal_only`, superadmin included, any
+    path or wrapper such as `script -q /dev/null` or `bash -c`), pointing to `whatsapp link`. Its own process checks (no
+    runtime context, an interactive terminal: `TERMINAL_REQUIRED`) are heuristics an agent can defeat on its shell, not
+    the authority.
 
 ## Write classification (brake decision per op)
 
@@ -118,7 +181,7 @@ migration](../SPEC.md#authorization-and-confirmation-are-different-controls).
 and MUST document `--execute` on every braked op and list the unbraked ops
 explicitly. Other teaching surfaces updated with `--execute`: the `agents` and
 `architect` skills, `src/prompt-builder.ts` (group-create suggestion + sentinel
-DM instructions), `docs/guides/whatsapp-groups.mdx` and `docs/cli/overview.mdx`.
+DM instructions), `docs/guides/routing.mdx` and `docs/cli/overview.mdx`.
 The sentinel prompt teaches `dm read` for local inspection and `dm ack ...
 --execute` for an intentional external receipt.
 Daemon-side outbound delivery publishes to NATS directly (channel senders), not

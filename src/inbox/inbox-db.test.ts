@@ -9,6 +9,7 @@ import {
   getItemByItemId,
   getSubscriptionByOrg,
   inboxPollLockKey,
+  latestConsoleWatchItemAt,
   markSubscriptionPolled,
   releaseInboxPollLock,
   reconcileDeliveredItemsAckedThroughSequence,
@@ -110,6 +111,42 @@ describe("console inbox delivery state", () => {
     expect(releaseInboxPollLock(lockKey, "runner_a")).toBe(true);
     expect(acquireInboxPollLock({ lockKey, ownerId: "runner_b", ttlMs: 1_000, now: 1_700 })).toBe(true);
     expect(acquireInboxPollLock({ lockKey, ownerId: "runner_c", ttlMs: 1_000, now: 2_700 })).toBe(true);
+  });
+
+  it("finds the last Console delivery of one watch without matching a sibling id", () => {
+    const base = {
+      consoleUrl: "https://console.ravi.bot",
+      organizationId: "org_1",
+      subscriptionId: "remote_sub_1",
+      category: "source_control",
+      severity: "info",
+      natsSubject: "ravi.console.inbox.item",
+      natsPayloadJson: "{}",
+      deliveredAt: null,
+    };
+    expect(latestConsoleWatchItemAt("w1")).toBeNull();
+    // Entrega de `w10`: `w1` é prefixo do id, mas não é o mesmo watch.
+    upsertDeliveredItem({
+      ...base,
+      itemId: "item_w10",
+      sequence: 3,
+      eventType: "watch.github.pull_request.merged",
+      dedupeKey: "watch:w10:github:b:watch.github.pull_request.merged",
+    });
+    expect(latestConsoleWatchItemAt("w1")).toBeNull();
+    upsertDeliveredItem({
+      ...base,
+      itemId: "item_w1",
+      sequence: 1,
+      eventType: "watch.github.pull_request.merged",
+      dedupeKey: "watch:w1:github:a:watch.github.pull_request.merged",
+    });
+    const w1At = latestConsoleWatchItemAt("w1");
+    expect(typeof w1At).toBe("number");
+    expect(typeof latestConsoleWatchItemAt("w10")).toBe("number");
+    // Item que não é de watch não conta.
+    upsertDeliveredItem({ ...base, itemId: "t", sequence: 2, eventType: "task.created", dedupeKey: "task:w2" });
+    expect(latestConsoleWatchItemAt("w2")).toBeNull();
   });
 
   it("counts pending items by the local Console+organization mirror", () => {

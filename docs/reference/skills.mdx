@@ -1,94 +1,288 @@
-# Skills
+---
+title: Skills
+description: Read the system skills that ship with Ravi, copy their reference files, understand how agents load them, use, propose and pin your organization's Library skills, and install or grant your own.
+icon: book-open
+---
 
-`ravi skills` installs, lists and inspects Ravi skills.
+A skill is a guide (`SKILL.md` plus optional files under `references/`) that teaches an agent how to use one part of Ravi. At the end of this page you will know how to list and read the skills that ship with Ravi, copy reference files such as the Pages skeletons, why an agent's first command in a group returns a skill instead of running, how to search, load, publish, propose and pin your organization's Library skills, and how to install and grant skills of your own.
 
-The default source is the official Ravi skill catalog generated from:
+## System skills
 
-```text
-src/plugins/internal/**/skills/*/SKILL.md
-```
-
-External sources are explicit and use `--source`. A source can be a GitHub shorthand, GitHub URL, git URL, or local path.
-
-## List Catalog Skills
+System skills ship inside the Ravi package, so they always match the CLI you have installed. They are the most detailed reference for each command group, often more current than these docs, and you can read them yourself. They are written in Portuguese.
 
 ```bash
-ravi skills list
-ravi skills list --json
+ravi skills list                 # name, first line of the description, source
+ravi skills show pages           # the full SKILL.md, then the list of its files
+ravi skills show triggers        # the directory name works...
+ravi skills show trigger-manager # ...and so does the skill name
 ```
 
-## List Installed Skills
+`ravi skills list` shows up to 500 skills on its default page, which covers the whole catalog. Pass `--limit` and `--offset` to page; past 500, or with a smaller `--limit`, follow `pagination.nextCommand` from `--json`.
+
+<Note>
+This page describes `ravi.bot@next`. In `@latest` (3.260927.5) the `bases` and `solucoes` skills do not exist and `ravi skills show` has no `--file` or `--raw`. Install `@next` with `bun add -g ravi.bot@next`, or switch with `ravi update --next`.
+</Note>
+
+## Read and copy reference files
+
+Longer material lives in each skill's `references/` folder. The end of `ravi skills show <skill>` lists the files; open one with `--file`:
 
 ```bash
-ravi skills list --installed
-ravi skills list --installed --codex --json
+ravi skills show pages --file references/data-pages.md
+ravi skills show bases --file references/views-access-forms.md
 ```
 
-## List Skills In A Source
+Add `--raw` to print only the file's bytes, with no header or file list, so you can copy it straight into your project. This is how you start a data page from the Pages skeletons:
 
 ```bash
-ravi skills list --source vercel-labs/skills
-ravi skills list --source https://github.com/vercel-labs/skills/tree/main/skills/find-skills
+mkdir -p site
+ravi skills show pages --file references/esqueletos/_client.js.txt --raw > site/client.js
+ravi skills show pages --file references/esqueletos/board.html.txt --raw > site/index.html
 ```
 
-## Show A Skill
+The skeletons are `esqueletos/board.html.txt` (a table or board), `esqueletos/formulario.html.txt` (a form) and `esqueletos/_client.js.txt` (the client every data page uses). [Interactive pages with Bases](/console/bases) walks through using them.
+
+`--file` takes a relative path from the skill's file list. Anything else fails with `SKILL_FILE_NOT_FOUND` (the error lists the valid files) or `SKILL_FILE_INVALID` (absolute path or `..`). With `--json`, `show` returns `{ skill, files[] }`, plus `file { path, content }` when you pass `--file`.
+
+## Skills you will use most
+
+You can pass either column to `ravi skills show`.
+
+| Directory | Skill name | Covers |
+|---|---|---|
+| `solucoes` | `solucoes` | Start here to build anything with several pieces: members vs outsiders, six verbs (capture, store, show, react, act, report), eight rules |
+| `pages` | `pages` | `ravi pages ship`, routes on the project host, data pages, `--uses`, skeletons |
+| `bases` | `bases` | Typed tables, views as access contracts, rows, forms, row events, charts, import/export |
+| `triggers` | `trigger-manager` | Event triggers (agent prompt or shell), named and templated sessions, Bases row events |
+| `cron` | `cron-manager` | Scheduled prompts and jobs |
+| `heartbeat` | `heartbeat-manager` | Proactive runs from `HEARTBEAT.md` |
+| `sessions` | `sessions` | Sessions, send/ask/inform/answer, reset, trace |
+| `permissions` | `permissions-manager` | Runtime profiles, contact grants, governed chats, denials |
+| `contacts` | `contacts-manager` | Contacts, identities, status, tags, approvals |
+| `agents` | `agents-manager` | Creating and configuring agents and providers |
+| `channels` | `channels-manager` | Native channel config, instances, policies |
+| `slack` | `slack` | Operating Slack: channels, messages, Block Kit, modals, Canvas, threads |
+| `whatsapp` | `whatsapp-manager` | WhatsApp groups and DMs through Omni |
+| `connectors` | `connectors` | Your connected accounts (Gmail, Calendar): who may use them, approvals, `--approval`, what to tell the person ([Connect your accounts](/console/connectors)) |
+| `instances` | `instances-manager` | Instances, DM and group policies, pending chats |
+| `routes` | `routes-manager` | Routes and their priority |
+| `events` | `events` | Event topics, `ravi events stream` and `replay` |
+| `artifacts` | `artifacts` | The artifact ledger ([Artifacts](/reference/artifacts)) |
+| `audio`, `image`, `video`, `stickers` | same | Media commands ([Media](/reference/media)) |
+| `daemon` | `daemon-manager` | Starting, stopping and inspecting the daemon |
+| `settings` | `settings-manager` | Global settings and runtime defaults |
+| `skills` | `skill-creator` | Writing, installing and granting skills |
+| `skill-gates` | `skill-gates` | The rules that load skills automatically |
+
+Others in the catalog: `automation-recipes`, `crm`, `tasks`, `projects`, `observers`, `meetings`, `commands`, `apps`, `tag-rules`, `specs`, `prox-calls`, plus developer skills from the `ravi-dev` plugin (`app-creator`, `cli-creator`, `context-cli`, `prompt-builder`, `ravi-architecture`, `ravi-rules`). `architect`, `cross`, `matrix` and `tasks-manager` are deprecated stubs that point to their replacements.
+
+## How agents load skills (skill gates)
+
+Inside an agent session, Ravi makes sure the agent has read the right skill before it uses a command group. The first time the agent runs, for example, `ravi pages ship ...`, the call does not run. Instead the tool result is:
+
+```
+RAVI_SKILL_REQUIRED: Bash requires skill ravi-system-pages.
+The skill has been delivered and marked as loaded for this session. Read it, then retry the original tool call.
+
+<the full SKILL.md of the pages skill>
+```
+
+The agent reads it and runs the same command again, which now goes through. This happens once per skill per session. Running `ravi skills show <skill>` in the session also counts as loading it. For `bases`, `pages`, `triggers` and `cron`, the delivered skill ends with a pointer to `solucoes` until that one is loaded too.
+
+These command groups are gated by default: `agents`, `apps`, `artifacts`, `audio`, `bases`, `commands`, `contacts`, `context`, `cron`, `daemon`, `events`, `heartbeat`, `image`, `instances` (`instances routes` loads the routes skill), `meetings`, `observers`, `pages`, `permissions`, `projects`, `prox calls`, `routes`, `sessions`, `settings`, `skill-gates`, `skills`, `slack`, `specs`, `stickers`, `tasks`, `triggers`, `video` and `whatsapp`. Other groups, such as `channels` and `media`, are not.
+
+Gates only apply inside agent sessions. Commands you type in your own terminal run directly.
+
+If the agent is not allowed to see the skill, the call fails with `RAVI_SKILL_GATE_CONFIG_ERROR` and names the fix: grant the skill (`ravi skills grant <agent> <skill>`) or give the agent the `use:skill:<skill>` capability. To change the rules themselves, use `ravi skill-gates list`, `show`, `set`, `disable`, `enable`, `rm` and `reset` (`rm` and `reset` are dry-runs without `--execute`).
+
+## Who can see which skill
+
+Each agent sees the union of a baseline, the skills its permissions imply, and explicit grants. An agent with no skill configuration at all sees everything.
 
 ```bash
-ravi skills show image
-ravi skills show image --installed
-ravi skills show find-skills --source vercel-labs/skills
+ravi skills inspect main          # the resolved list and where each skill comes from
+ravi skills grant main bases      # give one skill to one agent (takes effect at once)
+ravi skills revoke main bases
+ravi skills who bases             # agents with an explicit grant
+ravi skills who --agent main      # explicit grants of one agent
 ```
 
-## Install
+`ravi skills grant-batch` and `ravi skills revoke-batch` do the same in bulk; preview with `--dry-run`.
 
-`skills install` uses a small risk-based matrix:
+Skills that ship with Ravi need no install: grant them directly, or give the agent `use:skill:<skill>`. `use:skill:*` (which the `full-access` profile includes) and `admin:system:*` let an agent read any catalog or installed skill on demand. Run a grant as its own command: a shell line that also reads the denied skill is rejected as a whole, so the grant on that line never runs.
+
+## Library skills (organization and project)
+
+The Library keeps skills in the Ravi Console so every agent of your organization can use them. A Library skill belongs either to the organization, so every project's agents see it, or to one project, so only the agents of that project see it. It is the same folder format as any skill: `SKILL.md` plus optional `references/`. The Library needs a Ravi Cloud login (`ravi login`); without one, everything else on this page still works.
+
+Library skills have refs:
+
+- `org/<slug>` for an organization skill, such as `org/weekly-agenda`
+- `<project>/<slug>` for a project skill, such as `clinic/triage`
+
+### Search and load
+
+```bash
+ravi skills search agenda                 # local skills and the Library, case and accent insensitive
+ravi skills search "invoice" --json       # each result has ref, source, scope, version, authorized and next
+ravi skills search bases --local          # local skills only, no Console
+ravi skills show org/weekly-agenda
+ravi skills show clinic/triage --file references/hours.md
+```
+
+`source` is `system` (ships with Ravi), `installed` or `library`, and `next` is the exact command that loads the result. A name without a slash resolves to your local skills first: Ravi's own skills and installed skills always win. Only when nothing local matches does Ravi look in the Library, in the organization's skills and the agent's Console project. Inside an agent session, use the full ref that `search` returns.
+
+`show` keeps a copy of every Library skill it loads under `~/.ravi/library/`. When the Console cannot be reached, `show` and `search` answer from that copy and add `stale: true`, so a skill an agent already used keeps working.
+
+### Who can load a Library skill
+
+Library skills are authorized like local ones. An agent on the `full-access` profile can load any of them. Other agents need a grant or a capability:
+
+```bash
+ravi skills grant support org/weekly-agenda   # stored as org:weekly-agenda
+ravi skills grant support clinic/triage       # stored as project:clinic:triage
+```
+
+The capability form uses the same ids: `use:skill:org:weekly-agenda`, `use:skill:org:*` for every organization skill, `use:skill:project:clinic:*` for every skill of one project. A project skill of another project than the agent's own is refused (`LIBRARY_SKILL_OUT_OF_VIEW`) unless an operator grants that exact ref.
+
+Only skills published with `--external` load in conversations with people outside your organization. Your own turns are your terminal, your linked direct chat and your routines; in any other turn the rest fail with `LIBRARY_SKILL_EXTERNAL_DENIED` (exit 3), and `search` leaves them out.
+
+### Publish
+
+Publishing changes what every agent of the organization or project loads, so it is a dry run until you confirm it. Without `--execute`, Ravi checks the folder, reads the version published now and prints the plan (exit 3). With `--execute`, it publishes the next version.
+
+```bash
+ravi skills publish ./weekly-agenda --scope org              # plan only (exit 3)
+ravi skills publish ./weekly-agenda --scope org --execute
+ravi skills publish ./triage --scope clinic --note "new hours" --execute
+ravi skills publish ./faq --scope org --external --execute   # may load in conversations with outsiders
+```
+
+Before sending anything, Ravi checks that `SKILL.md` is at the root with a `description` in its frontmatter, that there are at most 100 UTF-8 text files of at most 256 KiB each and 1 MiB in total, and that file paths use only `A-Z a-z 0-9 . _ - /`. Dot files and `node_modules` are left out. The slug is `--slug`, else the `name` in `SKILL.md`, else the folder name. The names of Ravi's own skills, the `ravi-` prefix and `proposals` are reserved. Publishing content identical to the current version creates nothing (`unchanged: true`). If someone published in the meantime, `--execute` fails with `CONFLICT` and `conflict: stale_base`; run it again without `--execute` to see the new plan.
+
+Agents never publish. Inside an agent session, `ravi skills publish` stops before sending anything with `LIBRARY_AGENT_CANNOT_PUBLISH` (exit 3); the agent proposes the change instead, and a person publishes it.
+
+### Propose a change for review
+
+A proposal is a new version that is not published yet. The people who review the organization's or the project's skills comment on it, file by file and line by line, then publish or reject it in the Console. This is how an agent changes a Library skill, and it works the same from your terminal. The folder rules are the ones for publishing, and proposing is a dry run until you confirm it.
+
+```bash
+ravi skills propose ./weekly-agenda --scope org                                # plan only (exit 3)
+ravi skills propose ./weekly-agenda --scope org --note "Saturday hours" --execute
+ravi skills propose ./triage --scope clinic --draft --execute                  # a draft only you and the reviewers see
+ravi skills proposals --mine                                                    # your open proposals
+ravi skills proposal org/weekly-agenda 3                                        # status, files and review comments
+ravi skills propose ./weekly-agenda --scope org --update 3 --execute           # answer the review
+ravi skills propose ./weekly-agenda --scope org --update 3 --rebase --execute  # after reading the newer version
+```
+
+- A new proposal is written against the version published now (`baseVersion`, `0` for a new skill). The plan lists your open proposals on the same skill in `openProposals`; update one with `--update <number>` instead of opening another.
+- `--update <number>` sends the whole folder and flags again. A draft then waits for review, unless you pass `--draft` again. Updating a proposal under review starts a new round, and earlier comments show as outdated.
+- A proposal is `stale` when someone published a newer version after its base. Read that version with `ravi skills show <ref>`, bring its changes into your folder, then run `--update <number> --rebase`.
+- Inside an agent session, the proposal shows as "agent X for Y", the agent can update only proposals it wrote (`LIBRARY_PROPOSAL_NOT_YOURS`, exit 3), and `--mine` lists only its own.
+- `ravi skills proposal` prints each comment as `file:line`, marked `[outdated]` or `[resolved]` when it is. `ravi skills proposals` lists one skill's proposals when you pass its ref, and takes `--state open|closed|all` and `--project <project>`.
+- A `CONFLICT` carries its reason in `conflict`: `stale_base` (read the newer version and plan again), `unchanged` (nothing differs from the published version), `slug_taken_in_org`, `slug_taken_in_project` or `slug_reserved` (pick another `--slug`), `proposal_closed` (the proposal was decided; propose again without `--update`).
+
+### Pin a skill to an agent
+
+A pin makes an agent always load a Library skill: it arrives natively in every new session, like Ravi's own skills, always at the latest published version, and the agent may load it without a grant. A person pins a skill to an agent of one installation, in the Console or from your terminal; the Console decides who may (an admin of the skill's organization or project). Pinning is a dry run until you confirm it; unpinning only takes something away, so it runs right away.
+
+```bash
+ravi skills pin org/tone-of-voice --agent main                    # plan only (exit 3)
+ravi skills pin org/tone-of-voice --agent main --execute
+ravi skills pin clinic/triage --agent support --execute --json
+ravi skills unpin org/tone-of-voice --agent main                  # runs immediately
+ravi skills pins                                                  # what is pinned on this installation
+ravi skills pins --agent support --json
+ravi skills pins org/tone-of-voice                                # where this skill is pinned, and whether you may pin it
+```
+
+- The daemon reports its listed agents to the Console and reads the pins every 5 minutes (`RAVI_LIBRARY_PIN_INTERVAL_MS`). `pin --execute` and `unpin` update this installation at once, so you do not wait for that.
+- A pinned skill is named `org-<slug>` or `<project>-<slug>` inside a generated `ravi-library` plugin: `ravi-library:<name>` for Claude, `ravi-library-<name>` for Codex. `ravi skills pins --json` shows it in `skill`.
+- Only the agent it is pinned to sees it. A skill published without `--external` loads only in sessions that serve your own turns.
+- A session picks its pinned skills when it starts: open a new session after pinning.
+- The Console pins only agents this machine reports: list the agent first (`ravi agents listing <agent> on --execute`), or the pin stops with `LIBRARY_AGENT_NOT_LISTED`.
+- A project skill can only be pinned to an agent of that project (`CONFLICT`, `conflict: agent_out_of_scope`). Set the agent's project with `ravi cloud scope set --agent <agent> --project <project>` and pin again. `not_published` means publish a version first; `no_installation` means run `ravi login` on this daemon.
+- Offline, the pins of the last sync keep loading and `ravi skills pins` answers with `stale: true`. A pinned skill this login cannot read shows in `unavailable` (`LIBRARY_PIN_UNAVAILABLE`) and does not load.
+- Agents never pin or unpin: inside an agent session both commands stop with `LIBRARY_AGENT_CANNOT_PIN` (exit 3).
+
+## Library agents
+
+The Library also holds agent definitions: an `AGENTS.md` with the instructions, an optional `HEARTBEAT.md`, and an optional `agent.json` that suggests a provider, a model, a permission profile and the skills the agent needs. Install one as a new agent on this machine, keep it up to date, or publish one of your agents for the organization or a project. A definition never carries routes, instances, contacts, local paths or credentials: after installing, route the agent yourself.
+
+```bash
+ravi agents search triage                          # definitions your organization and project publish
+ravi agents show org/triage                        # instructions, suggested provider, model, profile and skills
+ravi agents install org/triage                     # plan only (exit 3) when it raises the profile or grants skills
+ravi agents install org/triage --execute
+ravi agents install clinic/front-desk --id front-desk --cwd ~/agents/front-desk --execute
+ravi agents update triage                          # latest version; untouched files are replaced
+ravi agents update triage --keep-local             # keep your edits to AGENTS.md / HEARTBEAT.md
+ravi agents update triage --take-library           # replace them with the Library version
+ravi agents set triage description "Sorts incoming requests"
+ravi agents publish triage --scope org             # plan only (exit 3)
+ravi agents publish triage --scope org --execute
+ravi agents publish front-desk --scope clinic --propose --execute   # for review instead
+```
+
+- `install` writes the files into the agent's folder (default `~/ravi/<id>`), sets the suggested provider and model and records the version and a hash of each file. It runs at once unless the definition asks for a permission profile above the default (`full-access`) or for skills to be granted: then it is a dry run until you pass `--execute`. Grants are stored like `ravi skills grant`; a required skill this machine cannot find is skipped and listed. An existing agent id is refused (`AGENT_ALREADY_EXISTS`).
+- `update` replaces files you did not edit. A file you edited that also changed in the Library stops the update with `LIBRARY_AGENT_EDITED_LOCALLY` (exit 2) and the diff; choose `--keep-local` or `--take-library`. A new profile or new skills follow the same `--execute` rule as `install`. A profile you changed here is not reverted unless the Library changed its suggestion.
+- `publish` sends `AGENTS.md`, `HEARTBEAT.md` and an `agent.json` built from the agent's provider, model and profile, plus the Library skills it is granted that the scope can see (others are listed under `leftOut`). It always needs `--execute`. The description is `--description`, else the one set with `ravi agents set <id> description`.
+- Agents never install, update or publish agents: inside an agent session these stop with `LIBRARY_AGENT_CANNOT_INSTALL` or `LIBRARY_AGENT_CANNOT_PUBLISH` (exit 3).
+
+### Ask agents on other machines
+
+Every machine linked with `ravi login` reports to the Console only the agents its operator listed (`ravi agents listing <agent> on --execute`; none by default), and the directory lists the agents on the organization's other machines (org-wide ones and those of projects you can read). You can ask one of them something; that machine runs one turn of its agent and sends the answer back. An agent only takes requests after its operator opens it, and it answers as you: in a session of its own, without the operator's authority on that machine.
+
+```bash
+ravi agents directory                                              # who you can ask
+ravi agents ask macbook-ana/finance "When is the October close?"            # plan only (exit 3)
+ravi agents ask macbook-ana/finance "When is the October close?" --execute
+ravi agents requests list --all                                    # what you asked, and the answers
+ravi agents requests list --received                               # requests to this machine's agents
+ravi agents requests cancel <id>                                   # before the other machine takes it
+ravi agents listing finance on --execute                           # list one of your agents in the directory
+ravi agents listing finance off                                    # take it out, at once (also closes it to requests)
+ravi agents requests finance on --execute                          # open one of your agents to requests (lists it too)
+ravi agents requests finance off                                   # close it, at once
+ravi agents set finance description "Answers about closings and invoices"
+```
+
+- The machine is the installation name the directory shows; when two machines share a name, use the installation id (`LIBRARY_TARGET_AMBIGUOUS`, exit 2).
+- Asked from an agent session, the answer arrives in that session as a `[System] Inform`. Asked from the terminal, read it with `ravi agents requests list --all`.
+- On the asked machine, the daemon checks for requests every 30 seconds while one of its agents takes requests (every 15 seconds for 10 minutes after a request or answer came in), otherwise every 5 minutes (`RAVI_LIBRARY_PIN_INTERVAL_MS`), and gives each turn up to 10 minutes (`RAVI_LIBRARY_REQUEST_TIMEOUT_MS`). Requests expire after 24 hours, and a machine can have 20 waiting at once.
+- A `CONFLICT` carries its reason in `conflict`: `not_accepting` (the agent is not open to requests), `same_installation` (it runs on this machine: use `ravi sessions send`), `too_many_open` (wait or cancel one), `no_installation` (run `ravi login` on this daemon).
+- An agent you take out of the directory leaves the Console's "Running agents" at the next sync. Its pins keep loading, but a new pin needs the agent listed (`LIBRARY_AGENT_NOT_LISTED`).
+- Listing or opening an agent is a dry run until you pass `--execute`; unlisting or closing it applies at once. Agents cannot list, open or close agents (`LIBRARY_AGENT_CANNOT_LIST`, `LIBRARY_AGENT_CANNOT_OPEN_REQUESTS`, exit 3), and an agent serving someone other than you cannot ask other machines (`LIBRARY_REQUEST_EXTERNAL_DENIED`, exit 3).
+
+## Install your own skills
+
+`ravi skills install` copies a skill from the catalog, a local folder or a Git source into `~/ravi/plugins/ravi-user-skills/skills/<skill>` (change the bucket with `--plugin`). Whether it runs at once depends on the risk:
 
 | Situation | Without `--execute` | Next step |
 |---|---|---|
-| Additive install from the official catalog or a local path (no `--overwrite`) | installs immediately (exit 0) | verify the result; do not repeat with `--execute` |
-| Git source (GitHub shorthand/URL or git URL) | minimal dry-run (exit 3) before resolving the remote source | review the plan, then repeat with `--execute` |
-| Any source with `--overwrite` | minimal dry-run (exit 3) before replacing files | review the plan, then repeat with `--execute` |
-
-`sourceLabel` is a controlled category: exactly `catalog`, `local`, or `git`, never a label derived from the input. The plan does not repeat a URL, local path, source/repository/skill name, or content. Git selection is intentionally deferred until the confirmed run.
+| From the catalog or a local path, without `--overwrite` | installs now (exit 0) | check the result; do not repeat with `--execute` |
+| From a Git source (GitHub shorthand, GitHub URL, git URL) | dry-run (exit 3) before fetching anything | review the plan, repeat with `--execute` |
+| Any source with `--overwrite` | dry-run (exit 3) before replacing files | review the plan, repeat with `--execute` |
 
 ```bash
-ravi skills install image                         # additive catalog install: runs now
-ravi skills install my-skill --source ./my-skills # additive local install: runs now
-ravi skills install --source ~/.agents/skills/find-skills # single local skill: runs now, no name needed
-ravi skills install find-skills --source vercel-labs/skills # Git: dry-run (exit 3)
+ravi skills list --source vercel-labs/skills                 # what a source offers
+ravi skills show find-skills --source vercel-labs/skills     # read before installing
 ravi skills install find-skills --source vercel-labs/skills --execute
-ravi skills install image --overwrite             # overwrite: dry-run (exit 3)
-ravi skills install image --overwrite --execute
+ravi skills install --source ./my-skills/report-writer       # a folder with one SKILL.md: no name needed
+ravi skills list --installed
 ```
 
-If a catalog/source contains multiple skills, installation is explicit: pass a skill name or `--all` (otherwise `SKILL_SELECTION_REQUIRED`, exit 2, with the candidate names in `suggestions`). A source holding exactly one skill (the directory containing `SKILL.md`, or the `SKILL.md` file itself) installs without a name. Relative local paths resolve against the caller's working directory, and `~/...` is the caller's home directory, not a GitHub shorthand.
+A source with several skills needs a skill name or `--all`; otherwise the command fails with `SKILL_SELECTION_REQUIRED` and lists the candidates. Relative paths resolve against your current directory, and `~/...` is your home directory, not a GitHub shorthand.
 
-Source failures come back as typed errors instead of a generic `COMMAND_FAILED`: `SKILL_SOURCE_NOT_FOUND`, `SKILL_SOURCE_EMPTY`, `SKILL_SOURCE_INVALID`, `SKILL_SOURCE_UNAVAILABLE` (retryable Git clone failure), and `SKILL_ALREADY_INSTALLED`. None of them repeat the raw source path or URL.
-
-## Install, Then Grant
-
-Installing a skill does not make it visible to agents that have a skill allowlist. A skill that only exists on disk (for example one a harness discovers under `~/.agents/skills`) stays denied with `SKILL_NOT_AUTHORIZED: Skill '<skill>' is not authorized for agent '<agent>'.` until it is installed into Ravi and granted:
+Installing does not make a skill visible to an agent that has a skill allowlist. Grant it afterwards:
 
 ```bash
 ravi skills install --source ~/.agents/skills/find-skills
-ravi skills grant <agent> find-skills
-ravi skills inspect <agent>
+ravi skills grant main find-skills
+ravi skills inspect main
 ```
 
-`skills grant` on a skill that is not installed fails with `SKILL_NOT_FOUND` and points to `ravi skills install --source <skill-dir>`.
+Install also refreshes the skills Ravi materializes for the Codex runtime, unless you pass `--skip-codex-sync`. Run `ravi skills sync` after editing skill files on disk.
 
-Installed operator skills live in:
-
-```text
-~/ravi/plugins/ravi-user-skills/skills/<skill>
-```
-
-After install, the CLI syncs materialized Codex skills automatically unless `--skip-codex-sync` is passed.
-
-## Sync
-
-```bash
-ravi skills sync
-```
-
-Use this when plugin skill files changed on disk and you want the materialized skills directory refreshed immediately.
+Install errors come back typed: `SKILL_SOURCE_NOT_FOUND`, `SKILL_SOURCE_EMPTY`, `SKILL_SOURCE_INVALID`, `SKILL_SOURCE_UNAVAILABLE` (a Git clone failure you can retry), `SKILL_ALREADY_INSTALLED` and, for `grant`, `SKILL_NOT_FOUND`.

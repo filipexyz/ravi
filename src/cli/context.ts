@@ -1,3 +1,4 @@
+import { runtimeCommandSource } from "../runtime/context-source.js";
 /**
  * CLI Tool Context
  *
@@ -18,6 +19,8 @@ import { CliExpectedError } from "./expected-error.js";
 export interface ToolContext {
   /** Execution surface for commands that have transport-specific interaction constraints. */
   transport?: "tool" | "gateway";
+  /** Resolution provenance; a default credential is not an explicit runtime invocation. */
+  contextOrigin?: "default-credential";
   /** Current runtime context ID */
   contextId?: string;
   /** Resolved context registry record */
@@ -89,9 +92,11 @@ export function getContext(options: { localOnly?: boolean } = {}): ToolContext |
   //  1. RAVI_CONTEXT_KEY env var (already handled by getRuntimeContextFromEnv)
   //  2. ~/.ravi/credentials.json `default` entry
   //  3. Legacy RAVI_AGENT_ID / RAVI_SESSION_* fallback (TODO: remove once sdk/auth fully lands)
-  const resolvedContext = getRuntimeContextFromEnv(env) ?? resolveDefaultCredential();
+  const runtimeContext = getRuntimeContextFromEnv(env);
+  const resolvedContext = runtimeContext ?? resolveDefaultCredential();
   if (resolvedContext) {
     const ctx: ToolContext = {
+      ...(runtimeContext ? {} : { contextOrigin: "default-credential" as const }),
       contextId: resolvedContext.contextId,
       context: resolvedContext,
       sessionKey: resolvedContext.sessionKey ?? env.RAVI_SESSION_KEY,
@@ -99,7 +104,7 @@ export function getContext(options: { localOnly?: boolean } = {}): ToolContext |
       agentId: resolvedContext.agentId ?? env.RAVI_AGENT_ID,
     };
 
-    const source = resolvedContext.source;
+    const source = runtimeCommandSource(resolvedContext);
     if (source) {
       const instanceId = source.instanceId ?? env.RAVI_INSTANCE_ID;
       const canonicalChatId = source.canonicalChatId ?? env.RAVI_CANONICAL_CHAT_ID;
@@ -111,7 +116,12 @@ export function getContext(options: { localOnly?: boolean } = {}): ToolContext |
         ...(source.threadId ? { threadId: source.threadId } : {}),
         ...(canonicalChatId ? { canonicalChatId } : {}),
       };
-    } else if (env.RAVI_CHANNEL && env.RAVI_ACCOUNT_ID && env.RAVI_CHAT_ID) {
+    } else if (
+      resolvedContext.metadata?.approvalSourceOnly !== true &&
+      env.RAVI_CHANNEL &&
+      env.RAVI_ACCOUNT_ID &&
+      env.RAVI_CHAT_ID
+    ) {
       ctx.source = {
         channel: env.RAVI_CHANNEL,
         accountId: env.RAVI_ACCOUNT_ID,

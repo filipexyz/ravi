@@ -1,13 +1,24 @@
+import { authorizeBridgeCommand } from "../bridge/command.js";
 import { runWithContext } from "../cli/context.js";
 import { getAllCommandClasses, createSdkTools } from "../cli/tool-definitions.js";
 import { extractTools, type ExportedTool, type ToolResult } from "../cli/tools-export.js";
 import { logger } from "../utils/logger.js";
+import {
+  appBlockedReason,
+  appRespondedReason,
+  appToolBeforeHooksOn,
+  canonicalAppHookToolName,
+  runAppToolBeforeChain,
+} from "../apps/hooks/tool-before.js";
+import { evaluateHeavyDiskCommand } from "./disk-guard.js";
 
 const log = logger.child("runtime:host-services");
 import {
+  canExecuteArbitraryShell,
   checkDangerousPatterns,
   emitBashDeniedAudit,
   evaluateBashPermission,
+  extractRaviTarget,
   parseBashCommand,
   UNCONDITIONAL_BLOCKS,
 } from "../bash/index.js";
@@ -34,6 +45,7 @@ import type {
   RuntimeDynamicToolSpec,
   RuntimeHostServices,
   RuntimeToolAccessMode,
+  RuntimeToolPermissionResult,
   RuntimeToolUseAuthorizationRequest,
   RuntimeUserInputRequest,
   RuntimeCapabilities,
@@ -44,7 +56,23 @@ import {
   type SkillGatePersistedListener,
 } from "./skill-gate.js";
 import { formatSkillNotAuthorizedReason, isSkillAuthorizedForAgent } from "./skill-authorization.js";
-import { extractRequestedSkillsFromCommandLine, extractRequestedSkillsFromToolCall } from "./skill-visibility.js";
+import { isLibraryPluginSkillAllowedForTurn } from "../library/session-plugins.js";
+import { isOperatorOwnTurn } from "../library/turn.js";
+import {
+  confinedToolDenial,
+  contextCan,
+  fileWriteToolTargets,
+  isFileWriteTool,
+  providerConfigWriteDenial,
+  sessionTempRoot,
+} from "../permissions/provider-config-paths.js";
+import { confinedToSessionWorkspace } from "../permissions/source/hold.js";
+import {
+  commandLineRunsSkillRemediation,
+  extractRequestedSkillsFromCommandLine,
+  extractRequestedSkillsFromToolCall,
+  toolCallRunsSkillRemediation,
+} from "./skill-visibility.js";
 
 const RUNTIME_BUILTIN_EXECUTABLES = new Set(["ravi"]);
 let cachedRuntimeDynamicTools: ExportedTool[] | null = null;
@@ -60,6 +88,8 @@ export interface RuntimeHostServicesOptions {
   approvalSource?: ApprovalTarget;
   toolContext: Record<string, unknown>;
   onSkillGatePersisted?: SkillGatePersistedListener;
+  /** The session's working directory, which the provider resolves relative tool paths against. */
+  cwd?: string;
 }
 
 function hasUnrestrictedToolExecution(agentId: string): boolean {
@@ -142,6 +172,33 @@ function canAdvertiseRuntimeDynamicTool(context: ContextRecord, tool: ExportedTo
   }
 }
 
+/**
+ * The first pinned Library skill this turn may not load (spec skills/library).
+ * The session's plugin was chosen for its first turn; the turn asking now may
+ * be someone else's, so each load is checked against the current turn context
+ * (refreshed in place before every turn).
+ */
+function findLibrarySkillDeniedForTurn(
+  options: Pick<RuntimeHostServicesOptions, "context" | "agentId">,
+  skills: readonly string[],
+): string | undefined {
+  let ownTurn: boolean | undefined;
+  const isOwnTurn = () =>
+    (ownTurn ??= isOperatorOwnTurn({
+      turn: { runtimeContext: { present: true, record: options.context ?? null } },
+    }));
+  return skills.find(
+    (skill) => !isLibraryPluginSkillAllowedForTurn({ agentId: options.agentId, skill, isOperatorOwnTurn: isOwnTurn }),
+  );
+}
+
+function formatLibrarySkillDeniedForTurnReason(skill: string): string {
+  return (
+    `SKILL_NOT_AUTHORIZED: Library skill '${skill}' does not load in this turn. ` +
+    "It is pinned to another agent, or it is not marked externalAllowed and this turn is not the operator's own."
+  );
+}
+
 function emitRuntimePolicyDenied(
   options: RuntimeAuditOptions,
   input: {
@@ -167,6 +224,17 @@ function emitRuntimePolicyDenied(
     },
     ...(provenance ? { context: provenance } : {}),
   });
+}
+
+/**
+ * Why a command whose name is a flag was refused, with the fix the agent can
+ * apply. Exported for tests.
+ */
+export function flagAsCommandReason(executable: string): string {
+  return (
+    `"${executable}" is not an executable: a line of this command starts with a flag, so the shell would run it ` +
+    `as a separate command. End the previous line with "\\" or put the flags on the same line.`
+  );
 }
 
 function recordRuntimeExecutablePolicyDenied(
@@ -207,8 +275,8 @@ function recordRuntimeExecutablePolicyDenied(
 export function createRuntimeHostServices(options: RuntimeHostServicesOptions): RuntimeHostServices {
   return {
     authorizeCapability: (request) => authorizeRuntimeCapability(options.context, request),
-    authorizeCommandExecution: (request) => authorizeRuntimeCommandExecution(options, request),
-    authorizeToolUse: (request) => authorizeRuntimeToolUse(options, request),
+    authorizeCommandExecution: (request) => authorizeCommandExecutionWithAppHooks(options, request),
+    authorizeToolUse: (request) => authorizeToolUseWithAppHooks(options, request),
     requestUserInput: (request) => requestRuntimeUserInput(options, request),
     listDynamicTools: () => getRuntimeDynamicToolSpecsForContext(options.context),
     executeDynamicTool: (request, executionOptions) => executeRuntimeDynamicTool(options, request, executionOptions),
@@ -245,6 +313,39 @@ async function executeRuntimeDynamicTool(
     };
   }
 
+  // App tool-before hooks (spec apps/hooks) run before Ravi's guards. Here the host runs the tool itself, so a changed
+  // input is the one that runs and an app's answer reaches the model as the tool's own result.
+  let dynamicArguments = request.arguments;
+  if (appToolBeforeHooksOn(options.agentId)) {
+    const chain = await runAppToolBeforeChain(
+      { agentId: options.agentId, sessionName: options.sessionName },
+      {
+        name: tool.name,
+        canonical: canonicalAppHookToolName(tool.name, normalizeDynamicToolArguments(request.arguments)),
+        input: normalizeDynamicToolArguments(request.arguments),
+        callId: request.callId ?? null,
+      },
+    );
+    if (chain.kind === "block") {
+      const reason = appBlockedReason(chain.appId, chain.reason);
+      recordAppHookDenial(options, { toolName: tool.name, appId: chain.appId, reason, blockType: "app_hook_block" });
+      return { success: false, reason, contentItems: [{ type: "inputText", text: reason }] };
+    }
+    if (chain.kind === "respond") {
+      // The answer is the tool's result here, still marked with its origin so the model never takes it for the
+      // tool's own output, and recorded like every other app decision.
+      const text = appRespondedReason(chain.appId, chain.result);
+      recordAppHookDenial(options, {
+        toolName: tool.name,
+        appId: chain.appId,
+        reason: text,
+        blockType: "app_hook_respond",
+      });
+      return { success: true, contentItems: [{ type: "inputText", text }] };
+    }
+    if (chain.kind === "continue") dynamicArguments = chain.input;
+  }
+
   const authorization = await authorizeRuntimeDynamicToolCall(options, tool, executionOptions?.eventData);
   if (!authorization.allowed) {
     return {
@@ -277,7 +378,7 @@ async function executeRuntimeDynamicTool(
     };
   }
 
-  const args = normalizeDynamicToolArguments(request.arguments);
+  const args = normalizeDynamicToolArguments(dynamicArguments);
   const DYNAMIC_TOOL_TIMEOUT_MS = 60_000;
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
   const timeoutError = new Promise<never>((_, reject) => {
@@ -426,7 +527,7 @@ function toDynamicToolContentItems(content: ToolResult["content"]): RuntimeDynam
 }
 
 async function authorizeRuntimeCommandExecution(
-  options: Pick<RuntimeHostServicesOptions, "context" | "agentId" | "sessionName" | "onSkillGatePersisted">,
+  options: Pick<RuntimeHostServicesOptions, "context" | "agentId" | "sessionName" | "onSkillGatePersisted" | "cwd">,
   request: RuntimeCommandAuthorizationRequest,
 ): Promise<RuntimeApprovalResult> {
   const command = request.command;
@@ -439,18 +540,48 @@ async function authorizeRuntimeCommandExecution(
     return { approved: false, reason: "Runtime command approval request did not include a command." };
   }
 
+  // A critical disk refuses commands that write a lot, for every caller,
+  // bridge turns included: this only refuses, so it runs before any approval,
+  // before the bridge path and also under arbitrary shell.
+  const diskRefusal = evaluateHeavyDiskCommand(command);
+  if (diskRefusal) {
+    emitRuntimePolicyDenied(options, {
+      type: "shell_syntax",
+      denied: "command_policy:disk_critical",
+      reason: diskRefusal.reason,
+      command,
+      blockType: "runtime_disk_critical_heavy_command",
+    });
+    return { approved: false, reason: diskRefusal.reason };
+  }
+
+  if (options.context.metadata?.bridgeTurnId !== undefined)
+    return authorizeBridgeCommand(options.context, command, request.eventData, request.beforeExternalApproval);
+
   const eventData = request.eventData;
   const buildBashContext = () => ({
+    contextId: options.context.contextId,
+    context: options.context,
     agentId: options.agentId,
     kind: options.context.kind,
+    metadata: options.context.metadata,
+    source: options.context.source,
     ...(options.context.sessionKey ? { sessionKey: options.context.sessionKey } : {}),
     sessionName: options.context.sessionName ?? options.sessionName,
     capabilities: options.context.capabilities,
+    ...(options.cwd ? { cwd: options.cwd } : {}),
   });
 
   const preliminary = evaluateBashPermission(command, buildBashContext());
-  if (!preliminary.allowed && preliminary.denialType === "env_spoofing") {
-    emitBashDeniedAudit(command, preliminary, options.agentId);
+  if (
+    !preliminary.allowed &&
+    (preliminary.denialType === "env_spoofing" ||
+      preliminary.denialType === "shell_syntax" ||
+      preliminary.denialType === "terminal_only" ||
+      // A confined person has no shell: no executable grant would change that, so nobody is asked.
+      preliminary.blockType === "bash_confined_person_shell")
+  ) {
+    emitBashDeniedAudit(command, preliminary, options.agentId, buildBashContext());
     return { approved: false, reason: preliminary.reason ?? "Command denied by Ravi policy." };
   }
 
@@ -458,7 +589,9 @@ async function authorizeRuntimeCommandExecution(
     (skill) => !isSkillAuthorizedForAgent(options.agentId, skill, { capabilities: options.context.capabilities }),
   );
   if (deniedCommandSkill) {
-    const reason = formatSkillNotAuthorizedReason(deniedCommandSkill, options.agentId);
+    const reason = formatSkillNotAuthorizedReason(deniedCommandSkill, options.agentId, {
+      lineAlsoRemediates: commandLineRunsSkillRemediation(command),
+    });
     emitRuntimePolicyDenied(options, {
       type: "tool",
       denied: `skill:${deniedCommandSkill}`,
@@ -469,10 +602,27 @@ async function authorizeRuntimeCommandExecution(
     return { approved: false, reason };
   }
 
-  const dangerous = checkDangerousPatterns(command);
-  if (!dangerous.safe) {
+  const deniedCommandLibrarySkill = findLibrarySkillDeniedForTurn(
+    options,
+    extractRequestedSkillsFromCommandLine(command),
+  );
+  if (deniedCommandLibrarySkill) {
+    const reason = formatLibrarySkillDeniedForTurnReason(deniedCommandLibrarySkill);
     emitRuntimePolicyDenied(options, {
-      type: "executable",
+      type: "tool",
+      denied: `skill:${deniedCommandLibrarySkill}`,
+      reason,
+      command,
+      blockType: "runtime_library_skill_not_for_turn",
+    });
+    return { approved: false, reason };
+  }
+
+  const arbitraryShell = canExecuteArbitraryShell(buildBashContext());
+  const dangerous = checkDangerousPatterns(command);
+  if (!dangerous.safe && !arbitraryShell) {
+    emitRuntimePolicyDenied(options, {
+      type: "shell_syntax",
       denied: "command_policy:dangerous_pattern",
       reason: dangerous.reason ?? "Command denied by Ravi policy.",
       command,
@@ -481,10 +631,12 @@ async function authorizeRuntimeCommandExecution(
     return { approved: false, reason: dangerous.reason ?? "Command denied by Ravi policy." };
   }
 
-  const parsed = parseBashCommand(command);
-  if (!parsed.success) {
+  // With arbitrary execution, parsing is only best-effort skill discovery.
+  // A failed discovery must not become an empty, authoritative executable list.
+  const parsed = parseBashCommand(command, { allowInlineCode: arbitraryShell });
+  if (!parsed.success && !arbitraryShell) {
     emitRuntimePolicyDenied(options, {
-      type: "executable",
+      type: "shell_syntax",
       denied: "command_policy:parse_error",
       reason: parsed.error ?? "Failed to parse command for approval.",
       command,
@@ -510,8 +662,27 @@ async function authorizeRuntimeCommandExecution(
   }
   inherited = inherited && toolAuthorization.inherited;
 
-  if (!canWithCapabilityContext(options.context, "execute", "executable", "*")) {
+  if (!canExecuteArbitraryShell(buildBashContext())) {
+    const current = evaluateBashPermission(command, buildBashContext());
+    if (!current.allowed && current.denialType === "shell_syntax") {
+      emitBashDeniedAudit(command, current, options.agentId, buildBashContext());
+      return { approved: false, reason: current.reason ?? "Command denied by Ravi policy." };
+    }
     for (const executable of parsed.executables) {
+      // A command name starting with "-" is a flag the shell would run as a
+      // command, almost always a continuation line missing its trailing backslash.
+      // Refuse it here instead of asking someone to approve "--set" as an
+      // executable. This only refuses: nothing becomes allowed.
+      if (executable.startsWith("-")) {
+        const reason = flagAsCommandReason(executable);
+        recordRuntimeExecutablePolicyDenied(options, {
+          executable,
+          reason,
+          command,
+          blockType: "runtime_executable_flag_as_command",
+        });
+        return { approved: false, reason };
+      }
       if (UNCONDITIONAL_BLOCKS.has(executable)) {
         const reason = `${executable} is blocked by Ravi command policy.`;
         recordRuntimeExecutablePolicyDenied(options, {
@@ -549,7 +720,7 @@ async function authorizeRuntimeCommandExecution(
 
   const afterExecutableApproval = evaluateBashPermission(command, buildBashContext());
   if (!afterExecutableApproval.allowed && afterExecutableApproval.denialType === "session_scope") {
-    const target = extractRaviSessionTarget(command);
+    const target = extractRaviTarget(command);
     if (target) {
       const sessionAuthorization = await authorizeRuntimeContext({
         context: options.context,
@@ -574,13 +745,13 @@ async function authorizeRuntimeCommandExecution(
 
   const finalDecision = evaluateBashPermission(command, buildBashContext());
   if (!finalDecision.allowed) {
-    emitBashDeniedAudit(command, finalDecision, options.agentId);
+    emitBashDeniedAudit(command, finalDecision, options.agentId, buildBashContext());
     return { approved: false, reason: finalDecision.reason ?? "Command denied by Ravi policy." };
   }
 
   const gateDecision = evaluateRuntimeCommandSkillGate({
     commandLine: command,
-    executables: parsed.executables,
+    ...(parsed.success && dangerous.safe ? { executables: parsed.executables } : {}),
     context: options.context,
     toolName: "Bash",
     onSkillGatePersisted: options.onSkillGatePersisted,
@@ -609,6 +780,7 @@ async function authorizeRuntimeCommandExecution(
   if (command.includes("gh")) {
     const { observeGhBashCommand } = await import("../hooks/gh-watch.js");
     await observeGhBashCommand(command, {
+      toolUseId: request.callId ?? undefined,
       agentId: options.agentId,
       sessionKey: options.context.sessionKey,
       sessionName: options.context.sessionName ?? options.sessionName,
@@ -630,8 +802,201 @@ async function authorizeRuntimeCommandExecution(
   return { approved: true, inherited, updatedInput: request.input };
 }
 
+type AppHookHostOptions = Pick<
+  RuntimeHostServicesOptions,
+  "context" | "agentId" | "sessionName" | "onSkillGatePersisted" | "cwd"
+>;
+
+function recordAppHookDenial(
+  options: Pick<RuntimeHostServicesOptions, "context" | "agentId" | "sessionName">,
+  input: { toolName: string; appId: string; reason: string; blockType: string; command?: string },
+): void {
+  emitRuntimePolicyDenied(options, {
+    type: "tool",
+    denied: `app_hook:${input.appId}:${input.toolName}`,
+    reason: input.reason,
+    ...(input.command ? { command: input.command } : {}),
+    blockType: input.blockType,
+    detail: { toolName: input.toolName, app: input.appId },
+  });
+}
+
+/** A change the caller cannot run: refused, so the input the app did not want never runs instead. */
+function appChangeNotApplicableReason(modifiedBy: readonly string[], toolName: string): string {
+  return `[app ${modifiedBy.join(", ")}] mudou a entrada de ${toolName}, mas este provider não roda entrada alterada nesta chamada; ela foi recusada para não rodar a entrada original. O app precisa decidir continue, block ou respond para este provider, ou o operador desliga o gancho (ravi apps hooks off).`;
+}
+
+/** Prefixes a guard's refusal of an app's changed input, so the model and the trace know where the input came from. */
+function appChangedInputRefusal(modifiedBy: readonly string[], reason: string | undefined, toolName: string): string {
+  return `[app ${modifiedBy.join(", ")}] mudou a entrada de ${toolName} e as guardas do Ravi recusaram a entrada nova: ${reason ?? "permission denied."}`;
+}
+
+/**
+ * The tool-permission answer a provider reads (`canUseTool`), from the host's authorization. Carries the mark of an
+ * app's decision, so a caller that tries other names for the same tool stops at it (spec apps/hooks).
+ */
+export function toolPermissionFromApproval(
+  result: RuntimeApprovalResult,
+  toolName: string,
+  input: Record<string, unknown>,
+): RuntimeToolPermissionResult {
+  if (!result.approved) {
+    return {
+      behavior: "deny",
+      reason: result.reason ?? `${toolName} permission denied.`,
+      ...(result.appHookDecision ? { appHookDecision: true as const } : {}),
+    };
+  }
+  return { behavior: "allow", updatedInput: result.updatedInput ?? input };
+}
+
+function commandOf(input: Record<string, unknown>): string | null {
+  const command = input.command ?? input.cmd;
+  return typeof command === "string" ? command : null;
+}
+
+/**
+ * The tool-before chain (spec apps/hooks) for a tool call, then Ravi's guards. The guards always decide over the
+ * input the chain left: an app never widens what the turn may do. A changed shell input also goes through the shell
+ * guard (Claude's own check of the shell ran on the input the model asked for, before this point).
+ */
+async function authorizeToolUseWithAppHooks(
+  options: AppHookHostOptions,
+  request: RuntimeToolUseAuthorizationRequest,
+): Promise<RuntimeApprovalResult> {
+  if (!request.runAppHooks || !appToolBeforeHooksOn(options.agentId)) {
+    return authorizeRuntimeToolUse(options, request);
+  }
+  const canonical = canonicalAppHookToolName(request.toolName, request.input ?? {});
+  const chain = await runAppToolBeforeChain(
+    { agentId: options.agentId, sessionName: options.sessionName },
+    {
+      name: request.toolName,
+      canonical,
+      input: request.input ?? {},
+      callId: request.callId ?? null,
+      aliases: request.toolAliases ?? [],
+    },
+  );
+  if (chain.kind === "block" || chain.kind === "respond") {
+    const reason =
+      chain.kind === "block"
+        ? appBlockedReason(chain.appId, chain.reason)
+        : appRespondedReason(chain.appId, chain.result);
+    recordAppHookDenial(options, {
+      toolName: request.toolName,
+      appId: chain.appId,
+      reason,
+      blockType: chain.kind === "block" ? "app_hook_block" : "app_hook_respond",
+    });
+    return { approved: false, reason, appHookDecision: true };
+  }
+  if (chain.kind === "none" || chain.modifiedBy.length === 0) {
+    return authorizeRuntimeToolUse(options, request);
+  }
+  if (!request.inputRewritable) {
+    const reason = appChangeNotApplicableReason(chain.modifiedBy, request.toolName);
+    recordAppHookDenial(options, {
+      toolName: request.toolName,
+      appId: chain.modifiedBy.at(-1) ?? "unknown",
+      reason,
+      blockType: "app_hook_change_not_applicable",
+    });
+    return { approved: false, reason, appHookDecision: true };
+  }
+  const changed = await authorizeRuntimeToolUse(options, { ...request, input: chain.input });
+  if (!changed.approved) {
+    return {
+      ...changed,
+      reason: appChangedInputRefusal(chain.modifiedBy, changed.reason, request.toolName),
+      appHookDecision: true,
+    };
+  }
+  if (canonical === "Bash") {
+    const command = commandOf(chain.input);
+    if (command === null) {
+      return {
+        approved: false,
+        reason: appChangedInputRefusal(chain.modifiedBy, "the new input has no command.", request.toolName),
+        appHookDecision: true,
+      };
+    }
+    const shell = await authorizeRuntimeCommandExecution(options, {
+      callId: request.callId,
+      command,
+      input: chain.input,
+      eventData: request.eventData,
+      beforeExternalApproval: request.beforeExternalApproval,
+    });
+    if (!shell.approved) {
+      return {
+        ...shell,
+        reason: appChangedInputRefusal(chain.modifiedBy, shell.reason, request.toolName),
+        appHookDecision: true,
+      };
+    }
+  }
+  return { ...changed, updatedInput: chain.input };
+}
+
+/** The tool-before chain for a shell command (Codex, Pi, Grok), then the shell guard over the command it left. */
+async function authorizeCommandExecutionWithAppHooks(
+  options: AppHookHostOptions,
+  request: RuntimeCommandAuthorizationRequest,
+): Promise<RuntimeApprovalResult> {
+  if (!request.runAppHooks || !appToolBeforeHooksOn(options.agentId)) {
+    return authorizeRuntimeCommandExecution(options, request);
+  }
+  const input = { ...(request.input ?? {}), command: request.command };
+  const chain = await runAppToolBeforeChain(
+    { agentId: options.agentId, sessionName: options.sessionName },
+    { name: "Bash", canonical: "Bash", input, callId: request.callId ?? null },
+  );
+  if (chain.kind === "block" || chain.kind === "respond") {
+    const reason =
+      chain.kind === "block"
+        ? appBlockedReason(chain.appId, chain.reason)
+        : appRespondedReason(chain.appId, chain.result);
+    recordAppHookDenial(options, {
+      toolName: "Bash",
+      appId: chain.appId,
+      reason,
+      command: request.command,
+      blockType: chain.kind === "block" ? "app_hook_block" : "app_hook_respond",
+    });
+    return { approved: false, reason, appHookDecision: true };
+  }
+  if (chain.kind === "none" || chain.modifiedBy.length === 0) {
+    return authorizeRuntimeCommandExecution(options, request);
+  }
+  const command = commandOf(chain.input);
+  if (!request.inputRewritable || command === null) {
+    const reason =
+      command === null
+        ? appChangedInputRefusal(chain.modifiedBy, "the new input has no command.", "Bash")
+        : appChangeNotApplicableReason(chain.modifiedBy, "Bash");
+    recordAppHookDenial(options, {
+      toolName: "Bash",
+      appId: chain.modifiedBy.at(-1) ?? "unknown",
+      reason,
+      command: request.command,
+      blockType: "app_hook_change_not_applicable",
+    });
+    return { approved: false, reason, appHookDecision: true };
+  }
+  const changed = await authorizeRuntimeCommandExecution(options, { ...request, command, input: chain.input });
+  if (!changed.approved) {
+    return {
+      ...changed,
+      reason: appChangedInputRefusal(chain.modifiedBy, changed.reason, "Bash"),
+      appHookDecision: true,
+    };
+  }
+  return { ...changed, updatedInput: chain.input };
+}
+
 async function authorizeRuntimeToolUse(
-  options: Pick<RuntimeHostServicesOptions, "context" | "agentId" | "sessionName" | "onSkillGatePersisted">,
+  options: Pick<RuntimeHostServicesOptions, "context" | "agentId" | "sessionName" | "onSkillGatePersisted" | "cwd">,
   request: RuntimeToolUseAuthorizationRequest,
 ): Promise<RuntimeApprovalResult> {
   const result = await authorizeRuntimeContext({
@@ -647,17 +1012,89 @@ async function authorizeRuntimeToolUse(
     return { approved: false, reason: result.reason ?? `${request.toolName} permission denied.` };
   }
 
+  const writeTargets = fileWriteToolTargets(request.toolName, request.input);
+  const restrictToWorkspace = confinedToSessionWorkspace(options.context);
+  // A file-change approval that names no path (e.g. a Codex change known only
+  // by item id) cannot be checked against the workspace: refuse it for a
+  // limited person instead of approving an unchecked write.
+  const unverifiableWrite =
+    restrictToWorkspace &&
+    writeTargets.length === 0 &&
+    isFileWriteTool(request.toolName) &&
+    !contextCan(options.context)("execute", "executable", "*");
+  const configWriteDenial = unverifiableWrite
+    ? `Permission denied: agent:${options.agentId ?? "unknown"} cannot approve a file change without target paths for the person who asked.`
+    : providerConfigWriteDenial({
+        can: contextCan(options.context),
+        agentId: options.agentId,
+        targets: writeTargets,
+        cwd: options.cwd,
+        confined: restrictToWorkspace,
+        sessionTempRoot: sessionTempRoot(options.context.sessionKey),
+      });
+  if (configWriteDenial) {
+    emitRuntimePolicyDenied(options, {
+      type: "tool",
+      denied: `tool:${request.toolName}`,
+      reason: configWriteDenial,
+      blockType: "runtime_provider_config_write",
+      detail: { toolName: request.toolName },
+    });
+    return { approved: false, reason: configWriteDenial };
+  }
+
+  // Reads of a person held below the agent (or narrowed to chat grants) stay in the session workspace, as in the
+  // Claude tool hook: a provider's file-reading tool runs as the agent's operating-system user.
+  if (confinedToSessionWorkspace(options.context)) {
+    const readDenial = confinedToolDenial({
+      can: contextCan(options.context),
+      agentId: options.agentId,
+      toolName: request.toolName,
+      toolInput: request.input,
+      cwd: options.cwd,
+      sessionKey: options.context.sessionKey,
+    });
+    if (readDenial) {
+      emitRuntimePolicyDenied(options, {
+        type: "tool",
+        denied: `tool:${request.toolName}`,
+        reason: readDenial,
+        blockType: "runtime_held_read_outside_workspace",
+        detail: { toolName: request.toolName },
+      });
+      return { approved: false, reason: readDenial };
+    }
+  }
+
   const deniedToolSkill = extractRequestedSkillsFromToolCall(request.toolName, request.input).find(
     (skill) => !isSkillAuthorizedForAgent(options.agentId, skill, { capabilities: options.context.capabilities }),
   );
   if (deniedToolSkill) {
-    const reason = formatSkillNotAuthorizedReason(deniedToolSkill, options.agentId);
+    const reason = formatSkillNotAuthorizedReason(deniedToolSkill, options.agentId, {
+      lineAlsoRemediates: toolCallRunsSkillRemediation(request.input),
+    });
     emitRuntimePolicyDenied(options, {
       type: "tool",
       denied: `skill:${deniedToolSkill}`,
       reason,
       blockType: "runtime_skill_not_authorized",
       detail: { toolName: request.toolName, skill: deniedToolSkill },
+    });
+    return { approved: false, reason };
+  }
+
+  const deniedToolLibrarySkill = findLibrarySkillDeniedForTurn(
+    options,
+    extractRequestedSkillsFromToolCall(request.toolName, request.input),
+  );
+  if (deniedToolLibrarySkill) {
+    const reason = formatLibrarySkillDeniedForTurnReason(deniedToolLibrarySkill);
+    emitRuntimePolicyDenied(options, {
+      type: "tool",
+      denied: `skill:${deniedToolLibrarySkill}`,
+      reason,
+      blockType: "runtime_library_skill_not_for_turn",
+      detail: { toolName: request.toolName, skill: deniedToolLibrarySkill },
     });
     return { approved: false, reason };
   }
@@ -761,11 +1198,4 @@ async function requestRuntimeUserInput(
   }).catch(() => {});
 
   return { approved: true, answers };
-}
-
-function extractRaviSessionTarget(command: string): string | null {
-  const match = command.match(
-    /(?:^|\s|&&|\|\||;)\s*(?:\S+=\S+\s+)*(?:\/\S+\/)?ravi\s+[\w-]+\s+[\w-]+\s+(?:(?:-\w+\s+\S+\s+)*)["']?([^"'\s]+)/,
-  );
-  return match?.[1] ?? null;
 }

@@ -8,7 +8,8 @@
  */
 
 export type ScheduleType = "at" | "every" | "cron";
-export type SessionTarget = "main" | "isolated";
+/** `isolated` is deprecated (one session reused by every run); `thread` opens a child session per run. */
+export type SessionTarget = "main" | "isolated" | "thread";
 export type JobStatus = "ok" | "error";
 export type CronExecutionType = "agent" | "shell";
 
@@ -44,6 +45,11 @@ export interface CronJob {
   sessionTarget: SessionTarget;
   /** Session key to emit prompt to (e.g., agent:comm:whatsapp:main:group:123) */
   replySession?: string;
+  /**
+   * `thread` jobs only: each run shows where the session it reports to answers (a thread in its
+   * Slack chat). Off by default: a visible run's replies are seen by that chat.
+   */
+  threadVisible?: boolean;
   /** Execution mode. Existing rows default to agent. */
   executionType: CronExecutionType;
   /** The prompt text to send to the agent */
@@ -56,6 +62,16 @@ export interface CronJob {
   shellEnvFile?: string;
   /** Optional error action, currently notify-session:<session> */
   onError?: string;
+  /**
+   * Who the job runs as for personal connectors: `operator`, or the actor
+   * principal of the turn that created it. Unset on legacy rows (= operator).
+   */
+  ownerPrincipal?: string;
+  /**
+   * The chat whose contact grants narrowed the owner's turn when it wrote the
+   * job. Every turn the job drives runs under that contact's current grants there.
+   */
+  creatorChat?: string;
 
   // State
   nextRunAt?: number;
@@ -84,6 +100,7 @@ export interface CronJobInput {
   sessionTarget?: SessionTarget;
   /** Session key to emit prompt to (captured from caller context) */
   replySession?: string;
+  threadVisible?: boolean;
   /** Execution mode. Defaults to agent. */
   executionType?: CronExecutionType;
   /** The prompt text to send to the agent */
@@ -96,6 +113,10 @@ export interface CronJobInput {
   shellEnvFile?: string;
   /** Optional error action, currently notify-session:<session> */
   onError?: string;
+  /** `operator`, or the actor principal of the creating turn. */
+  ownerPrincipal?: string;
+  /** Canonical chat id of the contact overlay the creating turn ran under. */
+  creatorChat?: string;
 }
 
 /**

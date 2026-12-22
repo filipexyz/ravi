@@ -135,7 +135,7 @@ const ACCESS_CASES: AccessCase[] = [
     command: "authorize",
     target: ContextCommands,
     method: "authorize",
-    risk: "high",
+    risk: "medium",
   },
   {
     label: "context issue",

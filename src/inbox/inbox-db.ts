@@ -508,6 +508,22 @@ export function reconcileDeliveredItemsAckedThroughSequence(input: {
   return result.changes;
 }
 
+/**
+ * Quando o Console entregou pela última vez um item deste watch.
+ *
+ * O dedupeKey dos itens de watch é `watch:<watchId>:...`; a busca é por faixa
+ * (`>= 'watch:<id>:'` e `< 'watch:<id>;'`) para usar o índice de dedupe_key.
+ * Retorna epoch ms ou null se nunca chegou nada.
+ */
+export function latestConsoleWatchItemAt(watchId: string): number | null {
+  const prefix = `watch:${watchId}:`;
+  const upper = `watch:${watchId};`;
+  const row = getDb()
+    .prepare("SELECT MAX(created_at) AS at FROM console_inbox_items WHERE dedupe_key >= ? AND dedupe_key < ?")
+    .get(prefix, upper) as { at: number | null } | undefined;
+  return typeof row?.at === "number" ? row.at : null;
+}
+
 export function listRecentItems(opts: {
   consoleUrl?: string;
   organizationId?: string;

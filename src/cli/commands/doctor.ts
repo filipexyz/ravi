@@ -1,3 +1,16 @@
+import {
+  displayRuntimeCredentialIdentifier,
+  displayRuntimeCredentialLabel,
+  displayRuntimeCredentialText,
+} from "../../runtime/credential-label.js";
+import { type DiskThresholds, classifyDiskFree, resolveDiskThresholds } from "../../runtime/disk-space.js";
+import {
+  type MeasuredStorageArea,
+  type RetentionCandidate,
+  countRetentionCandidates,
+  measureStorageAreas,
+  storageAreas,
+} from "../../runtime/storage-usage.js";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -14,20 +27,28 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { SQLQueryBindings } from "bun:sqlite";
 import { checkAppManifests, discoverAppManifests } from "../../apps/service.js";
+import { type NoOwnerState, noOwnerNotice, observeNoOwner } from "../../permissions/source/no-owner.js";
 import {
+  DEFAULT_PERMISSION_PROVIDER_IDS,
+  PERMISSION_PROVIDER_IDS_SETTING,
+  PINNED_PERMISSION_PROVIDER_ID,
   getConfiguredCapabilityMaterializers,
   getConfiguredPermissionProviders,
 } from "../../permissions/provider-registry.js";
 import {
+  agentContactSandboxMode,
   getAgentRuntimePermissionsConfigFromDefaults,
   isToolOrExecCapability,
 } from "../../permissions/agent-default-capabilities-provider.js";
+import { isUnknownContactSandboxValue } from "../../permissions/contact-sandbox-mode.js";
+import type { AgentConfig } from "../../router/types.js";
+import { resolveAgentRuntimeDefaultProvider } from "../../runtime/agent-session-runtime-sync.js";
 import {
   authorizePermission,
-  canWithCapabilities,
   localOperatorCan,
   materializeSubjectCapabilities,
 } from "../../permissions/provider-runtime.js";
+import { askResourceSourceOrRefuse } from "../../permissions/source/resource-ask.js";
 import { inspectAgentInstructionFiles, type AgentInstructionState } from "../../runtime/agent-instructions.js";
 import {
   inspectExecutionPlane,
@@ -50,12 +71,27 @@ import type { RuntimeCompatibilityIssue, RuntimeProviderId } from "../../runtime
 import {
   dbGetAgent,
   dbListAgents,
+  dbListChannels,
   dbListInstances,
   dbListRoutes,
   getDb,
   getDefaultAgentId,
   getRaviDbPath,
 } from "../../router/router-db.js";
+import { probeChannelRunnerHealth, type ChannelAdapterHealth } from "../../channels/health.js";
+import { listHeldMessageSummaries, type ChannelHeldMessagesSummary } from "../../channels/held-messages.js";
+import { inspectNativeChannelRuntime, type NativeChannelRuntimeSnapshot } from "../../channels/native-readiness.js";
+import {
+  type AgentContactIdentityConflict,
+  listAgentContactIdentityConflicts,
+  listRetiredAgentPlatformIdentities,
+  type PlatformIdentity,
+} from "../../contacts.js";
+import { inspectRuntimeCredentialPools, type RuntimeCredentialPoolInspection } from "../../runtime/credential-pool.js";
+import { classifyRejectedCredentialReason, formatDuration } from "../../runtime/credential-unavailable.js";
+import { describeRunnerRelease, inspectRunnerRelease } from "../../channels/runner-release-status.js";
+import { buildManagedRuntimeIdentity, type ManagedRuntimeIdentity } from "../../managed-runtime.js";
+import { CHANNELS_PM2_PROCESS_NAME, getPm2Process, getPm2Processes, isPm2Available } from "../../pm2.js";
 import {
   currentCliOnlyCommands,
   currentWeakPublicReturnCommands,
@@ -65,9 +101,48 @@ import { getRaviStateDir } from "../../utils/paths.js";
 import { getRegistry, type RegistrySnapshot } from "../registry-snapshot.js";
 import { inspectCliRuntimeTarget, type CliRuntimeTargetSummary } from "../runtime-target.js";
 import { dbListCronJobs } from "../../cron/cron-db.js";
+import { dbListTriggers } from "../../triggers/triggers-db.js";
 import { resolveCronTarget, type CronTargetState } from "../../cron/target-resolver.js";
 import { resolveSession } from "../../router/sessions.js";
+import { inspectKnowledgeExposure, agentHasNoExec } from "../../knowledge/safety/exposure.js";
+import { knowledgeSettings } from "../../knowledge/settings.js";
+import { resolveOwnerDirectTarget } from "../../knowledge/owner.js";
+import { codexKnowledgeParityHolds } from "../../permissions/codex-knowledge-parity.js";
+import { listSubscriptions } from "../../inbox/inbox-db.js";
 import { deriveSourceFromSessionKey } from "../../router/session-key.js";
+import {
+  isRiskyNatsExposure,
+  natsExposureLogData,
+  probeNatsExposure,
+  resolveNatsUrl,
+  type NatsExposureReport,
+} from "../../security/nats-exposure.js";
+import {
+  isRiskyOmniDbAuth,
+  omniDatabaseUrlFromConfig,
+  probeOmniDatabaseAuth,
+  type OmniDbAuthReport,
+} from "../../security/omni-db-auth.js";
+import { readOmniConfig } from "../../omni-config.js";
+import { inspectStateDirPermissions } from "../../security/state-dir-permissions.js";
+import {
+  findShellAutomationsInAgentWorkspaces,
+  type ShellAutomationLike,
+} from "../../automation/shell-workspace-exposure.js";
+import {
+  discoverNativeMcpEntries,
+  findUnregisteredNativeMcpEntries,
+  type McpImportRegisteredView,
+} from "../../mcp/import.js";
+import { mcpImportAgentsOf } from "../../mcp/import-agents.js";
+import type { McpImportAgent } from "../../mcp/import.js";
+import {
+  CODEX_MANAGED_CONFIG_PATH,
+  CODEX_SYSTEM_CONFIG_PATH,
+  CodexMcpIsolationError,
+  collectCodexMcpConfigSources,
+  isCodexOverridableMcpKey,
+} from "../../runtime/codex-mcp-isolation.js";
 
 export type DoctorSeverity = "error" | "warn" | "info";
 export type DoctorCheckStatus = "pass" | "fail" | "skip";
@@ -192,6 +267,7 @@ export interface DiskProbeResult {
 }
 
 type DoctorDeps = {
+  listShellAutomations?: () => ShellAutomationLike[];
   inspectCliRuntimeTarget: (instanceName?: string | null) => CliRuntimeTargetSummary;
   getRaviStateDir: () => string;
   getRaviDbPath: () => string;
@@ -222,6 +298,8 @@ type DoctorDeps = {
   localOperatorCan: typeof localOperatorCan;
   materializeSubjectCapabilities: typeof materializeSubjectCapabilities;
   checkAppManifests: typeof checkAppManifests;
+  /** Whether the installation has an owner, and the clock of the grace period (spec permissions/owner-claim). */
+  observeOwnerPresence: () => NoOwnerState;
   discoverAppManifests: typeof discoverAppManifests;
   getRegistry: typeof getRegistry;
   currentWeakPublicReturnCommands: typeof currentWeakPublicReturnCommands;
@@ -238,15 +316,61 @@ type DoctorDeps = {
   readFile: (path: string) => string;
   readDir: (path: string) => Dirent[];
   homeDir: () => string;
+  /** `$CODEX_HOME`, or null for the default `~/.codex`. */
+  codexHome: () => string | null;
+  /** Codex's system and managed configuration files, which every Codex session loads. */
+  codexSystemConfigPaths: () => { system: string; managed: string };
+  /** The operating system the daemon host runs (`process.platform`). */
+  platform: () => NodeJS.Platform;
   cwd: () => string;
   now: () => Date;
   tempDir: () => string;
   statDisk: (path: string) => DiskUsageStat | null;
   probeDir: (path: string) => DiskProbeResult;
+  /** The configured disk bands (`disk.warn_free_gib`, `disk.critical_free_gib`). */
+  diskThresholds: () => DiskThresholds;
+  /** What uses the disk, measured only when the state disk is out of the ok band. */
+  measureStorage: (stateDir: string) => Promise<DoctorStorageReport>;
+  probeNatsExposure: () => Promise<NatsExposureReport>;
+  /** Whether Omni's own database logs Omni's user in without a password. */
+  probeOmniDatabaseAuth: () => Promise<OmniDbAuthReport>;
+  inspectStateDirPermissions: typeof inspectStateDirPermissions;
+  inspectKnowledgeExposure: typeof inspectKnowledgeExposure;
+  knowledgeSettings: typeof knowledgeSettings;
+  resolveOwnerDirectTarget: () => ReturnType<typeof resolveOwnerDirectTarget>;
+  agentHasNoExec: (agentId: string) => boolean;
+  codexKnowledgeParityHolds: typeof codexKnowledgeParityHolds;
+  listInboxSubscriptions: (opts?: { enabledOnly?: boolean }) => unknown[];
+  inspectNativeChannelRuntime: () => NativeChannelRuntimeSnapshot;
+  /** Each runtime provider's managed credential pool, read-only. */
+  inspectRuntimeCredentialPools: () => RuntimeCredentialPoolInspection[];
+  listRetiredAgentPlatformIdentities: () => PlatformIdentity[];
+  listAgentContactIdentityConflicts: () => AgentContactIdentityConflict[];
+  /** What each channel line holds (answered `retry`, not accepted since), read from the store, not from the runner. */
+  listHeldMessageSummaries: () => HeldMessageSummaryRow[];
+  /** The daemon and the channel runner as PM2 and their boot receipts show them; null when PM2 is unavailable. */
+  inspectManagedRuntime: () => Pick<ManagedRuntimeIdentity, "daemon" | "channels"> | null;
+  /** The adapter health the runner with this PM2 PID reports over NATS; null when it does not answer. */
+  probeChannelRunnerAdapters: (pid: number) => Promise<readonly ChannelAdapterHealth[] | null>;
 };
 
 export interface InspectDoctorOptions {
   domain?: string | null;
+  /** Async NATS probe result; inspectDoctor is synchronous, so runDoctor probes first. */
+  natsExposure?: NatsExposureReport | null;
+  /** Async probe of Omni's database authentication, for the same reason. */
+  omniDbAuth?: OmniDbAuthReport | null;
+  /** The runner's adapter health, probed by runDoctor for the same reason. */
+  runnerAdapters?: readonly ChannelAdapterHealth[] | null;
+  /** The PM2 read runDoctor already made to find the runner's PID, so the check and the probe agree and PM2 is read once. */
+  managedRuntime?: ReturnType<DoctorDeps["inspectManagedRuntime"]>;
+  /** What uses the disk, measured by runDoctor only when the state disk is short. */
+  storage?: DoctorStorageReport | null;
+}
+
+export interface DoctorStorageReport {
+  areas: MeasuredStorageArea[];
+  retentionCandidates: RetentionCandidate[];
 }
 
 export interface RunDoctorOptions extends InspectDoctorOptions {
@@ -257,6 +381,22 @@ export interface RunDoctorOptions extends InspectDoctorOptions {
 }
 
 const DEFAULT_DEPS: DoctorDeps = {
+  listShellAutomations: () => [
+    ...dbListCronJobs().map((job) => ({
+      kind: "cron" as const,
+      id: job.id,
+      name: job.name,
+      enabled: job.enabled,
+      shellCommand: job.shellCommand,
+    })),
+    ...dbListTriggers().map((trigger) => ({
+      kind: "trigger" as const,
+      id: trigger.id,
+      name: trigger.name,
+      enabled: trigger.enabled,
+      shellCommand: trigger.shellCommand,
+    })),
+  ],
   inspectCliRuntimeTarget,
   getRaviStateDir,
   getRaviDbPath,
@@ -275,6 +415,7 @@ const DEFAULT_DEPS: DoctorDeps = {
   localOperatorCan,
   materializeSubjectCapabilities,
   checkAppManifests,
+  observeOwnerPresence: observeNoOwner,
   discoverAppManifests,
   getRegistry,
   currentWeakPublicReturnCommands,
@@ -297,12 +438,48 @@ const DEFAULT_DEPS: DoctorDeps = {
   readFile: (path: string) => readFileSync(path, "utf8"),
   readDir: (path: string) => readdirSync(path, { withFileTypes: true }),
   homeDir: homedir,
+  codexHome: () => process.env.CODEX_HOME?.trim() || null,
+  codexSystemConfigPaths: () => ({ system: CODEX_SYSTEM_CONFIG_PATH, managed: CODEX_MANAGED_CONFIG_PATH }),
+  platform: () => process.platform,
   cwd: () => process.cwd(),
   now: () => new Date(),
   tempDir: () => tmpdir(),
   statDisk: defaultStatDisk,
   probeDir: defaultProbeDir,
+  diskThresholds: () => resolveDiskThresholds(),
+  measureStorage: async (stateDir: string) => ({
+    areas: await measureStorageAreas(storageAreas(stateDir), { timeoutMs: 20_000 }),
+    retentionCandidates: countRetentionCandidates(stateDir),
+  }),
+  probeNatsExposure: () => probeNatsExposure(resolveNatsUrl()),
+  probeOmniDatabaseAuth: () => probeOmniDatabaseAuth(omniDatabaseUrlFromConfig(readOmniConfig())),
+  inspectStateDirPermissions,
+  inspectKnowledgeExposure,
+  knowledgeSettings,
+  resolveOwnerDirectTarget: () => resolveOwnerDirectTarget(),
+  agentHasNoExec: (agentId: string) => agentHasNoExec(agentId),
+  codexKnowledgeParityHolds,
+  listInboxSubscriptions: listSubscriptions,
+  inspectNativeChannelRuntime: () =>
+    inspectNativeChannelRuntime({
+      listChannels: dbListChannels,
+      runnerStatus: () => (isPm2Available() ? (getPm2Process(CHANNELS_PM2_PROCESS_NAME)?.status ?? "missing") : null),
+    }),
+  inspectRuntimeCredentialPools: () => inspectRuntimeCredentialPools(),
+  listRetiredAgentPlatformIdentities: () => listRetiredAgentPlatformIdentities(),
+  listAgentContactIdentityConflicts: () => listAgentContactIdentityConflicts(),
+  listHeldMessageSummaries: () => listHeldMessageSummaries(),
+  inspectManagedRuntime: () =>
+    isPm2Available()
+      ? buildManagedRuntimeIdentity(getPm2Processes({ strict: true }), process.env.RAVI_BUNDLE ?? process.argv[1])
+      : null,
+  probeChannelRunnerAdapters: probeRunnerAdapters,
 };
+
+async function probeRunnerAdapters(pid: number): Promise<readonly ChannelAdapterHealth[] | null> {
+  const result = await probeChannelRunnerHealth({ pid });
+  return result.reachable ? result.snapshot.adapters : null;
+}
 
 function defaultStatDisk(path: string): DiskUsageStat | null {
   try {
@@ -447,7 +624,10 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
   addCheck(checks, () => buildRuntimeMatchCheck(runtimeTarget));
   addCheck(checks, () => buildDaemonCwdCheck(runtimeTarget));
   addCheck(checks, () => buildStateDirCheck(stateDir, deps));
-  addCheck(checks, () => buildDiskSpaceCheck(stateDir, deps));
+  addCheck(checks, () => buildStateDirPermissionsCheck(stateDir, deps));
+  addCheck(checks, () => buildNatsExposureCheck(options.natsExposure ?? null));
+  addCheck(checks, () => buildOmniDbAuthCheck(options.omniDbAuth ?? null));
+  addCheck(checks, () => buildDiskSpaceCheck(stateDir, deps, options.storage));
   addCheck(checks, () => buildRaviDbCheck(raviDbPath, deps));
   addCheck(checks, () => buildInsightsDbCheck(insightsDbPath, deps));
   addCheck(checks, () => buildProviderCompatibilityCheck(deps));
@@ -540,6 +720,13 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
       return buildAgentInstructionCheck(agents, deps);
     });
 
+    addCheck(checks, () => {
+      if (!agents) agents = deps.dbListAgents();
+      return buildContactSandboxCheck(agents);
+    });
+
+    addCheck(checks, () => buildOwnerPresenceCheck(deps.observeOwnerPresence));
+
     addCheck(checks, () => buildTaskAutomationsCheck(deps));
     addCheck(checks, () => buildCronTargetsCheck(deps));
     addCheck(checks, () => buildRuntimeSchemaCheck(deps));
@@ -557,8 +744,24 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
       return buildInstanceHealthMetadataCheck(instances);
     });
     addCheck(checks, () => buildInboundIdentityResolutionCheck(deps));
+    addCheck(checks, () => buildAgentIdentityHygieneCheck(deps));
+    addCheck(checks, () => buildHeldMessagesReport(deps.listHeldMessageSummaries(), deps.now().getTime()));
+    addCheck(checks, () => buildNativeChannelRuntimeCheck(deps.inspectNativeChannelRuntime()));
+    addCheck(checks, () => buildRuntimeCredentialPoolsCheck(deps.inspectRuntimeCredentialPools()));
+    addCheck(checks, () => {
+      try {
+        return buildChannelRunnerReleaseCheck({
+          runtime: options.managedRuntime !== undefined ? options.managedRuntime : deps.inspectManagedRuntime(),
+          adapters: options.runnerAdapters ?? null,
+        });
+      } catch (error) {
+        // addCheck's own fallback belongs to the runtime domain and `--domain channels` would filter it out.
+        return buildChannelRunnerReleaseReadFailureCheck(error);
+      }
+    });
     addCheck(checks, () => buildCostPricingCoverageCheck(deps));
     addCheck(checks, () => buildCostCompletenessCheck(deps));
+    addCheck(checks, () => buildNativeMcpCheck(deps));
   }
 
   addCheck(checks, () => buildCodexHookCheck(codexHooksPath, deps));
@@ -575,6 +778,9 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
   addCheck(checks, () => buildPermissionBootstrapScopeCheck(deps));
   addCheck(checks, () => buildPermissionChatOnlyCeilingCheck(deps));
   addCheck(checks, () => buildPermissionAgentIdentityReadinessCheck(deps));
+  addCheck(checks, () => buildKnowledgeExposureCheck(deps));
+  addCheck(checks, () => buildShellAutomationWorkspaceCheck(deps));
+  addCheck(checks, () => buildKnowledgeF2SetupCheck(deps));
   const filtered = filterChecksByDomain(checks, options.domain);
   return buildReport(filtered, {
     generatedAt: deps.now().toISOString(),
@@ -585,8 +791,28 @@ export function inspectDoctor(overrides: Partial<DoctorDeps> = {}, options: Insp
   });
 }
 
-export function runDoctor(options: RunDoctorOptions = {}, overrides: Partial<DoctorDeps> = {}): DoctorReport {
-  const report = inspectDoctor(overrides, { domain: options.domain });
+export async function runDoctor(
+  options: RunDoctorOptions = {},
+  overrides: Partial<DoctorDeps> = {},
+): Promise<DoctorReport> {
+  const deps = { ...DEFAULT_DEPS, ...overrides };
+  const natsExposure = await probeDoctorNatsExposure(deps, options.domain);
+  const omniDbAuth = await probeDoctorOmniDbAuth(deps, options.domain);
+  const managedRuntime = readDoctorManagedRuntime(deps, options.domain);
+  const runnerAdapters = await probeDoctorRunnerAdapters(
+    deps.probeChannelRunnerAdapters,
+    managedRuntime?.channels ?? null,
+    options.domain,
+  );
+  const storage = await measureDoctorStorage(deps, options.domain);
+  const report = inspectDoctor(overrides, {
+    domain: options.domain,
+    natsExposure,
+    omniDbAuth,
+    runnerAdapters,
+    storage,
+    ...(managedRuntime !== undefined ? { managedRuntime } : {}),
+  });
   if (options.json) {
     console.log(JSON.stringify(report, null, 2));
   } else {
@@ -597,6 +823,106 @@ export function runDoctor(options: RunDoctorOptions = {}, overrides: Partial<Doc
     process.exitCode = doctorExitCode(report, options.strict === true);
   }
   return report;
+}
+
+/**
+ * Measuring what uses the disk walks large trees, so it runs only when the
+ * state disk is already out of the ok band, under a time budget, at low priority.
+ */
+async function measureDoctorStorage(
+  deps: DoctorDeps,
+  domain: string | null | undefined,
+): Promise<DoctorStorageReport | null> {
+  const normalized = domain?.trim();
+  if (normalized && normalized !== "runtime") return null;
+  try {
+    const stateDir = deps.getRaviStateDir();
+    const stat = deps.statDisk(stateDir);
+    if (!stat || classifyDiskFree(stat.freeBytes, deps.diskThresholds()) === "ok") return null;
+    return await deps.measureStorage(stateDir);
+  } catch {
+    // no-cause: the breakdown is extra evidence; the disk check still reports the free space without it.
+    return null;
+  }
+}
+
+async function probeDoctorNatsExposure(
+  deps: DoctorDeps,
+  domain: string | null | undefined,
+): Promise<NatsExposureReport | null> {
+  const normalized = domain?.trim();
+  if (normalized && normalized !== "runtime") return null;
+  try {
+    return await deps.probeNatsExposure();
+  } catch {
+    return null;
+  }
+}
+
+async function probeDoctorOmniDbAuth(
+  deps: DoctorDeps,
+  domain: string | null | undefined,
+): Promise<OmniDbAuthReport | null> {
+  const normalized = domain?.trim();
+  if (normalized && normalized !== "runtime") return null;
+  try {
+    return await deps.probeOmniDatabaseAuth();
+  } catch {
+    // no-cause: the probe never throws by contract; a throw here means "not probed", shown as a skipped check.
+    return null;
+  }
+}
+
+/**
+ * PM2 is read once, here, for the channels domain: the runner's PID for the probe and the release
+ * check in `inspectDoctor` come from the same read. Undefined means "not read" (another domain, or the
+ * read threw), so `inspectDoctor` reads it itself and reports a failed read as a failed check.
+ */
+function readDoctorManagedRuntime(
+  deps: DoctorDeps,
+  domain: string | null | undefined,
+): ReturnType<DoctorDeps["inspectManagedRuntime"]> | undefined {
+  const normalized = domain?.trim();
+  if (normalized && normalized !== "channels") return undefined;
+  try {
+    return deps.inspectManagedRuntime();
+  } catch {
+    // no-cause: inspectDoctor reads it again inside a check, which reports the failure with its cause.
+    return undefined;
+  }
+}
+
+/** Doctor is what runs when things are broken: a runner or NATS that does not answer must not hold it. */
+const RUNNER_PROBE_BUDGET_MS = 3_000;
+
+/**
+ * Asks the online runner for its adapter health. Everything it does after the PM2 read is async, so the
+ * budget bounds it: the runner (or NATS) not answering returns null after `budgetMs`, never holds the doctor.
+ */
+export async function probeDoctorRunnerAdapters(
+  probe: (pid: number) => Promise<readonly ChannelAdapterHealth[] | null>,
+  runner: { online: boolean; pid: number | null } | null,
+  domain: string | null | undefined,
+  budgetMs = RUNNER_PROBE_BUDGET_MS,
+): Promise<readonly ChannelAdapterHealth[] | null> {
+  const normalized = domain?.trim();
+  if (normalized && normalized !== "channels") return null;
+  if (!runner?.online || runner.pid === null || !Number.isSafeInteger(runner.pid) || runner.pid <= 0) return null;
+  const pid = runner.pid;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      probe(pid),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), budgetMs);
+      }),
+    ]);
+  } catch {
+    // no-cause: a runner that cannot be probed is reported as "no runner evidence" by the check, never as a doctor failure.
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function addCheck(checks: LegacyDoctorCheck[], build: () => LegacyDoctorCheck): void {
@@ -764,8 +1090,10 @@ function legacyStatus(status: LegacyDoctorCheckStatus): DoctorCheckStatus {
   return "fail";
 }
 
+const DOCTOR_EVIDENCE_ROWS = 12;
+
 function detailsToEvidence(details: string[] | undefined): DoctorEvidence[] {
-  return (details ?? []).slice(0, 12).map((detail) => ({ label: detail }));
+  return (details ?? []).slice(0, DOCTOR_EVIDENCE_ROWS).map((detail) => ({ label: detail }));
 }
 
 function inferDomain(id: string): string {
@@ -1070,10 +1398,135 @@ function buildStateDirCheck(stateDir: string, deps: DoctorDeps): LegacyDoctorChe
   };
 }
 
-const DISK_CRITICAL_FREE_BYTES = 1 * 1024 ** 3; // 1 GiB
-const DISK_WARN_FREE_BYTES = 5 * 1024 ** 3; // 5 GiB
-const DISK_CRITICAL_PERCENT_USED = 97;
-const DISK_WARN_PERCENT_USED = 90;
+function buildStateDirPermissionsCheck(stateDir: string, deps: DoctorDeps): LegacyDoctorCheck {
+  const inspection = deps.inspectStateDirPermissions(stateDir);
+  const base = {
+    id: "substrate.state-dir-permissions",
+    title: "Ravi state dir permissions",
+  };
+  const data = {
+    path: stateDir,
+    mode: inspection.modeOctal,
+    ownedByCurrentUser: inspection.ownedByCurrentUser,
+    isSymlink: inspection.isSymlink,
+    groupOrOtherAccess: inspection.groupOrOtherAccess,
+  };
+  const details = [`path: ${stateDir}`, `mode: ${inspection.modeOctal ?? "unknown"}`];
+  if (inspection.isSymlink) details.push("state dir is a symlink (mode shown for its target)");
+  if (inspection.ownedByCurrentUser === false) details.push("state dir is owned by another user");
+
+  if (!inspection.supported) {
+    return { ...base, status: "skip", summary: "POSIX permissions are not inspected on this platform", data };
+  }
+  if (!inspection.exists || inspection.error) {
+    return {
+      ...base,
+      status: "skip",
+      summary: inspection.error
+        ? `could not inspect state dir permissions: ${inspection.error}`
+        : "state directory is missing; permissions not inspected",
+      details,
+      data,
+    };
+  }
+  if (inspection.groupOrOtherAccess) {
+    return {
+      ...base,
+      status: "fail",
+      severity: "warn",
+      summary: `state directory is accessible by group/other (${inspection.modeOctal}); credentials and databases may be readable by other local users`,
+      details,
+      fixHint: `chmod 700 ${stateDir} (the daemon tightens it at boot when you own it)`,
+      data,
+    };
+  }
+  return { ...base, status: "ok", summary: `state directory is private (${inspection.modeOctal})`, details, data };
+}
+
+function buildNatsExposureCheck(report: NatsExposureReport | null): LegacyDoctorCheck {
+  const base = {
+    id: "runtime.nats_exposure",
+    domain: "runtime",
+    title: "NATS network exposure",
+  };
+  if (!report) {
+    return { ...base, status: "skip", summary: "NATS exposure was not probed" };
+  }
+
+  const data = { ...natsExposureLogData(report), message: report.message };
+  const details = [
+    `status: ${report.status}`,
+    `nats url: ${report.natsUrl}`,
+    `reachable: ${report.reachableAddresses.length > 0 ? report.reachableAddresses.join(", ") : "none"}`,
+    `host firewall: ${report.firewall}`,
+    ...report.remediation.map((step) => `remediation: ${step}`),
+  ];
+
+  if (isRiskyNatsExposure(report.status)) {
+    return {
+      ...base,
+      status: "fail",
+      severity: "warn",
+      summary: report.message,
+      details,
+      fixHint: report.remediation.join("; "),
+      data,
+    };
+  }
+  if (report.status === "unknown") {
+    return { ...base, status: "skip", summary: report.message, details, data };
+  }
+  return {
+    ...base,
+    status: "ok",
+    summary: report.message,
+    details,
+    ...(report.remediation.length > 0 ? { fixHint: report.remediation.join("; ") } : {}),
+    data,
+  };
+}
+
+function buildOmniDbAuthCheck(report: OmniDbAuthReport | null): LegacyDoctorCheck {
+  const base = {
+    id: "runtime.omni_db_auth",
+    domain: "runtime",
+    title: "Omni database authentication",
+  };
+  if (!report) {
+    return { ...base, status: "skip", summary: "Omni's database authentication was not probed" };
+  }
+  const data = {
+    status: report.status,
+    databaseUrl: report.databaseUrl,
+    host: report.host,
+    port: report.port,
+    user: report.user,
+    database: report.database,
+    passwordlessAddresses: report.passwordlessAddresses,
+    addresses: report.addresses,
+  };
+  const details = [
+    `status: ${report.status}`,
+    ...(report.databaseUrl ? [`database url: ${report.databaseUrl}`] : []),
+    ...report.addresses.map((item) => `address ${item.address}: ${item.state} (plaintext probe, no TLS)`),
+    ...report.remediation.map((step) => `remediation: ${step}`),
+  ];
+  if (isRiskyOmniDbAuth(report.status)) {
+    return {
+      ...base,
+      status: "fail",
+      severity: "warn",
+      summary: report.message,
+      details,
+      fixHint: report.remediation.join("; "),
+      data,
+    };
+  }
+  if (report.status === "requires_credentials") {
+    return { ...base, status: "ok", summary: report.message, details, data };
+  }
+  return { ...base, status: "skip", summary: report.message, details, data };
+}
 
 interface DiskTargetReport {
   label: string;
@@ -1108,7 +1561,12 @@ function formatBytes(bytes: number | null): string {
   return `${value.toFixed(1)} ${units[unit]}`;
 }
 
-function evaluateDiskTarget(label: string, rawPath: string, deps: DoctorDeps): DiskTargetReport {
+function evaluateDiskTarget(
+  label: string,
+  rawPath: string,
+  deps: DoctorDeps,
+  thresholds: DiskThresholds,
+): DiskTargetReport {
   const home = deps.homeDir();
   const path = redactHomePath(rawPath, home);
 
@@ -1143,18 +1601,17 @@ function evaluateDiskTarget(label: string, rawPath: string, deps: DoctorDeps): D
   } else if (!stat) {
     severity = "warn";
     reason = "free space could not be measured on this platform";
-  } else if (freeBytes !== null && freeBytes < DISK_CRITICAL_FREE_BYTES) {
-    severity = "fail";
-    reason = `free space ${formatBytes(freeBytes)} is below the critical threshold ${formatBytes(DISK_CRITICAL_FREE_BYTES)}`;
-  } else if (percentUsed !== null && percentUsed >= DISK_CRITICAL_PERCENT_USED) {
-    severity = "fail";
-    reason = `usage ${percentUsed}% is at or above the critical threshold ${DISK_CRITICAL_PERCENT_USED}%`;
-  } else if (freeBytes !== null && freeBytes < DISK_WARN_FREE_BYTES) {
-    severity = "warn";
-    reason = `free space ${formatBytes(freeBytes)} is below the operational margin ${formatBytes(DISK_WARN_FREE_BYTES)}`;
-  } else if (percentUsed !== null && percentUsed >= DISK_WARN_PERCENT_USED) {
-    severity = "warn";
-    reason = `usage ${percentUsed}% is at or above the operational margin ${DISK_WARN_PERCENT_USED}%`;
+  } else if (freeBytes !== null) {
+    // Absolute free space, not a percentage: 10% of a 460 GiB disk is 46 GiB
+    // and says nothing about running out (02/12: 226 MiB free warned nobody).
+    const band = classifyDiskFree(freeBytes, thresholds);
+    if (band === "critical") {
+      severity = "fail";
+      reason = `free space ${formatBytes(freeBytes)} is below the critical threshold ${formatBytes(thresholds.criticalFreeBytes)}`;
+    } else if (band === "warn") {
+      severity = "warn";
+      reason = `free space ${formatBytes(freeBytes)} is below the warning threshold ${formatBytes(thresholds.warnFreeBytes)}`;
+    }
   }
 
   return {
@@ -1171,14 +1628,19 @@ function evaluateDiskTarget(label: string, rawPath: string, deps: DoctorDeps): D
   };
 }
 
-function buildDiskSpaceCheck(stateDir: string, deps: DoctorDeps): LegacyDoctorCheck {
+function buildDiskSpaceCheck(
+  stateDir: string,
+  deps: DoctorDeps,
+  storage: DoctorStorageReport | null | undefined,
+): LegacyDoctorCheck {
   const targets: Array<{ label: string; path: string }> = [
     { label: "cwd", path: deps.cwd() },
     { label: "temp", path: deps.tempDir() },
     { label: "state", path: stateDir },
   ];
 
-  const reports = targets.map((target) => evaluateDiskTarget(target.label, target.path, deps));
+  const diskThresholds = deps.diskThresholds();
+  const reports = targets.map((target) => evaluateDiskTarget(target.label, target.path, deps, diskThresholds));
 
   let worst: LegacyDoctorCheckStatus = "ok";
   for (const report of reports) {
@@ -1198,14 +1660,55 @@ function buildDiskSpaceCheck(stateDir: string, deps: DoctorDeps): LegacyDoctorCh
   });
 
   const thresholds = {
-    criticalFreeBytes: DISK_CRITICAL_FREE_BYTES,
-    warnFreeBytes: DISK_WARN_FREE_BYTES,
-    criticalPercentUsed: DISK_CRITICAL_PERCENT_USED,
-    warnPercentUsed: DISK_WARN_PERCENT_USED,
+    criticalFreeBytes: diskThresholds.criticalFreeBytes,
+    warnFreeBytes: diskThresholds.warnFreeBytes,
   };
+  const home = deps.homeDir();
+  const storageData = storage
+    ? {
+        storage: {
+          areas: storage.areas.map((area) => ({
+            id: area.id,
+            path: redactHomePath(area.path, home),
+            kind: area.kind,
+            bytes: area.bytes,
+            ...(area.note ? { note: area.note } : {}),
+          })),
+          retentionCandidates: storage.retentionCandidates.map((candidate) => ({
+            ...candidate,
+            path: redactHomePath(candidate.path, home),
+          })),
+          deletes: "nothing; doctor only reports",
+        },
+      }
+    : {};
+  // The evidence keeps DOCTOR_EVIDENCE_ROWS rows: the targets and every
+  // retention count first, then as many of the largest areas as fit.
+  const retentionDetails = storage
+    ? storage.retentionCandidates.map(
+        (candidate) =>
+          `retention candidate · ${candidate.area}: ${candidate.partial ? "at least " : ""}${candidate.count} entries older than ${candidate.olderThanDays} days` +
+          (candidate.oldest ? ` (oldest ${candidate.oldest})` : "") +
+          (candidate.partial ? " · scan stopped early" : "") +
+          " · dry-run, nothing deleted",
+      )
+    : [];
+  const areaRows = Math.max(0, DOCTOR_EVIDENCE_ROWS - details.length - retentionDetails.length);
+  const storageDetails = storage
+    ? [
+        ...retentionDetails,
+        ...storage.areas
+          .slice(0, areaRows)
+          .map(
+            (area) =>
+              `uses ${formatBytes(area.bytes)} · ${area.id} (${area.kind}) · ${redactHomePath(area.path, home)}`,
+          ),
+      ]
+    : [];
 
   const data = {
     thresholds,
+    ...storageData,
     targets: reports.map((report) => ({
       label: report.label,
       path: report.path,
@@ -1227,7 +1730,7 @@ function buildDiskSpaceCheck(stateDir: string, deps: DoctorDeps): LegacyDoctorCh
       title: "Disk and temp space",
       status: "ok",
       summary: "working, temp, and state directories have healthy free space and are writable",
-      details,
+      details: [...details, ...storageDetails],
       data,
     };
   }
@@ -1242,10 +1745,10 @@ function buildDiskSpaceCheck(stateDir: string, deps: DoctorDeps): LegacyDoctorCh
     summary:
       worst === "fail"
         ? `disk/temp pressure detected on: ${pressured.join(", ")}`
-        : `disk/temp free space is below the operational margin on: ${pressured.join(", ")}`,
-    details,
+        : `disk/temp free space is below the warning threshold on: ${pressured.join(", ")}`,
+    details: [...details, ...storageDetails],
     fixHint:
-      "free space with an operator-approved cleanup (see .ravi/specs/doctor/RUNBOOK.md); ravi doctor never deletes files",
+      'free space from caches first (kind "cache"); never delete ~/.ravi/jetstream, databases or backups by hand (see .ravi/specs/doctor/RUNBOOK.md); ravi doctor never deletes files',
     data,
   };
 }
@@ -1270,6 +1773,266 @@ function buildRaviDbCheck(dbPath: string, deps: DoctorDeps): LegacyDoctorCheck {
     details: [dbPath],
     fixHint: "restore or initialize ~/.ravi/ravi.db before operating the runtime",
     data: { path: dbPath },
+  };
+}
+
+/**
+ * Native channels (Slack) queue every reply for `ravi-channels`, so a channel
+ * whose broker connection is missing, or a runner that is not online, leaves
+ * replies queued with nothing else in the logs (7984bc41).
+ */
+/**
+ * A provider whose managed pool has nothing usable fails every start for that
+ * provider (01/12: every Claude session down for ~36 min after the weekly
+ * limit). Say which credentials, why, and when the first one frees up.
+ */
+export function buildRuntimeCredentialPoolsCheck(
+  pools: readonly RuntimeCredentialPoolInspection[],
+  now = Date.now(),
+): LegacyDoctorCheck {
+  const base = { id: "runtime.credential_pools", domain: "runtime", title: "Runtime credential pools" } as const;
+  if (pools.length === 0) {
+    return { ...base, status: "ok", summary: "no managed runtime credentials configured", data: { pools: [] } };
+  }
+  const empty = pools.filter((pool) => pool.total > 0 && pool.usable === 0);
+  const details: string[] = [];
+  for (const pool of pools) {
+    details.push(`${displayRuntimeCredentialIdentifier(pool.runtimeProvider)}: ${pool.usable} of ${pool.total} usable`);
+    for (const item of pool.rejected) {
+      const kind = classifyRejectedCredentialReason(item.reason);
+      const parts = [
+        `  ${displayRuntimeCredentialLabel(item.label)}: ${kind.replace(/_/g, " ")} (${displayRuntimeCredentialText(item.reason)})`,
+      ];
+      if (item.lastFailureAt !== undefined) parts.push(`failed ${formatDuration(now - item.lastFailureAt)} ago`);
+      if (item.readyAt !== undefined) {
+        parts.push(
+          item.readyAt > now
+            ? `frees up in ${formatDuration(item.readyAt - now)} (${new Date(item.readyAt).toISOString()})`
+            : "window ended; recovers on the next start",
+        );
+      }
+      details.push(parts.join(", "));
+    }
+  }
+  if (empty.length === 0) {
+    return {
+      ...base,
+      status: "ok",
+      summary: `every provider pool has a usable credential (${pools.map((pool) => displayRuntimeCredentialIdentifier(pool.runtimeProvider)).join(", ")})`,
+      details,
+      data: { pools },
+    };
+  }
+  // A pool is only "waiting for its reset" while a reset is ahead. When every
+  // rejected credential is past its window, the next start (or a held session's
+  // recheck) refreshes it: say so instead of failing and telling the operator to wait.
+  const windowEnded = (pool: RuntimeCredentialPoolInspection) =>
+    pool.rejected.length > 0 &&
+    pool.rejected.every((item) => {
+      const kind = classifyRejectedCredentialReason(item.reason);
+      return (kind === "usage_limit" || kind === "cooldown") && item.readyAt !== undefined && item.readyAt <= now;
+    });
+  if (empty.every(windowEnded)) {
+    return {
+      ...base,
+      status: "warn",
+      summary: empty
+        .map(
+          (pool) =>
+            `${displayRuntimeCredentialIdentifier(pool.runtimeProvider)}: usage windows ended; the pool recovers on the next start`,
+        )
+        .join("; "),
+      details,
+      data: { pools },
+    };
+  }
+  const summary = empty
+    .filter((pool) => !windowEnded(pool))
+    .map((pool) => {
+      const outage = pool.outage;
+      const since = outage?.since !== undefined ? ` for ${formatDuration(now - outage.since)}` : "";
+      const next =
+        outage?.nextRecheckAt !== undefined ? `, first frees up in ${formatDuration(outage.nextRecheckAt - now)}` : "";
+      return `${displayRuntimeCredentialIdentifier(pool.runtimeProvider)}: no usable credential (${(outage?.kind ?? "unavailable").replace(/_/g, " ")})${since}${next}`;
+    })
+    .join("; ");
+  return {
+    ...base,
+    status: "fail",
+    summary,
+    details,
+    fixHint:
+      "add or enable a credential with `ravi runtime credentials add|enable`, or wait for the reset; held sessions resume by themselves when one is usable (no restart needed)",
+    data: { pools },
+  };
+}
+
+export function buildNativeChannelRuntimeCheck(snapshot: NativeChannelRuntimeSnapshot): LegacyDoctorCheck {
+  const id = "channels.native_runtime";
+  const title = "Native channel runtime";
+  if (snapshot.channels.length === 0) {
+    return { id, title, status: "ok", summary: "no enabled native channels", data: { channels: 0 } };
+  }
+
+  const details: string[] = [];
+  const problems: string[] = [];
+  for (const channel of snapshot.channels) {
+    if (channel.transport === "hub_gateway_v1") {
+      details.push(`${channel.name}: hub gateway transport (no broker connection needed)`);
+      continue;
+    }
+    const connection = channel.credentialConnection ?? "-";
+    if (channel.issue) {
+      problems.push(channel.name);
+      details.push(`${channel.name}: connection ${connection} ${channel.issue.replaceAll("_", " ")}`);
+    } else if (channel.missingPrerequisites.length > 0) {
+      problems.push(channel.name);
+      details.push(
+        `${channel.name}: ${channel.backend} backend is missing ${channel.missingPrerequisites.join(", ")} in this CLI's environment (the runner's PM2 environment may differ)`,
+      );
+    } else {
+      details.push(`${channel.name}: connection ${connection} active (${channel.backend ?? "unknown"} backend)`);
+    }
+  }
+
+  const runnerOnline = snapshot.runnerStatus === "online";
+  if (snapshot.runnerStatus === null) {
+    details.push(`${CHANNELS_PM2_PROCESS_NAME}: PM2 not available, runner state unknown`);
+  } else {
+    details.push(`${CHANNELS_PM2_PROCESS_NAME}: ${snapshot.runnerStatus}`);
+  }
+  const runnerDown = snapshot.runnerStatus !== null && !runnerOnline;
+
+  const data = {
+    channels: snapshot.channels.length,
+    undeliverable: problems,
+    runnerStatus: snapshot.runnerStatus,
+  };
+  if (problems.length === 0 && snapshot.runnerStatus === null) {
+    return {
+      id,
+      title,
+      status: "skip",
+      severity: "warn",
+      summary: `${snapshot.channels.length} enabled native channel(s) passed the checked prerequisites (an active broker connection, or the hub gateway transport), but ${CHANNELS_PM2_PROCESS_NAME} could not be checked (PM2 not available); live adapter health is in \`ravi channels status\``,
+      details,
+      fixHint: `confirm the runner from a host terminal with \`ravi channels status\``,
+      data,
+    };
+  }
+  if (problems.length === 0 && !runnerDown) {
+    return {
+      id,
+      title,
+      status: "ok",
+      summary: `${snapshot.channels.length} enabled native channel(s) passed the checked prerequisites (an active broker connection, or the hub gateway transport) and ${CHANNELS_PM2_PROCESS_NAME} is online; live adapter health is in \`ravi channels status\``,
+      details,
+      data,
+    };
+  }
+
+  const parts: string[] = [];
+  if (problems.length > 0) parts.push(`${problems.length} native channel(s) cannot start: ${problems.join(", ")}`);
+  if (runnerDown) parts.push(`${CHANNELS_PM2_PROCESS_NAME} is not online`);
+  return {
+    id,
+    title,
+    status: "warn",
+    summary: `${parts.join("; ")}; their replies stay queued and are not delivered`,
+    details,
+    fixHint:
+      problems.length > 0
+        ? "add or enable the broker connection with `ravi credentials add` (keychain needs macOS; elsewhere use vault with VAULT_ADDR and VAULT_TOKEN), then `ravi channels restart`"
+        : "start the runner with `ravi channels start`",
+    data,
+  };
+}
+
+/** A PM2 that cannot be read leaves the releases uncompared; say so in the channels domain, where it is looked for. */
+function buildChannelRunnerReleaseReadFailureCheck(error: unknown): LegacyDoctorCheck {
+  return {
+    id: "channels.runner_release",
+    title: "Channel runner release",
+    status: "skip",
+    severity: "warn",
+    summary: `PM2 could not be read, so the ${CHANNELS_PM2_PROCESS_NAME} and daemon releases could not be compared: ${error instanceof Error ? error.message : String(error)}`,
+    fixHint: "check PM2 with `pm2 jlist`, then compare the releases with `ravi channels status`",
+    data: { state: "unverified", why: "pm2_unreadable" },
+  };
+}
+
+/**
+ * After a daemon restart onto a new release, `ravi-channels` can keep running the old one:
+ * PM2 reports it online and its Slack socket stays connected while the state guard refuses
+ * it and its replies queue (observed 2026-11-19). Only the release each process booted with,
+ * and what the runner reports about its own guard, show it.
+ */
+export function buildChannelRunnerReleaseCheck(input: {
+  runtime: Pick<ManagedRuntimeIdentity, "daemon" | "channels"> | null;
+  adapters: readonly ChannelAdapterHealth[] | null;
+}): LegacyDoctorCheck {
+  const id = "channels.runner_release";
+  const title = "Channel runner release";
+  if (!input.runtime) {
+    return {
+      id,
+      title,
+      status: "skip",
+      summary: `PM2 is not available, so the ${CHANNELS_PM2_PROCESS_NAME} and daemon releases could not be compared`,
+      fixHint: "compare them from a host terminal with `ravi channels status`",
+      data: { state: "unverified", why: "pm2_unavailable" },
+    };
+  }
+
+  const { daemon, channels } = input.runtime;
+  const verdict = inspectRunnerRelease(input.runtime, input.adapters);
+  const details = [
+    `${CHANNELS_PM2_PROCESS_NAME}: ${channels.runningVersion ?? "unknown"}`,
+    `daemon: ${daemon.runningVersion ?? "unknown"}`,
+  ];
+  const data = { state: verdict.state, runnerVersion: channels.runningVersion, daemonVersion: daemon.runningVersion };
+
+  if (verdict.state === "aligned") {
+    return {
+      id,
+      title,
+      status: "ok",
+      summary: `${CHANNELS_PM2_PROCESS_NAME} and the daemon run ${verdict.version}`,
+      details,
+      data,
+    };
+  }
+  if (verdict.state === "unverified") {
+    const summary = {
+      runner_not_online: `${CHANNELS_PM2_PROCESS_NAME} is not online, so there is no runner release to compare`,
+      daemon_not_online: `the daemon is not online, so the ${CHANNELS_PM2_PROCESS_NAME} release could not be compared`,
+      version_unknown: `the release ${CHANNELS_PM2_PROCESS_NAME} or the daemon booted with is not verified (no boot receipt for its PID and start time)`,
+    }[verdict.why];
+    return {
+      id,
+      title,
+      status: "skip",
+      ...(verdict.why === "version_unknown" ? { severity: "warn" as const } : {}),
+      summary,
+      details,
+      ...(verdict.why === "version_unknown"
+        ? { fixHint: "restart the unverified process so it records its release; `ravi channels status` names it" }
+        : {}),
+      data: { ...data, why: verdict.why },
+    };
+  }
+
+  // A drifted runner is an outage with a healthy-looking process; a refusal with matching
+  // releases is usually a daemon still preparing state, which clears on the next pass.
+  const described = describeRunnerRelease(verdict);
+  return {
+    id,
+    title,
+    status: verdict.state === "drift" ? "fail" : "warn",
+    summary: described?.problem ?? `${CHANNELS_PM2_PROCESS_NAME} release is not aligned with the daemon`,
+    details,
+    ...(described ? { fixHint: described.fix } : {}),
+    data,
   };
 }
 
@@ -1387,7 +2150,141 @@ function buildRegisteredAgentsCheck(agents: ReturnType<typeof dbListAgents>): Le
   };
 }
 
-function buildAgentVisibilityMigrationCheck(
+/**
+ * The contact sandbox is off unless an agent sets `contactSandbox: "restricted"` (02/12/2026). After an
+ * update, the operator learns here which codex agents run their contacts in the agent's own sandbox
+ * (disk and network of the agent; every ravi call still bounded by the contact's ceiling), and how to
+ * turn the sandbox on for one of them. Informational: nothing is wrong by default.
+ */
+/**
+ * Whether the installation has an owner (a contact that holds the owner tag and is not blocked). Without one, a
+ * direct message from anyone lands in the operator's own agent session; the operator has a grace period to claim
+ * ownership before that door is closed (spec permissions/owner-claim).
+ */
+export function buildOwnerPresenceCheck(observe: () => NoOwnerState = observeNoOwner): LegacyDoctorCheck {
+  const state = observe();
+  if (state.kind === "owner") {
+    return {
+      id: "permissions.owner_presence",
+      domain: "permissions",
+      title: "Installation owner",
+      status: "ok",
+      summary: `${state.ownerContactIds.length} owner contact(s)`,
+      data: { ownerContacts: state.ownerContactIds.length },
+    };
+  }
+  if (state.kind === "unknown") {
+    return {
+      id: "permissions.owner_presence",
+      domain: "permissions",
+      title: "Installation owner",
+      status: "warn",
+      severity: "warn",
+      summary: "the owner contacts could not be read, so the owner presence is unknown",
+      details: [state.cause],
+      fixHint: "check that the Ravi database is readable (`ravi doctor --domain runtime`), then run this check again",
+    };
+  }
+  const dmClosed = state.graceExpired;
+  return {
+    id: "permissions.owner_presence",
+    domain: "permissions",
+    title: "Installation owner",
+    status: "warn",
+    // `warn` while nothing is closed: a doctor that exits 1 for a missing owner would turn a cron that runs
+    // `ravi doctor` red on an installation that has done nothing wrong. It is an `error` only when the DM of this
+    // installation IS closed (the grace period is over): people are being held.
+    severity: dmClosed ? "error" : "warn",
+    summary: dmClosed
+      ? `${noOwnerNotice(state)} The DM of this installation is CLOSED (NO_OWNER): a direct message to the operator's agent is held for review.`
+      : noOwnerNotice(state),
+    fixHint: "at the host terminal: `ravi owner claim`, then send the code to the bot in a direct message",
+    data: {
+      since: state.since,
+      graceDays: state.graceDays,
+      graceEndsAt: state.graceEndsAt,
+      graceExpired: state.graceExpired,
+      daysLeft: state.daysLeft,
+      dmClosed,
+    },
+  };
+}
+
+export function buildContactSandboxCheck(
+  agents: ReadonlyArray<Pick<AgentConfig, "id" | "provider" | "model" | "modelPresetId" | "defaults">>,
+  resolveProvider: (
+    agent: Pick<AgentConfig, "provider" | "model" | "modelPresetId">,
+  ) => string = resolveAgentRuntimeDefaultProvider,
+): LegacyDoctorCheck {
+  const unresolved: string[] = [];
+  const codex = agents.filter((agent) => {
+    try {
+      return resolveProvider(agent) === "codex";
+    } catch (error) {
+      // The provider could not be resolved (defaults unreadable, bad preset): fall back to the stored
+      // provider and say so in the check, instead of hiding the agent. Only the error name and a short
+      // message: no stack, no paths beyond what the message itself carries.
+      const reason = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+      unresolved.push(`${agent.id}: ${reason.slice(0, 200)}`);
+      return agent.provider === "codex";
+    }
+  });
+  // A stored value nobody understands keeps the sandbox on (fail closed); the operator should find it.
+  const unknownValue = codex.filter((agent) => {
+    const permissions = agent.defaults?.runtimePermissions;
+    const raw =
+      permissions && typeof permissions === "object" && !Array.isArray(permissions)
+        ? (permissions as Record<string, unknown>).contactSandbox
+        : undefined;
+    return isUnknownContactSandboxValue(raw);
+  });
+  const open = codex.filter(
+    (agent) =>
+      agentContactSandboxMode(getAgentRuntimePermissionsConfigFromDefaults(agent.defaults ?? null)) === "agent",
+  );
+  const restricted = codex.length - open.length;
+  const extraDetails = [
+    ...unknownValue.map(
+      (agent) => `unknown contactSandbox value kept as restricted (fail closed): ${agent.id}; set agent or restricted`,
+    ),
+    ...unresolved.map((line) => `provider unresolved, used stored value: ${line}`),
+  ];
+  const data = {
+    codexAgents: codex.length,
+    openAgents: open.map((agent) => agent.id),
+    restrictedAgents: restricted,
+    unknownValueAgents: unknownValue.map((agent) => agent.id),
+    unresolved,
+  };
+  if (open.length === 0) {
+    return {
+      id: "agents.contact_sandbox",
+      domain: "permissions",
+      title: "Codex contact sandbox",
+      status: "ok",
+      ...(extraDetails.length ? { severity: "info" as const, details: extraDetails } : {}),
+      summary:
+        codex.length === 0
+          ? "no codex agents"
+          : `all ${codex.length} codex agent(s) run their contacts in the restricted sandbox`,
+      data,
+    };
+  }
+  return {
+    id: "agents.contact_sandbox",
+    domain: "permissions",
+    title: "Codex contact sandbox",
+    status: "ok",
+    severity: "info",
+    summary: `${open.length} codex agent(s) run their contacts in the agent's own sandbox (contact sandbox off by default since 02/12): ${open.map((agent) => agent.id).join(", ")}`,
+    details: [...open.map((agent) => agent.id), ...extraDetails],
+    fixHint:
+      "to keep a contact read-only and without network on an agent: ravi agents permissions <id> --contact-sandbox restricted --execute",
+    data,
+  };
+}
+
+export function buildAgentVisibilityMigrationCheck(
   agents: ReturnType<typeof dbListAgents>,
   deps: DoctorDeps,
 ): LegacyDoctorCheck {
@@ -1420,7 +2317,8 @@ function buildAgentVisibilityMigrationCheck(
   const capabilities = deps.materializeSubjectCapabilities("agent", defaultAgentId);
   const invisible = agents
     .filter((agent) => agent.id !== defaultAgentId)
-    .filter((agent) => !canWithCapabilities(capabilities, "view", "agent", agent.id))
+    // Judged by the configured provider chain, as it always was: a chain that names a missing provider fails the check.
+    .filter((agent) => !askResourceSourceOrRefuse({ kind: "capabilities", capabilities }, "view", "agent", [agent.id]))
     .map((agent) => agent.id);
 
   if (invisible.length > 0) {
@@ -1844,6 +2742,172 @@ function buildInstanceHealthMetadataCheck(instances: ReturnType<typeof dbListIns
   };
 }
 
+export interface AgentOriginDropRow {
+  account: string;
+  agent: string | null;
+  platformIdentityId: string | null;
+  drops: number;
+  lastAt: number;
+}
+
+/**
+ * An inbound message whose sender resolves to an agent identity is dropped as
+ * agent-origin before policy and route, and the person sees it read with no
+ * answer (02/12, native WhatsApp line). Show those drops, and the agent
+ * identities left behind by deleted instances that cause them.
+ */
+export type HeldMessageSummaryRow = { channelInstance: string } & ChannelHeldMessagesSummary;
+
+/**
+ * Messages a channel line holds: it answered the provider `retry` and has not accepted them since. Before WA-6 a line
+ * stayed `connected` while every redelivery failed the same way and nothing counted them. Any held message is a
+ * warning with its reasons; one held for more than a day says the line will not heal by itself.
+ */
+export function buildHeldMessagesReport(rows: readonly HeldMessageSummaryRow[], nowMs: number): LegacyDoctorCheck {
+  const base = { id: "channels.held_messages", domain: "channels", title: "Held channel messages" } as const;
+  const held = rows.filter((row) => row.count > 0);
+  if (held.length === 0) {
+    return { ...base, status: "ok", summary: "no channel line holds a message" };
+  }
+  const total = held.reduce((sum, row) => sum + row.count, 0);
+  const details = held.map((row) => {
+    const reasons = row.reasons.map((entry) => `${entry.reason} ${entry.count}`).join(", ");
+    const oldest =
+      row.oldestHeldAt !== undefined ? `, oldest held ${Math.round((nowMs - row.oldestHeldAt) / 60000)} min ago` : "";
+    return `${row.channelInstance}: ${row.count} held (${reasons || "no reason"})${oldest}`;
+  });
+  return {
+    ...base,
+    status: "warn",
+    summary: `${total} message(s) held across ${held.length} channel line(s)`,
+    details,
+    fixHint:
+      "a held message is redelivered by the provider and refused the same way each time: read the reason, fix its cause; see ravi channels status",
+    data: { lines: held.map((row) => ({ ...row })) },
+  };
+}
+
+export function buildAgentIdentityHygieneReport(
+  retired: readonly PlatformIdentity[],
+  drops: readonly AgentOriginDropRow[],
+  conflicts: readonly AgentContactIdentityConflict[] = [],
+): LegacyDoctorCheck {
+  const base = {
+    id: "channels.agent_identity_hygiene",
+    domain: "channels",
+    title: "Agent identities and agent-origin drops",
+  } as const;
+  const retiredIds = new Set(retired.map((identity) => identity.id));
+  const totalDrops = drops.reduce((sum, row) => sum + row.drops, 0);
+  const details: string[] = [];
+  for (const row of drops) {
+    details.push(
+      `${row.drops} agent-origin drop(s) on account ${row.account || "-"} as agent ${row.agent ?? "-"} (identity ${
+        row.platformIdentityId ?? "-"
+      }), last at ${new Date(row.lastAt).toISOString()}`,
+    );
+  }
+  for (const identity of retired) {
+    details.push(
+      `agent ${identity.ownerId ?? "-"} still owns ${identity.channel} identity ${identity.id} from deleted instance ${
+        identity.instanceId
+      } (${identity.linkReason ?? "no reason"}): ravi contacts unlink-agent ${identity.id}`,
+    );
+  }
+  for (const { agentIdentity, contactIdentity } of conflicts) {
+    details.push(
+      `${agentIdentity.channel} ${agentIdentity.platformUserId} is owned by agent ${agentIdentity.ownerId ?? "-"} (${
+        agentIdentity.id
+      }) and by contact ${contactIdentity.ownerId ?? "-"} (${contactIdentity.id}, instance ${
+        contactIdentity.instanceId || "-"
+      }): keep one with ravi contacts unlink ${contactIdentity.id} or ravi contacts unlink-agent ${agentIdentity.id}`,
+    );
+  }
+  const data = {
+    retiredAgentIdentities: retired.map((identity) => identity.id),
+    drops,
+    agentContactConflicts: conflicts.map(({ agentIdentity, contactIdentity }) => ({
+      agentIdentityId: agentIdentity.id,
+      contactIdentityId: contactIdentity.id,
+    })),
+  };
+  const staleDrops = drops.filter((row) => row.platformIdentityId && retiredIds.has(row.platformIdentityId));
+  if (staleDrops.length > 0) {
+    return {
+      ...base,
+      status: "fail",
+      summary: `${staleDrops.reduce((sum, row) => sum + row.drops, 0)} message(s) in 24h dropped as agent-origin through an identity of a deleted instance`,
+      details,
+      fixHint:
+        "unlink the identities listed below with `ravi contacts unlink-agent <id>`, then ask the senders to write again",
+      data,
+    };
+  }
+  if (retired.length > 0 || conflicts.length > 0) {
+    const parts = [
+      ...(retired.length > 0
+        ? [
+            `${retired.length} agent identit${retired.length === 1 ? "y" : "ies"} left by deleted instances (ignored by routing; clean up)`,
+          ]
+        : []),
+      ...(conflicts.length > 0
+        ? [`${conflicts.length} id(s) owned by both a live agent and a contact (the contact can win on its instance)`]
+        : []),
+    ];
+    return {
+      ...base,
+      status: "warn",
+      summary: parts.join("; "),
+      details,
+      fixHint: "run the command listed with each identity below",
+      data,
+    };
+  }
+  return {
+    ...base,
+    status: "ok",
+    summary:
+      totalDrops > 0
+        ? `${totalDrops} message(s) in 24h dropped as agent-origin by live agent identities (expected for bot loops)`
+        : "no agent-origin drops in 24h and no agent identity left by a deleted instance",
+    ...(details.length > 0 ? { details } : {}),
+    data,
+  };
+}
+
+function buildAgentIdentityHygieneCheck(deps: DoctorDeps): LegacyDoctorCheck {
+  const since = deps.now().getTime() - 24 * 60 * 60 * 1000;
+  const drops = deps
+    .queryRows<{ account: string | null; agent: string | null; pi: string | null; drops: number; last_at: number }>(
+      `SELECT
+         COALESCE(source_account_id, '') AS account,
+         json_extract(payload_json, '$.actorAgentId') AS agent,
+         json_extract(payload_json, '$.platformIdentityId') AS pi,
+         COUNT(*) AS drops,
+         MAX(timestamp) AS last_at
+       FROM session_events
+       WHERE event_type = 'route.rejected'
+         AND json_extract(payload_json, '$.reason') = 'agent_actor_observed'
+         AND timestamp >= ?
+       GROUP BY 1, 2, 3
+       ORDER BY drops DESC
+       LIMIT 20`,
+      [since],
+    )
+    .map((row) => ({
+      account: row.account ?? "",
+      agent: row.agent,
+      platformIdentityId: row.pi,
+      drops: Number(row.drops ?? 0),
+      lastAt: Number(row.last_at ?? 0),
+    }));
+  return buildAgentIdentityHygieneReport(
+    deps.listRetiredAgentPlatformIdentities(),
+    drops,
+    deps.listAgentContactIdentityConflicts(),
+  );
+}
+
 function buildInboundIdentityResolutionCheck(deps: DoctorDeps): LegacyDoctorCheck {
   const since = deps.now().getTime() - 24 * 60 * 60 * 1000;
   const rows = deps.queryRows<{
@@ -2262,14 +3326,18 @@ function isLikelyMutatingCommand(fullName: string): boolean {
 function buildPermissionProviderRuntimeChainCheck(deps: DoctorDeps): LegacyDoctorCheck {
   const authorizationProviders = deps.getConfiguredPermissionProviders().map((provider) => provider.id);
   const capabilityMaterializers = deps.getConfiguredCapabilityMaterializers().map((provider) => provider.id);
-  const expectedAuthorization = ["operator-control", "context-capabilities"];
+  // A cadeia de autorização é configurável (setting permissions.provider_ids);
+  // drift aqui é só id que não resolve para um provider registrado.
+  const unavailableAuthorization = authorizationProviders.filter((id) => id.startsWith("unavailable:"));
+  const customAuthorization = !sameStringList(authorizationProviders, [...DEFAULT_PERMISSION_PROVIDER_IDS]);
   const expectedMaterializers = [
     "runtime-bootstrap",
     "agent-default-capabilities",
     "agent-identity-permissions",
     "contact-policy-permissions",
   ];
-  const authOk = sameStringList(authorizationProviders, expectedAuthorization);
+  const authOk =
+    authorizationProviders.includes(PINNED_PERMISSION_PROVIDER_ID) && unavailableAuthorization.length === 0;
   const materializersOk = sameStringList(capabilityMaterializers, expectedMaterializers);
 
   if (!authOk || !materializersOk) {
@@ -2279,16 +3347,20 @@ function buildPermissionProviderRuntimeChainCheck(deps: DoctorDeps): LegacyDocto
       title: "Permission provider runtime default chain",
       status: "fail",
       severity: "error",
-      summary: "default permission provider chain drifted from the provider-runtime contract",
+      summary: !authOk
+        ? `authorization provider chain is missing ${PINNED_PERMISSION_PROVIDER_ID} or references unregistered providers (${PERMISSION_PROVIDER_IDS_SETTING})`
+        : "default permission provider chain drifted from the provider-runtime contract",
       details: [
         `authorization: ${authorizationProviders.join(", ") || "(none)"}`,
         `materializers: ${capabilityMaterializers.join(", ") || "(none)"}`,
       ],
-      fixHint: "restore provider-registry defaults or document the explicit production provider configuration",
+      fixHint: !authOk
+        ? `fix or delete the ${PERMISSION_PROVIDER_IDS_SETTING} setting`
+        : "restore provider-registry defaults or document the explicit production provider configuration",
       data: {
         authorizationProviders,
         capabilityMaterializers,
-        expectedAuthorization,
+        unavailableAuthorization,
         expectedMaterializers,
       },
     };
@@ -2299,10 +3371,13 @@ function buildPermissionProviderRuntimeChainCheck(deps: DoctorDeps): LegacyDocto
     domain: "permissions",
     title: "Permission provider runtime default chain",
     status: "ok",
-    summary: "default authorization and capability materializer chains match the provider-runtime contract",
+    summary: customAuthorization
+      ? `custom authorization chain from ${PERMISSION_PROVIDER_IDS_SETTING}; materializers match the provider-runtime contract`
+      : "default authorization and capability materializer chains match the provider-runtime contract",
     data: {
       authorizationProviders,
       capabilityMaterializers,
+      customAuthorization,
     },
   };
 }
@@ -2504,7 +3579,7 @@ function buildPermissionChatOnlyCeilingCheck(deps: DoctorDeps): LegacyDoctorChec
       summary: "chat-only agents still materialize tool or exec authority",
       details: leaks,
       fixHint:
-        "chat-only must persist { profile: \"chat-only\" } and suppress runtime-bootstrap for the agent and its identity",
+        'chat-only must persist { profile: "chat-only" } and suppress runtime-bootstrap for the agent and its identity',
       data: {
         chatOnlyAgents: chatOnlyAgentIds.length,
         leaks: leaks.length,
@@ -2800,6 +3875,250 @@ function buildCronTargetsCheck(deps: DoctorDeps): LegacyDoctorCheck {
   };
 }
 
+/**
+ * Where Claude Code looks for its enterprise MCP configuration
+ * (`managed-mcp.json`) on each platform, as Claude Code's documentation of
+ * managed MCP lists it: macOS, Windows, and Linux and WSL (spec mcp, RUNBOOK).
+ */
+export function claudeEnterpriseMcpConfigPath(platform: NodeJS.Platform): string {
+  if (platform === "darwin") return "/Library/Application Support/ClaudeCode/managed-mcp.json";
+  if (platform === "win32") return "C:\\Program Files\\ClaudeCode\\managed-mcp.json";
+  return "/etc/claude-code/managed-mcp.json";
+}
+
+/** What the RUNBOOK recorded with that file present, and nothing more. */
+function claudeEnterpriseMcpConfigDetail(path: string): string {
+  return `${path}: with this enterprise MCP configuration present, Claude Code refused to start with --strict-mcp-config ("You cannot use --strict-mcp-config when an enterprise MCP config is present"), so Ravi's Claude sessions cannot run on this host`;
+}
+
+/**
+ * The Codex keys the launch would refuse, read from the same layers the launch
+ * reads for each Codex agent's directory (system, managed, `$CODEX_HOME`, and
+ * the trusted project layers from the project root down to the cwd), so an
+ * untrusted project file is left out and a trusted parent layer is counted.
+ * File and key only, never a value.
+ */
+function findCodexKeysNotOverridable(
+  agents: readonly McpImportAgent[],
+  deps: DoctorDeps,
+): { keys: Array<{ path: string; key: string; agentIds: string[] }>; unreadable: string[] } {
+  const { system, managed } = deps.codexSystemConfigPaths();
+  const codexHome = deps.codexHome();
+  const found = new Map<string, { path: string; key: string; agentIds: string[] }>();
+  const unreadable = new Set<string>();
+  for (const agent of agents) {
+    if (agent.runtime !== "codex" || !agent.cwd) continue;
+    let sources: ReturnType<typeof collectCodexMcpConfigSources>;
+    try {
+      sources = collectCodexMcpConfigSources({
+        cwd: agent.cwd,
+        env: codexHome ? { CODEX_HOME: codexHome } : {},
+        homeDir: deps.homeDir(),
+        systemConfigPath: system,
+        managedConfigPath: managed,
+      });
+    } catch (error) {
+      if (!(error instanceof CodexMcpIsolationError)) throw error;
+      // no-cause: the message names the file the launch cannot read (a path, never a value) and becomes a finding.
+      unreadable.add(error.message);
+      continue;
+    }
+    for (const source of sources) {
+      for (const key of source.keys) {
+        if (isCodexOverridableMcpKey(key)) continue;
+        const id = `${source.path}\0${key}`;
+        const entry = found.get(id) ?? { path: source.path, key, agentIds: [] };
+        if (!entry.agentIds.includes(agent.id)) entry.agentIds.push(agent.id);
+        found.set(id, entry);
+      }
+    }
+  }
+  return { keys: [...found.values()], unreadable: [...unreadable] };
+}
+
+interface McpServerViewRow extends Record<string, unknown> {
+  name: string;
+  origin: string;
+  transport: string;
+  url_display: string | null;
+  command: string | null;
+  args_json: string | null;
+  env_keys_json: string | null;
+}
+
+function parseStringList(text: string | null): string[] {
+  try {
+    const parsed = JSON.parse(text ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    // no-cause: a damaged list matches no native entry, so the entry is reported as unregistered.
+    return [];
+  }
+}
+
+/**
+ * Runtimes load only registered MCP servers. Entries still sitting in a
+ * runtime's own configuration (Claude Code, Codex, plugins) are no longer
+ * loaded; list them so the operator can import them. Names, paths and
+ * reasons only: never a URL or an env value.
+ */
+function buildNativeMcpCheck(deps: DoctorDeps): LegacyDoctorCheck {
+  const agents = mcpImportAgentsOf(deps.dbListAgents().filter((agent) => !agent.remote));
+  const discovery = discoverNativeMcpEntries({
+    agents,
+    homeDir: deps.homeDir(),
+    codexHome: deps.codexHome(),
+    fs: {
+      exists: deps.exists,
+      readFile: deps.readFile,
+      listDirs: (path) => {
+        try {
+          return deps
+            .readDir(path)
+            .filter((entry) => entry.isDirectory())
+            .map((entry) => entry.name);
+        } catch {
+          // no-cause: a directory that cannot be listed holds no plugin to report.
+          return [];
+        }
+      },
+    },
+  });
+  let registered: McpImportRegisteredView[] = [];
+  try {
+    registered = deps
+      .queryRows<McpServerViewRow>(
+        "SELECT name, origin, transport, url_display, command, args_json, env_keys_json FROM mcp_servers",
+      )
+      .filter((row) => row.transport === "http" || row.transport === "stdio")
+      .map((row) => ({
+        name: row.name,
+        origin: row.origin,
+        transport: row.transport as "http" | "stdio",
+        urlDisplay: row.url_display,
+        command: row.command,
+        args: parseStringList(row.args_json),
+        envKeys: parseStringList(row.env_keys_json),
+      }));
+  } catch {
+    // no-cause: without a registry table nothing is registered, so every native entry is reported.
+    registered = [];
+  }
+  const { unregistered, invalidSources } = findUnregisteredNativeMcpEntries(discovery, registered);
+  const importable = unregistered.filter((entry) => !entry.unsupported);
+  // A Codex key the launch overrides cannot address makes Ravi refuse every Codex session that loads its file,
+  // whether or not a registered server covers it: the entry has to leave the file.
+  const codexLaunch = findCodexKeysNotOverridable(agents, deps);
+  const codexKeysNotOverridable = codexLaunch.keys;
+  // A file the launch reads but cannot use refuses every Codex session in that directory; a file discovery already
+  // reported as unreadable is not repeated.
+  const codexConfigUnreadable = codexLaunch.unreadable.filter(
+    (message) => !invalidSources.some((source) => message.includes(source.path)),
+  );
+  // An enterprise MCP configuration makes Claude Code refuse the strict MCP flag Ravi starts every Claude session with.
+  const enterpriseMcpConfigPath = claudeEnterpriseMcpConfigPath(deps.platform());
+  const enterpriseMcpConfig = deps.exists(enterpriseMcpConfigPath);
+  // Entries no agent's runtime loaded never ran, so they are not counted.
+  const loadedEntries = discovery.entries.filter((entry) => entry.agentIds.length > 0).length;
+  const data = {
+    sources: discovery.sources.length,
+    entries: loadedEntries,
+    unregistered: unregistered.map((entry) => ({
+      kind: entry.kind,
+      path: entry.path,
+      scope: entry.scope,
+      nativeName: entry.nativeName,
+      transport: entry.transport,
+      agentIds: entry.agentIds,
+      unsupported: entry.unsupported,
+    })),
+    invalidSources: invalidSources.map((source) => ({ kind: source.kind, path: source.path, problem: source.problem })),
+    codexKeysNotOverridable,
+    codexConfigUnreadable,
+    enterpriseMcpConfig: enterpriseMcpConfig ? enterpriseMcpConfigPath : null,
+  };
+  if (
+    unregistered.length === 0 &&
+    invalidSources.length === 0 &&
+    codexKeysNotOverridable.length === 0 &&
+    codexConfigUnreadable.length === 0 &&
+    !enterpriseMcpConfig
+  ) {
+    return {
+      id: "mcp.native_unregistered",
+      domain: "mcp",
+      title: "Runtime-native MCP servers",
+      status: "ok",
+      summary:
+        loadedEntries === 0
+          ? "no runtime configuration declares an MCP server"
+          : `every runtime-native MCP entry (${loadedEntries}) is registered`,
+      data,
+    };
+  }
+  const details = [
+    ...unregistered.map(
+      (entry) =>
+        `${entry.path}${entry.scope ? ` [${entry.scope}]` : ""}: ${entry.nativeName} (${entry.unsupported ? `cannot be imported: ${entry.unsupported}` : (entry.transport ?? "unknown")})`,
+    ),
+    ...invalidSources.map((source) => `${source.path}: ${source.problem ?? "invalid"}`),
+    ...codexKeysNotOverridable.map(
+      (entry) =>
+        `${entry.path}: Codex MCP server key ${JSON.stringify(entry.key)} is not a bare key, so Ravi cannot turn it off at launch and refuses every Codex session that loads this file until the entry is removed from it`,
+    ),
+    ...codexConfigUnreadable,
+    ...(enterpriseMcpConfig ? [claudeEnterpriseMcpConfigDetail(enterpriseMcpConfigPath)] : []),
+  ];
+  const summaries = [
+    ...(unregistered.length || invalidSources.length
+      ? [
+          `${unregistered.length} MCP server entr${unregistered.length === 1 ? "y" : "ies"} in runtime configuration ${unregistered.length === 1 ? "is not registered and no longer loads" : "are not registered and no longer load"}${invalidSources.length ? `; ${invalidSources.length} source file${invalidSources.length === 1 ? "" : "s"} could not be read` : ""}`,
+        ]
+      : []),
+    ...(codexKeysNotOverridable.length
+      ? [
+          `${codexKeysNotOverridable.length} Codex MCP server entr${codexKeysNotOverridable.length === 1 ? "y stops" : "ies stop"} every Codex session that loads ${codexKeysNotOverridable.length === 1 ? "its file" : "their files"}`,
+        ]
+      : []),
+    ...(enterpriseMcpConfig
+      ? [`an enterprise MCP configuration (${enterpriseMcpConfigPath}) stops Claude sessions on this host`]
+      : []),
+    ...(codexConfigUnreadable.length
+      ? [
+          `${codexConfigUnreadable.length} Codex configuration file${codexConfigUnreadable.length === 1 ? "" : "s"} the launch reads could not be read`,
+        ]
+      : []),
+  ];
+  const fixHints = [
+    ...(unregistered.length || invalidSources.length
+      ? [
+          importable.length
+            ? "review the plan with `ravi mcp import`, then run it with --execute; entries that cannot be imported are registered with `ravi mcp add`"
+            : "register these servers with `ravi mcp add`, or remove them from the runtime configuration",
+        ]
+      : []),
+    ...(codexKeysNotOverridable.length
+      ? [
+          "remove each named entry from its Codex configuration file (register the server under a bare name with `ravi mcp import` or `ravi mcp add` first if it is still wanted)",
+        ]
+      : []),
+    ...(enterpriseMcpConfig
+      ? [`remove ${enterpriseMcpConfigPath} on the host or move the Claude agents to another runtime`]
+      : []),
+    ...(codexConfigUnreadable.length ? ["fix or remove each named Codex configuration file"] : []),
+  ];
+  return {
+    id: "mcp.native_unregistered",
+    domain: "mcp",
+    title: "Runtime-native MCP servers",
+    status: "warn",
+    summary: summaries.join("; "),
+    details,
+    fixHint: fixHints.join("; "),
+    data,
+  };
+}
+
 function buildCodexHookCheck(hooksPath: string, deps: DoctorDeps): LegacyDoctorCheck {
   const raw = deps.exists(hooksPath) ? safeReadDoctorFile(hooksPath, deps) : null;
   const before = inspectCodexHookConfig(raw, hooksPath);
@@ -3064,5 +4383,171 @@ function readPackageVersion(): string | undefined {
     return typeof pkg.version === "string" ? pkg.version : undefined;
   } catch {
     return undefined;
+  }
+}
+
+const KNOWLEDGE_EXPOSURE_FIX_HINT =
+  "Make these agents chat-only (`ravi agents permissions <id> chat-only`) or close their outside routes before enabling Knowledge.";
+
+/**
+ * Knowledge gate (spec knowledge): no agent reachable by people outside the
+ * org may read files or run code. `ravi knowledge` refuses while this fails.
+ */
+function buildKnowledgeExposureCheck(deps: DoctorDeps): LegacyDoctorCheck {
+  let report: ReturnType<typeof inspectKnowledgeExposure>;
+  try {
+    report = deps.inspectKnowledgeExposure({
+      listAgents: deps.dbListAgents,
+      listInstances: deps.dbListInstances,
+      listRoutes: deps.dbListRoutes,
+    });
+  } catch {
+    // `ravi knowledge` treats unreadable exposure as unsafe; doctor says so.
+    return {
+      id: "permissions.knowledge_exposure",
+      domain: "permissions",
+      title: "Knowledge exposure",
+      status: "fail",
+      severity: "error",
+      summary: "cannot read agents, instances and routes, so Knowledge exposure is unknown",
+      fixHint: KNOWLEDGE_EXPOSURE_FIX_HINT,
+      data: { reason: "exposure_unavailable" },
+    };
+  }
+  if (!report.ok) {
+    return {
+      id: "permissions.knowledge_exposure",
+      domain: "permissions",
+      title: "Knowledge exposure",
+      status: "fail",
+      severity: "error",
+      summary: `${report.offenders.length} agent(s) reachable from outside the org can read files or run code`,
+      details: report.offenders.map(
+        (offender) => `agent:${offender.agentId} (${offender.profile}): ${offender.reasons.join("; ")}`,
+      ),
+      fixHint: KNOWLEDGE_EXPOSURE_FIX_HINT,
+      data: {
+        checkedAgents: report.checkedAgents,
+        offenders: report.offenders.map((offender) => offender.agentId),
+      },
+    };
+  }
+  return {
+    id: "permissions.knowledge_exposure",
+    domain: "permissions",
+    title: "Knowledge exposure",
+    status: "ok",
+    summary: `no outside-reachable agent can read files or run code (${report.checkedAgents} agent(s) checked)`,
+    data: { checkedAgents: report.checkedAgents, offenders: [] },
+  };
+}
+
+/**
+ * Shell cron and shell triggers run as the operator. A command that runs a
+ * script from an agent's workspace lets that agent change what the operator
+ * runs next (warn only: existing workflows rely on it).
+ */
+function buildShellAutomationWorkspaceCheck(deps: DoctorDeps): LegacyDoctorCheck {
+  const base = {
+    id: "permissions.shell_automation_in_agent_workspace",
+    domain: "permissions",
+    title: "Shell automation in an agent workspace",
+  };
+  if (!deps.listShellAutomations) {
+    return { ...base, status: "skip", summary: "shell automations are not available to this check" };
+  }
+  let exposures: ReturnType<typeof findShellAutomationsInAgentWorkspaces>;
+  try {
+    exposures = findShellAutomationsInAgentWorkspaces(deps.listShellAutomations(), deps.dbListAgents());
+  } catch (error) {
+    return {
+      ...base,
+      status: "warn",
+      severity: "warn",
+      summary: `cannot read crons, triggers or agents: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  if (exposures.length === 0) {
+    return { ...base, status: "ok", summary: "no shell cron or trigger runs code from an agent workspace" };
+  }
+  return {
+    ...base,
+    status: "warn",
+    severity: "warn",
+    summary: `${exposures.length} shell cron/trigger(s) run as the operator from a folder an agent can write`,
+    details: exposures.map(
+      (item) => `${item.kind}:${item.id}${item.name ? ` (${item.name})` : ""} → agent:${item.agentId} at ${item.path}`,
+    ),
+    fixHint:
+      "Move the script to a folder no agent writes (outside every agent cwd), or accept that the agent can change what the operator runs.",
+    data: { exposures },
+  };
+}
+
+/** Knowledge contact memory: misconfigurations that silently disable parts of F2 (warn only). */
+function buildKnowledgeF2SetupCheck(deps: DoctorDeps): LegacyDoctorCheck {
+  const base = { id: "knowledge.f2_setup", domain: "knowledge", title: "Knowledge contact memory" };
+  let settings: ReturnType<typeof knowledgeSettings>;
+  try {
+    settings = deps.knowledgeSettings();
+  } catch {
+    return {
+      ...base,
+      status: "skip",
+      severity: "info",
+      summary: "cannot read the knowledge settings",
+      data: { skipped: true, reason: "settings_unavailable" },
+    };
+  }
+  const memoryAgents = settings.contactMemoryAgents;
+  const curator = settings.curatorAgent;
+  if (memoryAgents.length === 0 && !curator) {
+    return { ...base, status: "ok", summary: "contact memory and the curator are off", data: { enabled: false } };
+  }
+
+  const problems: string[] = [];
+  if (memoryAgents.length > 0 && !settings.project) {
+    problems.push("knowledge.contactMemory.agents is set but knowledge.project is not: gaps stay pending");
+  }
+  if (memoryAgents.length > 0 && !safely(() => deps.resolveOwnerDirectTarget(), null)) {
+    problems.push(
+      "no single owner contact (tag permission-owner) with a direct chat: no morning DM and no write-after-read card",
+    );
+  }
+  if (curator && !safely(() => deps.agentHasNoExec(curator), false)) {
+    problems.push(`curator agent ${curator} can run tools or code: the curator is skipped`);
+  }
+  const codexAgents = [...new Set([...memoryAgents, ...(curator ? [curator] : [])])].filter((agentId) => {
+    const agent = safely(() => deps.dbGetAgent(agentId), null);
+    return (agent?.provider ?? DEFAULT_RUNTIME_PROVIDER_ID) === "codex";
+  });
+  if (codexAgents.length > 0 && !safely(() => deps.codexKnowledgeParityHolds(), false)) {
+    problems.push(`codex parity fixture fails for ${codexAgents.join(", ")}: the packet and curator refuse codex`);
+  }
+  if (memoryAgents.length > 0 && safely(() => deps.listInboxSubscriptions({ enabledOnly: true }).length, 0) === 0) {
+    problems.push(
+      "no enabled Console inbox subscription: knowledge.gap.answered and knowledge.marks.changed never arrive",
+    );
+  }
+
+  if (problems.length === 0) {
+    return { ...base, status: "ok", summary: "contact memory is configured", data: { enabled: true, problems: 0 } };
+  }
+  return {
+    ...base,
+    status: "warn",
+    severity: "warn",
+    summary: `${problems.length} contact memory setting(s) need attention`,
+    details: problems,
+    fixHint: "Fix the listed knowledge.* settings (`ravi settings set <key> <value>`) and rerun `ravi doctor`.",
+    data: { enabled: true, problems: problems.length },
+  };
+}
+
+function safely<T>(read: () => T, fallback: T): T {
+  try {
+    return read();
+  } catch {
+    return fallback;
   }
 }

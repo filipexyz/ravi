@@ -2,7 +2,7 @@
  * Public entry point for the Ravi SDK OpenAPI emitter.
  */
 
-export { emit, emitJson, commandPath, type EmitOptions } from "./emit.js";
+export { emit, emitJson, commandPath, SNAPSHOT_INFO_VERSION, type EmitOptions } from "./emit.js";
 export { stableStringify, sortKeysDeep } from "./stable-stringify.js";
 export type {
   OpenApiSpec,

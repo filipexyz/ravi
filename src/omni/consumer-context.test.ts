@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createGrantRequest, recordGrantRequestDelivery } from "../permissions/grant-requests/store.js";
 import { logger } from "../utils/logger.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import type { RuntimeAbortProvenance } from "../runtime/session-dispatcher.js";
@@ -12,6 +13,9 @@ const actualRouterIndexModule = await import("../router/index.js");
 const actualRouterSessionsModule = await import("../router/sessions.js");
 const actualChatDbModule = await import("../db.js");
 const actualSessionStreamModule = await import("./session-stream.js");
+// Cópia: o namespace é mutado in-place por mock.module.
+const actualContactsModule = { ...(await import("../contacts.js")) };
+const actualNatsModule = { ...(await import("../nats.js")) };
 const actualDbSaveMessageMeta = actualRouterDbModule.dbSaveMessageMeta;
 const actualDbGetMessageMeta = actualRouterDbModule.dbGetMessageMeta;
 const actualDbUpsertChat = actualRouterDbModule.dbUpsertChat;
@@ -25,6 +29,7 @@ const actualGetSession = actualRouterSessionsModule.getSession;
 const actualUpdateProviderSession = actualRouterSessionsModule.updateProviderSession;
 
 const promptCalls: Array<[string, Record<string, unknown>]> = [];
+let publishSessionPromptError: Error | null = null;
 const chatMessageCalls: Array<Parameters<typeof actualDbUpsertChatMessage>[0]> = [];
 const chatParticipantCalls: Array<Parameters<typeof actualDbUpsertChatParticipant>[0]> = [];
 const sessionParticipantCalls: Array<Parameters<typeof actualDbUpsertSessionParticipant>[0]> = [];
@@ -46,12 +51,13 @@ const handleSlashCommandMock = mock(async (_input: Record<string, unknown>) => f
 let stateDir: string | null = null;
 let agentCwd = "/tmp/ravi-agent";
 let contactIntakeMode: "off" | "discovered" | "pending" = "off";
+let dmPolicyForTest: "open" | "closed" | "pairing" = "open";
 let routeResult: Record<string, unknown> | null = null;
 let configuredAgentMode: "active" | "sentinel" = "active";
 let configuredRoutes: RouteConfig[] = [];
 let useAccountAgentFallback = true;
 const commitMatchedRouteCalls: Array<{
-  matched: { agentId: string; route?: { pattern?: string } };
+  matched: { agentId: string; sessionKey: string; route?: { pattern?: string; session?: string } };
   params: { phone: string };
 }> = [];
 
@@ -93,6 +99,7 @@ mock.module("../nats.js", () => ({
 mock.module("./session-stream.js", () => ({
   ...actualSessionStreamModule,
   publishSessionPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
+    if (publishSessionPromptError) throw publishSessionPromptError;
     promptCalls.push([sessionName, payload]);
   }),
 }));
@@ -110,7 +117,10 @@ mock.module("../slash/index.js", () => ({
 mock.module("../router/index.js", () => ({
   ...actualRouterIndexModule,
   expandHome: (cwd: string) => cwd,
-  commitMatchedRoute: (matched: { agentId: string; route?: { pattern?: string } }, params: { phone: string }) => {
+  commitMatchedRoute: (
+    matched: { agentId: string; sessionKey: string; route?: { pattern?: string; session?: string } },
+    params: { phone: string },
+  ) => {
     commitMatchedRouteCalls.push({ matched, params });
     return routeResult;
   },
@@ -126,7 +136,7 @@ mock.module("../config-store.js", () => ({
           agent: "main",
           enabled: true,
           groupPolicy: "open",
-          dmPolicy: "open",
+          dmPolicy: dmPolicyForTest,
           contactIntakeMode,
         },
       },
@@ -160,6 +170,7 @@ mock.module("../config-store.js", () => ({
 }));
 
 mock.module("../contacts.js", () => ({
+  ...actualContactsModule,
   isContactAllowedForAgent: () => true,
   saveAccountPending: () => false,
   buildMentionedContactPromptContexts: mock((input: { mentions?: Array<{ id: string; displayName?: string }> }) =>
@@ -266,7 +277,11 @@ mock.module("../session-trace/runtime-trace.js", () => ({
   recordRuntimeTraceEvent: mock(() => ({})),
 }));
 
+// Spread the real module: a partial mock leaks to later files in the same process and breaks any import
+// of an export it left out (MAX_MEDIA_BYTES broke the CLI registry in src/permissions tests).
+const actualMediaModule = { ...(await import("../utils/media.js")) };
 mock.module("../utils/media.js", () => ({
+  ...actualMediaModule,
   fetchCachedOmniMedia: fetchCachedOmniMediaMock,
   fetchOmniMedia: fetchOmniMediaMock,
   saveToAgentAttachments: saveToAgentAttachmentsMock,
@@ -287,11 +302,28 @@ const loggerChildSpy = spyOn(logger, "child").mockImplementation(
     }) as never,
 );
 
-const { OmniConsumer, supportsOmniReadReceipts } = await import("./consumer.js");
+const { OmniConsumer: BaseOmniConsumer, supportsOmniReadReceipts } = await import("./consumer.js");
+
+/** Every consumer a test builds, so a typing heartbeat it left running cannot emit into a later test file. */
+const consumersToStop: Array<InstanceType<typeof BaseOmniConsumer>> = [];
+class OmniConsumer extends BaseOmniConsumer {
+  constructor(...args: ConstructorParameters<typeof BaseOmniConsumer>) {
+    super(...args);
+    consumersToStop.push(this);
+  }
+}
+const { nats: natsMock } = await import("../nats.js");
 
 afterAll(() => {
   loggerChildSpy.mockRestore();
   mock.restore();
+  // mock.restore() não desfaz mock.module: o getContact fake (fallback
+  // { status: "allowed" } sem identities) vazava para outros arquivos.
+  mock.module("../contacts.js", () => actualContactsModule);
+  // Idem para nats: o `nats.emit` fake é um mock(); um spyOn(nats, "emit")
+  // + mockRestore() posterior (ephemeral/runner.test.ts) zera a implementação
+  // e emit passa a retornar undefined, quebrando `nats.emit(...).catch`.
+  mock.module("../nats.js", () => actualNatsModule);
 });
 
 describe("supportsOmniReadReceipts", () => {
@@ -313,11 +345,13 @@ describe("OmniConsumer channel context", () => {
     configuredAgentMode = "active";
     routeResult = defaultRouteResult();
     contactIntakeMode = "off";
+    dmPolicyForTest = "open";
     configuredRoutes = [];
     useAccountAgentFallback = true;
     commitMatchedRouteCalls.length = 0;
     actualGetOrCreateSession("agent:main:whatsapp:main:group:120363424772797713", "main", agentCwd);
     promptCalls.length = 0;
+    publishSessionPromptError = null;
     chatMessageCalls.length = 0;
     chatParticipantCalls.length = 0;
     sessionParticipantCalls.length = 0;
@@ -344,6 +378,9 @@ describe("OmniConsumer channel context", () => {
   });
 
   afterEach(async () => {
+    // Not awaited: stop() clears every heartbeat timer synchronously, and a presence call that never
+    // answers (one test below) would hold the afterEach until its timeout.
+    for (const consumer of consumersToStop.splice(0)) consumer.stop().catch(() => {});
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
   });
@@ -453,6 +490,418 @@ describe("OmniConsumer channel context", () => {
     expect(promptCalls[0]?.[1].prompt).toContain("whatsapp dm send --execute to reply if instructed");
     expect(sender.sendTyping).not.toHaveBeenCalled();
     expect(sender.send).not.toHaveBeenCalled();
+  });
+
+  describe("quote-reply announcement", () => {
+    /** A grant request prompt the WhatsApp adapter sent: the reply quotes its message id. */
+    function recordGrantPrompt(messageId: string) {
+      const requestId = `pgr_${messageId}`;
+      createGrantRequest({
+        id: requestId,
+        plan: {
+          profile: "full-access",
+          contactId: "c-grantee",
+          chatId: "chat-1",
+          executorAgentId: "xone",
+          contactLabel: "Breno",
+          chatLabel: "Group",
+        },
+        requester: { agentId: "main", channel: "whatsapp" },
+        grantorContactIds: ["c-admin"],
+        createdAt: 1,
+        expiresAt: Date.now() + 600_000,
+      });
+      recordGrantRequestDelivery({
+        requestId,
+        contactId: "c-admin",
+        channel: "whatsapp",
+        ref: { messageId },
+        createdAt: 1,
+      });
+    }
+
+    function receiveReply(
+      consumer: InstanceType<typeof OmniConsumer>,
+      id: string,
+      replyToId: string | null,
+      rawPayload: Record<string, unknown> = {},
+    ) {
+      return consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+        id: `evt-${id}`,
+        type: "message.received",
+        payload: {
+          externalId: `msg-${id}`,
+          chatId: "178035101794451@lid",
+          from: "178035101794451@lid",
+          content: { type: "text", text: "aprovo" },
+          ...(replyToId ? { replyToId } : {}),
+          rawPayload: { pushName: "Luis Filipe", isGroup: false, ...rawPayload },
+        },
+        metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+        timestamp: Date.now(),
+      });
+    }
+
+    const replyEmits = () =>
+      (natsMock.emit as unknown as { mock: { calls: Array<[string, Record<string, unknown>]> } }).mock.calls.filter(
+        ([topic]) => topic === "ravi.inbound.reply",
+      );
+
+    function newConsumer() {
+      const sender = {
+        send: mock(async () => {}),
+        sendTyping: mock(async () => {}),
+        markRead: mock(async () => {}),
+      };
+      return new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+        resolveGroupMetadata: async () => null,
+      });
+    }
+
+    it("announces a quote-reply with the raw sender, instance and account", async () => {
+      (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+      routeResult = defaultRouteResult();
+      recordGrantPrompt("bot-message-1");
+
+      await receiveReply(newConsumer(), "reply-routed", "bot-message-1");
+
+      expect(replyEmits()).toHaveLength(1);
+      expect(replyEmits()[0]?.[1]).toMatchObject({
+        targetMessageId: "bot-message-1",
+        text: "aprovo",
+        senderId: "178035101794451",
+        senderJid: "178035101794451@lid",
+        instanceId: "instance-1",
+      });
+      expect(typeof replyEmits()[0]?.[1].accountId).toBe("string");
+    });
+
+    it("announces a grant prompt reply even when the DM has no route or is a sentinel", async () => {
+      (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+      routeResult = null;
+      recordGrantPrompt("bot-message-2");
+      await receiveReply(newConsumer(), "reply-no-route", "bot-message-2");
+      expect(replyEmits()).toHaveLength(1);
+
+      (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+      routeResult = defaultRouteResult();
+      configuredAgentMode = "sentinel";
+      recordGrantPrompt("bot-message-3");
+      await receiveReply(newConsumer(), "reply-sentinel", "bot-message-3");
+      expect(replyEmits()).toHaveLength(1);
+      configuredAgentMode = "active";
+    });
+
+    it("does not announce early a quote-reply that quotes no grant prompt, or one with no route", async () => {
+      (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+      routeResult = null;
+      await receiveReply(newConsumer(), "reply-unknown-target", "someone-elses-message");
+      expect(replyEmits()).toHaveLength(0);
+    });
+
+    it("never announces a quote-reply sent by an agent, even when it quotes a grant prompt", async () => {
+      (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+      routeResult = defaultRouteResult();
+      recordGrantPrompt("bot-message-5");
+      agentPlatformIdentityByUser.set("lid:178035101794451", {
+        id: "pi_agent_replier",
+        ownerType: "agent",
+        ownerId: "dev",
+        channel: "whatsapp",
+        instanceId: "instance-1",
+        platformUserId: "178035101794451@lid",
+        normalizedPlatformUserId: "lid:178035101794451",
+        confidence: 1,
+      });
+      try {
+        await receiveReply(newConsumer(), "reply-agent", "bot-message-5");
+      } finally {
+        agentPlatformIdentityByUser.delete("lid:178035101794451");
+      }
+
+      expect(replyEmits()).toHaveLength(0);
+    });
+
+    it("never announces the bot's own echo, even when it quotes a grant prompt", async () => {
+      (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+      routeResult = defaultRouteResult();
+      recordGrantPrompt("bot-message-4");
+
+      await receiveReply(newConsumer(), "reply-echo", "bot-message-4", { key: { fromMe: true } });
+
+      expect(replyEmits()).toHaveLength(0);
+    });
+
+    it("announces nothing for a message that quotes nothing", async () => {
+      (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+      routeResult = defaultRouteResult();
+
+      await receiveReply(newConsumer(), "plain", null);
+
+      expect(replyEmits()).toHaveLength(0);
+    });
+
+    describe("to a question Ravi asked that person", () => {
+      /** A consumer whose open questions are the given message ids, and what it was asked about. */
+      function consumerWithOpenQuestions(openQuestionIds: string[]) {
+        const sender = {
+          send: mock(async () => {}),
+          sendTyping: mock(async () => {}),
+          markRead: mock(async () => {}),
+        };
+        const asked: Array<{ reply: Record<string, unknown>; announcedBefore: number }> = [];
+        const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+          resolveGroupMetadata: async () => null,
+          answersPersonQuestion: (reply) => {
+            asked.push({ reply: { ...reply }, announcedBefore: replyEmits().length });
+            return openQuestionIds.includes(String(reply.targetMessageId));
+          },
+        });
+        return { consumer, sender, asked };
+      }
+
+      it("announces the answer to an open question and records it without a turn, like a `!!` message", async () => {
+        (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+        routeResult = defaultRouteResult();
+        const { consumer, sender, asked } = consumerWithOpenQuestions(["question-1"]);
+
+        await receiveReply(consumer, "answer", "question-1");
+
+        const announced = {
+          targetMessageId: "question-1",
+          text: "aprovo",
+          senderId: "178035101794451",
+          senderJid: "178035101794451@lid",
+          instanceId: "instance-1",
+          accountId: "main",
+        };
+        // Asked with what is announced, and before it: the announcement is what closes the question.
+        expect(asked).toEqual([{ reply: announced, announcedBefore: 0 }]);
+        expect(replyEmits().map(([, data]) => data)).toEqual([announced]);
+        expect(promptCalls).toHaveLength(1);
+        const [sessionName, prompt] = promptCalls[0];
+        expect(sessionName).toBe("dev");
+        expect(prompt).toMatchObject({
+          _skipTurn: true,
+          source: { chatId: "178035101794451@lid", sourceMessageId: "msg-answer" },
+          context: { messageId: "msg-answer" },
+        });
+        expect(prompt.prompt).toEndWith("aprovo");
+        expect(prompt.deliveryBarrier).toBeUndefined();
+        expect(sender.sendTyping).not.toHaveBeenCalled();
+      });
+
+      it("keeps a quote-reply to a question no longer open, or to anything else, an ordinary message", async () => {
+        (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+        routeResult = defaultRouteResult();
+        const closed = consumerWithOpenQuestions([]);
+
+        await receiveReply(closed.consumer, "late-answer", "question-1");
+
+        expect(closed.asked).toHaveLength(1);
+        expect(replyEmits()).toHaveLength(1);
+        expect(promptCalls).toHaveLength(1);
+        expect(promptCalls[0]?.[1]._skipTurn).toBeUndefined();
+        expect(closed.sender.sendTyping).toHaveBeenCalled();
+
+        // With nothing injected the consumer reads the approval service's own open questions: none here.
+        const sender = {
+          send: mock(async () => {}),
+          sendTyping: mock(async () => {}),
+          markRead: mock(async () => {}),
+        };
+        const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+          resolveGroupMetadata: async () => null,
+        });
+        await receiveReply(consumer, "not-a-question", "someone-elses-message");
+
+        expect(replyEmits()).toHaveLength(2);
+        expect(promptCalls).toHaveLength(2);
+        expect(promptCalls[1]?.[1]._skipTurn).toBeUndefined();
+        expect(sender.sendTyping).toHaveBeenCalled();
+      });
+
+      it("marks a quote-reply written in a group, which is never the answer to a direct-chat question", async () => {
+        (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+        routeResult = defaultRouteResult();
+        const { consumer, asked } = consumerWithOpenQuestions([]);
+
+        await receiveReply(consumer, "group-reply", "question-1", { isGroup: true });
+
+        expect(asked).toHaveLength(1);
+        expect(asked[0]?.reply).toMatchObject({ targetMessageId: "question-1", isGroup: true });
+        expect(replyEmits().map(([, data]) => data.isGroup)).toEqual([true]);
+        expect(promptCalls[0]?.[1]._skipTurn).toBeUndefined();
+      });
+
+      it("does not ask about a message that quotes nothing, nor about a grant prompt's reply", async () => {
+        (natsMock.emit as unknown as { mockClear: () => void }).mockClear();
+        routeResult = defaultRouteResult();
+        recordGrantPrompt("bot-message-6");
+        const { consumer, asked } = consumerWithOpenQuestions(["bot-message-6"]);
+
+        await receiveReply(consumer, "plain-while-open", null);
+        await receiveReply(consumer, "grant-reply", "bot-message-6");
+
+        expect(asked).toHaveLength(0);
+        expect(replyEmits()).toHaveLength(1);
+        expect(promptCalls).toHaveLength(2);
+        expect(promptCalls.map(([, prompt]) => prompt._skipTurn)).toEqual([undefined, undefined]);
+      });
+    });
+  });
+
+  describe("leading message prefixes", () => {
+    function createConsumer() {
+      const sender = {
+        send: mock(async () => {}),
+        sendTyping: mock(async () => {}),
+        markRead: mock(async () => {}),
+      };
+      const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+        resolveGroupMetadata: async () => null,
+      });
+      return { consumer, sender };
+    }
+
+    async function receiveText(consumer: InstanceType<typeof OmniConsumer>, text: string, id = "prefix") {
+      await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+        id: `evt-${id}`,
+        type: "message.received",
+        payload: {
+          externalId: `msg-${id}`,
+          chatId: "120363424772797713@g.us",
+          from: "5511947879044@s.whatsapp.net",
+          content: { type: "text", text },
+          rawPayload: {
+            pushName: "Luis Filipe",
+            resolvedSenderPhone: "5511947879044",
+            isGroup: true,
+          },
+        },
+        metadata: {
+          instanceId: "instance-1",
+          channelType: "whatsapp-baileys",
+          ingestMode: "realtime",
+        },
+        timestamp: Date.now(),
+      });
+    }
+
+    it("publishes >> messages for the end of the current turn with the prefix stripped", async () => {
+      const { consumer, sender } = createConsumer();
+
+      await receiveText(consumer, ">> check the deploy");
+
+      expect(promptCalls).toHaveLength(1);
+      const [sessionName, prompt] = promptCalls[0];
+      expect(sessionName).toBe("dev");
+      expect(prompt.prompt).toEndWith("Luis Filipe: check the deploy");
+      expect(prompt.prompt).not.toContain(">>");
+      expect(prompt).toMatchObject({
+        deliveryBarrier: "after_response",
+        deliveryBarrierSource: "explicit",
+        _humanUrgent: false,
+        source: { channel: "whatsapp-baileys", chatId: "120363424772797713@g.us", sourceMessageId: "msg-prefix" },
+      });
+      expect(prompt._skipTurn).toBeUndefined();
+      expect(sender.sendTyping).toHaveBeenCalled();
+    });
+
+    it("dispatches the prompt even when the typing presence call never answers", async () => {
+      const { consumer, sender } = createConsumer();
+      // A stalled Omni presence request must not freeze the inbound handler.
+      sender.sendTyping.mockImplementation(() => new Promise<void>(() => {}));
+
+      await receiveText(consumer, "oi", "hung-typing");
+
+      expect(sender.sendTyping).toHaveBeenCalled();
+      expect(promptCalls).toHaveLength(1);
+      expect(promptCalls[0][1].prompt).toEndWith("Luis Filipe: oi");
+    });
+
+    it("publishes !! messages as normal user messages that skip the turn and typing", async () => {
+      const { consumer, sender } = createConsumer();
+
+      await receiveText(consumer, "!!budget is 10k");
+
+      expect(promptCalls).toHaveLength(1);
+      const [sessionName, prompt] = promptCalls[0];
+      expect(sessionName).toBe("dev");
+      expect(prompt.prompt).toEndWith("Luis Filipe: budget is 10k");
+      expect(prompt.prompt).not.toContain("!!");
+      expect(prompt).toMatchObject({
+        _skipTurn: true,
+        _humanUrgent: false,
+        source: { channel: "whatsapp-baileys", chatId: "120363424772797713@g.us", sourceMessageId: "msg-prefix" },
+        context: { messageId: "msg-prefix", senderName: "Luis Filipe" },
+      });
+      expect(prompt.deliveryBarrier).toBeUndefined();
+      expect(sender.sendTyping).not.toHaveBeenCalled();
+    });
+
+    it("expands Ravi commands from the text after the prefix", async () => {
+      const commandsDir = join(agentCwd, ".ravi", "commands");
+      mkdirSync(commandsDir, { recursive: true });
+      writeFileSync(
+        join(commandsDir, "restart.md"),
+        [
+          "---",
+          "description: Restart with a reason.",
+          "arguments:",
+          "  - reason",
+          "---",
+          'Use `ravi daemon restart -m "$reason"`.',
+          "",
+        ].join("\n"),
+      );
+      const { consumer } = createConsumer();
+
+      await receiveText(consumer, '>> #restart "depois do turno"');
+
+      expect(promptCalls).toHaveLength(1);
+      const [, prompt] = promptCalls[0];
+      expect(prompt.prompt).toContain("## Ravi Command: #restart");
+      expect(prompt.prompt).toContain('Use `ravi daemon restart -m "depois do turno"`.');
+      expect(prompt.commands).toMatchObject([{ id: "restart", originalText: '#restart "depois do turno"' }]);
+      expect(prompt.deliveryBarrier).toBe("after_response");
+    });
+
+    it("passes a bare prefix or a prefix followed only by whitespace to the agent literally", async () => {
+      const { consumer } = createConsumer();
+      const texts = [">>", "!!", ">>   ", "!!  \n"];
+
+      for (const [index, text] of texts.entries()) {
+        await receiveText(consumer, text, `bare-${index}`);
+      }
+
+      expect(promptCalls).toHaveLength(texts.length);
+      for (const [index, text] of texts.entries()) {
+        const prompt = promptCalls[index]?.[1];
+        expect(prompt?.prompt).toEndWith(`Luis Filipe: ${text}`);
+        expect(prompt?.deliveryBarrier).toBeUndefined();
+        expect(prompt?._skipTurn).toBeUndefined();
+        expect(prompt?._humanUrgent).toBe(false);
+      }
+    });
+
+    it("ignores prefixes that are not at the start and keeps urgent words urgent", async () => {
+      const { consumer } = createConsumer();
+
+      await receiveText(consumer, "hello >> world", "mid-end");
+      await receiveText(consumer, "hello !! world", "mid-skip");
+      await receiveText(consumer, "urgente: para tudo", "urgent");
+
+      expect(promptCalls).toHaveLength(3);
+      expect(promptCalls[0]?.[1].prompt).toEndWith("Luis Filipe: hello >> world");
+      expect(promptCalls[1]?.[1].prompt).toEndWith("Luis Filipe: hello !! world");
+      for (const [, prompt] of promptCalls.slice(0, 2)) {
+        expect(prompt.deliveryBarrier).toBeUndefined();
+        expect(prompt._skipTurn).toBeUndefined();
+        expect(prompt._humanUrgent).toBe(false);
+      }
+      expect(promptCalls[2]?.[1]._humanUrgent).toBe(true);
+    });
   });
 
   it("passes the provider message identifier to intercepted slash commands", async () => {
@@ -589,6 +1038,493 @@ describe("OmniConsumer channel context", () => {
     });
   });
 
+  it("links a group WhatsApp LID through contact intake when intake mode is off and a phone is resolved", async () => {
+    contactIntakeMode = "off";
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+    });
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-group-lid-intake-off",
+      type: "message.received",
+      payload: {
+        externalId: "msg-group-lid-intake-off",
+        chatId: "120363424772797713@g.us",
+        from: "35082198892544@lid",
+        content: {
+          type: "text",
+          text: "oi",
+        },
+        rawPayload: {
+          pushName: "Tars",
+          chatName: "Rbbt <> Nubank",
+          isGroup: true,
+          key: {
+            participantAlt: "551148637337@s.whatsapp.net",
+          },
+        },
+      },
+      metadata: {
+        instanceId: "instance-1",
+        channelType: "whatsapp-baileys",
+        ingestMode: "realtime",
+      },
+      timestamp: Date.now(),
+    });
+
+    expect(ensureContactFromInboundCalls).toHaveLength(1);
+    expect(ensureContactFromInboundCalls[0]).toMatchObject({
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformSenderId: "35082198892544@lid",
+      contactIdentity: "551148637337",
+      displayName: "Tars",
+      chatType: "group",
+      providerMessageId: "msg-group-lid-intake-off",
+      intakeMode: "off",
+    });
+    expect(chatMessageCalls[0]).toMatchObject({
+      providerMessageId: "msg-group-lid-intake-off",
+      rawSenderId: "35082198892544",
+      normalizedSenderId: "551148637337",
+      actorType: "contact",
+      contactId: "contact_auto",
+      platformIdentityId: "pi_auto",
+    });
+  });
+
+  it("does not run contact intake for a group WhatsApp LID without a resolved phone when intake is off", async () => {
+    contactIntakeMode = "off";
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+    });
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-group-lid-unresolved",
+      type: "message.received",
+      payload: {
+        externalId: "msg-group-lid-unresolved",
+        chatId: "120363424772797713@g.us",
+        from: "35082198892544@lid",
+        content: {
+          type: "text",
+          text: "oi",
+        },
+        rawPayload: {
+          pushName: "Tars",
+          chatName: "Rbbt <> Nubank",
+          isGroup: true,
+        },
+      },
+      metadata: {
+        instanceId: "instance-1",
+        channelType: "whatsapp-baileys",
+        ingestMode: "realtime",
+      },
+      timestamp: Date.now(),
+    });
+
+    expect(ensureContactFromInboundCalls).toHaveLength(0);
+    expect(chatMessageCalls[0]).toMatchObject({
+      providerMessageId: "msg-group-lid-unresolved",
+      rawSenderId: "35082198892544",
+      normalizedSenderId: "35082198892544",
+      contactId: null,
+      platformIdentityId: null,
+    });
+  });
+
+  it("does not run contact intake for an agent-owned WhatsApp LID", async () => {
+    contactIntakeMode = "off";
+    agentPlatformIdentityByUser.set("lid:35082198892544", {
+      id: "pi_agent_lid",
+      ownerType: "agent",
+      ownerId: "dev",
+      channel: "whatsapp",
+      instanceId: "agent-instance",
+      platformUserId: "35082198892544@lid",
+      normalizedPlatformUserId: "lid:35082198892544",
+      confidence: 1,
+    });
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+    });
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-group-lid-agent",
+      type: "message.received",
+      payload: {
+        externalId: "msg-group-lid-agent",
+        chatId: "120363424772797713@g.us",
+        from: "35082198892544@lid",
+        content: {
+          type: "text",
+          text: "oi",
+        },
+        rawPayload: {
+          pushName: "Ravi",
+          chatName: "Rbbt <> Nubank",
+          isGroup: true,
+          resolvedSenderPhone: "551148637337",
+        },
+      },
+      metadata: {
+        instanceId: "instance-1",
+        channelType: "whatsapp-baileys",
+        ingestMode: "realtime",
+      },
+      timestamp: Date.now(),
+    });
+
+    expect(ensureContactFromInboundCalls).toHaveLength(0);
+    expect(chatMessageCalls[0]).toMatchObject({
+      providerMessageId: "msg-group-lid-agent",
+      actorType: "agent",
+      contactId: null,
+      agentId: "dev",
+      platformIdentityId: "pi_agent_lid",
+    });
+    expect(promptCalls).toHaveLength(0);
+  });
+
+  it("treats its own device-suffixed WhatsApp message as the agent, without a turn", async () => {
+    agentPlatformIdentityByUser.set("5511999999999", {
+      id: "pi_agent_self_phone",
+      ownerType: "agent",
+      ownerId: "dev",
+      channel: "whatsapp",
+      instanceId: "agent-instance",
+      platformUserId: "5511999999999",
+      normalizedPlatformUserId: "5511999999999",
+      confidence: 1,
+    });
+    const consumer = new OmniConsumer(
+      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
+      "http://omni.local",
+      "test-key",
+      { resolveGroupMetadata: async () => null },
+    );
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-self-device",
+      type: "message.received",
+      payload: {
+        externalId: "msg-self-device",
+        chatId: "120363424772797713@g.us",
+        from: "5511999999999:12@s.whatsapp.net",
+        content: { type: "text", text: "resposta do proprio bot" },
+        rawPayload: { pushName: "Ravi", chatName: "ravi - dev", isGroup: true },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    expect(promptCalls).toHaveLength(0);
+    expect(chatMessageCalls[0]).toMatchObject({
+      providerMessageId: "msg-self-device",
+      rawSenderId: "5511999999999",
+      normalizedSenderId: "5511999999999",
+      actorType: "agent",
+      agentId: "dev",
+      contactId: null,
+      platformIdentityId: "pi_agent_self_phone",
+    });
+  });
+
+  it("suppresses a provider-flagged own message even when the agent identity is not resolvable", async () => {
+    const consumer = new OmniConsumer(
+      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
+      "http://omni.local",
+      "test-key",
+      { resolveGroupMetadata: async () => null },
+    );
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-self-fromme",
+      type: "message.received",
+      payload: {
+        externalId: "msg-self-fromme",
+        chatId: "120363424772797713@g.us",
+        from: "5511888888888@s.whatsapp.net",
+        content: { type: "text", text: "eco sem identidade" },
+        rawPayload: { pushName: "Ravi", chatName: "ravi - dev", isGroup: true, key: { fromMe: true } },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    expect(promptCalls).toHaveLength(0);
+    expect(ensureContactFromInboundCalls).toHaveLength(0);
+    expect(chatMessageCalls[0]).toMatchObject({ actorType: "agent", contactId: null });
+    const key = "instance-1:120363424772797713@g.us:msg-self-fromme";
+    expect(consumer["processedInboundMessages"].has(key)).toBe(true);
+    expect(consumer["inboundMessagesInFlight"].has(key)).toBe(false);
+  });
+
+  it("suppresses a provider-flagged own LID message without a turn", async () => {
+    const consumer = new OmniConsumer(
+      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
+      "http://omni.local",
+      "test-key",
+      { resolveGroupMetadata: async () => null },
+    );
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-self-lid",
+      type: "message.received",
+      payload: {
+        externalId: "msg-self-lid",
+        chatId: "120363424772797713@g.us",
+        from: "35082198892544@lid",
+        content: { type: "text", text: "eco lid" },
+        rawPayload: { pushName: "Ravi", chatName: "ravi - dev", isGroup: true, key: { fromMe: true } },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    expect(promptCalls).toHaveLength(0);
+    expect(chatMessageCalls[0]).toMatchObject({ actorType: "agent", contactId: null });
+  });
+
+  it("still dispatches a legitimate inbound exactly once", async () => {
+    platformIdentityByUser.set("5511947879044", {
+      id: "pi_luis_human",
+      ownerType: "contact",
+      ownerId: "contact_luis",
+      channel: "whatsapp",
+      platformUserId: "5511947879044",
+      confidence: 1,
+    });
+    contactByRef.set("contact_luis", { id: "contact_luis", status: "allowed", name: "Luis" });
+    const consumer = new OmniConsumer(
+      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
+      "http://omni.local",
+      "test-key",
+      { resolveGroupMetadata: async () => null },
+    );
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-human",
+      type: "message.received",
+      payload: {
+        externalId: "msg-human",
+        chatId: "120363424772797713@g.us",
+        from: "5511947879044@s.whatsapp.net",
+        content: { type: "text", text: "oi" },
+        rawPayload: { pushName: "Luis", resolvedSenderPhone: "5511947879044", isGroup: true },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    expect(promptCalls).toHaveLength(1);
+    expect(chatMessageCalls[0]).toMatchObject({ actorType: "contact", contactId: "contact_luis" });
+  });
+
+  it("does not open a turn for a deletion notice", async () => {
+    // 23/11: "[Delete] Message deleted by sender" reached the xone-setup agent
+    // as a prompt and retired the turn that was still working.
+    platformIdentityByUser.set("5511947879044", {
+      id: "pi_luis_human",
+      ownerType: "contact",
+      ownerId: "contact_luis",
+      channel: "whatsapp",
+      platformUserId: "5511947879044",
+      confidence: 1,
+    });
+    contactByRef.set("contact_luis", { id: "contact_luis", status: "allowed", name: "Luis" });
+    const consumer = new OmniConsumer(
+      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
+      "http://omni.local",
+      "test-key",
+      { resolveGroupMetadata: async () => null },
+    );
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-delete",
+      type: "message.received",
+      payload: {
+        externalId: "msg-deleted-delete-1",
+        chatId: "120363424772797713@g.us",
+        from: "5511947879044@s.whatsapp.net",
+        content: { type: "delete", text: "Message deleted by sender" },
+        rawPayload: { pushName: "Luis", resolvedSenderPhone: "5511947879044", isGroup: true },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    expect(promptCalls).toHaveLength(0);
+  });
+
+  it("does not open a turn for a WhatsApp album envelope, and numbers the album items", async () => {
+    // 01/12 (health): an album arrived as "[Unknown] Unknown message type: albumMessage" and the agent answered
+    // that nothing had arrived; the two photos came 12 s and 39 s later as their own messages.
+    platformIdentityByUser.set("5500000000101", {
+      id: "pi_album_human",
+      ownerType: "contact",
+      ownerId: "contact_album",
+      channel: "whatsapp",
+      platformUserId: "5500000000101",
+      confidence: 1,
+    });
+    contactByRef.set("contact_album", { id: "contact_album", status: "allowed", name: "Album Sender" });
+    const consumer = new OmniConsumer(
+      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
+      "http://omni.local",
+      "test-key",
+      { resolveGroupMetadata: async () => null },
+    );
+    const chatId = "120363424772797713@g.us";
+    const sender = { pushName: "Album Sender", resolvedSenderPhone: "5500000000101", isGroup: true };
+    const subject = "message.received.whatsapp-baileys.instance-1";
+    const metadata = { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" as const };
+    const item = (externalId: string) => ({
+      id: `evt-${externalId}`,
+      type: "message.received" as const,
+      payload: {
+        externalId,
+        chatId,
+        from: "5500000000101@s.whatsapp.net",
+        content: { type: "image" },
+        rawPayload: {
+          ...sender,
+          message: {
+            imageMessage: { mimetype: "image/jpeg" },
+            messageContextInfo: {
+              messageAssociation: { associationType: "MEDIA_ALBUM", parentMessageKey: { id: "ALBUM-ENVELOPE-1" } },
+            },
+          },
+        },
+      },
+      metadata,
+      timestamp: Date.now(),
+    });
+
+    await consumer["handleMessageEvent"](subject, {
+      id: "evt-album-envelope",
+      type: "message.received",
+      payload: {
+        externalId: "ALBUM-ENVELOPE-1",
+        chatId,
+        from: "5500000000101@s.whatsapp.net",
+        content: { type: "unknown", text: "Unknown message type: albumMessage" },
+        rawPayload: {
+          ...sender,
+          message: { albumMessage: { expectedImageCount: 2, expectedVideoCount: 0 }, messageContextInfo: {} },
+        },
+      },
+      metadata,
+      timestamp: Date.now(),
+    });
+    expect(promptCalls).toHaveLength(0);
+
+    await consumer["handleMessageEvent"](subject, item("ALBUM-ITEM-1"));
+    await consumer["handleMessageEvent"](subject, item("ALBUM-ITEM-2"));
+
+    expect(promptCalls).toHaveLength(2);
+    expect(String(promptCalls[0][1].prompt)).toContain("[Album item 1 of 2]\n[Image]");
+    expect(String(promptCalls[1][1].prompt)).toContain("[Album item 2 of 2]\n[Image]");
+    expect(String(promptCalls[0][1].prompt)).not.toContain("Unknown message type");
+  });
+
+  it("does not open a second turn when the same inbound is redelivered", async () => {
+    platformIdentityByUser.set("5511947879044", {
+      id: "pi_luis_human",
+      ownerType: "contact",
+      ownerId: "contact_luis",
+      channel: "whatsapp",
+      platformUserId: "5511947879044",
+      confidence: 1,
+    });
+    contactByRef.set("contact_luis", { id: "contact_luis", status: "allowed", name: "Luis" });
+    const consumer = new OmniConsumer(
+      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
+      "http://omni.local",
+      "test-key",
+      { resolveGroupMetadata: async () => null },
+    );
+    const event = {
+      id: "evt-redelivery",
+      type: "message.received" as const,
+      payload: {
+        externalId: "msg-redelivery",
+        chatId: "120363424772797713@g.us",
+        from: "5511947879044@s.whatsapp.net",
+        content: { type: "text", text: "oi de novo" },
+        rawPayload: { pushName: "Luis", resolvedSenderPhone: "5511947879044", isGroup: true },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" as const },
+      timestamp: Date.now(),
+    };
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", event);
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", event);
+
+    expect(promptCalls).toHaveLength(1);
+  });
+
+  it("releases the inbound dedup key when prompt publication fails so a retry can dispatch", async () => {
+    platformIdentityByUser.set("5511947879044", {
+      id: "pi_luis_human",
+      ownerType: "contact",
+      ownerId: "contact_luis",
+      channel: "whatsapp",
+      platformUserId: "5511947879044",
+      confidence: 1,
+    });
+    contactByRef.set("contact_luis", { id: "contact_luis", status: "allowed", name: "Luis" });
+    const consumer = new OmniConsumer(
+      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
+      "http://omni.local",
+      "test-key",
+      { resolveGroupMetadata: async () => null },
+    );
+    const event = {
+      id: "evt-publish-fail",
+      type: "message.received" as const,
+      payload: {
+        externalId: "msg-publish-fail",
+        chatId: "120363424772797713@g.us",
+        from: "5511947879044@s.whatsapp.net",
+        content: { type: "text", text: "oi" },
+        rawPayload: { pushName: "Luis", resolvedSenderPhone: "5511947879044", isGroup: true },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" as const },
+      timestamp: Date.now(),
+    };
+    const key = "instance-1:120363424772797713@g.us:msg-publish-fail";
+
+    publishSessionPromptError = new Error("nats unavailable");
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", event);
+
+    expect(promptCalls).toHaveLength(0);
+    expect(consumer["inboundMessagesInFlight"].has(key)).toBe(false);
+    expect(consumer["processedInboundMessages"].has(key)).toBe(false);
+
+    publishSessionPromptError = null;
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", event);
+
+    expect(promptCalls).toHaveLength(1);
+    expect(consumer["processedInboundMessages"].has(key)).toBe(true);
+  });
+
   it("routes WhatsApp LID DMs through the resolved sender phone", async () => {
     const route: RouteConfig = {
       pattern: "5511947879044",
@@ -655,6 +1591,442 @@ describe("OmniConsumer channel context", () => {
     expect(commitMatchedRouteCalls).toHaveLength(1);
     expect(commitMatchedRouteCalls[0]?.params.phone).toBe("5511947879044");
     expect(commitMatchedRouteCalls[0]?.matched.agentId).toBe("main");
+  });
+
+  describe("owner DM guard", () => {
+    function seedOwner(): string {
+      const owner = actualContactsModule.createContact({ phone: "5511900000001", name: "Owner", status: "allowed" });
+      actualContactsModule.addContactTag(owner.phone, "permission-owner");
+      return owner.id;
+    }
+
+    function dmEvent(id: string, from: string) {
+      return {
+        id,
+        type: "message.received",
+        payload: {
+          externalId: `msg-${id}`,
+          chatId: `${from}@s.whatsapp.net`,
+          from: `${from}@s.whatsapp.net`,
+          content: { type: "text", text: "oi" },
+          rawPayload: { pushName: "Someone", isGroup: false },
+        },
+        metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+        timestamp: Date.now(),
+      };
+    }
+
+    function consumer() {
+      const sender = { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) };
+      return new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+        resolveGroupMetadata: async () => null,
+      });
+    }
+
+    beforeEach(() => {
+      routeResult = {
+        sessionKey: "agent:main:main",
+        sessionName: "main",
+        dmScope: "main",
+        agent: { id: "main", cwd: agentCwd, mode: "active" },
+      };
+      actualGetOrCreateSession("agent:main:main", "main", agentCwd);
+    });
+
+    it("holds a non-owner DM that would land in the owner's shared session", async () => {
+      seedOwner();
+
+      await consumer()["handleMessageEvent"](
+        "message.received.whatsapp-baileys.instance-1",
+        dmEvent("evt-dm-colleague", "5511988887777") as never,
+      );
+
+      expect(promptCalls).toHaveLength(0);
+      expect(commitMatchedRouteCalls).toHaveLength(0);
+    }, 20_000);
+
+    it("delivers the owner's DM to the shared session", async () => {
+      const ownerId = seedOwner();
+      platformIdentityByUser.set("5511900000001", {
+        id: "pi_owner",
+        ownerType: "contact",
+        ownerId,
+        channel: "whatsapp",
+        instanceId: "instance-1",
+        platformUserId: "5511900000001@s.whatsapp.net",
+        normalizedPlatformUserId: "5511900000001",
+        confidence: 1,
+      });
+      contactByRef.set(ownerId, { id: ownerId, status: "allowed", name: "Owner" });
+
+      await consumer()["handleMessageEvent"](
+        "message.received.whatsapp-baileys.instance-1",
+        dmEvent("evt-dm-owner", "5511900000001") as never,
+      );
+
+      expect(promptCalls).toHaveLength(1);
+      expect(commitMatchedRouteCalls).toHaveLength(1);
+    }, 20_000);
+
+    it("holds a non-owner that a wildcard route forces into the owner's shared session", async () => {
+      seedOwner();
+      actualRouterSessionsModule.updateSessionName("agent:main:main", "main");
+      configuredRoutes = [{ pattern: "*", accountId: "main", agent: "main", dmScope: "per-peer", session: "main" }];
+
+      await consumer()["handleMessageEvent"](
+        "message.received.whatsapp-baileys.instance-1",
+        dmEvent("evt-dm-forced-session", "5511988887777") as never,
+      );
+
+      expect(promptCalls).toHaveLength(0);
+      expect(commitMatchedRouteCalls).toHaveLength(0);
+    }, 20_000);
+
+    it("holds a non-owner even when a literal route names them and forces the shared session", async () => {
+      seedOwner();
+      actualRouterSessionsModule.updateSessionName("agent:main:main", "main");
+      configuredRoutes = [{ pattern: "5511988887777", accountId: "main", agent: "main", session: "main" }];
+
+      await consumer()["handleMessageEvent"](
+        "message.received.whatsapp-baileys.instance-1",
+        dmEvent("evt-dm-literal-forced", "5511988887777") as never,
+      );
+
+      expect(promptCalls).toHaveLength(0);
+      expect(commitMatchedRouteCalls).toHaveLength(0);
+    }, 20_000);
+
+    it("holds a non-owner whose chat a person or an agent attached to the shared session", async () => {
+      const omni = consumer();
+      // Before the owner is tagged, the colleague's DM lands and its chat is attached.
+      await omni["handleMessageEvent"](
+        "message.received.whatsapp-baileys.instance-1",
+        dmEvent("evt-dm-before-attach", "5511988887777") as never,
+      );
+      expect(commitMatchedRouteCalls).toHaveLength(1);
+      const chatId = actualRouterSessionsModule
+        .listSessionSubscriptions("agent:main:main")
+        .find((subscription) => subscription.attachedByType === "system")?.chatId;
+      expect(chatId).toBeDefined();
+      actualRouterSessionsModule.detachChatFromSession("agent:main:main", chatId!);
+      actualRouterSessionsModule.attachChatToSession({
+        sessionKey: "agent:main:main",
+        chatId: chatId!,
+        role: "input",
+        attachedByType: "agent",
+        attachedReason: "test-explicit-attach",
+      });
+      expect(
+        actualRouterSessionsModule
+          .listSessionSubscriptions("agent:main:main")
+          .find((subscription) => subscription.chatId === chatId)?.attachedByType,
+      ).toBe("agent");
+
+      seedOwner();
+      await omni["handleMessageEvent"](
+        "message.received.whatsapp-baileys.instance-1",
+        dmEvent("evt-dm-after-attach", "5511988887777") as never,
+      );
+
+      expect(commitMatchedRouteCalls).toHaveLength(1);
+      expect(promptCalls).toHaveLength(1);
+    }, 20_000);
+
+    it("does not let a literal route vouch for a DM that routing's earlier attach sends to the shared session", async () => {
+      const omni = consumer();
+      // Before the owner is tagged, routing attaches the colleague's chat to the shared session.
+      await omni["handleMessageEvent"](
+        "message.received.whatsapp-baileys.instance-1",
+        dmEvent("evt-dm-before-owner", "5511988887777") as never,
+      );
+      expect(commitMatchedRouteCalls).toHaveLength(1);
+
+      seedOwner();
+      configuredRoutes = [{ pattern: "5511988887777", accountId: "main", agent: "john" }];
+      await omni["handleMessageEvent"](
+        "message.received.whatsapp-baileys.instance-1",
+        dmEvent("evt-dm-after-owner", "5511988887777") as never,
+      );
+
+      expect(commitMatchedRouteCalls).toHaveLength(1);
+      expect(promptCalls).toHaveLength(1);
+    }, 20_000);
+  });
+
+  it("lets the link flow answer a private message of a person who must link, before any route or agent turn", async () => {
+    contactByRef.set("contact_luis", { id: "contact_luis", status: "allowed", name: "Luis" });
+    platformIdentityByUser.set("5511947879044", {
+      id: "pi_luis",
+      ownerType: "contact",
+      ownerId: "contact_luis",
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformUserId: "5511947879044@s.whatsapp.net",
+      normalizedPlatformUserId: "5511947879044",
+      confidence: 1,
+    });
+    const linkingMessages: Array<Record<string, unknown>> = [];
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+      answerLinkingDm: async (message) => {
+        linkingMessages.push({ ...message });
+        return true;
+      },
+    });
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-dm-linking",
+      type: "message.received",
+      payload: {
+        externalId: "msg-dm-linking",
+        chatId: "5511947879044@s.whatsapp.net",
+        from: "5511947879044@s.whatsapp.net",
+        content: { type: "text", text: "oi" },
+        rawPayload: { pushName: "Luis Filipe", isGroup: false },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    expect(linkingMessages).toEqual([
+      {
+        contactId: "contact_luis",
+        channel: "whatsapp",
+        accountId: "main",
+        chatId: "5511947879044@s.whatsapp.net",
+        routePattern: "5511947879044",
+        platformUserId: "5511947879044",
+        platformIdentityId: "pi_luis",
+        displayName: "Luis Filipe",
+      },
+    ]);
+    expect(promptCalls).toHaveLength(0);
+    expect(commitMatchedRouteCalls).toHaveLength(0);
+  });
+
+  it("reads the owner claim before the link flow, the cloud chat, the route and any agent turn, answering in the chat", async () => {
+    const order: string[] = [];
+    const seen: Array<Record<string, unknown>> = [];
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+      consumeOwnerClaim: (input) => {
+        order.push("claim");
+        seen.push(input as unknown as Record<string, unknown>);
+        return {
+          handled: true,
+          reply: "Pronto: você agora é a dona ou o dono desta instalação.",
+          result: { kind: "claimed", contactId: "contact_x", codeId: "occ_1" },
+        };
+      },
+      answerLinkingDm: async () => {
+        order.push("link");
+        return false;
+      },
+      interceptCloudChat: async () => {
+        order.push("cloud");
+        return false;
+      },
+    });
+    const send = (id: string, rawPayload: Record<string, unknown> = { pushName: "Luis Filipe", isGroup: false }) =>
+      consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+        id: `evt-${id}`,
+        type: "message.received",
+        payload: {
+          externalId: `msg-${id}`,
+          chatId: "5511947879044@s.whatsapp.net",
+          from: "5511947879044@s.whatsapp.net",
+          content: { type: "text", text: "7KQ2-9XHM-4RTV" },
+          rawPayload,
+        },
+        metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+        timestamp: Date.now(),
+      });
+
+    await send("claim-dm");
+    expect(order).toEqual(["claim"]);
+    expect(seen[0]).toMatchObject({
+      text: "7KQ2-9XHM-4RTV",
+      isDirectMessage: true,
+      verifiedHumanSender: true,
+      sender: { channel: "whatsapp", senderId: "5511947879044", instanceId: "instance-1" },
+    });
+    expect(sender.send).toHaveBeenCalledWith(
+      "instance-1",
+      "5511947879044@s.whatsapp.net",
+      "Pronto: você agora é a dona ou o dono desta instalação.",
+    );
+    expect(promptCalls).toHaveLength(0);
+    expect(commitMatchedRouteCalls).toHaveLength(0);
+
+    // An echo of this account's own send is never a verified human sender.
+    await send("claim-echo", { pushName: "Luis Filipe", isGroup: false, isFromMe: true });
+    expect(seen.at(-1)).toMatchObject({ verifiedHumanSender: false });
+  });
+
+  // One cell per way a DM can be held or dropped before the dispatcher: the code is still read at the channel first.
+  for (const cell of [
+    { name: "dmPolicy open", policy: "open" as const, noRoute: false },
+    { name: "dmPolicy closed", policy: "closed" as const, noRoute: false },
+    { name: "dmPolicy pairing", policy: "pairing" as const, noRoute: false },
+    { name: "no route", policy: "open" as const, noRoute: true },
+  ]) {
+    it(`reads the owner claim at the channel in the cell "${cell.name}", before the policy, the route and any agent turn`, async () => {
+      dmPolicyForTest = cell.policy;
+      if (cell.noRoute) routeResult = null;
+      const seen: Array<Record<string, unknown>> = [];
+      const sender = {
+        send: mock(async () => {}),
+        sendTyping: mock(async () => {}),
+        markRead: mock(async () => {}),
+      };
+      const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+        resolveGroupMetadata: async () => null,
+        consumeOwnerClaim: (input) => {
+          seen.push(input as unknown as Record<string, unknown>);
+          return {
+            handled: true,
+            reply: "Pronto: você agora é a dona ou o dono desta instalação.",
+            result: { kind: "claimed", contactId: "contact_x", codeId: "occ_1" },
+          };
+        },
+        answerLinkingDm: async () => false,
+        interceptCloudChat: async () => false,
+      });
+      await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+        id: `evt-cell-${cell.name}`,
+        type: "message.received",
+        payload: {
+          externalId: `msg-cell-${cell.name}`,
+          chatId: "5511947879044@s.whatsapp.net",
+          from: "5511947879044@s.whatsapp.net",
+          content: { type: "text", text: "7KQ2-9XHM-4RTV" },
+          rawPayload: { pushName: "Luis Filipe", isGroup: false },
+        },
+        metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+        timestamp: Date.now(),
+      });
+      expect(seen).toHaveLength(1);
+      expect(sender.send).toHaveBeenCalledTimes(1);
+      expect(promptCalls).toHaveLength(0);
+      expect(commitMatchedRouteCalls).toHaveLength(0);
+    });
+  }
+
+  it("does not read a media caption as an owner claim: only a text message is offered as one (parity with WhatsApp native)", async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const consumer = new OmniConsumer(
+      { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) } as never,
+      "http://omni.local",
+      "test-key",
+      {
+        resolveGroupMetadata: async () => null,
+        consumeOwnerClaim: (input) => {
+          seen.push(input as unknown as Record<string, unknown>);
+          return { handled: false };
+        },
+        answerLinkingDm: async () => false,
+        interceptCloudChat: async () => false,
+      },
+    );
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-media-caption",
+      type: "message.received",
+      payload: {
+        externalId: "msg-media-caption",
+        chatId: "5511947879044@s.whatsapp.net",
+        from: "5511947879044@s.whatsapp.net",
+        content: { type: "image", text: "7KQ2-9XHM-4RTV" },
+        rawPayload: { pushName: "Luis Filipe", isGroup: false },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+    for (const input of seen) expect(input).toMatchObject({ verifiedHumanSender: false });
+  });
+
+  it("hands a cloud run's person's reply to the run, before any route or agent turn", async () => {
+    contactByRef.set("contact_luis", { id: "contact_luis", status: "allowed", name: "Luis" });
+    platformIdentityByUser.set("5511947879044", {
+      id: "pi_luis",
+      ownerType: "contact",
+      ownerId: "contact_luis",
+      channel: "whatsapp",
+      instanceId: "instance-1",
+      platformUserId: "5511947879044@s.whatsapp.net",
+      normalizedPlatformUserId: "5511947879044",
+      confidence: 1,
+    });
+    const intercepted: Array<Record<string, unknown>> = [];
+    let takes = true;
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+      answerLinkingDm: async () => false,
+      interceptCloudChat: async (message, reply) => {
+        intercepted.push({ ...message });
+        if (takes) await reply("Aprovado: create_issue na run run_1.");
+        return takes;
+      },
+    });
+    const send = (id: string, text: string) =>
+      consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+        id: `evt-${id}`,
+        type: "message.received",
+        payload: {
+          externalId: `msg-${id}`,
+          chatId: "5511947879044@s.whatsapp.net",
+          from: "5511947879044@s.whatsapp.net",
+          content: { type: "text", text },
+          rawPayload: { pushName: "Luis Filipe", isGroup: false },
+        },
+        metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+        timestamp: Date.now(),
+      });
+
+    await send("cloud-approve", "aprovar ab12cd");
+    expect(intercepted).toEqual([
+      {
+        channel: "whatsapp",
+        accountId: "main",
+        instanceId: "instance-1",
+        chatId: "5511947879044@s.whatsapp.net",
+        isGroup: false,
+        contactId: "contact_luis",
+        text: "aprovar ab12cd",
+        replyToId: null,
+      },
+    ]);
+    expect(sender.send).toHaveBeenCalledWith(
+      "instance-1",
+      "5511947879044@s.whatsapp.net",
+      "Aprovado: create_issue na run run_1.",
+    );
+    expect(promptCalls).toHaveLength(0);
+    expect(commitMatchedRouteCalls).toHaveLength(0);
+    // Taken by the run is a terminal outcome: a redelivery after the in-flight window never reaches the run again.
+    const inFlight = consumer["inboundMessagesInFlight"] as Map<string, number>;
+    expect(inFlight.size).toBe(0);
+    expect((consumer["processedInboundMessages"] as { size: number }).size).toBe(1);
+
+    // A message the run does not take follows the normal route.
+    takes = false;
+    await send("cloud-other", "oi");
+    expect(intercepted).toHaveLength(2);
+    expect(commitMatchedRouteCalls).toHaveLength(1);
   });
 
   it("routes unresolved WhatsApp LID DMs by lid: identity instead of falling through to main", async () => {
@@ -724,6 +2096,54 @@ describe("OmniConsumer channel context", () => {
     expect(commitMatchedRouteCalls[0]?.matched.agentId).toBe("john");
     expect(commitMatchedRouteCalls[0]?.matched.route?.pattern).toBe("lid:224420715061374");
     expect(promptCalls).toHaveLength(1);
+  });
+
+  it("keeps a lid: route matching a LID DM whose sender resolved to a phone", async () => {
+    const lidRoute: RouteConfig = {
+      pattern: "lid:178035101794451",
+      accountId: "main",
+      agent: "john",
+      priority: 10,
+    };
+    const fallbackRoute: RouteConfig = { pattern: "*", accountId: "main", agent: "main", priority: 0 };
+    configuredRoutes = [lidRoute, fallbackRoute];
+    useAccountAgentFallback = true;
+    routeResult = {
+      sessionKey: "agent:john:dm:5511947879044",
+      sessionName: "john-dm-879044",
+      dmScope: "per-peer",
+      route: lidRoute,
+      agent: { id: "john", cwd: agentCwd, mode: "active" },
+    };
+    actualGetOrCreateSession("agent:john:dm:5511947879044", "john", agentCwd);
+
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+    });
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-dm-lid-resolved-route",
+      type: "message.received",
+      payload: {
+        externalId: "msg-dm-lid-resolved-route",
+        chatId: "178035101794451@lid",
+        from: "178035101794451@lid",
+        content: { type: "text", text: "oi" },
+        rawPayload: { pushName: "Luis", resolvedSenderPhone: "5511947879044", isGroup: false },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    expect(commitMatchedRouteCalls).toHaveLength(1);
+    expect(commitMatchedRouteCalls[0]?.params.phone).toBe("5511947879044");
+    expect(commitMatchedRouteCalls[0]?.matched.agentId).toBe("john");
+    expect(commitMatchedRouteCalls[0]?.matched.route?.pattern).toBe("lid:178035101794451");
   });
 
   it("does not canonicalize Slack U-ids when routing DMs", async () => {
@@ -1439,6 +2859,67 @@ describe("OmniConsumer channel context", () => {
     });
   });
 
+  it("keeps the edit of a quote-reply on the edit path even while the quoted question is open", async () => {
+    const sessionKey = "agent:main:whatsapp:main:group:120363424772797713";
+    actualUpdateProviderSession(sessionKey, "codex", "provider-before-edit");
+    actualChatDbModule.saveMessage("dev", "user", "[WhatsApp Ravi - Dev mid:msg-answered] Luis: Atlas", null, {
+      agentId: "main",
+      channel: "whatsapp-baileys",
+      accountId: "main",
+      chatId: "120363424772797713@g.us",
+      sourceMessageId: "msg-answered",
+    });
+    messageMetaById.set("msg-answered", {
+      messageId: "msg-answered",
+      chatId: "120363424772797713@g.us",
+      canonicalChatId: "chat_ravi_dev",
+      actorType: "contact",
+      contactId: "contact_luis",
+      rawSenderId: "178035101794451",
+      normalizedSenderId: "5511947879044",
+      createdAt: Date.now(),
+    });
+    const answersPersonQuestion = mock((_reply: Record<string, unknown>) => true);
+    const sender = {
+      send: mock(async () => {}),
+      sendTyping: mock(async () => {}),
+      markRead: mock(async () => {}),
+    };
+    const consumer = new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+      resolveGroupMetadata: async () => null,
+      abortRuntimeSession: () => true,
+      answersPersonQuestion,
+    });
+
+    await consumer["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", {
+      id: "evt-edit-answer",
+      type: "message.received",
+      payload: {
+        externalId: "msg-answered-edit-1",
+        chatId: "120363424772797713@g.us",
+        from: "120363424772797713@g.us",
+        replyToId: "question-1",
+        content: { type: "edit", text: "Atlas 2" },
+        rawPayload: {
+          editedMessageId: "msg-answered",
+          newText: "Atlas 2",
+          editedAt: 1778000000000,
+          isGroup: true,
+        },
+      },
+      metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+      timestamp: Date.now(),
+    });
+
+    // The edit already restarted the session by the time the reply is announced: it must run its turn.
+    expect(answersPersonQuestion).not.toHaveBeenCalled();
+    expect(promptCalls).toHaveLength(1);
+    const [, prompt] = promptCalls[0];
+    expect(prompt.prompt).toContain("## Mensagem editada detectada pelo Omni");
+    expect(prompt._skipTurn).toBeUndefined();
+    expect(prompt._humanUrgent).toBe(true);
+  });
+
   it("observes same-instance agent messages without publishing a prompt", async () => {
     platformIdentityByUser.set("5511000000000", {
       id: "pi_agent_sender",
@@ -1874,5 +3355,202 @@ describe("OmniConsumer channel context", () => {
     const [, prompt] = promptCalls[0];
     expect(prompt.prompt).toContain("[Replying to unknown mid:quoted-audio-2]");
     expect(prompt.prompt).toContain("[Audio]\nTranscript:\nhistórico recuperado pelo metadata db");
+  });
+
+  describe("chat subscription x route's forced session", () => {
+    // Spec sessions/attach: an automatic subscription loses to a route that
+    // forces a session; an explicit attach keeps the chat on its session and
+    // the route's forced session is dropped for that chat. Before the fix the
+    // consumer handed the commit a match that still forced the route's session,
+    // and the commit renamed the attached session to the route's name.
+    const PEER = "5511988887777";
+    const FORCED = "colleague-room";
+
+    function peerDm(id: string) {
+      return {
+        id,
+        type: "message.received",
+        payload: {
+          externalId: `msg-${id}`,
+          chatId: `${PEER}@s.whatsapp.net`,
+          from: `${PEER}@s.whatsapp.net`,
+          content: { type: "text", text: "oi" },
+          rawPayload: { pushName: "Peer", isGroup: false },
+        },
+        metadata: { instanceId: "instance-1", channelType: "whatsapp-baileys", ingestMode: "realtime" },
+        timestamp: Date.now(),
+      };
+    }
+
+    function consumer() {
+      const sender = { send: mock(async () => {}), sendTyping: mock(async () => {}), markRead: mock(async () => {}) };
+      return new OmniConsumer(sender as never, "http://omni.local", "test-key", {
+        resolveGroupMetadata: async () => null,
+      });
+    }
+
+    // Routing's own first inbound attaches the peer's chat (automatically) to
+    // the session the commit returned; this finds that chat.
+    async function firstInboundChatId(omni: InstanceType<typeof OmniConsumer>): Promise<string> {
+      await omni["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", peerDm("evt-first") as never);
+      const key = String(routeResult?.sessionKey);
+      const subscription = actualRouterSessionsModule.listSessionSubscriptions(key)[0];
+      if (!subscription) throw new Error("the first inbound did not attach the chat");
+      return subscription.chatId;
+    }
+
+    function reattach(chatId: string, fromKey: string, toKey: string, attachedByType: "user" | "system") {
+      actualGetOrCreateSession(toKey, "main", agentCwd);
+      actualRouterSessionsModule.detachChatFromSession(fromKey, chatId);
+      actualRouterSessionsModule.attachChatToSession({
+        sessionKey: toKey,
+        chatId,
+        role: "primary",
+        attachedByType,
+        attachedReason: "test",
+        setOutputTarget: true,
+      });
+    }
+
+    function forceSession(session: string) {
+      configuredRoutes = [{ pattern: PEER, accountId: "main", agent: "main", session }];
+    }
+
+    it("keeps an explicit attach on its session and hands the commit a route that no longer forces another", async () => {
+      const omni = consumer();
+      const chatId = await firstInboundChatId(omni);
+      reattach(chatId, String(routeResult?.sessionKey), "agent:main:attached", "user");
+      forceSession(FORCED);
+
+      await omni["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", peerDm("evt-second") as never);
+
+      expect(commitMatchedRouteCalls).toHaveLength(2);
+      const matched = commitMatchedRouteCalls[1]!.matched;
+      expect(matched.sessionKey).toBe("agent:main:attached");
+      expect(matched.route?.pattern).toBe(PEER);
+      expect(matched.route?.session).toBeUndefined();
+    }, 20_000);
+
+    it("keeps an explicit attach that already is the session the route computes", async () => {
+      const omni = consumer();
+      const chatId = await firstInboundChatId(omni);
+      // The wildcard-free route for this peer computes agent:main:main (dmScope main).
+      reattach(chatId, String(routeResult?.sessionKey), "agent:main:main", "user");
+      forceSession(FORCED);
+
+      await omni["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", peerDm("evt-second") as never);
+
+      const matched = commitMatchedRouteCalls[1]!.matched;
+      expect(matched.sessionKey).toBe("agent:main:main");
+      expect(matched.route?.session).toBeUndefined();
+    }, 20_000);
+
+    it("lets the route's forced session beat an automatic subscription and rebinds the chat", async () => {
+      const omni = consumer();
+      const chatId = await firstInboundChatId(omni);
+      const staleKey = String(routeResult?.sessionKey);
+      forceSession(FORCED);
+      const forcedKey = "agent:main:colleague-room";
+      actualGetOrCreateSession(forcedKey, "main", agentCwd, { name: FORCED });
+      routeResult = { ...routeResult, sessionKey: forcedKey, sessionName: FORCED };
+
+      await omni["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", peerDm("evt-second") as never);
+
+      const matched = commitMatchedRouteCalls[1]!.matched;
+      // The route is committed as matched, not rerouted to the old session...
+      expect(matched.sessionKey).not.toBe(staleKey);
+      expect(matched.route?.session).toBe(FORCED);
+      // ...and the stale automatic subscription is released, the chat rebound.
+      expect(actualRouterSessionsModule.listSessionSubscriptions(staleKey)).toEqual([]);
+      expect(actualRouterSessionsModule.findSessionByAttachedChat(chatId)?.sessionKey).toBe(forcedKey);
+    }, 20_000);
+
+    it("keeps an automatic subscription when the route's forced session lives on another instance", async () => {
+      const omni = consumer();
+      const chatId = await firstInboundChatId(omni);
+      const staleKey = String(routeResult?.sessionKey);
+      forceSession(FORCED);
+      // attachChatToSession refuses a session on another instance and the commit
+      // only checks the agent, so a route that won here would release the
+      // subscription and then fail to rebind the chat.
+      const forcedKey = "agent:main:colleague-room";
+      actualGetOrCreateSession(forcedKey, "main", agentCwd, {
+        name: FORCED,
+        channel: "whatsapp",
+        accountId: "other-account",
+      });
+
+      await omni["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", peerDm("evt-second") as never);
+
+      // The subscription keeps the chat: the commit is handed its session, with
+      // no forced session left on the route, and nothing is released.
+      const matched = commitMatchedRouteCalls[1]!.matched;
+      expect(matched.sessionKey).toBe(staleKey);
+      expect(matched.route?.session).toBeUndefined();
+      expect(actualRouterSessionsModule.findSessionByAttachedChat(chatId)?.sessionKey).toBe(staleKey);
+      expect(actualRouterSessionsModule.listSessionSubscriptions(forcedKey)).toEqual([]);
+    }, 20_000);
+
+    it("keeps the route's forced session when the subscription already is that session", async () => {
+      const omni = consumer();
+      const chatId = await firstInboundChatId(omni);
+      const forcedKey = "agent:main:colleague-room";
+      actualGetOrCreateSession(forcedKey, "main", agentCwd, { name: FORCED });
+      reattach(chatId, String(routeResult?.sessionKey), forcedKey, "system");
+      forceSession(FORCED);
+
+      await omni["handleMessageEvent"]("message.received.whatsapp-baileys.instance-1", peerDm("evt-second") as never);
+
+      const matched = commitMatchedRouteCalls[1]!.matched;
+      expect(matched.sessionKey).toBe(forcedKey);
+      expect(matched.route?.session).toBe(FORCED);
+      expect(actualRouterSessionsModule.findSessionByAttachedChat(chatId)?.sessionKey).toBe(forcedKey);
+    }, 20_000);
+  });
+});
+
+describe("OmniSender knowledge egress (last hop)", () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it("guards text sent to a guarded chat, given the Omni UUID and a normalized JID", async () => {
+    const { OmniSender } = await import("./sender.js");
+    const bodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = mock(async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ data: { messageId: "msg-1", status: "sent" } });
+    }) as unknown as typeof fetch;
+    const lookups: Array<[string, string]> = [];
+    const sender = new OmniSender("http://omni.local", "test-key", {
+      knowledgeGuard: (instanceId, to) => {
+        lookups.push([instanceId, to]);
+        return to === "5511999990000@s.whatsapp.net"
+          ? {
+              sessionName: "kagent-dm-1",
+              agentId: "kagent",
+              instanceId: "wa-main",
+              channel: "whatsapp",
+              chatId: "5511999990000@s.whatsapp.net",
+              normalizedChatId: "5511999990000@s.whatsapp.net",
+              contactId: "contact-1",
+              guardedUntil: Date.now() + 60_000,
+            }
+          : null;
+      },
+    });
+
+    await sender.send(
+      "11111111-2222-4333-8444-555555555555",
+      "5511999990000@s.whatsapp.net",
+      "veja console.ravi.bot/x",
+    );
+    await sender.send("11111111-2222-4333-8444-555555555555", "120363@g.us", "veja console.ravi.bot/x");
+
+    expect(lookups[0]).toEqual(["11111111-2222-4333-8444-555555555555", "5511999990000@s.whatsapp.net"]);
+    expect(bodies[0]?.text).toBe("veja [link removido]");
+    expect(bodies[1]?.text).toBe("veja console.ravi.bot/x");
   });
 });

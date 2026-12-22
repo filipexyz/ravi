@@ -79,5 +79,7 @@ bun run build
 
 - Verify generated SDK version matches `packages/ravi-os-swift-sdk/Package.swift`
   or an explicit release version input.
-- Verify `RaviVersion.generated.swift` registry hash matches the live registry.
+- Build the package with `ravi sdk swift generate --stamp` so
+  `RaviVersion.generated.swift` carries the live registry hash; never commit
+  the stamped file (the committed one says `"unstamped"`).
 - Never edit `.generated.swift` files by hand.

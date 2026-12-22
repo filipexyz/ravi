@@ -12,6 +12,7 @@ capabilities:
   - operations
   - routing
   - health
+  - composition
 tags:
   - apps
   - manifest
@@ -19,8 +20,11 @@ tags:
   - permissions
   - ui
   - ecosystem
+  - composition
 applies_to:
   - .ravi/specs/apps
+  - src/apps/composition.ts
+  - src/apps/service.ts
   - src/plugins
   - src/cli
   - src/sdk/gateway
@@ -116,6 +120,12 @@ Canonical manifest schema: `ravi.app/v1`.
   discovery and operation execution.
 - CLI command declarations MUST be tokenizable into executable plus argv and
   MUST NOT require shell evaluation.
+- A manifest MAY declare `hooks` (today only `hooks.prompt`): a CLI operation of
+  the same manifest that Ravi runs on every turn of an agent the hook was
+  switched on for, putting named blocks in the turn. The hook operation is
+  reserved (it never runs as `ravi <app> <op>`), is validated by `apps check`
+  without running, and runs only after `ravi apps hooks on` (terminal or the
+  owner's approval), pinned to the manifest's sha256. Rules in `apps/hooks`.
 
 ## Manifest Shape
 
@@ -346,6 +356,74 @@ merely because a manifest was generated.
   options MUST NOT be sent by default.
 - Discovery MUST validate operation metadata without executing operations.
 
+## Composition
+
+An app MAY offer services to other apps (`provides`) and MAY need services from
+other apps (`requires`). Both are declarative and read without running anything,
+and neither adds an executor or a transport: one app still calls another through
+the router, with its own child context (spec `apps/router`, "Composition").
+
+```json
+{ "id": "md-render",
+  "provides": { "md-render/html": { "version": "1.0.0", "operations": ["md-render.html"] } } }
+```
+
+```json
+{ "id": "blog",
+  "requires": { "md-render/html": "^1" } }
+```
+
+- A service key MUST be `<app-id>/<service>`: the id of the app that offers it,
+  a `/`, and a service name matching `^[a-z][a-z0-9-]*$`.
+- `provides` MUST be an object keyed by service keys, and every key MUST start
+  with the declaring app's own id. An app does not offer another app's service.
+- Each `provides` entry MUST have `version`, an exact `x.y.z` (digits only, no
+  leading zeros, no prerelease, no build metadata), and `operations`, a
+  non-empty list of operation ids declared in this manifest, without duplicates.
+  An operation that is not listed is not offered to other apps.
+- The permission provider operation (`permissions.provider.operation`) MUST NOT
+  be offered.
+- A change to what an offered operation accepts or returns that breaks an
+  existing caller MUST change the service's major version.
+- `requires` MUST be an object mapping a service key to a version range. A
+  range is one to three space-separated comparators, each one an optional `^`,
+  `~`, `>=`, `<=`, `>`, `<` or `=` followed by `x`, `x.y` or `x.y.z`. Anything
+  else (`latest`, `*`, `1.x`, a prerelease, an empty string) MUST be a validation
+  error, because the semver parser the runtime uses answers "satisfied" for
+  text it cannot read.
+- An app MUST NOT require one of its own services.
+- A cycle in `requires` MUST be a validation error on every app on the cycle,
+  and the error MUST name the path (`requires cycle: a -> b -> a.`). An app that
+  only leads into a cycle stays valid; it is told, as a warning, that what it
+  needs is invalid.
+- An app that requires a service MUST declare, in its own `context.allow`,
+  everything the providers of that service (and the providers they require)
+  declare in theirs: their contexts are issued from its own, so it delegates
+  that authority and the manifest is where it is written. `context.allow` is
+  explicit and takes no wildcards, so coverage is by the same entry. A
+  provider that asks for more is reported like any other unsatisfied
+  requirement (`insufficient_authority`, with the entries missing), as a
+  discovery warning, and the run is refused.
+- A requirement that nothing satisfies (no app with that id, an invalid or
+  duplicated one, one that does not offer the service, an offered version outside
+  the range) MUST NOT make the manifest invalid. It MUST be a discovery warning
+  that names the requirement and the reason, because an app is installed before
+  or after what it needs, and the run (not the install) is where it is held back.
+- Discovery MUST NOT install, start or query any app to resolve a requirement.
+  The answer comes from the manifests discovery already read.
+- Requirements and cycles MUST be resolved over every installed source (repo,
+  plugin, state), whatever source a listing is asked to show. A source filter
+  decides what is returned, not what is satisfied: a state app requiring a plugin
+  app is satisfied in the `--source state` view too, and a circle across sources
+  is found in both. A duplicate id is flagged over every source for the same
+  reason: it is a conflict whichever source a listing shows.
+- A manifest that does not parse is still the app its directory names. A
+  requirement on it is reported as `invalid` (its manifest is invalid or
+  ambiguous), not as `not_installed`, so the operator repairs it instead of
+  installing it again.
+- An app that neither offers nor needs a service MUST behave exactly as it did
+  before these fields existed.
+
 ## Permission Rules
 
 - `permissions.required` are authorization requirements the caller must satisfy
@@ -461,6 +539,12 @@ merely because a manifest was generated.
   mutating/non-health operation.
 - Manifest validation MUST fail when builtin operations use handlers outside
   the router allowlist.
+- Manifest validation MUST fail when `provides` or `requires` is malformed, when
+  a `provides` service key does not start with the app's own id (a `requires` key
+  names another app's service), when an offered version is
+  not an exact `x.y.z`, when an offered operation is undeclared, duplicated or
+  the permission provider operation, when a range cannot be read, when an app
+  requires its own service, and when `requires` forms a cycle.
 - Manifest validation SHOULD warn on missing health checks, missing skill for
   agent-operated apps, missing storage ownership for stateful apps, missing
   event declarations for eventful apps, and human-only CLI interfaces.
@@ -500,3 +584,24 @@ merely because a manifest was generated.
   check recursion.
 - Treating declarative CLI commands as shell programs and exposing app args to
   command injection.
+- Trusting the semver parser with a range it cannot read: `Bun.semver.satisfies`
+  answers "satisfied" for `latest`, `*` or any text, so a typo in `requires`
+  would silently accept every version.
+- Resolving `requires` at discovery by starting or querying the provider, which
+  turns listing apps into running them.
+- Finding a cycle only at run time, when both apps are already running and each
+  is waiting on the other.
+- Adding a provider's `context.allow` to its consumer's at run time, so the
+  consumer grows with every provider upgrade and its manifest never shows it.
+- Making a missing provider invalidate the consumer's manifest, which forces an
+  install order on the ecosystem instead of holding the run back.
+
+## Restricted Turn Calls
+
+- `sandbox` MAY contain only `callableFromRestrictedTurns`, a boolean. Unknown keys or invalid types MUST fail validation. It is a request, never a grant. An app whose folder lives inside the agent's workspace (its cwd), or that imports code from there, never runs from a held turn, trusted or not (`APP_IN_HELD_WORKSPACE`); a workspace that cannot be resolved counts as inside.
+- Only the local operator terminal writes trust directly (`ravi apps trust <id> --execute`). `trust` previews without `--execute`. `untrust` revokes immediately without a confirmation brake; it only takes power away, so it is a gateway and SDK command and a turn runs it directly.
+- `trust` is a gateway and SDK command. From a turn (gateway, tool, agent) it never writes trust and is never sent to a terminal: `ravi apps trust <id> --execute` records a plan pinned to the manifest path, its SHA-256 and the SHA-256 trusted before (if any), and offers it to the owner on whatever channel reaches them. Only the owner (a `permission-owner` contact with admin) approves, once, within 10 minutes; an agent never does. If the manifest moved or changed before the approval, nothing is trusted and the request reads `failed` with the reason. The turn gets `pending` with the request id.
+- Trust pins the manifest path and SHA-256 bytes in private host state. Missing, invalid, changed or removed manifests MUST NOT be callable through this exception. Untrust and uninstall revoke the record. IDs use the same normalization as manifest lookup. Mutations for one app MUST NOT rewrite or restore another app's trust; a concurrent trust operation cannot undo revocation of a different app.
+- A held turn may take only one literal `ravi apps run|show <id>` app command outside the sandbox, with the host's exact Ravi executable (the other exception, a literal non-`apps` Ravi CLI call, is defined in `runtime/providers/codex`). Assignment prefixes, operators, redirects, expansions, subshells, alternate executables and dynamic aliases MUST NOT qualify. Quoted literal arguments remain data.
+- The matcher MUST require the live turn's `use app:<id>` and store exposure, and recheck trust for every approval. Trust never grants app access, child capabilities or executable power. Human-bridge turns keep their own protocol.
+- The call keeps the held turn's credential. The existing router remains responsible for operation authorization, least-privilege child issuance, closed environment and shell-free argv. Protected executors still require their verified human and conversation authority.

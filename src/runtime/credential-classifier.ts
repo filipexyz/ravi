@@ -6,6 +6,7 @@ import type {
   RuntimeCredentialLimitDimension,
   RuntimeCredentialLimitPressure,
 } from "./credential-types.js";
+import { normalizeProviderResetEpochMs, parseProviderResetTextEpochMs } from "./credential-reset-time.js";
 import { isRuntimeProviderLoginStub } from "./provider-login-stub.js";
 import type { RuntimeProviderId } from "./types.js";
 
@@ -21,6 +22,16 @@ export interface RuntimeCredentialClassifierInput {
   headers?: Record<string, string | number | undefined>;
   requestId?: string;
   source?: RuntimeCredentialFailureSignal["source"];
+  /**
+   * Provider-reported reset of the limit that failed this attempt, from a
+   * structured provider event (Claude `rate_limit_event.resetsAt`). Epoch
+   * seconds or milliseconds; normalized here.
+   */
+  resetAt?: number;
+  /** Provider name of the limit window that failed (Claude `rateLimitType`). */
+  limitType?: string;
+  /** Clock for parsing reset times written in the provider notice. */
+  now?: number;
 }
 
 const REQUEST_LIMIT_HEADERS = ["x-ratelimit-limit-requests", "anthropic-ratelimit-requests-limit"];
@@ -38,6 +49,44 @@ const TOKEN_REMAINING_HEADERS = [
   "anthropic-ratelimit-output-tokens-remaining",
 ];
 
+const PROVIDER_CAPACITY_CODES = new Set([
+  "overloaded",
+  "overloaded_error",
+  "server_overloaded",
+  "serveroverloaded",
+  "model_capacity_exceeded",
+  "capacity_exceeded",
+  "flex_unavailable",
+  "flexunavailable",
+]);
+const TRANSIENT_RATE_LIMIT_CODES = new Set([
+  "rate_limit",
+  "rate_limit_error",
+  "rate_limit_exceeded",
+  "ratelimitexceeded",
+]);
+
+/** Only structural admission failures authorize provider-capacity retries. */
+export function isRuntimeProviderCapacityFailure(signal: RuntimeCredentialFailureSignal): boolean {
+  if (signal.kind !== "provider_overloaded" && signal.kind !== "rate_limited") return false;
+  if (
+    signal.httpStatus !== undefined &&
+    signal.httpStatus >= 400 &&
+    signal.httpStatus < 500 &&
+    signal.httpStatus !== 429
+  )
+    return false;
+  return (
+    signal.httpStatus === 429 ||
+    signal.httpStatus === 503 ||
+    signal.httpStatus === 529 ||
+    [signal.providerCode, signal.providerType].some((value) => {
+      const token = normalizeToken(value);
+      return token !== undefined && (PROVIDER_CAPACITY_CODES.has(token) || TRANSIENT_RATE_LIMIT_CODES.has(token));
+    })
+  );
+}
+
 export function classifyRuntimeCredentialFailure(
   input: RuntimeCredentialClassifierInput,
 ): RuntimeCredentialFailureSignal {
@@ -48,11 +97,32 @@ export function classifyRuntimeCredentialFailure(
   const message = input.message?.trim();
   const text = `${providerCode ?? ""} ${providerType ?? ""} ${message ?? ""}`.toLowerCase();
   const retryAfterMs = parseRetryAfterMs(headers["retry-after"]);
-  const resetAt = parseResetAt(headers);
+  const classified = classifyKind({
+    status,
+    providerCode,
+    providerType,
+    text,
+    provider: input.runtimeProvider,
+    rejectedWindow: input.limitType,
+    message,
+  });
+  // Reset evidence, strongest first: the provider's structured limit event,
+  // response headers, then the reset time written in the provider notice. The
+  // notice is read only for limit failures, so an unrelated error that happens
+  // to mention a time never sets a cooldown.
+  const isLimitFailure = classified.kind === "quota_exhausted" || classified.kind === "rate_limited";
+  const eventResetAt = isLimitFailure ? normalizeProviderResetEpochMs(input.resetAt) : undefined;
+  const resetAt =
+    eventResetAt ??
+    parseResetAt(headers) ??
+    (isLimitFailure ? parseProviderResetTextEpochMs(message, input.now ?? Date.now()) : undefined);
   const limitDimensions = extractLimitDimensions(headers);
+  const limitType = input.limitType?.trim();
+  if (isLimitFailure && limitType && eventResetAt !== undefined) {
+    limitDimensions.push({ name: limitType, remaining: 0, resetAt: eventResetAt });
+  }
   const rawHeaders = redactHeaders(headers);
 
-  const classified = classifyKind({ status, providerCode, providerType, text, provider: input.runtimeProvider });
   return {
     kind: classified.kind,
     confidence: classified.confidence,
@@ -114,6 +184,8 @@ function classifyKind(input: {
   providerType?: string;
   text: string;
   provider?: RuntimeProviderId;
+  rejectedWindow?: string;
+  message?: string;
 }): {
   kind: RuntimeCredentialFailureKind;
   confidence: RuntimeCredentialFailureConfidence;
@@ -131,6 +203,8 @@ function classifyKind(input: {
     input.status === 401 ||
     code === "authentication_error" ||
     type === "authentication_error" ||
+    // Claude Agent SDK `SDKAssistantMessageError` code.
+    code === "authentication_failed" ||
     isRuntimeProviderLoginStub(text, { provider: input.provider })
   ) {
     return { kind: "auth_invalid", confidence: "high", scope: "credential" };
@@ -139,20 +213,63 @@ function classifyKind(input: {
     input.status === 402 ||
     code === "billing_error" ||
     type === "billing_error" ||
-    text.includes("insufficient credits")
+    code === "account_on_hold" ||
+    text.includes("insufficient credits") ||
+    text.includes("insufficient balance")
   ) {
     return { kind: "billing_blocked", confidence: "high", scope: "account" };
   }
-  if (input.status === 429 || code === "rate_limit_error" || type === "rate_limit_error") {
+  // An SDK rejection for a subscription window is not a short capacity spike.
+  // Only match the provider notice itself, not quoted examples in diagnostics.
+  if (
+    input.provider === "claude" &&
+    (input.status === undefined || input.status === 429) &&
+    (!code || TRANSIENT_RATE_LIMIT_CODES.has(code)) &&
+    !text.includes("shared capacity") &&
+    (input.rejectedWindow === "five_hour" ||
+      input.rejectedWindow === "seven_day" ||
+      input.rejectedWindow === "seven_day_opus" ||
+      input.rejectedWindow === "seven_day_sonnet" ||
+      /^(?:Claude provider error \((?:rate_limit(?:_error)?|http_429)\):\s*)?you['’]ve hit your 5-hour limit(?:\s*·\s*resets?\b|$)/i.test(
+        input.message ?? "",
+      ))
+  ) {
+    return { kind: "quota_exhausted", confidence: "high", scope: "account" };
+  }
+  if ((input.status === 429 || (code && TRANSIENT_RATE_LIMIT_CODES.has(code))) && text.includes("shared capacity")) {
+    return { kind: "rate_limited", confidence: "high", scope: "provider" };
+  }
+  if (
+    code === "insufficient_quota" ||
+    code === "quota_exhausted" ||
+    code === "usagelimitexceeded" ||
+    (input.provider === "claude" && /\byou['’]ve hit your weekly limit\b/.test(text))
+  ) {
+    return { kind: "quota_exhausted", confidence: "high", scope: "account" };
+  }
+  if (
+    input.status === 429 ||
+    (code !== undefined && TRANSIENT_RATE_LIMIT_CODES.has(code)) ||
+    (type !== undefined && TRANSIENT_RATE_LIMIT_CODES.has(type)) ||
+    text.includes("out of extra usage")
+  ) {
     if (text.includes("quota") || text.includes("monthly") || text.includes("exceeded your current quota")) {
       return { kind: "quota_exhausted", confidence: "high", scope: "account" };
     }
     return { kind: "rate_limited", confidence: "high", scope: inferLimitScope(text) };
   }
+  if (code === "oauth_org_not_allowed") {
+    return { kind: "permission_denied", confidence: "high", scope: "organization" };
+  }
   if (input.status === 403 || code === "permission_error" || type === "permission_error") {
     return { kind: "permission_denied", confidence: "medium", scope: inferPermissionScope(text) };
   }
-  if (input.status === 529 || input.status === 503 || text.includes("overloaded")) {
+  if (
+    input.status === 529 ||
+    input.status === 503 ||
+    (code !== undefined && PROVIDER_CAPACITY_CODES.has(code)) ||
+    (type !== undefined && PROVIDER_CAPACITY_CODES.has(type))
+  ) {
     return { kind: "provider_overloaded", confidence: "high", scope: "provider" };
   }
   if (input.status && input.status >= 500) {
@@ -174,6 +291,15 @@ function classifyKind(input: {
   }
 
   return { kind: "unknown", confidence: "low", scope: "unknown" };
+}
+
+/** The host and the credential store must agree before a peer can retire a session. */
+export function isAccountWindow(signal: RuntimeCredentialFailureSignal): boolean {
+  return (
+    signal.confidence === "high" &&
+    (signal.scope === "account" || signal.scope === "credential") &&
+    (signal.kind === "quota_exhausted" || (signal.kind === "rate_limited" && signal.resetAt !== undefined))
+  );
 }
 
 function isRetryableByCredential(kind: RuntimeCredentialFailureKind, scope: RuntimeCredentialFailureScope): boolean {

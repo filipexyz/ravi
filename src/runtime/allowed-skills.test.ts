@@ -8,6 +8,9 @@ import {
   resolveAgentSkills,
 } from "./allowed-skills.js";
 import { isSkillAuthorizedForAgent } from "./skill-authorization.js";
+import { isAdminAll } from "./skill-capability-implication.js";
+import { dbReplaceLibraryPins } from "../library/pins-db.js";
+import { fakeSkill } from "../library/test-fixtures.js";
 
 function cap(permission: string, objectType: string, objectId: string): ContextCapability {
   return { permission, objectType, objectId, source: "test" };
@@ -101,6 +104,20 @@ describe("resolveAgentSkills — provider-agnostic core", () => {
       expect(resolved.allowlist).toContain("tasks");
       expect(resolved.allowlist).toContain("ravi-system:tasks");
     });
+
+    it("pins the baseline kit, solucoes included", () => {
+      expect(BASELINE_SYSTEM_SKILL_SLUGS).toEqual([
+        "ravi-system-sessions",
+        "ravi-system-tasks",
+        "ravi-system-specs",
+        "ravi-system-skill-creator",
+        "ravi-system-solucoes",
+      ]);
+      const resolved = resolveAgentSkills("agent-fresh", { capabilitiesOverride: [] });
+      expect(resolved.provenance.baseline).toContain("ravi-system-solucoes");
+      expect(resolved.allowlist).toContain("solucoes");
+      expect(resolved.allowlist).toContain("ravi-system:solucoes");
+    });
   });
 });
 
@@ -161,6 +178,32 @@ describe("resolveAgentSkills — custom grants integration", () => {
     expect(resolved.allowlist).not.toContain("ravi-system-permissions-manager");
   });
 
+  it("authorizes the baseline solucoes skill for a configured agent without a grant for it", () => {
+    dbUpsertSkillGrant({ agentId: "configured-builder", skillName: "gmail-pack" });
+
+    const resolved = resolveAgentSkills("configured-builder", { capabilitiesOverride: [] });
+    expect(resolved.hasConfiguration).toBe(true);
+    expect(resolved.allowlist).toContain("ravi-system-solucoes");
+    expect(isSkillAuthorizedForAgent("configured-builder", "ravi-system-solucoes")).toBe(true);
+    expect(isSkillAuthorizedForAgent("configured-builder", "solucoes")).toBe(true);
+  });
+
+  it("derives the slack, observers and meetings skills from their command groups", () => {
+    const resolved = resolveAgentSkills("agent-channels", {
+      capabilitiesOverride: [
+        cap("execute", "group", "slack"),
+        cap("execute", "group", "observers_rules"),
+        cap("read", "meetings.profiles", "list"),
+      ],
+    });
+    expect(resolved.allowlist).toContain("ravi-system-slack");
+    expect(resolved.allowlist).toContain("ravi-system-observers");
+    expect(resolved.allowlist).toContain("ravi-system-meetings");
+    expect(resolved.allowlist).not.toContain("ravi-system-whatsapp-manager");
+    expect(officialSkillImpliedByCapabilities([cap("execute", "group", "slack")], "ravi-system-slack")).toBe(true);
+    expect(officialSkillImpliedByCapabilities([cap("execute", "group", "slack")], "ravi-system-meetings")).toBe(false);
+  });
+
   it("does not treat a visible permissions skill as mutate:permissions:allow", () => {
     dbUpsertSkillGrant({ agentId: "visible-only", skillName: "ravi-system-permissions-manager" });
 
@@ -192,6 +235,78 @@ describe("resolveAgentSkills — custom grants integration", () => {
     const afterRevoke = resolveAgentSkills("jarvis-financ", { capabilitiesOverride: [] });
     expect(afterRevoke.hasConfiguration).toBe(false);
     expect(afterRevoke.allowlist).not.toContain("gmail-pack");
+  });
+
+  it("Library grants stay out of the allowlist and authorize only the Library item they name", () => {
+    dbUpsertSkillGrant({ agentId: "lib-only", skillName: "org:agenda" });
+    const libOnly = resolveAgentSkills("lib-only", { capabilitiesOverride: [] });
+    expect(libOnly.libraryGrants).toEqual(["org:agenda"]);
+    expect(libOnly.hasConfiguration).toBe(false);
+    expect(libOnly.allowlist).not.toContain("org:agenda");
+    expect(libOnly.provenance.fromGrants).not.toContain("org:agenda");
+
+    dbUpsertSkillGrant({ agentId: "lib-configured", skillName: "gmail-pack" });
+    dbUpsertSkillGrant({ agentId: "lib-configured", skillName: "org:agenda" });
+    expect(isSkillAuthorizedForAgent("lib-configured", "org/agenda", { capabilities: [] })).toBe(true);
+    expect(isSkillAuthorizedForAgent("lib-configured", "org/outra", { capabilities: [] })).toBe(false);
+    expect(isSkillAuthorizedForAgent("lib-configured", "org-agenda", { capabilities: [] })).toBe(false);
+    expect(
+      isSkillAuthorizedForAgent("lib-configured", "clinica/triagem", {
+        capabilities: [cap("use", "skill", "project:*")],
+      }),
+    ).toBe(true);
+  });
+
+  it("Library pins authorize their item and plugin skill for the pinned agent only, without configuring it", () => {
+    const item = fakeSkill({ slug: "tom-de-voz" }).item;
+    const before = resolveAgentSkills("pin-fresh", { capabilitiesOverride: [] });
+    dbReplaceLibraryPins({
+      consoleUrl: "https://console.test",
+      organizationId: "org-1",
+      installationId: "inst-1",
+      installationName: "macbook",
+      revision: "r1",
+      fingerprint: "f1",
+      pluginDir: null,
+      pins: [
+        {
+          agentId: "pin-fresh",
+          libraryId: "org:tom-de-voz",
+          ref: "org/tom-de-voz",
+          skillName: "org-tom-de-voz",
+          version: 1,
+          contentHash: item.contentHash,
+          externalAllowed: false,
+          item,
+        },
+        {
+          agentId: "pin-configured",
+          libraryId: "org:tom-de-voz",
+          ref: "org/tom-de-voz",
+          skillName: "org-tom-de-voz",
+          version: 1,
+          contentHash: item.contentHash,
+          externalAllowed: false,
+          item,
+        },
+      ],
+    });
+
+    const pinned = resolveAgentSkills("pin-fresh", { capabilitiesOverride: [] });
+    expect(pinned.hasConfiguration).toBe(before.hasConfiguration);
+    expect(pinned.libraryPins).toEqual(["org:tom-de-voz"]);
+    expect(pinned.allowlist).toContain("ravi-library:org-tom-de-voz");
+    expect(pinned.allowlist).toContain("ravi-library-org-tom-de-voz");
+    expect(pinned.allowlist).not.toContain("org-tom-de-voz");
+    expect(pinned.provenance.fromPins).toEqual(["ravi-library:org-tom-de-voz", "ravi-library-org-tom-de-voz"]);
+
+    dbUpsertSkillGrant({ agentId: "pin-configured", skillName: "gmail-pack" });
+    dbUpsertSkillGrant({ agentId: "pin-other", skillName: "gmail-pack" });
+    expect(isSkillAuthorizedForAgent("pin-configured", "org/tom-de-voz", { capabilities: [] })).toBe(true);
+    expect(isSkillAuthorizedForAgent("pin-configured", "ravi-library:org-tom-de-voz", { capabilities: [] })).toBe(true);
+    expect(isSkillAuthorizedForAgent("pin-configured", "org-tom-de-voz", { capabilities: [] })).toBe(false);
+    expect(isSkillAuthorizedForAgent("pin-other", "org/tom-de-voz", { capabilities: [] })).toBe(false);
+    expect(isSkillAuthorizedForAgent("pin-other", "ravi-library:org-tom-de-voz", { capabilities: [] })).toBe(false);
   });
 
   it("C-U/C1 — same skill granted to two agents does not duplicate the source; each agent sees it", () => {
@@ -229,5 +344,17 @@ describe("resolveAgentSkills — custom grants integration", () => {
     expect(isSkillAuthorizedForAgent("pi-agent", "ravi-system-sessions")).toBe(true);
     expect(isSkillAuthorizedForAgent("pi-agent", "ravi-system-whatsapp-manager")).toBe(false);
     expect(isSkillAuthorizedForAgent(undefined, "ravi-system-whatsapp-manager")).toBe(true);
+  });
+});
+
+describe("isAdminAll and a person held below the agent's break-glass", () => {
+  const admin = { permission: "admin", objectType: "system", objectId: "*" };
+
+  it("is true for the admin shortcut", () => {
+    expect(isAdminAll([admin])).toBe(true);
+  });
+
+  it("is false when the turn withholds admin from a person (deny_admin:system:*)", () => {
+    expect(isAdminAll([admin, { permission: "deny_admin", objectType: "system", objectId: "*" }])).toBe(false);
   });
 });

@@ -1,6 +1,21 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import { ContractError } from "./agent-contract.js";
-import { buildCliAuditPayload, runWithCliAudit, sanitizeCliAuditValue, wasContractErrorAudited } from "./audit.js";
+import { nats } from "../nats.js";
+import {
+  buildCliAuditPayload,
+  CALLER_PROCESS_COST_HEADERS,
+  CALLER_PROCESS_COST_MAX_MS,
+  callerProcessCostHeaders,
+  type CliAuditEventOptions,
+  type CliProcessCost,
+  cliProcessUptimeMs,
+  emitCliAuditEvent,
+  parseCallerDeclaredProcessCost,
+  readCliProcessCost,
+  runWithCliAudit,
+  sanitizeCliAuditValue,
+  wasContractErrorAudited,
+} from "./audit.js";
 
 function withForbiddenStdinAccess<T>(fn: () => T): T {
   const original = Object.getOwnPropertyDescriptor(process, "stdin");
@@ -64,7 +79,7 @@ describe("CLI audit outcomes", () => {
     let failure: unknown;
     try {
       await runWithCliAudit({ group: "demo", name: "boom", input: { json: true } }, () => {
-        throw new Error("private provider detail");
+        throw new Error("provider returned 401; token=PRIVATE_PROVIDER_DETAIL_8K2R");
       });
     } catch (error) {
       failure = error;
@@ -78,12 +93,19 @@ describe("CLI audit outcomes", () => {
     expect(failure).toMatchObject({ op: "demo boom", code: "UNHANDLED_ERROR", exitCode: 1 });
     expect(wasContractErrorAudited(failure as ContractError)).toBe(true);
     expect(output).toHaveLength(1);
-    expect(output[0]).not.toContain("private provider detail");
+    expect(output[0]).not.toContain("PRIVATE_PROVIDER_DETAIL_8K2R");
     expect(JSON.parse(output[0] ?? "{}")).toMatchObject({
       success: false,
       op: "demo boom",
-      error: { code: "UNHANDLED_ERROR", message: "Command failed unexpectedly." },
+      error: {
+        code: "UNHANDLED_ERROR",
+        message: "demo boom failed: provider returned 401; token=[redacted:token]",
+        retryable: false,
+        cause: "provider returned 401; token=[redacted:token]",
+        context: { operation: "demo boom" },
+      },
     });
+    expect(output[0]).not.toContain("requestId");
   });
 
   it("maps sqlite capacity failures to SQLITE_CAPACITY instead of UNHANDLED_ERROR", async () => {
@@ -338,6 +360,238 @@ describe("CLI audit redaction", () => {
       }
     } finally {
       process.argv.splice(0, process.argv.length, ...originalArgv);
+    }
+  });
+});
+
+describe("emitCliAuditEvent and the lazily opened NATS connection", () => {
+  const command: CliAuditEventOptions = {
+    group: "_root",
+    name: "setup",
+    tool: "root_setup",
+    status: "completed",
+    outcome: "succeeded",
+  };
+
+  /** Runs the emitter with `nats` spied and the suppression variable set (or unset) the way the test asks. */
+  async function emitWith(suppress: string | undefined, options: CliAuditEventOptions) {
+    const previous = process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    if (suppress === undefined) delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    else process.env.RAVI_SUPPRESS_AUDIT_EVENTS = suppress;
+    const emit = spyOn(nats, "emit").mockResolvedValue(undefined);
+    const close = spyOn(nats, "close").mockResolvedValue(undefined);
+    try {
+      await emitCliAuditEvent(options);
+      return { emitted: emit.mock.calls.map((call) => call[0]), closed: close.mock.calls.length };
+    } finally {
+      emit.mockRestore();
+      close.mockRestore();
+      if (previous === undefined) delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+      else process.env.RAVI_SUPPRESS_AUDIT_EVENTS = previous;
+    }
+  }
+
+  it("publishes the audit event and closes the lazy connection when audit is on", async () => {
+    const { emitted, closed } = await emitWith(undefined, { ...command, closeLazyConnection: true });
+
+    expect(emitted).toEqual(["ravi._cli.cli._root.setup"]);
+    expect(closed).toBe(1);
+  });
+
+  it("still closes the lazy connection when audit events are suppressed, without publishing one", async () => {
+    // A command that connected lazily (a `ravi.config.changed` notification, say) stays alive on its open socket
+    // after it printed its result unless the wrapper closes the connection, with or without the audit event.
+    const { emitted, closed } = await emitWith("1", { ...command, closeLazyConnection: true });
+
+    expect(emitted).toEqual([]);
+    expect(closed).toBe(1);
+  });
+
+  it("neither publishes nor closes when audit is suppressed and the command did not ask to close", async () => {
+    const { emitted, closed } = await emitWith("1", command);
+
+    expect(emitted).toEqual([]);
+    expect(closed).toBe(0);
+  });
+});
+
+describe("process cost in the CLI audit event", () => {
+  const completed: CliAuditEventOptions = {
+    group: "tasks",
+    name: "list",
+    input: { limit: "5" },
+    status: "completed",
+    outcome: "succeeded",
+    durationMs: 12,
+  };
+  const cost = { startupMs: 412, cpuUserMs: 903, cpuSystemMs: 127 };
+  const costKeys = ["cpuSystemMs", "cpuUserMs", "startupMs"];
+
+  it("adds the three numbers it was given to a completed event, and no other field", () => {
+    const without = buildCliAuditPayload(completed);
+    const withCost = buildCliAuditPayload({ ...completed, processCost: cost });
+
+    expect(withCost).toMatchObject(cost);
+    expect(
+      Object.keys(withCost)
+        .filter((key) => !(key in without))
+        .sort(),
+    ).toEqual(costKeys);
+    // `timestamp` and `cliInvocation` carry a clock and a random id, so they differ between any two payloads.
+    for (const key of Object.keys(without).filter((key) => key !== "timestamp" && key !== "cliInvocation")) {
+      expect(withCost[key]).toEqual(without[key]);
+    }
+    // Zero is a measurement too.
+    const zeros = { startupMs: 0, cpuUserMs: 0, cpuSystemMs: 0 };
+    expect(buildCliAuditPayload({ ...completed, processCost: zeros })).toMatchObject(zeros);
+  });
+
+  it("publishes no process cost when none was given, or when the event is not a completed one", () => {
+    for (const payload of [
+      buildCliAuditPayload(completed),
+      buildCliAuditPayload({ ...completed, status: "started", processCost: cost }),
+      buildCliAuditPayload({ ...completed, status: undefined, processCost: cost }),
+    ]) {
+      expect(Object.keys(payload).filter((key) => costKeys.includes(key))).toEqual([]);
+    }
+  });
+
+  it("publishes none of the three numbers when one of them is not a non-negative whole number", () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
+      for (const key of costKeys) {
+        const payload = buildCliAuditPayload({ ...completed, processCost: { ...cost, [key]: bad } });
+        expect(Object.keys(payload).filter((name) => costKeys.includes(name))).toEqual([]);
+      }
+    }
+  });
+
+  it("gives 1234, 76 and 8 ms for an uptime of 1.234 s, 76 000 µs of user and 8 000 µs of system CPU time", () => {
+    // The clocks of the process are stubbed with known native values: `process.uptime()` is in seconds and
+    // `process.cpuUsage()` in microseconds. A reader that kept a native unit, or took one counter for the other,
+    // gives other numbers.
+    const uptime = spyOn(process, "uptime").mockReturnValue(1.234);
+    const cpuUsage = spyOn(process, "cpuUsage").mockReturnValue({ user: 76_000, system: 8_000 });
+    try {
+      expect(cliProcessUptimeMs()).toBe(1234);
+      expect(readCliProcessCost(cliProcessUptimeMs())).toEqual({ startupMs: 1234, cpuUserMs: 76, cpuSystemMs: 8 });
+    } finally {
+      uptime.mockRestore();
+      cpuUsage.mockRestore();
+    }
+  });
+
+  it("reads the uptime and the CPU time of this process as non-negative whole numbers of milliseconds", () => {
+    const before = cliProcessUptimeMs();
+    const read = readCliProcessCost(before);
+    const after = cliProcessUptimeMs();
+
+    expect(Number.isSafeInteger(before) && before >= 0).toBe(true);
+    expect(after).toBeGreaterThanOrEqual(before);
+    expect(Object.keys(read).sort()).toEqual(costKeys);
+    expect(read.startupMs).toBe(before);
+    for (const value of [read.cpuUserMs, read.cpuSystemMs]) {
+      expect(Number.isSafeInteger(value) && value >= 0).toBe(true);
+    }
+  });
+});
+
+describe("process cost a caller declares to the gateway", () => {
+  const completed: CliAuditEventOptions = {
+    group: "tasks",
+    name: "list",
+    input: { limit: "5" },
+    status: "completed",
+    outcome: "succeeded",
+    durationMs: 12,
+  };
+  const cost = { startupMs: 412, cpuUserMs: 903, cpuSystemMs: 127 };
+  const names = Object.values(CALLER_PROCESS_COST_HEADERS);
+
+  it("writes a cost as three headers and reads the same three numbers back, from zero to the ceiling", () => {
+    expect(callerProcessCostHeaders(cost)).toEqual({
+      "x-ravi-cli-startup-ms": "412",
+      "x-ravi-cli-cpu-user-ms": "903",
+      "x-ravi-cli-cpu-system-ms": "127",
+    });
+    expect(CALLER_PROCESS_COST_MAX_MS).toBe(3_600_000);
+    for (const value of [cost, { startupMs: 0, cpuUserMs: 0, cpuSystemMs: 0 }, { ...cost, cpuUserMs: 3_600_000 }]) {
+      expect(parseCallerDeclaredProcessCost(new Headers(callerProcessCostHeaders(value)))).toEqual(value);
+    }
+  });
+
+  it("reads no declaration when one of the three headers is missing, malformed, over the ceiling or sent twice", () => {
+    const valid = callerProcessCostHeaders(cost);
+    const forged = [
+      "-1",
+      "NaN",
+      "Infinity",
+      "3600001",
+      "99999999999999999999999",
+      "abc",
+      "",
+      "1.5",
+      "1e3",
+      "0x10",
+      "+5",
+      "007",
+      "5 5",
+      "5;rm",
+    ];
+    for (const name of names) {
+      const missing = new Headers(valid);
+      missing.delete(name);
+      expect(parseCallerDeclaredProcessCost(missing)).toBeUndefined();
+
+      const twice = new Headers(valid);
+      twice.append(name, valid[name] as string);
+      expect(twice.get(name)).toBe(`${valid[name]}, ${valid[name]}`);
+      expect(parseCallerDeclaredProcessCost(twice)).toBeUndefined();
+
+      for (const value of forged) {
+        const headers = new Headers(valid);
+        headers.set(name, value);
+        expect(parseCallerDeclaredProcessCost(headers)).toBeUndefined();
+      }
+    }
+    expect(parseCallerDeclaredProcessCost(new Headers())).toBeUndefined();
+  });
+
+  it("writes no header when there is no cost or one of its numbers is not one the gateway accepts", () => {
+    expect(callerProcessCostHeaders(undefined)).toEqual({});
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, 3_600_001]) {
+      for (const key of Object.keys(cost)) {
+        expect(callerProcessCostHeaders({ ...cost, [key]: bad })).toEqual({});
+      }
+    }
+  });
+
+  it("puts a declared cost on a completed event under one name of its own, and changes no other field", () => {
+    const without = buildCliAuditPayload(completed);
+    // The object handed over has a fourth property. Only the three numbers may reach the event.
+    const handed = { ...cost, cwd: "/a/path/of/the/caller" } as CliProcessCost;
+    const declared = buildCliAuditPayload({ ...completed, callerDeclaredProcessCost: handed });
+
+    expect(declared.callerDeclaredProcessCost).toEqual(cost);
+    expect(Object.keys(declared).filter((key) => !(key in without))).toEqual(["callerDeclaredProcessCost"]);
+    // `timestamp` and `cliInvocation` carry a clock and a random id, so they differ between any two payloads.
+    for (const key of Object.keys(without).filter((key) => key !== "timestamp" && key !== "cliInvocation")) {
+      expect(declared[key]).toEqual(without[key]);
+    }
+    expect(declared.durationMs).toBe(12);
+  });
+
+  it("puts no declared cost on an event that is not a completed one, or when a number is out of bounds", () => {
+    const payloads = [
+      buildCliAuditPayload({ ...completed, status: "started", callerDeclaredProcessCost: cost }),
+      buildCliAuditPayload({ ...completed, status: undefined, callerDeclaredProcessCost: cost }),
+    ];
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, 3_600_001]) {
+      for (const key of Object.keys(cost)) {
+        payloads.push(buildCliAuditPayload({ ...completed, callerDeclaredProcessCost: { ...cost, [key]: bad } }));
+      }
+    }
+    for (const payload of payloads) {
+      expect("callerDeclaredProcessCost" in payload).toBe(false);
     }
   });
 });

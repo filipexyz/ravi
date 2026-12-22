@@ -142,3 +142,4 @@ Implementation is not complete until:
 - sessions/routes/events can carry resolved identity metadata without becoming identity source of truth
 - sessions can represent multiple participating contacts without overwriting actor identity
 - every removed runtime surface is absent from contact service read/write paths
+- contact policy events (`policy.*`, `profile.tag_added|removed`) written from a runtime turn carry the verified actor (`src/cli/contact-policy-actor.test.ts`: person turn, relay, agent-only turn, terminal, forged env)

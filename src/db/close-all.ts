@@ -10,7 +10,9 @@ import { close as closeChatDb } from "../db.js";
 import { closeContacts } from "../contacts.js";
 import { closeCredentialsDb } from "../credentials/store.js";
 import { closeDevinDb } from "../devin/store.js";
+import { closeVoiceDb } from "../voice/store.js";
 import { closeInsightsDb } from "../insights/insight-db.js";
+import { closeKnowledgeDb } from "../knowledge/store/db.js";
 import { closeSessionAdapterStore } from "../adapters/adapter-db.js";
 import { closeSessionStore } from "../router/sessions.js";
 import { closeRouterDb } from "../router/router-db.js";
@@ -35,20 +37,21 @@ const CLOSE_STEPS: CloseStep[] = [
   { name: "credentials", close: closeCredentialsDb },
   { name: "chat", close: closeChatDb },
   { name: "devin", close: closeDevinDb },
+  { name: "voice", close: closeVoiceDb },
   { name: "insights", close: closeInsightsDb },
+  { name: "knowledge", close: closeKnowledgeDb },
   { name: "router", close: closeRouterDb },
 ];
 
-export function closeAllRaviDbs(): void {
-  for (const step of CLOSE_STEPS) {
+export function closeAllRaviDbs(steps: readonly CloseStep[] = CLOSE_STEPS): void {
+  const failures: Error[] = [];
+  for (const step of steps) {
     try {
       step.close();
-    } catch (err) {
-      log.error("failed to close db handle", {
-        db: step.name,
-        error: err instanceof Error ? err.message : String(err),
-      });
+    } catch (cause) {
+      failures.push(new Error(`Database ${step.name} failed to close`, { cause }));
     }
   }
+  if (failures.length) throw new AggregateError(failures, "Ravi database shutdown failed", { cause: failures[0] });
   log.info("all ravi db handles closed");
 }

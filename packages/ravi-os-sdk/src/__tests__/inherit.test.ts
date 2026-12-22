@@ -138,6 +138,15 @@ describe("inherit env resolution", () => {
     );
     expect(resolveInheritedContextKey({ RAVI_CONTEXT_KEY: " rctx_parent " })).toBe("rctx_parent");
   });
+
+  it("drops trailing slashes from the base URL in linear time", () => {
+    expect(resolveInheritedBaseUrl({}, "http://ravi.test/api///")).toBe("http://ravi.test/api");
+    expect(resolveInheritedBaseUrl({}, "http://ravi.test/")).toBe("http://ravi.test");
+    const started = performance.now();
+    expect(() => resolveInheritedBaseUrl({}, `x${"/".repeat(200_000)}a`)).toThrow(/invalid Ravi gateway URL/);
+    expect(resolveInheritedBaseUrl({}, `http://ravi.test/a${"/".repeat(200_000)}`)).toBe("http://ravi.test/a");
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });
 
 function jsonResponse(body: unknown, status = 200): Response {

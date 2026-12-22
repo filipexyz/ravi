@@ -10,6 +10,8 @@ owners:
   - ravi-dev
 applies_to:
   - src/cli
+  - src/cloud-auth/client.ts
+  - src/cloud-auth/turn-actor.ts
   - ravi login
   - ravi whoami
   - ravi logout
@@ -67,7 +69,7 @@ ravi login --console https://console.ravi.bot
 ravi whoami
 ravi logout
 ravi projects list
-ravi projects link <project>
+ravi projects create <slug> --execute
 ravi artifacts publish <artifact-id-or-path> --project <project>
 ```
 
@@ -98,7 +100,17 @@ The CLI SHOULD implement a browser/device OAuth flow:
 2. Start provider login using public client metadata.
 3. Display the complete verification URL (with `user_code`) and the user code
    when provided.
-4. Poll or receive completion according to the provider flow.
+4. Poll or receive completion according to the provider flow. While polling,
+   keep the same device code and retry `AUTH_PENDING`, `RATE_LIMITED`, and
+   `SERVER_UNAVAILABLE` until the login timeout. `AUTH_PENDING` waits the
+   configured poll interval. `RATE_LIMITED` and `SERVER_UNAVAILABLE` wait with
+   exponential backoff and jitter, and wait at least as long as a positive
+   `Retry-After` when the response exposes one. Any other auth error stops the
+   poll immediately, and so does a `SERVER_UNAVAILABLE` that reports an auth
+   misconfiguration (`invalid_client`, missing client or endpoint). Once the
+   provider grants a token, retries reuse it and only repeat the Console
+   exchange, because the device code is single-use. Reaching the timeout stops
+   further retries.
 5. Send the provider access token to the Console exchange endpoint.
 6. Store only Ravi-owned CLI credentials returned by Console.
 7. Use Ravi CLI access token for API requests.
@@ -158,20 +170,29 @@ macOS.
   on disk. Those stay on the `link.ravi.so` Worker.
 - Console session JWTs are not provider tokens. They are Ravi-owned CLI
   credentials for Console/Link as that Console user.
-- There is no operator JWT fallback for user-scoped connector tools. If a turn
-  has a bound `consoleUserId`, those tools MUST use that user's stored
-  session (or fail). They MUST NOT silently use the installation operator
-  session. Full user-scoped connector vault on the Worker is a follow-up.
+- Connector tools use only the active `ravi login` session, and only for the
+  operator's own turns: the terminal, the operator's own direct chat (a
+  contact whose `consoleUserId` is the active user), and routines the
+  operator owns (`cli/connectors`). Every other turn fails closed with exit 3
+  before any remote call. They MUST NOT use the operator session for anyone
+  else's turn, and MUST NOT borrow another user's stored session, even for a
+  contact linked to that user.
 
 The CLI MAY cache non-secret metadata such as:
 
 - Console base URL;
 - user id/email/display name;
 - organization id/name;
-- local installation id;
+- local installation id, which MUST be the Console's `localInstallation.id`
+  from the exchange, refresh or `/api/cli/me` response (a locally generated
+  id is replaced on the next `/me`);
 - token expiry;
 - granted scopes;
 - TTL'd actor-binding IDs (contact, consoleUserId, orgId).
+
+`ravi login` sends `installation.machineFingerprint` from a random key kept at
+`<stateDir>/cloud-auth/installation-key` (mode 0600, survives logout), so the
+Console reuses the same installation when the same user logs in again.
 
 ## Token Handling
 
@@ -184,6 +205,115 @@ the server returns an auth-expired response.
 
 If refresh fails with revoked, reused, or invalid credentials, the CLI MUST
 delete local credentials and require `ravi login`.
+
+### One Refresh Per Machine
+
+The Console rotates the refresh token on every use and revokes the whole CLI
+session when an already used token comes back after its two-minute race grace.
+Every local process (daemon, channel runner, apps, one-off commands) holds the
+same login, often in memory for hours, so a refresh MUST be single-flight per
+machine (`refreshCredentialsForStore`, `src/cloud-auth/client.ts`):
+
+- every refresh MUST run under the file lock `<state>/cloud-auth/refresh.lock`
+  (`withCloudRefreshLock`, `src/cloud-auth/refresh-lock.ts`), shared by all
+  local processes; the holder touches the lock file while it refreshes, so a
+  live holder is never judged stale by age; a lock whose holder is gone or that
+  stopped being touched past the stale limit is broken without ever taking a
+  live lock away;
+- under the lock the refresh MUST read the stored login again; when it is the
+  same login (installation and user) with a different refresh token, another
+  process already rotated it, and that login MUST be used as it is (or refreshed
+  from its newer token when its access token is about to expire). A process
+  MUST NOT send a refresh token the store has already replaced;
+- a refusal MUST delete the stored login only when the store still holds the
+  refused token; when the store holds a newer login, that login is returned and
+  nothing is deleted;
+- the Console's race answer (409 `AUTH_PENDING`) MUST reach the caller as
+  retryable, saying the newest stored login is used on retry;
+- a refusal that loses the login (`AUTH_EXPIRED`, `AUTH_REQUIRED`,
+  `INSTALLATION_REVOKED`, `CREDENTIALS_INVALID`) MUST say it is not retryable,
+  why the login was lost and the cause, and point to the owner's approval of a
+  new login, never to a terminal.
+
+### Lost Login Notice
+
+When a refusal loses the login, the CLI MUST record it in
+`<state>/cloud-auth/login-lost.json` (code, time, user id, user email,
+organization; no token). The first refusal records the loss; later refusals
+(other processes that still held the login) MUST keep that record, so one loss
+is one notice. Any successful write of credentials (a new login, a refresh)
+MUST remove the record.
+
+The daemon sweep (`runCloudLoginOwnerAlert`,
+`src/signals/watch/cloud-login-owner-alert.ts`) MUST tell the owner in their own
+direct chat once per recorded loss, whether signals are on or off, trying the
+owner's chats in order; an unconfirmed delivery is not marked, so the next
+sweep tries again. The owner MUST NOT need a terminal: the notice says what
+stopped and that the Ravi resumes on its own, and carries a device-login
+approval link (`startChatRelogin`, `src/cloud-auth/chat-relogin.ts`, on top of
+`startCloudLogin`). The approved login is stored only when the approving
+Console account is the one that was lost; another account stores nothing, and
+a loss record that names no account (no user id, no email) gets no link at all
+(fail closed). So that case does not happen in practice, every stored login
+that names an account is remembered in `<state>/cloud-auth/last-identity.json`
+(no token), and a loss of a login stored without identity is recorded with that
+last known account of the same Console. The approval a daemon waits on is kept
+in `<state>/cloud-auth/relogin-pending.json` (user-only; it holds the device
+code, never sent to chat or logs) until the link expires, so a daemon that
+restarts keeps waiting on the link the owner already has and an approval after
+the restart still restores the login, with no second link. "Another account" is reported only when that account check
+refused the login; any other refusal reaches the owner with its real cause.
+The owner hears how it ended (restored, wrong account, expired, failed); a link
+that did not restore the login is followed by a new one an hour later. When a
+link is sent, the next one is held only for the link's validity plus five
+minutes, written at send time, so a daemon restart that drops the pending
+approval does not hold the next link for hours. Only when no link can be made does the notice name
+`ravi login` on the machine, with the reason. The core picks the owner's
+targets; channel adapters only deliver.
+
+## Person Of The Turn
+
+Authenticated Console calls (`ConsoleApiClient.requestJson` with an access
+token) MUST carry `x-ravi-actor-contact: <contactId>` when the runtime turn
+running the CLI was written by a resolved contact other than the operator, so
+Console credits the write to that person through this installation's
+`ravi link` binding (`console/ravi-link`, "Acting As The Person Of The Turn").
+
+- The contact MUST come from the turn classification of
+  `src/access/actor.ts` (`resolveAccessActor`), which reads the daemon's own
+  record of the turn through `RAVI_CONTEXT_KEY`, or the context the daemon
+  gateway runs the command under (the daemon's own environment has no
+  `RAVI_CONTEXT_KEY`). The CLI MUST NOT take it from `RAVI_CONTACT_ID`, a
+  flag or any other value the agent's shell can change.
+- The operator's own turns, routines the operator owns, turns Ravi cannot
+  attribute and calls outside a runtime turn MUST send no header: Console
+  then acts as the `ravi login` user.
+- A turn another turn produced (a session relay, a Slack thread bootstrap,
+  report or return) whose producing turn acted for a contact MUST send that
+  contact, read from the daemon's record of the producing context
+  (`relayCallerContactId`). Verified work handoffs preserve a human runtime
+  actor under `contacts/identity-graph/message-session-attribution`; the
+  forwarding agent remains producer provenance. Notifications keep their
+  agent actor and existing local refusals. A contact's request MUST NOT gain
+  the operator's account by being relayed; a requester verified as the
+  operator follows the ordinary operator classification.
+- `/api/cli/auth/**` and `/api/cli/me` MUST NOT carry it.
+- A failure to classify the turn MUST NOT fail the call; it sends no header.
+
+Console decides who acts. With no active binding approved by that person,
+reads keep the operator and writes are refused with `ACTOR_NOT_LINKED`; a
+person who is not an active member of the session's organization gets
+`PROJECT_ACCESS_DENIED` on writes.
+
+When a call that named a contact gets `ACTOR_NOT_LINKED` (outside
+`/api/cli/link/**`), the client MUST start that person's `ravi link`
+(`cli/ravi-link`, "Started By A Refusal") before failing, and the error MUST
+carry `details.linkFlow`: `awaiting_dm | dm_sent | already_linked |
+unavailable`. Every surface (the CLI envelope, the gateway relay, the access
+commands) MUST word the refusal from that value with local copy, exit 3,
+with `suggestedAction` and a PT-BR `chatLinePt` for the person: "me chama na
+DM" for `awaiting_dm` and `unavailable`, "te mandei um link no privado" for
+`dm_sent`, a single retry for `already_linked`.
 
 ## Artifact Publish Contract
 
@@ -215,6 +345,83 @@ specifies them.
 
 The CLI SHOULD map server errors into stable local messages and exit codes.
 
+CloudAuthError message text is not a public diagnostic: it may contain the
+Console or auth provider's response body. The public message and cause MUST
+use the local catalog or the existing typed local projections (connector-turn
+copy, TurnRefusalError, link flow, sanitized PAYLOAD_INVALID and Pages domain
+setup, and the Console refusal below). Discarded opaque text MUST be marked as
+[redacted:provider.body], without echoing body content, PII or arbitrary remote
+details.
+
+A Console refusal that names its reason is an addition to that, never a
+replacement: the Console response body stays discarded and the cause STILL ends
+with the [redacted:provider.body] marker. For a response that carried an HTTP
+status and is PAYLOAD_INVALID, PROJECT_ACCESS_DENIED, ORG_ACCESS_DENIED,
+PUBLISH_NOT_ALLOWED, CONFLICT or NOT_FOUND, `error.details` MAY carry a choice
+among values Ravi owns, each checked by `src/cli/console-refusal.ts`: `reason`
+MUST be a key of the reason catalog (any other reason drops the whole refusal
+and the response reads as a refusal with no issue made from its message and the
+marker present, see below),
+`field` one of a closed list of input names, `requiredRole` one of a fixed list.
+A field or role outside its list is omitted and the reason stays. The example
+is NEVER read from the Console: Ravi writes it per reason. Prose from the
+Console (a `rule` sentence) NEVER crosses, and a missing project, one the caller
+may not see and a hidden one read as one sentence. A response that names a reason Ravi does not know
+(a newer Console) is still a refusal, wherever and however the Console writes the
+reason: any non-blank string, of any length and any characters, in `details.reason`,
+`error.reason` or at the top level (the client carries that fact as
+`consoleNamedReason`). It reads as the catalog copy of its code, or for
+PAYLOAD_INVALID as the unknown-reason title, with no issue made from its message and
+the marker present. The decision that a response is a Console refusal is a STAMP, not
+a phrase: the contract envelope carries `consoleRefusal: true`, and the remote
+gateway reader keeps the title the CLI wrote, for every refusal code, whatever
+structured issues come with it (an issue names the field, it never replaces the
+refusal). The text of a stamped title still passes the reader's guards (one line,
+bounded, no key, no provider dump). A phrase of the catalog quoted in a message that
+carries no stamp changes nothing. The stamp is written only by the CLI: it is read on the
+six refusal codes alone (one list shared by the producer and the reader), it is exactly the
+boolean `true` on the local envelope (it is not a control field copied from `details`), a
+`details` object that came from a Console response never carries it (`CloudAuthError`
+drops it), and the Bases adapter keeps the shared projection's title when the stamp is
+present. The Library conflict is the one adapter that keeps the Console's own words: when
+this side has no copy sentence for the reason (`libraryConflictCopy` returns no `message`;
+that is every reason outside `stale_base`, `unchanged`, `slug_taken_in_org`,
+`slug_taken_in_project`, `slug_reserved`, `proposal_closed`, `not_published`,
+`agent_out_of_scope`, `no_installation`, `same_installation`, `not_accepting`,
+`too_many_open`, `not_pending` and `not_open`, a reason
+of the shared catalog such as `slug_unavailable` included) and the sanitized Console message
+is usable, the title is the Console's, and the stamp does not travel with that envelope, so the
+gateway reads it exactly as it always did. When the reason has a copy sentence the title is
+the CLI's own and the stamp stays; when the Console message is not usable the title is the
+shared projection's and the stamp stays. The wrappers that rebuild a
+`CloudAuthError` keep `consoleNamedReason` and `consoleCode`. The message of the HTTP
+response is never the title of a STAMPED refusal, nor a source of its issues, nor a
+reason to omit its marker (a response message can start with any prefix the local
+sanitizer trusts, "Console request failed." included). The one place where the
+Console's words are the title is the Library CONFLICT with no copy sentence on this
+side, described above, and that refusal carries no stamp.
+The issues carry the field (next to the structured issues the response carried)
+and the next step names the example or the role. An
+error built on this machine (no HTTP status) is never presented as a Console
+refusal. A Console that names no reason keeps exactly today's copy (the catalog copy, or the
+sanitized PAYLOAD_INVALID message); a
+Console that already sends `details.reason` (such as `missing_scope`) gets the
+reason added to the message from the first install.
+
+The diagnostic context MUST retain the operation, provider console, the cloud
+code and a valid HTTP status when supplied. A nested ContractError MAY retain
+its already normalized cause and allowlisted context. Nested CloudAuthErrors
+MUST be normalized through this same catalog boundary with a finite depth and
+cycle guard. Untyped network/fetch causes have no public provenance in this
+contract and MUST use the opaque marker; this projection does not claim to
+preserve their full internal cause chain.
+
+Only the local TurnRefusalError class authorizes refusalReason, jobId and
+ownerPrincipal controls. A remote ACTOR_UNKNOWN with lookalike details MUST
+keep the local catalog copy and MUST NOT introduce those controls or text
+through cause. PAYLOAD_INVALID path redaction MUST apply equally to message,
+cause and validation issues.
+
 Recognized auth/publish errors include:
 
 - `AUTH_REQUIRED`
@@ -225,6 +432,7 @@ Recognized auth/publish errors include:
 - `PROJECT_ACCESS_DENIED`
 - `PUBLISH_NOT_ALLOWED`
 - `PAYLOAD_INVALID`
+- `CONSOLE_PAYMENT_REQUIRED` — the Console answered HTTP 402: a plan, payment or project limit, never an input error. The status decides it, BEFORE the body is read, on every Console path (the JSON client, the byte reads, the OAuth device endpoint and the authority reader), and the error is built from local data only: code, message and exit are the catalog's, so a body that is cut, empty or not JSON changes nothing. Of the body at most one TOKEN is kept: its code (`error.code`, `code` or a string `error`), and only when it equals an entry of a fixed local list (today `cloud_credits_insufficient`, kept as `consoleCode` `CLOUD_CREDITS_INSUFFICIENT` so `ravi cloud` still answers with its credits refusal and top-up action). Prose, `message`, `issues`, `error_description`, a `requestId` and the `Retry-After` header are never copied (no `retryAfterMs`), so no Console text reaches the message, the log or the envelope; a body naming another code on a 402 changes nothing. A body that names `CONSOLE_PAYMENT_REQUIRED` on another status is an unknown code and the status decides (429 stays `RATE_LIMITED`, 503 stays `SERVER_UNAVAILABLE`). The 402 does not carry the Console refusal projection (`consoleRefusal`). Not retryable; a refresh that meets a 402 keeps the login and reports no login loss. The suggested action points the operator to the Console and never says to correct the command input. Pages does not reclassify it by its text. Any other 4xx without a Console code of its own is mapped by its status (see the status table of the client) and stays `PAYLOAD_INVALID` when none applies; the Ravi Link client keeps its own status table.
 - `RATE_LIMITED`
 - `SERVER_UNAVAILABLE`
 - `HOST_UNREACHABLE` — Console HTTPS failed from a provider sandbox. The host CLI can still reach Console. This is not a generic Console outage and MUST NOT be inferred from unused runtime providers such as `pi`.
@@ -235,6 +443,9 @@ safe error code.
 ## Acceptance Criteria
 
 - `ravi login` can link a local CLI without storing provider or browser secrets.
+- `ravi login` polling retries rate limits and temporary Console outages on the
+  same device code, and still fails closed on timeout and non-retryable auth
+  errors.
 - `ravi login` human output and `--json` expose
   `https://<console>/cli/authorize?user_code=<CODE>` as the URL to open whenever
   a device `user_code` exists. The bare `/cli/authorize` URL is never the link

@@ -42,6 +42,7 @@ Emoji reactions MAY exist as a compatibility fallback, but they MUST NOT be the 
 - Emoji reaction presence MUST be explicit opt-in only, not automatic fallback.
 - Slack API errors from native status MUST NOT automatically fall back to reaction presence.
 - Legacy reaction cleanup MAY be performed by an explicit maintenance operation, but normal native status clear MUST NOT render or mutate reaction state by default.
+- Runtime activity MUST NOT set the same native status again on the same anchor within 60 s unless the app posted or edited a message in that conversation since: each `setStatus` restarts the status animation, and the platform keeps the status between posts. A renewal after a post MUST never be skipped.
 - Before activating a new Slack status for a session, Ravi MUST clear recent prior status anchors known for that same session and chat/thread. This cleanup MUST be idempotent because interrupted turns and compacted runtime turns can emit terminal clears before Slack has visibly removed the old status.
 - After delivery reanchors active status to an outbound message, later runtime activity for the same session and chat/thread MUST renew that outbound anchor. It MUST NOT move status back to an inbound user message while a matching outbound anchor is known.
 - Terminal runtime events MUST clear the active Slack status without forgetting the last outbound anchor. A delivered outbound message that is observed after terminal cleanup MUST still become the preferred anchor for the next runtime activity in the same session and chat/thread.

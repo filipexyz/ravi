@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
+  emitPermissionDeniedAudit,
   flushPermissionAuditEvents,
   listPermissionDenials,
   recordAndEmitPermissionDenial,
@@ -117,6 +118,7 @@ describe("permission denials", () => {
         agentId: "worker",
         denied: "ravi",
         command,
+        blockType: "bash_executable_missing_grant",
       },
     });
     await flushPermissionAuditEvents();
@@ -142,6 +144,7 @@ describe("permission denials", () => {
         agentId: "worker",
         denied: "tool:Bash",
         reason: "missing tool grant",
+        blockType: "tool_missing_grant",
       },
     });
     await flushPermissionAuditEvents();
@@ -183,6 +186,7 @@ describe("permission denials", () => {
         agentId: null,
         denied: "read:agents:list",
         reason: "permission_denied",
+        blockType: "sdk_gateway_command_permission_denied",
       },
     });
     await flushPermissionAuditEvents();
@@ -200,5 +204,87 @@ describe("permission denials", () => {
         }),
       },
     ]);
+  });
+
+  it("keeps Ravi's category in the ledger and on the event while the reason stays redacted", async () => {
+    delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    const reason = "Permission denied: agent:worker cannot redirect output to files (/Users/someone/.ssh/config)";
+
+    const denial = recordAndEmitPermissionDenial({
+      subjectType: "agent",
+      subjectId: "worker",
+      relation: "use",
+      objectType: "tool",
+      objectId: "Write",
+      agentId: "worker",
+      reason,
+      audit: {
+        type: "executable",
+        agentId: "worker",
+        denied: "use:tool:Write",
+        reason,
+        blockType: "bash_file_write_missing_grant",
+      },
+    });
+    await flushPermissionAuditEvents();
+
+    expect(denial?.reason).toBe(`[REDACTED:content length=${reason.length}]`);
+    expect(denial?.detail).toEqual({ blockType: "bash_file_write_missing_grant" });
+    expect(auditEvents[0]?.data).toMatchObject({ blockType: "bash_file_write_missing_grant", denialId: denial?.id });
+    expect(JSON.stringify({ denial, auditEvents })).not.toContain(".ssh");
+  });
+
+  it("keeps the caller's detail next to the category", () => {
+    const denial = recordPermissionDenial({
+      subjectType: "agent",
+      subjectId: "worker",
+      relation: "modify",
+      objectType: "agent",
+      objectId: "main",
+      blockType: "agent_scope_missing_grant",
+      detail: { diagnosis: { missingPrincipals: ["agent:worker"] } },
+    });
+
+    expect(denial?.detail).toEqual({
+      diagnosis: { missingPrincipals: ["agent:worker"] },
+      blockType: "agent_scope_missing_grant",
+    });
+  });
+
+  it("stores only a block type that is a code, never text", () => {
+    for (const blockType of ["Permission denied: /Users/someone/.ssh/config", "Bash_Denied", "x".repeat(81)]) {
+      const denial = recordPermissionDenial({
+        subjectType: "agent",
+        subjectId: "worker",
+        relation: "use",
+        objectType: "tool",
+        objectId: "Write",
+        blockType,
+        detail: { mcpCode: "capability" },
+      });
+
+      expect(denial?.detail, blockType).toEqual({ mcpCode: "capability" });
+    }
+  });
+
+  it("publishes only a block type that is a code, the same filter as the ledger (review N1 of #1238)", async () => {
+    delete process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    emitPermissionDeniedAudit({
+      type: "tool",
+      agentId: "worker",
+      denied: "tool:Write",
+      blockType: "tool_missing_grant",
+    });
+    emitPermissionDeniedAudit({
+      type: "tool",
+      agentId: "worker",
+      denied: "tool:Write",
+      blockType: "Permission denied: /Users/someone/.ssh/config",
+    });
+    await flushPermissionAuditEvents();
+
+    expect(auditEvents[0]?.data.blockType).toBe("tool_missing_grant");
+    expect(auditEvents[1]?.data).not.toHaveProperty("blockType");
+    expect(JSON.stringify(auditEvents)).not.toContain(".ssh");
   });
 });
