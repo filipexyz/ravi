@@ -33,4 +33,32 @@ export const TEST_EXCLUSIONS: Readonly<Record<string, TestExclusion>> = {
       "this test as inert material. One test reads the deleted workflow file and fails, so running it would only " +
       "break CI. Delete it together with src/ci/review-gate.cjs if the gate is never coming back.",
   },
+  "apps/console/src/lib/auth/public-paths.test.ts": {
+    reason:
+      "Reads a Console file through a path relative to the working directory, which is the Console root only when it runs inside apps/console. CI runs the Console tests from the repository root (`test:console`), where the path does not exist. Runs from apps/console; resolving from the test file instead of process.cwd() lets CI run it.",
+  },
+  "apps/console/src/server/console/bug-report-follow.test.ts": {
+    reason:
+      "Reads a Console file through a path relative to the working directory, which is the Console root only when it runs inside apps/console. CI runs the Console tests from the repository root (`test:console`), where the path does not exist. Runs from apps/console; resolving from the test file instead of process.cwd() lets CI run it.",
+  },
+  "apps/console/src/server/console/operations/handlers.test.ts": {
+    reason:
+      "Reads a Console file through a path relative to the working directory, which is the Console root only when it runs inside apps/console. CI runs the Console tests from the repository root (`test:console`), where the path does not exist. Runs from apps/console; resolving from the test file instead of process.cwd() lets CI run it.",
+  },
+  "apps/console/src/server/mcp/scopes.test.ts": {
+    reason:
+      "Reads a Console file through a path relative to the working directory, which is the Console root only when it runs inside apps/console. CI runs the Console tests from the repository root (`test:console`), where the path does not exist. Runs from apps/console; resolving from the test file instead of process.cwd() lets CI run it.",
+  },
+  "apps/console/src/server/console/operations/spec-agreement.test.ts": {
+    reason:
+      "Reads the operations spec of the Console through process.cwd(), and the open Console tree does not carry that spec, so it fails to load from the root and from apps/console. It runs where the spec exists; carrying the spec or resolving it from the test file lets CI run it.",
+  },
+  "apps/console/src/server/console/bug-triage-tick.test.ts": {
+    reason:
+      "Imports a hosting configuration file that the open Console tree does not carry, so it fails to load wherever it runs. Carrying the file or testing the schedule without it lets CI run it.",
+  },
+  "apps/console/workers/mcp/src/entry-exports.test.ts": {
+    reason:
+      "Reads the Worker deployment configuration that the open Console tree does not carry, so it fails wherever it runs. Carrying the file or reading the bindings from the Worker source lets CI run it.",
+  },
 };
