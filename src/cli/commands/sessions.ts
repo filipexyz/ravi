@@ -147,8 +147,13 @@ import {
   splitDecisionOptions,
   type DecisionChoice,
 } from "../../decisions/question.js";
-import { askDecisionForSettledWait } from "../../decisions/service.js";
-import { retireDecisionIfWaitFails } from "../../decisions/store.js";
+import {
+  recordDecisionWait,
+  DecisionWaitNotRecorded,
+  assertRedundantDecisionWait,
+  resolveDecisionWaitRef,
+} from "../../decisions/service.js";
+import { DecisionError } from "../../decisions/model.js";
 import { redactText } from "../../session-trace/session-trace-db.js";
 import { CliExpectedError } from "../expected-error.js";
 import { resolveEffectiveSessionRuntime } from "../../runtime/runtime-selection.js";
@@ -1124,6 +1129,8 @@ export const sessionHandoffsReturnSchema = z
           status: z.enum(["open", "acknowledged", "superseded"]),
           acknowledgedAt: z.number().nullable(),
           ackReason: z.string().nullable(),
+          /** The decision this wait recorded (`--awaiting decision`), or null. */
+          decisionId: z.string().nullable(),
         })
         .strict(),
     ),
@@ -9828,6 +9835,8 @@ export class SessionCommands {
       return this.reportAutomationRun(childRun, decodeLiteralLineBreaks(message), asJson);
     }
     assertSlackThreadChildSession("thread.report", session);
+    // A ref that names a decision is checked before anything is published: a refused wait sends no report.
+    if (awaitingKind === "decision") asCliError(() => resolveDecisionWaitRef(session.sessionKey, ref));
     let result: Awaited<ReturnType<typeof reportSlackThreadProgress>>;
     let handoff: Awaited<ReturnType<typeof declareHandoff>> | null = null;
     let reportText = decodeLiteralLineBreaks(message);
@@ -9860,7 +9869,12 @@ export class SessionCommands {
       const parentSessionKey = findSlackThreadLifecycleByChildSession(session.sessionKey)?.parentSessionKey;
       if (!parentSessionKey) fail("This session has no parent session to wait for.");
       const now = Date.now();
+      // The waits this child has open now, before the report goes out: a wait another report of this child opens while
+      // this one is publishing is kept, and this report's wait is not written over it (#1529 review B1).
+      const { listHandoffs } = await import("../../handoffs/store.js");
+      const observedOpen = listHandoffs({ childSessionKey: session.sessionKey }).map((open) => open.id);
       pendingHandoff = {
+        observedOpen,
         id: newHandoffId(),
         childSessionKey: session.sessionKey,
         parentSessionKey: parentSessionKey!,
@@ -9943,44 +9957,47 @@ export class SessionCommands {
     // again. It is returned instead, and the parent still has the report text.
     let handoffError: string | undefined;
     let decisionError: string | undefined;
-    if (pendingHandoff?.kind === "decision") {
+    let waitPending = pendingHandoff;
+    if (waitPending?.kind === "decision") {
       // A decision wait records its question as a decision, so the answer is recorded (not just a message) and
-      // closes the wait. A decision that cannot be recorded leaves an ordinary wait, as before.
+      // closes the wait. Question and wait are written in one transaction (#1529 review B1): a report that a newer
+      // report of this thread overtook changes neither the newer wait nor its decision.
       try {
         // The question is the short one resolved above, never the report: the report is the parent's context.
-        pendingHandoff.decisionId = (
-          await askDecisionForSettledWait(session.sessionKey, pendingHandoff.ref, decisionSettled!)
-        ).id;
+        handoff = await recordDecisionWait({ ...waitPending, now: waitPending.now ?? Date.now() }, decisionSettled!);
+        waitPending = null;
       } catch (error) {
-        logger.child("cli:sessions").warn("Decision wait not recorded as a decision; the wait opens without one", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        decisionError = redactText(error instanceof Error ? error.message : String(error)).value;
+        if (error instanceof DecisionWaitNotRecorded) {
+          handoffError = error.message;
+          waitPending = null;
+        } else {
+          // A decision that cannot be recorded leaves an ordinary wait, as before.
+          logger.child("cli:sessions").warn("Decision wait not recorded as a decision; the wait opens without one", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          decisionError = redactText(error instanceof Error ? error.message : String(error)).value;
+        }
       }
     }
-    if (pendingHandoff) {
+    if (waitPending) {
       try {
         // A dispatched review leaves nothing for the parent: the wait is recorded already closed, so observers
         // never see a wait that did not exist.
-        // A decision recorded without its wait would block the thread on its own: it is retired if this fails.
-        const wait = pendingHandoff;
-        handoff = await retireDecisionIfWaitFails(wait.decisionId, () =>
-          declareHandoff({
-            ...wait,
-            ...(candidate?.status === "dispatched"
-              ? {
-                  closedReason: () => {
-                    reviewDispatch = currentReviewPair(candidate);
-                    return reviewDispatch.status === "dispatched"
-                      ? `review dispatched: ${reviewDispatch.requestId}`
-                      : null;
-                  },
-                }
-              : prClosure
-                ? { closedReason: prClosure.merged ? "PR merged" : "PR closed" }
-                : {}),
-          }),
-        );
+        handoff = await declareHandoff({
+          ...waitPending,
+          ...(candidate?.status === "dispatched"
+            ? {
+                closedReason: () => {
+                  reviewDispatch = currentReviewPair(candidate);
+                  return reviewDispatch.status === "dispatched"
+                    ? `review dispatched: ${reviewDispatch.requestId}`
+                    : null;
+                },
+              }
+            : prClosure
+              ? { closedReason: prClosure.merged ? "PR merged" : "PR closed" }
+              : {}),
+        });
       } catch (error) {
         handoffError = error instanceof Error ? error.message : String(error);
       }
@@ -10396,6 +10413,7 @@ export class SessionCommands {
         status: handoff.status,
         acknowledgedAt: handoff.acknowledgedAt,
         ackReason: handoff.ackReason,
+        decisionId: handoff.decisionId ?? null,
       })),
     };
     let auditResult: z.infer<typeof sessionHandoffsReturnSchema>["audit"];
@@ -10504,9 +10522,23 @@ export class SessionCommands {
     reason?: string,
     @Option({ flags: "--json", description: "Print raw JSON result" })
     asJson?: boolean,
+    @Option({
+      flags: "--redundant-with <decision>",
+      description:
+        "Close a decision wait whose question another decision of the same thread already carries (open or answered). Nothing is answered and nothing reaches the thread; the reason recorded is fixed, so --reason is refused with it",
+    })
+    redundantWith?: string,
   ) {
     const id = handoffId.trim();
     if (!id) throw new CliExpectedError("Handoff id is required", "USAGE_ERROR", 2);
+    if (redundantWith !== undefined && reason !== undefined)
+      throw new CliExpectedError(
+        "--redundant-with records a fixed reason; do not pass --reason with it",
+        "USAGE_ERROR",
+        2,
+      );
+    if (redundantWith !== undefined && !redundantWith.trim())
+      throw new CliExpectedError("--redundant-with needs a decision id", "USAGE_ERROR", 2);
     const { getHandoff } = await import("../../handoffs/store.js");
     const existing = getHandoff(id);
     const scopeCtx = getScopeContext();
@@ -10528,7 +10560,22 @@ export class SessionCommands {
         1,
       );
     }
-    const acked = await acknowledgeHandoffById(id, reason?.trim() || "acknowledged by parent");
+    const other = redundantWith?.trim();
+    const acked = await asCliErrorAsync(() =>
+      acknowledgeHandoffById(
+        id,
+        other ? `redundant with ${other}` : reason?.trim() || "acknowledged by parent",
+        Date.now(),
+        other
+          ? {
+              guard: (open) => {
+                assertRedundantDecisionWait(open, other);
+              },
+              retirementDetail: { redundantWith: other },
+            }
+          : {},
+      ),
+    );
     const payload = {
       id,
       changed: acked !== null,
@@ -11528,4 +11575,25 @@ function extractCodexTranscriptMessages(raw: string): NormalizedTranscriptMessag
   }
 
   return messages;
+}
+
+/** A decisions refusal keeps its code, exit code and suggested action through the sessions commands. */
+function asCliError<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (error) {
+    if (error instanceof DecisionError)
+      throw new CliExpectedError(error.message, error.code, error.exitCode, error.suggestedAction);
+    throw error;
+  }
+}
+
+async function asCliErrorAsync<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof DecisionError)
+      throw new CliExpectedError(error.message, error.code, error.exitCode, error.suggestedAction);
+    throw error;
+  }
 }

@@ -22724,6 +22724,7 @@ export type SessionsGoalReturn = {
 export type SessionsHandoffAckInput = {
   handoff: string;
   reason?: string;
+  redundantWith?: string;
 };
 
 /** Return shape for `sessions.handoff-ack`. */
@@ -22763,6 +22764,7 @@ export type SessionsHandoffsReturn = {
     ackReason: string | null;
     acknowledgedAt: number | null;
     ageMin: number;
+    decisionId: string | null;
     id: string;
     kind: "review" | "decision" | "merge" | "dispatch" | "instruction";
     note: string | null;
