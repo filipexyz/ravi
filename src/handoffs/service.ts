@@ -32,6 +32,8 @@ export async function declareHandoff(input: {
   callerContextId?: string | null;
   decisionId?: string | null;
   closedReason?: string | null | (() => string | null);
+  /** The child's open waits seen before the report was published (see `openHandoff`). */
+  observedOpen?: readonly string[];
   now?: number;
 }): Promise<Handoff> {
   const now = input.now ?? Date.now();

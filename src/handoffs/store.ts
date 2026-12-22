@@ -86,6 +86,24 @@ export function newHandoffId(): string {
   return `hof_${randomUUID()}`;
 }
 
+/** A newer wait of the same child was opened after the caller looked: the caller's wait is not written. */
+export class HandoffReplacedConcurrently extends Error {
+  readonly code = "HANDOFF_REPLACED_CONCURRENTLY";
+  constructor(readonly newerHandoffId: string) {
+    super(
+      `A newer wait of this thread (${newerHandoffId}) was opened while this report was being published; it stays, and this report's wait was not recorded.`,
+    );
+    this.name = "HandoffReplacedConcurrently";
+  }
+}
+
+/** Why a wait on this decision is recorded already closed, or null when the decision is open (or not a stored decision). */
+function settledDecisionReason(db: ReturnType<typeof getDb>, decisionId: string): string | null {
+  const row = db.prepare("SELECT status FROM decisions WHERE id = ?").get(decisionId) as { status: string } | undefined;
+  if (!row || row.status === "open") return null;
+  return row.status === "answered" ? `decision answered: ${decisionId}` : `decision retired: ${decisionId}`;
+}
+
 export function openHandoff(input: {
   id?: string;
   childSessionKey: string;
@@ -97,6 +115,12 @@ export function openHandoff(input: {
   decisionId?: string | null;
   /** Record the wait already handled (for example a review the runtime dispatched itself). */
   closedReason?: string | null | (() => string | null);
+  /**
+   * The child's open waits the caller saw before it published its report. When given, a wait opened since by another
+   * report of the same child is kept: this one is refused (`HANDOFF_REPLACED_CONCURRENTLY`) and nothing is written,
+   * so a late report never replaces, nor retires the decision of, the wait that already took its place.
+   */
+  observedOpen?: readonly string[];
   now: number;
 }): { handoff: Handoff; superseded: Handoff[] } {
   const id = input.id ?? newHandoffId();
@@ -106,12 +130,21 @@ export function openHandoff(input: {
     getDb(),
     (db) => {
       // Evaluate changing evidence after BEGIN IMMEDIATE, in the transaction that records the wait.
-      const closedReason = typeof input.closedReason === "function" ? input.closedReason() : input.closedReason;
       const previous = (
         db
           .prepare("SELECT * FROM session_handoffs WHERE child_session_key = ? AND status = 'open'")
           .all(input.childSessionKey) as HandoffRow[]
       ).map(fromRow);
+      if (input.observedOpen) {
+        const seen = new Set(input.observedOpen);
+        const newer = previous.find((wait) => !seen.has(wait.id));
+        if (newer) throw new HandoffReplacedConcurrently(newer.id);
+      }
+      // The question and its wait are written in two commits: an answer (or a retirement) recorded between them already
+      // closed the waits that existed, so this one is recorded already closed instead of open on a settled decision.
+      const settled = input.decisionId ? settledDecisionReason(db, input.decisionId) : null;
+      const closedReason =
+        settled ?? (typeof input.closedReason === "function" ? input.closedReason() : input.closedReason);
       db.prepare(
         `UPDATE session_handoffs SET status = 'superseded', acknowledged_at = ?, ack_reason = 'superseded', updated_at = ?
          WHERE child_session_key = ? AND status = 'open'`,

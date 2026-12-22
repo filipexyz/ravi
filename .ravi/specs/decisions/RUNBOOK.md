@@ -75,7 +75,7 @@ Seen 22/12 (Console #220): the parent asked on the thread, then the thread waite
 ```bash
 ravi decisions list --thread <child-session> --all --json   # both ids, their keys, statuses and askers
 ravi sessions handoffs --json                               # the open wait whose decisionId is the duplicate (never the one that stays)
-# From the parent session only. Retires the duplicate with no answer; sends nothing to the thread.
+# From the parent session's own turn only (its issued context; not the terminal, not another session). Retires the duplicate with no answer; sends nothing to the thread.
 ravi sessions handoff-ack <wait-id> --redundant-with <decision-that-stays> --json
 ```
 

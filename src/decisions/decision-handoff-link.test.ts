@@ -862,14 +862,50 @@ describe("closing a decision wait as redundant (handoff-ack --redundant-with)", 
     return { origin, kept, duplicate };
   }
 
-  function ackRedundant(handoffId: string, otherId: string) {
-    return acknowledgeHandoffById(handoffId, `redundant with ${otherId}`, Date.now(), {
-      guard: (open) => {
-        assertRedundantDecisionWait(open, otherId);
-      },
-      retirementDetail: { redundantWith: otherId },
-    });
+  function ackRedundantAs(context: ToolContext | null, handoffId: string, otherId: string) {
+    const run = () =>
+      acknowledgeHandoffById(handoffId, `redundant with ${otherId}`, Date.now(), {
+        guard: (open) => {
+          assertRedundantDecisionWait(open, otherId);
+        },
+        retirementDetail: { redundantWith: otherId },
+      });
+    return context ? runWithContext(context, run) : run();
   }
+
+  /** The parent, the only caller the claim is accepted from. */
+  function ackRedundant(handoffId: string, otherId: string) {
+    return ackRedundantAs(caller(PARENT), handoffId, otherId);
+  }
+
+  it("only the parent's verified session may claim redundancy: the child, a third session that may modify the parent, a context without a session and no context are refused (#1529 B2)", async () => {
+    const { origin, kept, duplicate } = await duplicateOnThread();
+    const third = "decision-third";
+    const thirdWithModify: ToolContext = {
+      ...caller(third),
+      context: {
+        ...caller(third).context!,
+        capabilities: [
+          { permission: "execute", objectType: "group", objectId: "decisions" },
+          { permission: "modify", objectType: "session", objectId: PARENT },
+        ],
+      },
+    };
+    const noSession: ToolContext = {
+      agentId: "main",
+      context: { ...caller(PARENT).context!, sessionKey: undefined, sessionName: undefined },
+    };
+    const envOnly: ToolContext = { agentId: "main", sessionKey: PARENT, sessionName: PARENT };
+    for (const context of [caller(origin.sessionKey!), thirdWithModify, noSession, envOnly, null]) {
+      const refused = await refusal(() => ackRedundantAs(context, duplicate.handoff.id, kept.id));
+      expect(refused.code).toBe("DECISION_REDUNDANT_NOT_PARENT");
+      expect(getHandoff(duplicate.handoff.id)?.status).toBe("open");
+      expect(getDecision(duplicate.decision.id)?.status).toBe("open");
+    }
+    const acked = await ackRedundant(duplicate.handoff.id, kept.id);
+    expect(acked?.status).toBe("acknowledged");
+    expect(getDecision(duplicate.decision.id)?.status).toBe("superseded");
+  });
 
   it("retires only the wait's decision, records no answer, sends nothing and leaves the other decision as it was", async () => {
     const { origin, kept, duplicate } = await duplicateOnThread();
@@ -937,5 +973,77 @@ describe("closing a decision wait as redundant (handoff-ack --redundant-with)", 
       expect(refused.code).toBe("DECISION_REDUNDANT_REF_INVALID");
       expect(getHandoff(plain.id)?.status).toBe("open");
     }
+  });
+});
+
+describe("a late report never replaces the wait that took its place (#1529 B1) nor opens on a settled decision (N1)", () => {
+  it("a report published while another report of the thread opened a newer wait keeps the newer wait and its decision", async () => {
+    const origin = await thread();
+    // R1 looks at the open waits (H1 on D1) before publishing.
+    const first = await waitOnDecision(origin, "a", "Pergunta A?");
+    const observedOpen = listHandoffs({ childSessionKey: origin.sessionKey! }).map((h) => h.id);
+    expect(observedOpen).toEqual([first.handoff.id]);
+    // While R1 publishes: the parent answers D1 (closing H1) and R2 of the same thread opens H2 on D2.
+    await runWithContext(caller(PARENT), () => answerDecision(first.decision.id, "Sim"));
+    const second = await waitOnDecision(origin, "b", "Pergunta B?");
+    // R1 resumes on the fallback (its decision was refused at the write), with no decision of its own.
+    const refused = await refusal(() =>
+      declareHandoff({
+        childSessionKey: origin.sessionKey!,
+        parentSessionKey: PARENT,
+        kind: "decision",
+        note: "R1",
+        observedOpen,
+      }),
+    );
+    expect(refused.code).toBe("HANDOFF_REPLACED_CONCURRENTLY");
+    expect(refused.message).toContain(second.handoff.id);
+    expect(getHandoff(second.handoff.id)?.status).toBe("open");
+    expect(getDecision(second.decision.id)?.status).toBe("open");
+    expect(decisionHistory(second.decision.id).some((entry) => entry.type === "superseded")).toBe(false);
+    expect(listHandoffs({ childSessionKey: origin.sessionKey! }).map((h) => h.id)).toEqual([second.handoff.id]);
+  });
+
+  it("control: a report that saw the current wait still replaces it, as before", async () => {
+    const origin = await thread();
+    const first = await waitOnDecision(origin, "a", "Pergunta A?");
+    const observedOpen = listHandoffs({ childSessionKey: origin.sessionKey! }).map((h) => h.id);
+    const next = await declareHandoff({
+      childSessionKey: origin.sessionKey!,
+      parentSessionKey: PARENT,
+      kind: "instruction",
+      note: "segue",
+      observedOpen,
+    });
+    expect(next.status).toBe("open");
+    expect(getHandoff(first.handoff.id)?.status).toBe("superseded");
+    expect(decisionRetirement(getDecision(first.decision.id)!)).toBe("replaced");
+  });
+
+  it("a wait recorded after its decision was answered between the two commits is recorded already closed", async () => {
+    const origin = await thread();
+    const decision = await runWithContext(caller(origin.sessionKey!), () =>
+      askDecisionForWait(origin.sessionKey!, "janela", "Pergunta da janela?", { ownerContactIds: () => [OWNER] }),
+    );
+    // The answer lands after the question's commit and before the wait's.
+    await runWithContext(caller(PARENT), () => answerDecision(decision.id, "Sim"));
+    const wait = await declareHandoff({
+      childSessionKey: origin.sessionKey!,
+      parentSessionKey: PARENT,
+      kind: "decision",
+      note: "Pergunta da janela?",
+      decisionId: decision.id,
+    });
+    expect(wait.status).toBe("acknowledged");
+    expect(wait.ackReason).toBe(`decision answered: ${decision.id}`);
+    expect(listHandoffs({ childSessionKey: origin.sessionKey! })).toEqual([]);
+    expect(getDecision(decision.id)?.status).toBe("answered");
+  });
+
+  it("control: a wait on a decision still open is recorded open", async () => {
+    const origin = await thread();
+    const { handoff, decision } = await waitOnDecision(origin, "aberta", "Pergunta aberta?");
+    expect(handoff.status).toBe("open");
+    expect(handoff.decisionId).toBe(decision.id);
   });
 });

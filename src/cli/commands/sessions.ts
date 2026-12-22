@@ -9866,7 +9866,12 @@ export class SessionCommands {
       const parentSessionKey = findSlackThreadLifecycleByChildSession(session.sessionKey)?.parentSessionKey;
       if (!parentSessionKey) fail("This session has no parent session to wait for.");
       const now = Date.now();
+      // The waits this child has open now, before the report goes out: a wait another report of this child opens while
+      // this one is publishing is kept, and this report's wait is not written over it (#1529 review B1).
+      const { listHandoffs } = await import("../../handoffs/store.js");
+      const observedOpen = listHandoffs({ childSessionKey: session.sessionKey }).map((open) => open.id);
       pendingHandoff = {
+        observedOpen,
         id: newHandoffId(),
         childSessionKey: session.sessionKey,
         parentSessionKey: parentSessionKey!,

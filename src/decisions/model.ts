@@ -33,7 +33,8 @@ export type DecisionErrorCode =
   | "DECISION_RISK_NOT_CONFIRMED"
   | "DECISION_ALREADY_OPEN"
   | "DECISION_REF_NOT_OPEN"
-  | "DECISION_REDUNDANT_REF_INVALID";
+  | "DECISION_REDUNDANT_REF_INVALID"
+  | "DECISION_REDUNDANT_NOT_PARENT";
 
 export class DecisionError extends Error {
   readonly code: DecisionErrorCode;

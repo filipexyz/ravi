@@ -4,7 +4,7 @@ import { CliExpectedError } from "../cli/expected-error.js";
 import { canAccessSession, canModifySession, getScopeContext, isScopeEnforced } from "../permissions/scope.js";
 import { assertNoUserOverlayAutomationWrite } from "../permissions/user-overlay-automation.js";
 import { resolveSession } from "../router/sessions.js";
-import { hasRuntimeInvocationContext } from "../cli/context.js";
+import { getContext, hasRuntimeInvocationContext } from "../cli/context.js";
 import { readSpawnedAutomationPrincipal } from "../runtime/turn-origin.js";
 import {
   dbFindChat,
@@ -1025,9 +1025,20 @@ export function resolveDecisionWaitRef(
  * write that closes the wait.
  */
 export function assertRedundantDecisionWait(
-  wait: { kind: string; decisionId: string | null },
+  wait: { kind: string; decisionId: string | null; parentSessionKey: string },
   otherId: string,
 ): { waitDecisionId: string; otherDecisionId: string } {
+  // Only the wait's parent claims that two of its thread's questions are the same (#1529 review B2): reaching the parent
+  // session (a grant to modify it) is not being it. The identity is the session key of the issued context only: an environment fallback (RAVI_SESSION_*) or a call without an issued context (the
+  // terminal on the default credential has no session) never stands in, so there is no operator exception. Checked
+  // first, so a caller that is not the parent learns nothing else.
+  const callerKey = getContext()?.context?.sessionKey;
+  if (!callerKey || callerKey !== wait.parentSessionKey)
+    throw new DecisionError(
+      "DECISION_REDUNDANT_NOT_PARENT",
+      "--redundant-with is the parent session's claim: only the session this thread reports to can close its wait as redundant.",
+      { exitCode: 1, suggestedAction: "Run it from the parent session, or ask the parent to." },
+    );
   const other = otherId.trim();
   const invalid = () =>
     new DecisionError(
