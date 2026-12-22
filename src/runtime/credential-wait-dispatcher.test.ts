@@ -629,6 +629,13 @@ describe("a session whose start finds the credential pool empty", () => {
     ]);
     expect(dispatcher.credentialWaiter.has("main")).toBe(true);
 
+    expect(dispatcher.stashedMessages.get("main")?.[0]?.queueOwner).toEqual({
+      sessionKey: SESSION_KEY,
+      createdAt: getSession(SESSION_KEY)!.createdAt,
+      agentId: "main",
+      executorId: "main",
+    });
+
     // Still empty: nothing starts.
     const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
     expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
@@ -7404,6 +7411,90 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  it("REV-N12 preserves earlier owners when binding a folded queue", async () => {
+    const { bindQueueOwner } = await import("./host-session.js");
+    const { dispatcher, enter, close } = snapshotHost();
+    try {
+      await enter("main", "first", "sent");
+      const live = dispatcher.streamingSessions.get("main")!;
+      const launch = {
+        sessionKey: SESSION_KEY,
+        createdAt: getSession(SESSION_KEY)!.createdAt,
+        agentId: "main",
+        executorId: "main",
+      };
+      const prior = { ...launch, executorId: "earlier" };
+      const separate = { ...launch, executorId: "other" };
+      const left = createQueuedRuntimeUserMessage({ prompt: "left" });
+      const right = { ...createQueuedRuntimeUserMessage({ prompt: "right" }), queueOwner: separate };
+      const queue = bindQueueOwner(live, [{ ...left, queueOwner: prior, foldedFrom: [left, right] }]);
+      expect(queue[0]?.queueOwner).toEqual(prior);
+      expect(queue[0]?.foldedFrom?.map((part) => part.queueOwner)).toEqual([prior, separate]);
+      expect(left.queueOwner).toBeUndefined();
+    } finally {
+      await close();
+    }
+  });
+
+  for (const wait of ["capacity", "credential"]) {
+    it(`REV-N12 rechecks the terminal owner after waiting for ${wait}`, async () => {
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+      let available = false;
+      const dispatcher = dispatcherForRecovery({
+        maxConcurrentSessions: 1,
+        interactiveReservedSessions: 0,
+        isRuntimeCredentialAvailable: async () => available,
+        runtimeCredentialRecheckMs: 3_600_000,
+      });
+      const live = {
+        sessionKey: SESSION_KEY,
+        sessionCreatedAt: createdAt,
+        sessionAgentId: "removed",
+        agentId: "main",
+      } as RuntimeHostStreamingSession;
+      const atom = createQueuedRuntimeUserMessage({ prompt: "waiting successor", deliveryBarrier: "after_response" });
+      const queue = hostLoop.copyTerminalQueue(live, [atom]);
+      dispatcher.stashedMessages.set("main", queue);
+      try {
+        if (wait === "capacity") {
+          dispatcher.startReservations.add("busy");
+          await dispatcher["restartStashedSession"]("main", "provider_change");
+          expect(dispatcher["capacityBlockedRestarts"].has("main")).toBeTrue();
+        } else {
+          dispatcher.credentialWaiter.arm("main", { runtimeProvider: "claude" });
+          expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
+        }
+        expect(dispatcher.stashedMessages.get("main")?.[0]?.queueOwner).toEqual({
+          sessionKey: SESSION_KEY,
+          createdAt,
+          agentId: "removed",
+          executorId: "main",
+        });
+        const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+        configured.mockReturnValue({
+          ...config,
+          agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+        });
+        dispatcher.startReservations.delete("busy");
+        available = true;
+        for (let pass = 0; pass < 2; pass++) {
+          dispatcher.drainPendingStarts();
+          await dispatcher.credentialWaiter.check("main");
+        }
+        expect(start).not.toHaveBeenCalled();
+        expect(dispatcher.stashedMessages.has("main")).toBeFalse();
+        expect(dispatcher["capacityBlockedRestarts"].has("main")).toBeFalse();
+        expect(dispatcher.credentialWaiter.has("main")).toBeFalse();
+        expectOnlyRetained(atom.pendingId!);
+      } finally {
+        dispatcher.startReservations.clear();
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
   it("REV-N3 a free former name cannot retire a renamed handle", async () => {
     const { dispatcher, enter, send, close } = snapshotHost();
     try {
@@ -7411,8 +7502,16 @@ describe("recovery admission under contention", () => {
       await send("main", { prompt: "successor", deliveryBarrier: "after_response" });
       const live = dispatcher.streamingSessions.get("main")!;
       const ids = live.pendingMessages.map((m) => m.pendingId);
+      const { recoveryTarget } = await import("./message-types.js");
+      const { RecoveryTargetChanged } = await import("./start-admission.js");
+      const before = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
       renameSessionName(SESSION_KEY, "moved");
-      await expect(dispatcher.handlePromptImmediate("main", { prompt: "late" })).rejects.toThrow();
+      await expect(
+        dispatcher.handlePromptImmediate("main", { prompt: "in transit", [recoveryTarget]: before }),
+      ).rejects.toBeInstanceOf(RecoveryTargetChanged);
+      await expect(dispatcher.handlePromptImmediate("main", { prompt: "late" })).rejects.toBeInstanceOf(
+        RecoveryTargetChanged,
+      );
       expect(dispatcher.streamingSessions.get("main")).toBe(live);
       expect(live.done).toBeFalse();
       expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(ids);
@@ -10799,6 +10898,70 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
       [
+        "terminal-prior",
+        "host-session",
+        "message.queueOwner ??= { sessionKey,",
+        "message.queueOwner = { sessionKey,",
+        "REV-N12 preserves earlier owners when binding a folded queue",
+        "toEqual",
+      ],
+      [
+        "terminal-part",
+        "host-session",
+        "queueOwner: part.queueOwner ?? message.queueOwner,",
+        "queueOwner: message.queueOwner,",
+        "REV-N12 preserves earlier owners when binding a folded queue",
+        "toEqual",
+      ],
+      [
+        "writer-provider_change",
+        "host-event-loop",
+        "copyTerminalQueue(streaming, pending)",
+        "pending",
+        "REV-N11 binds successors before restart — provider_change",
+        "toEqual",
+      ],
+      [
+        "writer-runtime_event_loop_closed",
+        "host-event-loop",
+        "copyTerminalQueue(streaming, successors)",
+        "successors",
+        "REV-N11 binds successors before restart — runtime_event_loop_closed",
+        "toEqual",
+      ],
+      [
+        "writer-runtime_context_window_exhausted",
+        "host-event-loop",
+        "copyTerminalQueue(streaming, [recoveredMessage, ...queuedSuccessors])",
+        "[recoveredMessage, ...queuedSuccessors]",
+        "REV-N11 binds successors before restart — runtime_context_window_exhausted",
+        "toMatchObject",
+      ],
+      [
+        "terminal-capacity",
+        "session-dispatcher",
+        "this.retainReassignedStash(name);\n      const stash = this.stashedMessages.get(name)?.filter(isCurrentBootstrapInput) ?? [];",
+        "const stash = this.stashedMessages.get(name)?.filter(isCurrentBootstrapInput) ?? [];",
+        "REV-N12 rechecks the terminal owner after waiting for capacity",
+        "toHaveBeenCalled",
+      ],
+      [
+        "terminal-credential",
+        "session-dispatcher",
+        "this.retainReassignedStash(sessionName);\n    const stashed = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);",
+        "const stashed = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);",
+        "REV-N12 rechecks the terminal owner after waiting for credential",
+        "toHaveBeenCalled",
+      ],
+      [
+        "credential-owner",
+        "session-launcher",
+        "bindQueueOwner(streamingSession, streamingSession.pendingMessages.splice(0))",
+        "streamingSession.pendingMessages.splice(0)",
+        "keeps the message, tells the chat once with the outage",
+        "toEqual",
+      ],
+      [
         "reassigned-fold",
         "work-pause",
         "part.queueOwner || !carrier.queueOwner ? part : { ...part, queueOwner: carrier.queueOwner }",
@@ -12082,8 +12245,9 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const original = await read(source);
       if (original.split(before).length !== 2)
         throw new Error(`Recovery control ${label} needs one match in ${source}.ts for ${JSON.stringify(before)}`);
-      const suite =
-        label === "busy-reschedule"
+      const suite = label.startsWith("writer-")
+        ? "host-event-loop.reset-failure"
+        : label === "busy-reschedule"
           ? "credential-wait"
           : label.startsWith("page")
             ? "prompt-subscription"
