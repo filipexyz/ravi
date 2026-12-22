@@ -8705,7 +8705,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
   );
 
   // B26.1: the admission judges restored holds at its own instant, right before it confirms.
-  it.each(["expiredBeforeConfirm", "expiresAfterConfirm"] as const)(
+  it.each(["expiredBeforeConfirm", "expiresAfterConfirm", "expiredBeforeConfirmWithOrdinary"] as const)(
     "B26 judges a restored hold at the effective cold admission, not at preparation (%s)",
     async (mode) => {
       await withTaskSession("ravi-cred-confirm-", async ({ sessionName }) => {
@@ -8727,6 +8727,8 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             credentialHeld: true as const,
             queuedAt: deadline - 4 * 60 * 60_000,
           };
+          // B26.1: an ordinary input restored next to the hold, as a stash plus an after-task queue can save them.
+          const ordinary = createQueuedRuntimeUserMessage({ prompt: "ordinary" });
           dbRecordDaemonRestartSessionSnapshot({
             restartEpoch,
             sessionKey,
@@ -8735,7 +8737,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             nonIdle: true,
             lastActivityAt: stoppedAt,
             stoppedAt,
-            pendingMessages: [held],
+            pendingMessages: mode === "expiredBeforeConfirmWithOrdinary" ? [held, ordinary] : [held],
             metadata: { crashRecoveryRestartResumeMode: "pending_only" },
           });
           dbSavePendingRestartAck({
@@ -8770,7 +8772,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           };
           const original = reserve.reserveRuntimeSessionStart.bind(dispatcher);
           reserve.reserveRuntimeSessionStart = async (...args) => {
-            if (mode === "expiredBeforeConfirm") {
+            if (mode !== "expiresAfterConfirm") {
               clock = deadline + 100;
               setSystemTime(new Date(clock));
             }
@@ -8780,6 +8782,10 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           if (mode === "expiredBeforeConfirm") {
             // Past the deadline when the admission confirms: it never starts.
             expect(launch).not.toHaveBeenCalled();
+          } else if (mode === "expiredBeforeConfirmWithOrdinary") {
+            // The hold expires, the ordinary input it was restored with still starts, once (B26.1).
+            expect(launch).toHaveBeenCalledTimes(1);
+            expect(launched).toEqual([ordinary.pendingId]);
           } else {
             // Confirmed short of the deadline: its own start keeps it.
             expect(launch).toHaveBeenCalledTimes(1);
@@ -8795,7 +8801,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
   );
 
   // B29: a returned report reaches only the same session key and agent.
-  it.each(["beforeRetry", "inTransport"] as const)(
+  it.each(["beforeRetry", "inTransport", "afterAdmission"] as const)(
     "B29 never delivers a returned restart report to a new owner of the name (%s)",
     async (mode) => {
       await withTaskSession("ravi-cred-dest-", async ({ sessionName, stateDir }) => {
@@ -8854,8 +8860,27 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           expect(lost()).toBe(0);
           return;
         }
-        // Accepted while the name was A's; the name moves before the consumer takes it.
         expect(accepted).toHaveLength(1);
+        if (mode === "afterAdmission") {
+          // The admission guard sees A; the name moves while the turn is prepared (where an app hook awaits), before
+          // the live queue takes it (B29).
+          const live = createTaskBoundSession({ turnActive: false, sessionKey });
+          dispatcher.streamingSessions.set(sessionName, live);
+          const target = dispatcher as unknown as {
+            consumeHeldSkipTurnMessages: (...args: unknown[]) => unknown;
+          };
+          const original = target.consumeHeldSkipTurnMessages.bind(dispatcher);
+          target.consumeHeldSkipTurnMessages = (...args) => {
+            moveName();
+            return original(...args);
+          };
+          const { name: _a, ...wake } = accepted[0]!;
+          await dispatcher.handlePromptImmediate(sessionName, wake as never);
+          expect(live.pendingMessages).toEqual([]);
+          expect(lost()).toBe(0);
+          return;
+        }
+        // Accepted while the name was A's; the name moves before the consumer takes it.
         moveName();
         const live = createTaskBoundSession({ turnActive: false, sessionKey: `agent:main:test:other-${sessionName}` });
         dispatcher.streamingSessions.set(sessionName, live);
@@ -8863,6 +8888,52 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         await dispatcher.handlePromptImmediate(sessionName, payload as never);
         expect(live.pendingMessages).toEqual([]);
         expect(lost()).toBe(0);
+      });
+    },
+  );
+
+  // B26.3: a hold restored by E1 and again by E2 expires in a wait. E1's receipt took the report: it goes back
+  // too, not only E2's (which has none), and with or without a restart envelope.
+  it.each(["earlierEpoch", "noEnvelope"] as const)(
+    "B26 gives back the report of every restart that restored an expired hold (%s)",
+    async (mode) => {
+      await withTaskSession("ravi-cred-epochs-", async ({ sessionName }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId: "lost-1", restartEpoch: "E1", reason: "reported_by_restart_turn" },
+        });
+        const wakes: Array<{ name: string; taskIds: unknown }> = [];
+        const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+          publishBackgroundWake: async (name, data) => {
+            wakes.push({ name, taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+          },
+        });
+        const expired = {
+          ...createQueuedRuntimeUserMessage({ prompt: "held" }),
+          credentialHeld: true as const,
+          restoredRestartEpoch: "E2",
+          earlierRestartEpochs: ["E1"],
+          restoredFor: { sessionKey, agentId: "main" },
+        };
+        const target = dispatcher as unknown as {
+          releaseDroppedOrLeftEmpty(n: string, r: unknown, e: unknown[]): void;
+        };
+        // earlierEpoch: the timer prune after the E2 restore; noEnvelope: a stash resumed after its wait.
+        target.releaseDroppedOrLeftEmpty(sessionName, undefined, [expired]);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(wakes).toEqual([{ name: sessionName, taskIds: ["lost-1"] }]);
+        if (mode === "noEnvelope") {
+          // A second prune of the same hold gives nothing back again.
+          target.releaseDroppedOrLeftEmpty(sessionName, undefined, [expired]);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(wakes).toHaveLength(1);
+        }
       });
     },
   );

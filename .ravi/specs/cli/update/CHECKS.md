@@ -301,3 +301,7 @@
 ## Refused daemon stop
 
 In the isolated supervisor fixture, change only the last runner sample. Exercise a stopped runner, a new PID or PM2 registration, a different bundle and duplicate registrations. None may reach save. Change the daemon during launch and fail the PM2 lookup separately. A failed save must leave an intake recovery intent. A successful restoration after an adoption handoff must clear its own intent. Keep the serving daemon and report update failure.
+
+## Runner delete confirmed by a failing read (B30)
+
+Let the PM2 read that confirms the runner's delete throw once, after PM2 removed it: intake comes back under the verified predecessor (`update.test.ts` › `restores intake under the predecessor when the read confirming the runner's delete throws once (B30)`). Keep the reads failing: nothing is started and the `update-refused` recovery intent is kept (`update.test.ts` › `keeps the intake recovery intent when PM2 reads keep failing after the runner's delete (B30)`).

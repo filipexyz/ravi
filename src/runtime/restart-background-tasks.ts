@@ -117,8 +117,11 @@ export async function recoverLostBackgroundTasks(
   for (const [sessionKey, candidates] of bySession) {
     // A deferred lease is not a delivery. Leave the durable start open
     // until the final outcome determines who reports it.
-    if (input.deferredSessionKeys?.has(sessionKey) || (input.onlySessionKeys && !input.onlySessionKeys.has(sessionKey)))
-      continue;
+    if (input.onlySessionKeys && !input.onlySessionKeys.has(sessionKey)) continue;
+    // A restart turn of this epoch already emptied before its receipt (every input expired, B26.2): neither its
+    // delivery nor its transaction will report these tasks, so they wake natively here.
+    const emptied = restartTurnDecision(sessionKey, input.restartEpoch) === "emptied";
+    if (!emptied && input.deferredSessionKeys?.has(sessionKey)) continue;
     // A previous owner may have left a task under the same key.
     const sessionTasks = candidates.filter((task) => deps.resolveSessionName(task) !== null);
     if (!sessionTasks.length) {
@@ -132,7 +135,7 @@ export async function recoverLostBackgroundTasks(
       outcome.skipped.push({ sessionKey, reason: "ack_pending" });
       continue;
     }
-    if (input.excludeSessionKeys?.has(sessionKey)) {
+    if (!emptied && input.excludeSessionKeys?.has(sessionKey)) {
       // The restart's own turn reports these tasks. Record them as lost anyway,
       // so a second restart within the window does not wake the session again.
       deps.markReported({
@@ -341,9 +344,37 @@ export function takeRestartTaskReport(input: {
  * release marker and the restart turn's report of these tasks, so the next boot's
  * native recovery (or a redelivered envelope) wakes the session for them.
  */
-export function returnRestartTaskReport(input: { sessionKey: string; restartEpoch: string; taskIds: string[] }): void {
+export function returnRestartTaskReport(input: {
+  sessionKey: string;
+  restartEpoch: string;
+  taskIds: string[];
+}): boolean {
   const db = getDb();
-  db.transaction(() => {
+  return db.transaction(() => {
+    // Only a claim this key actually made for this epoch, with exactly these tasks, is undone. The task IDs and
+    // the origin come from the wake, so they must match the persisted release marker before anything is deleted.
+    const markers = db
+      .prepare(
+        `SELECT json_extract(payload_json, '$.taskIds') AS task_ids FROM session_events
+          WHERE session_key = ? AND event_type = ? AND status = 'released'
+            AND json_extract(payload_json, '$.restartEpoch') = ?`,
+      )
+      .all(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch) as Array<{
+      task_ids: string | null;
+    }>;
+    const wanted = [...new Set(input.taskIds)].sort();
+    const claimed = markers.some((marker) => {
+      let ids: unknown;
+      try {
+        ids = JSON.parse(marker.task_ids ?? "null");
+      } catch {
+        return false;
+      }
+      if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return false;
+      const own = [...new Set(ids as string[])].sort();
+      return own.length === wanted.length && own.every((id, index) => id === wanted[index]);
+    });
+    if (!claimed) return false;
     db.prepare(
       `DELETE FROM session_events WHERE session_key = ? AND event_type = ?
          AND json_extract(payload_json, '$.restartEpoch') = ?`,
@@ -356,5 +387,34 @@ export function returnRestartTaskReport(input: { sessionKey: string; restartEpoc
     );
     for (const taskId of input.taskIds)
       remove.run(input.sessionKey, BACKGROUND_TASK_LOST_EVENT, input.restartEpoch, taskId);
+    return true;
+  })();
+}
+
+/**
+ * A boot dropped a restored credential hold past its deadline. Earlier restart epochs that restored it took the
+ * session's lost-task report through their receipts; with the hold gone nothing will run for them, so their report
+ * goes back to the native recovery of this boot (B26.3). An epoch already decided (a release marker) is left alone,
+ * and the current epoch's own receipt never attributed these tasks.
+ */
+export function reopenRestartReports(input: {
+  sessionKey: string;
+  restartEpochs: string[];
+  currentEpoch: string;
+}): number {
+  const db = getDb();
+  return db.transaction(() => {
+    let reopened = 0;
+    for (const restartEpoch of new Set(input.restartEpochs)) {
+      if (restartEpoch === input.currentEpoch || restartTurnDecision(input.sessionKey, restartEpoch)) continue;
+      reopened += db
+        .prepare(
+          `DELETE FROM session_events WHERE session_key = ? AND event_type = ?
+             AND json_extract(payload_json, '$.restartEpoch') = ?
+             AND json_extract(payload_json, '$.reason') = 'reported_by_restart_turn'`,
+        )
+        .run(input.sessionKey, BACKGROUND_TASK_LOST_EVENT, restartEpoch).changes;
+    }
+    return reopened;
   })();
 }

@@ -791,10 +791,14 @@ export async function rebindManagedRuntimeProcesses(
   // whichever start that is: the intent is written before its registration goes.
   let intakeIntent: ReturnType<typeof recordChannelsStoppedForUpgrade> | undefined;
   const channelsViaDaemon = readiness === "adopt-on-start" && channels?.status === "online";
+  // Set before the runner's delete is attempted: an exception after PM2 removed it (a failed re-read) must still
+  // restore intake or keep a recovery intent, even though the removal was never confirmed (B30).
+  let intakeTouched = false;
   const stopIntake = async (removed?: string[]) => {
     if (!prepareStop()) return 1;
     try {
       if (channelsViaDaemon) intakeIntent = recordChannelsStoppedForUpgrade(stateDir, "update");
+      intakeTouched = true;
       const result = await remove(CHANNELS_PM2_PROCESS_NAME, removed);
       if (result !== 0) update?.cancelFailedStop();
       return result;
@@ -808,7 +812,8 @@ export async function rebindManagedRuntimeProcesses(
   // `predecessorOnly`: after a refused cutover, only the preserved predecessor may take the runner back.
   // A successor that never proved ready must not receive intake.
   const restoreIntake = async (restoreOptions: { predecessorOnly?: boolean } = {}) => {
-    if (channels?.status !== "online" || !removedPredecessors.includes(CHANNELS_PM2_PROCESS_NAME)) return;
+    if (channels?.status !== "online" || (!intakeTouched && !removedPredecessors.includes(CHANNELS_PM2_PROCESS_NAME)))
+      return;
     let restored = false;
     try {
       const current = getProcesses();
@@ -967,7 +972,19 @@ export async function rebindManagedRuntimeProcesses(
         throw cause;
       }
     } else {
-      if ((await stopIntake(removedPredecessors)) !== 0) return false;
+      // A runner delete can take effect before its confirmation fails: restore intake (or keep its recovery
+      // intent) on a refused or thrown runner stop too, not only on a failed daemon stop (B30).
+      let intakeStopped: number;
+      try {
+        intakeStopped = await stopIntake(removedPredecessors);
+      } catch (error) {
+        await restoreIntake();
+        throw error;
+      }
+      if (intakeStopped !== 0) {
+        await restoreIntake();
+        return false;
+      }
       let stopped = false;
       try {
         stopped = (await remove(PM2_PROCESS_NAME, removedPredecessors)) === 0;
@@ -1026,51 +1043,59 @@ export async function rebindManagedRuntimeProcesses(
   const replace = async (): Promise<boolean> => {
     const daemonStart = plan.find((step) => step.action === "start" && step.processName === PM2_PROCESS_NAME);
     if (daemonStart) {
-      const result = await performSupervisedDaemonRestart({
-        list: () =>
-          getProcesses()
-            .filter((process) => process.name === PM2_PROCESS_NAME)
-            .map(asManaged),
-        start: ({ force }) => {
-          const args = [...daemonStart.args];
-          if (force) args.splice(args.indexOf("--"), 0, "--force");
-          const daemonStateDir = resolve(daemonPm2Cwd(target.bundlePath), stateDir);
-          return execute(args, buildPm2Env(runtimeEnv, { daemonStateDir }), target.cwd);
-        },
-        deletePmId: (pmId) =>
-          deleteRegistration(
-            pmId,
-            getProcesses().find((entry) => entry.pm_id === pmId)?.name ?? PM2_PROCESS_NAME,
-            pmId === predecessor?.pm_id,
-          ),
-        save,
-        beforePredecessorStop: () => stopIntake(removedPredecessors),
-        pidAlive:
-          dependencies.pidAlive ??
-          ((pid) => {
-            try {
-              process.kill(pid, 0);
-              return true;
-            } catch {
-              // no-cause: A failed liveness probe cannot prove a supervised successor, so preserve the predecessor.
-              return false;
-            }
-          }),
-        schemaPhase: (candidate) => {
-          const current = getProcesses().find(
-            (process) => process.pm_id === candidate.pmId && process.pid === candidate.pid,
-          );
-          if (
-            !current ||
-            normalizeRuntimePath(managedRuntimeBundlePath(current)) !== normalizeRuntimePath(target.bundlePath)
-          )
-            return null;
-          return phase(candidate);
-        },
-        now: dependencies.now,
-        wait: dependencies.wait,
-        readyTimeoutMs: dependencies.readyTimeoutMs,
-      });
+      let result: Awaited<ReturnType<typeof performSupervisedDaemonRestart>>;
+      try {
+        result = await performSupervisedDaemonRestart({
+          list: () =>
+            getProcesses()
+              .filter((process) => process.name === PM2_PROCESS_NAME)
+              .map(asManaged),
+          start: ({ force }) => {
+            const args = [...daemonStart.args];
+            if (force) args.splice(args.indexOf("--"), 0, "--force");
+            const daemonStateDir = resolve(daemonPm2Cwd(target.bundlePath), stateDir);
+            return execute(args, buildPm2Env(runtimeEnv, { daemonStateDir }), target.cwd);
+          },
+          deletePmId: (pmId) =>
+            deleteRegistration(
+              pmId,
+              getProcesses().find((entry) => entry.pm_id === pmId)?.name ?? PM2_PROCESS_NAME,
+              pmId === predecessor?.pm_id,
+            ),
+          save,
+          beforePredecessorStop: () => stopIntake(removedPredecessors),
+          pidAlive:
+            dependencies.pidAlive ??
+            ((pid) => {
+              try {
+                process.kill(pid, 0);
+                return true;
+              } catch {
+                // no-cause: A failed liveness probe cannot prove a supervised successor, so preserve the predecessor.
+                return false;
+              }
+            }),
+          schemaPhase: (candidate) => {
+            const current = getProcesses().find(
+              (process) => process.pm_id === candidate.pmId && process.pid === candidate.pid,
+            );
+            if (
+              !current ||
+              normalizeRuntimePath(managedRuntimeBundlePath(current)) !== normalizeRuntimePath(target.bundlePath)
+            )
+              return null;
+            return phase(candidate);
+          },
+          now: dependencies.now,
+          wait: dependencies.wait,
+          readyTimeoutMs: dependencies.readyTimeoutMs,
+        });
+      } catch (error) {
+        // The supervisor threw, possibly after its intake stop removed the runner (B30): the same restoration as
+        // a refused cutover, under a single verified owner only, otherwise the recovery intent is kept.
+        await restoreIntake({ predecessorOnly: true });
+        throw error;
+      }
       if (!result.ok) {
         // A refused cutover can leave intake removed while a daemon still serves. Restore it
         // only under a single verified owner; otherwise keep the recovery intent and report it.

@@ -11,6 +11,10 @@ tags:
 applies_to:
   - src/cli/commands/daemon.ts
   - src/slash/commands/restart.ts
+  - src/runtime/restart-boot.ts
+  - src/runtime/restart-checkpoint.ts
+  - src/runtime/planned-update.ts
+  - src/runtime/update-epoch.ts
 owners:
   - dev
 status: active

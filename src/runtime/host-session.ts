@@ -94,6 +94,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   credentialAdmittedAt?: number;
   /** Restart epoch whose envelope restored this held input; lets any later drop give its task report back. */
   restoredRestartEpoch?: string;
+  /** Earlier restart epochs that restored this held input before the current one (B26.3). */
+  earlierRestartEpochs?: string[];
   /** Keep this supplement ahead of later arrivals through provider selection and restart. */
   retainedSupplement?: true;
   /** Trusted restart snapshot only. The transport never supplies queue atoms. */

@@ -770,7 +770,8 @@ export class RuntimeSessionDispatcher {
     }).then((delivery) => {
       if (delivery.delivered || uncertain) return;
       try {
-        returnRestartTaskReport({ sessionKey, restartEpoch: restart.restartEpoch, taskIds });
+        if (!returnRestartTaskReport({ sessionKey, restartEpoch: restart.restartEpoch, taskIds }))
+          log.warn("No matching restart claim to give back", { sessionName, taskIds });
       } catch (error) {
         log.error("Could not give an undelivered restart task report back", { sessionName, taskIds, error });
       }
@@ -786,9 +787,14 @@ export class RuntimeSessionDispatcher {
   private refuseForeignRestartReport(sessionName: string, prompt: RuntimeLaunchPrompt): boolean {
     const wake = prompt._backgroundTask;
     if (!wake?.originSessionKey) return false;
+    // The origin must still be the unexpired owner of this name: a rename, a reused name or an expiry since the
+    // report was returned sends it back to the origin's native recovery (B29).
     const owner = getSessionByName(sessionName);
+    const origin = getUnexpiredSession(wake.originSessionKey);
     if (
       owner &&
+      origin &&
+      origin.name === sessionName &&
       owner.sessionKey === wake.originSessionKey &&
       (!wake.originAgentId || owner.agentId === wake.originAgentId)
     )
@@ -796,11 +802,15 @@ export class RuntimeSessionDispatcher {
     log.warn("Refusing a restart task report for a session that changed owner", { sessionName });
     if (wake.originRestartEpoch)
       try {
-        returnRestartTaskReport({
-          sessionKey: wake.originSessionKey,
-          restartEpoch: wake.originRestartEpoch,
-          taskIds: wake.taskIds,
-        });
+        // The origin and task IDs come from the wake: only a matching persisted claim is undone.
+        if (
+          !returnRestartTaskReport({
+            sessionKey: wake.originSessionKey,
+            restartEpoch: wake.originRestartEpoch,
+            taskIds: wake.taskIds,
+          })
+        )
+          log.warn("No matching restart claim to give back for a refused report", { sessionName });
       } catch (error) {
         log.error("Could not give a refused restart task report back", { sessionName, error });
       }
@@ -808,15 +818,30 @@ export class RuntimeSessionDispatcher {
   }
 
   private releaseRestartsLeftEmpty(sessionName: string, expired: RuntimeUserMessage[]): void {
-    const left = new Set((this.stashedMessages.get(sessionName) ?? []).map((m) => m.restoredRestartEpoch));
+    const epochsOf = (m: RuntimeUserMessage) =>
+      [m.restoredRestartEpoch, ...(m.earlierRestartEpochs ?? [])].filter((e): e is string => Boolean(e));
+    const left = new Set((this.stashedMessages.get(sessionName) ?? []).flatMap(epochsOf));
     const done = new Set<string>();
     for (const message of expired) {
-      const epoch = message.restoredRestartEpoch;
       const sessionKey = message.restoredFor?.sessionKey;
-      if (!epoch || !sessionKey || left.has(epoch) || done.has(epoch)) continue;
-      done.add(epoch);
-      this.releaseDroppedRestart(sessionName, { restartEpoch: epoch, sessionKey });
+      if (!sessionKey) continue;
+      for (const epoch of epochsOf(message)) {
+        if (left.has(epoch) || done.has(epoch)) continue;
+        done.add(epoch);
+        this.releaseDroppedRestart(sessionName, { restartEpoch: epoch, sessionKey });
+      }
     }
+  }
+
+  /** A prune that leaves no input: give back the restart's report, or, without a restart envelope (a stash resumed
+   * after its wait), the report of every restart the expired holds were restored for (B26.3). */
+  private releaseDroppedOrLeftEmpty(
+    sessionName: string,
+    restart: { restartEpoch: string; sessionKey?: string } | undefined,
+    expired: RuntimeUserMessage[],
+  ): void {
+    if (restart) this.releaseDroppedRestart(sessionName, restart);
+    else this.releaseRestartsLeftEmpty(sessionName, expired);
   }
 
   private async notifyCredentialExpiry(sessionName: string, expired: RuntimeUserMessage[]): Promise<void> {
@@ -2957,7 +2982,14 @@ export class RuntimeSessionDispatcher {
     // instant is stamped only once the admission is confirmed (B26).
     for (const message of saved) {
       delete message.credentialAdmittedAt;
-      if (message.credentialHeld) message.restoredRestartEpoch = restartResume.restartEpoch;
+      if (message.credentialHeld) {
+        // A hold restored again keeps the epochs whose receipts already took a report: when it expires, each of
+        // them gives its report back, not only the latest (B26.3).
+        const prior = message.restoredRestartEpoch;
+        if (prior && prior !== restartResume.restartEpoch)
+          message.earlierRestartEpochs = [...new Set([...(message.earlierRestartEpochs ?? []), prior])];
+        message.restoredRestartEpoch = restartResume.restartEpoch;
+      }
     }
     if (holds.expired.length) {
       saved.splice(0, saved.length, ...saved.filter((message) => !holds.expired.includes(message)));
@@ -3247,8 +3279,14 @@ export class RuntimeSessionDispatcher {
         const live = this.streamingSessions.get(sessionName);
         if (live && !live.done) throw new Error("Restart destination already has a runtime");
         // Judge the restored holds at this effective admission, before confirming it (B26).
+        // Every input this restart restored counts, held or not: an ordinary input restored next to an expired hold
+        // keeps the turn (B26.1). A held input carries `restoredRestartEpoch`, an ordinary one `restartEpoch`.
+        const restoredHere = (m: RuntimeUserMessage) =>
+          m.restoredRestartEpoch === restart.restartEpoch || m.restartEpoch === restart.restartEpoch;
         const ownRestored = () =>
-          (this.stashedMessages.get(sessionName) ?? []).filter((m) => m.restoredRestartEpoch === restart.restartEpoch);
+          (this.stashedMessages.get(sessionName) ?? []).filter(
+            (m) => restoredHere(m) || (m.foldedFrom ?? []).some(restoredHere),
+          );
         const hadRestored = ownRestored().length > 0;
         for (const message of ownRestored()) delete message.credentialAdmittedAt;
         expired.push(...this.expireCredentialHoldsAtAdmission(sessionName));
@@ -3350,7 +3388,7 @@ export class RuntimeSessionDispatcher {
           const owner = currentQueueOwner(sessionName);
           const rebuilt = buildStashedRestartPrompt(remaining.filter((m) => matchesRestoredOwner(m, owner)));
           if (!rebuilt) {
-            if (expired.length) this.releaseDroppedRestart(sessionName, restart);
+            if (expired.length) this.releaseDroppedOrLeftEmpty(sessionName, restart, expired);
             return;
           }
           // A restart replay keeps its admitted destination and restart contract.
@@ -3367,12 +3405,14 @@ export class RuntimeSessionDispatcher {
             (this.stashedMessages.get(sessionName) ?? []).filter((m) => matchesRestoredOwner(m, owner)),
           );
           if (!rebuilt) {
-            this.releaseDroppedRestart(sessionName, restart);
+            this.releaseDroppedOrLeftEmpty(sessionName, restart, expired);
             return;
           }
           prompt = restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
         }
       }
+      // The last point before a cold start: a returned restart report goes only to its origin (B29).
+      if (this.refuseForeignRestartReport(sessionName, prompt)) return;
       this.inFlightStartPrompts.set(sessionName, prompt);
       await startRuntimeSession({
         sessionName,
@@ -4860,6 +4900,8 @@ export class RuntimeSessionDispatcher {
     const { sessionEntry, agentId, daemonRestartMessages } = options;
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
     if (prompt._daemonRestartResume) this.assertRestartRuntime(sessionName, prompt);
+    // The last point before a returned restart report joins the live queue: the name may have moved (B29).
+    if (this.refuseForeignRestartReport(sessionName, prompt)) return;
     log.info("Streaming: pushing message to existing session", { sessionName, reason: "live_session_queue" });
     if (sessionEntry) {
       updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);

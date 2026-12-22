@@ -16,6 +16,9 @@ applies_to:
   - src/cli/commands/daemon.ts
   - src/cli/commands/channels.ts
   - src/update-from-turn.ts
+  - src/runtime/planned-update.ts
+  - src/runtime/restart-checkpoint.ts
+  - src/runtime/update-epoch.ts
 owners:
   - ravi-dev
 status: active
@@ -116,6 +119,8 @@ Under the update lock, a forward replacement of an online daemon MUST pair the p
 If removal fails and PM2 still lists the same online daemon and PID, the supervisor MUST withdraw only the unchanged checkpoint it created. A missing or replaced checkpoint, an uncertain stop or a stopped predecessor MUST NOT cause any caller intent to be deleted. A retry pairs a new epoch with its launch. The supervisor, ordinary CLI writer and daemon MUST serialize changes and consumption through the same stable sidecar lock. Ownership comparison and withdrawal occur under one acquisition. Release the lock before any process operations. Boot retries busy lock acquisition asynchronously for up to 15 seconds. Consumption runs once after acquisition. Persistent contention fails closed with a diagnostic and leaves the intent for another boot. Shutdown keeps its bounded synchronous wait. A CLI writer MUST propagate read errors other than a missing file and preserve the unreadable intent.
 
 Only a consumed checkpoint matching that launch within the one-hour window, with a valid predecessor PID and no caller override, selects the planned path in `daemon/restart/crash-recovery`. Neither a restart message, a version change, a leftover environment variable after the checkpoint was consumed nor a previous update result qualifies. Not part of this contract: binding the checkpoint to one process start. Within the window, a later launch that inherits the epoch from PM2 before any launch consumed the checkpoint is treated as the successor.
+
+A runner delete can take effect before the read that confirms it fails. A supervised coordinated stop that tried to remove the runner MUST then restore intake under a single verified owner, or keep the `update-refused` recovery intent, also when the stop throws instead of returning a failure (`update.test.ts` › `restores intake under the predecessor when the read confirming the runner's delete throws once (B30)`, `keeps the intake recovery intent when PM2 reads keep failing after the runner's delete (B30)`). The stop-first path calls the same restoration; it has no separate test.
 
 ## Waypoint and stability (supervisor)
 

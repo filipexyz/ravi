@@ -1170,6 +1170,8 @@ async function exerciseRebind(input: {
   failIntakeStop?: boolean;
   failPredecessorStop?: boolean;
   replaceRunnerAfterRestoreSave?: boolean;
+  /** PM2 reads that throw right after the runner's delete took effect (B30). */
+  failReadsAfterIntakeDelete?: number;
   wrongVersion?: boolean;
   stoppedDaemon?: boolean;
   stoppedChannels?: boolean;
@@ -1189,7 +1191,8 @@ async function exerciseRebind(input: {
   // Simulated boot must follow the bundle write, then use the fixture clock.
   const bootEpoch = Math.ceil(statSync(target.bundlePath).mtimeMs) + 1;
   // A live predecessor started after its own bundle was written (otherwise it reads as stale code).
-  const predecessorStartedAt = input.replaceRunnerAfterRestoreSave ? bootEpoch : 1;
+  const verifiedPredecessor = input.replaceRunnerAfterRestoreSave || input.failReadsAfterIntakeDelete !== undefined;
+  const predecessorStartedAt = verifiedPredecessor ? bootEpoch : 1;
   let processes = [
     pm2Process("ravi", old.bundlePath, old.root, {
       pid: 10,
@@ -1204,7 +1207,7 @@ async function exerciseRebind(input: {
       status: input.stoppedChannels ? "stopped" : "online",
     }),
   ];
-  if (input.replaceRunnerAfterRestoreSave)
+  if (verifiedPredecessor)
     writeRuntimeBootReceipt({
       ...observeRuntimeBoot({
         bundlePath: old.bundlePath,
@@ -1222,6 +1225,7 @@ async function exerciseRebind(input: {
   let deletedAt: number | undefined;
   let nextPmId = 3;
   let pendingReplacement = false;
+  let failReads = 0;
   let replaced = false;
   const replaceDaemon = () => {
     const current = processes.find((process) => process.name === "ravi")!;
@@ -1246,6 +1250,7 @@ async function exerciseRebind(input: {
     events.push("replace:ravi");
   };
   try {
+    let threw: unknown;
     const ok = await rebindManagedRuntimeProcesses(
       processes.map(({ name, status, pid, createdAt }) => ({ name, status, pid, createdAt: createdAt ?? null })),
       target.target,
@@ -1253,6 +1258,10 @@ async function exerciseRebind(input: {
         assertPrepared: () => "ready" as const,
         runnerEnv: () => ({}),
         getProcesses: () => {
+          if (failReads > 0) {
+            failReads--;
+            throw new Error("PM2 lookup failed after delete");
+          }
           if (pendingReplacement) replaceDaemon();
           return processes;
         },
@@ -1286,6 +1295,8 @@ async function exerciseRebind(input: {
             if (current?.pid === 10 && input.failPredecessorStop) return { success: false, output: "stop failed" };
             processes = processes.filter((process) => String(process.pm_id) !== args[1]);
             if (current?.pid === 10) deletedAt = time;
+            if (current?.name === "ravi-channels" && input.failReadsAfterIntakeDelete)
+              failReads = input.failReadsAfterIntakeDelete;
           } else if (args[0] === "start") {
             const name = args[args.indexOf("--name") + 1] as "ravi" | "ravi-channels";
             events.push(`start:${name}`);
@@ -1339,8 +1350,11 @@ async function exerciseRebind(input: {
           return { success: true, output: "" };
         },
       },
-    );
-    return { ok, events, processes, intake: readChannelsStoppedForUpgrade(stateDir) };
+    ).catch((error: unknown) => {
+      threw = error;
+      return false;
+    });
+    return { ok, threw, events, processes, intake: readChannelsStoppedForUpgrade(stateDir) };
   } finally {
     old.cleanup();
     target.cleanup();
@@ -1395,6 +1409,28 @@ describe("managed update cutover readiness", () => {
     expect(result.ok).toBe(false);
     expect(result.processes.map((process) => process.pid)).toEqual([10, 20]);
     expect(result.events.at(-1)).toBe("save");
+  });
+
+  // B30: PM2 removed the runner, then the read that confirms the delete threw. The removal was never confirmed,
+  // so it is not in the removed list, yet intake must come back (or keep its recovery intent).
+  it("restores intake under the predecessor when the read confirming the runner's delete throws once (B30)", async () => {
+    const result = await exerciseRebind({ legacy: true, failReadsAfterIntakeDelete: 1 });
+    expect(result.ok).toBe(false);
+    expect(result.events).toContain("delete:ravi-channels:20");
+    expect(result.events).not.toContain("delete:ravi:10");
+    expect(result.events).toContain("start:ravi-channels");
+    expect(result.processes.filter((p) => p.name === "ravi").map((p) => p.pid)).toEqual([10]);
+    expect(result.processes.filter((p) => p.name === "ravi-channels")).toHaveLength(1);
+    expect(result.intake).toBeNull();
+  });
+
+  it("keeps the intake recovery intent when PM2 reads keep failing after the runner's delete (B30)", async () => {
+    const result = await exerciseRebind({ legacy: true, failReadsAfterIntakeDelete: 2 });
+    expect(result.ok).toBe(false);
+    expect(result.events).toContain("delete:ravi-channels:20");
+    expect(result.events).not.toContain("start:ravi-channels");
+    expect(result.processes.filter((p) => p.name === "ravi-channels")).toHaveLength(0);
+    expect(result.intake).toMatchObject({ by: "update-refused" });
   });
 
   it("keeps the intake recovery intent when a coordinated cutover cannot stop the predecessor and two daemons remain", async () => {

@@ -17,6 +17,7 @@ import type { MessageTarget, RuntimeLaunchPrompt } from "./message-types.js";
 import { resolveRuntimeTurnOrigin } from "./turn-origin.js";
 import type { RestartAttemptVerdict } from "./restart-turn-recovery.js";
 import type { RuntimeProviderId } from "./types.js";
+import { reopenRestartReports } from "./restart-background-tasks.js";
 
 const log = logger.child("daemon");
 
@@ -803,6 +804,20 @@ async function deliverRestartEventOnce(
       ];
       queueOnlyExpired = decision.mode === "pending_only" && expired.length === queued.length;
       deps.notifyExpiredHolds?.(sessionName, expired);
+      // Earlier restarts that restored these holds took the report through their receipts; with the holds gone,
+      // those reports go back to this boot's native recovery, unless another queued input still owes them (B26.3).
+      const epochsOf = (m: (typeof queued)[number]) =>
+        [m.restoredRestartEpoch, ...(m.earlierRestartEpochs ?? [])].filter((e): e is string => Boolean(e));
+      const stillOwed = new Set(queued.filter((m) => !expired.includes(m)).flatMap(epochsOf));
+      try {
+        reopenRestartReports({
+          sessionKey,
+          restartEpochs: expired.flatMap(epochsOf).filter((epoch) => !stillOwed.has(epoch)),
+          currentEpoch: restartEpoch,
+        });
+      } catch (error) {
+        log.error("Could not give an expired hold's earlier restart report back", { ...logContext, error });
+      }
     }
   }
   const runtimeProvider = snapshot?.runtimeProvider as RuntimeProviderId | undefined;

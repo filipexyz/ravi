@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { getDb } from "../router/router-db.js";
 import { getOrCreateSession } from "../router/sessions.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -6,6 +7,9 @@ import {
   BACKGROUND_TASK_LOST_EVENT,
   createStoreLostBackgroundTaskDeps,
   recoverLostBackgroundTasks,
+  RESTART_TASK_REPORT_RELEASED_EVENT,
+  reopenRestartReports,
+  returnRestartTaskReport,
   reportRestartTasks,
   takeRestartTaskReport,
 } from "./restart-background-tasks.js";
@@ -195,4 +199,135 @@ describe("a restart turn that lost every input before its receipt (B26)", () => 
       expect(publish).toHaveBeenCalledTimes(mode === "emptiedFirst" ? 1 : 0);
     },
   );
+});
+
+describe("giving a restart task report back needs the claim it undoes (security N1)", () => {
+  const count = (eventType: string) =>
+    (
+      getDb()
+        .prepare("SELECT COUNT(*) AS n FROM session_events WHERE session_key = ? AND event_type = ?")
+        .get(sessionKey, eventType) as { n: number }
+    ).n;
+  const attribute = () => {
+    task("background_task.started", "t1", bootStartedAt - 60_000);
+    reportRestartTasks(
+      createStoreLostBackgroundTaskDeps(publish),
+      bootStartedAt,
+      sessionKey,
+      "main",
+      "restart_test",
+      sessionName,
+      new Set(),
+    );
+  };
+
+  it.each(["forged", "otherTasks", "otherEpoch", "claimed"] as const)("%s", (mode) => {
+    attribute();
+    const reported = count(BACKGROUND_TASK_LOST_EVENT);
+    expect(reported).toBeGreaterThan(0);
+    if (mode !== "forged") {
+      expect(
+        takeRestartTaskReport({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          restartEpoch: "restart_test",
+          at: bootStartedAt,
+        }).map((t) => t.taskId),
+      ).toEqual(["t1"]);
+    }
+    const returned = returnRestartTaskReport({
+      sessionKey,
+      restartEpoch: mode === "otherEpoch" ? "restart_other" : "restart_test",
+      taskIds: mode === "otherTasks" ? ["t1", "t2"] : ["t1"],
+    });
+    // Only the claim this key made for this epoch, with exactly these tasks, is undone.
+    expect(returned).toBe(mode === "claimed");
+    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(mode === "forged" ? 0 : mode === "claimed" ? 0 : 1);
+    expect(count(BACKGROUND_TASK_LOST_EVENT)).toBe(mode === "claimed" ? reported - 1 : reported);
+  });
+});
+
+// B26.2: the boot classifies the session as woken by its restart (ordinary) or as acknowledged here (planned
+// update) after the restart turn already emptied before its receipt. Native recovery must still wake the task.
+describe("native recovery after a restart turn that emptied before its receipt (B26.2)", () => {
+  it.each(["excluded", "deferred", "excludedNoDecision", "deferredNoDecision"] as const)("%s", async (mode) => {
+    task("background_task.started", "t1", bootStartedAt - 60_000);
+    // A task started after the boot is never this boot's to wake.
+    task("background_task.started", "later", bootStartedAt + 1_000);
+    if (!mode.endsWith("NoDecision"))
+      expect(
+        takeRestartTaskReport({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          restartEpoch: "restart_test",
+          at: bootStartedAt,
+        }),
+      ).toEqual([]);
+    const keys = new Set([sessionKey]);
+    const outcome = await recoverLostBackgroundTasks(
+      {
+        restartEpoch: "restart_test",
+        reason: "supervised_restart",
+        bootStartedAt,
+        ...(mode.startsWith("excluded") ? { excludeSessionKeys: keys } : { deferredSessionKeys: keys }),
+      },
+      createStoreLostBackgroundTaskDeps(publish),
+    );
+    const decided = !mode.endsWith("NoDecision");
+    expect(outcome.woken).toEqual(decided ? [sessionName] : []);
+    expect(publish).toHaveBeenCalledTimes(decided ? 1 : 0);
+    if (decided) {
+      const meta = (publish.mock.calls[0] as unknown[])[1] as { _backgroundTask?: { taskIds?: string[] } };
+      expect(meta._backgroundTask?.taskIds).toEqual(["t1"]);
+      // A second recovery in the same epoch does not wake it again.
+      await recoverLostBackgroundTasks(
+        { restartEpoch: "restart_test", reason: "supervised_restart", bootStartedAt },
+        createStoreLostBackgroundTaskDeps(publish),
+      );
+      expect(publish).toHaveBeenCalledTimes(1);
+    }
+  });
+});
+
+// B26.3: a hold restored in E1 and again in E2 expired at the E2 boot. E1's receipt took the report; it reopens
+// for this boot's native recovery unless E1 was already decided, and the current epoch is never touched.
+describe("reopening an earlier restart's report when its hold expired at a later boot (B26.3)", () => {
+  const lostOf = (epoch: string) =>
+    (
+      getDb()
+        .prepare(
+          `SELECT COUNT(*) AS n FROM session_events WHERE session_key = ? AND event_type = ?
+             AND json_extract(payload_json, '$.restartEpoch') = ?`,
+        )
+        .get(sessionKey, BACKGROUND_TASK_LOST_EVENT, epoch) as { n: number }
+    ).n;
+  const attribute = (epoch: string) =>
+    recordSessionEvent({
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      eventType: BACKGROUND_TASK_LOST_EVENT,
+      eventGroup: "session",
+      timestamp: bootStartedAt - 1,
+      payloadJson: { taskId: "t1", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+    });
+
+  it.each(["reopens", "decided", "current"] as const)("%s", async (mode) => {
+    task("background_task.started", "t1", bootStartedAt - 60_000);
+    attribute("E1");
+    if (mode === "decided")
+      takeRestartTaskReport({ sessionKey, sessionName, agentId: "main", restartEpoch: "E1", at: bootStartedAt });
+    const reopened = reopenRestartReports({
+      sessionKey,
+      restartEpochs: ["E1"],
+      currentEpoch: mode === "current" ? "E1" : "restart_test",
+    });
+    expect(reopened).toBe(mode === "reopens" ? 1 : 0);
+    expect(lostOf("E1")).toBe(mode === "reopens" ? 0 : 1);
+    const outcome = await recover();
+    // Reopened: this boot's native recovery wakes the task once; otherwise the E1 report still covers it.
+    expect(outcome.woken).toEqual(mode === "reopens" ? [sessionName] : []);
+  });
 });
