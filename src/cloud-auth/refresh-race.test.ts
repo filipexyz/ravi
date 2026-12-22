@@ -1874,6 +1874,37 @@ describe("one Console login refresh per machine", () => {
       expect(readCloudCredentialsForUser("_legacy")?.refreshToken).toBe("refresh-a");
     });
 
+    test("SEG-N2/R6 (nothing selected and the legacy login file is unreadable: wider permissions): the logout does not say the credentials were removed while the file is still there: it removes the legacy slot, and a new reading finds nothing", async () => {
+      writeCloudCredentials({
+        ...login("https://console.example.test", "refresh-a"),
+        user: undefined,
+        loginId: "login-a",
+      } as CloudCredentials);
+      writeCloudCredentials({
+        ...login("https://console.example.test", "refresh-x"),
+        user: { id: "user-x", email: "x@example.test" },
+        loginId: "login-x",
+      } as CloudCredentials);
+      deleteCloudCredentials();
+      const legacyFile = join(getCloudAuthDir(), "users", "_legacy", "credentials.json");
+      expect(existsSync(legacyFile)).toBe(true);
+      chmodSync(legacyFile, 0o644);
+      const exitBefore = process.exitCode;
+      let result: Record<string, unknown>;
+      try {
+        result = (await runLogout(
+          { json: true },
+          { client: { logout: async () => ({ success: true }) } as unknown as ConsoleApiClient },
+        )) as unknown as Record<string, unknown>;
+      } finally {
+        process.exitCode = exitBefore ?? 0;
+      }
+      // What the command says and what is left agree: removed, and the file is gone.
+      expect(result).toMatchObject({ success: true, localRemoval: "removed" });
+      expect(existsSync(legacyFile)).toBe(false);
+      expect(readCloudCredentialsForUser("_legacy")).toBeNull();
+    });
+
     test("B11: a plain login that cannot get the lock in its wait stores nothing and is not a success; it works once the holder is done", async () => {
       const writerA = spawnChild("A", accountA());
       await waitForFile(mark("a-decided"));
@@ -2103,6 +2134,13 @@ mkdir -p "$dir/store"
 case "$cmd" in
   find-generic-password|lookup)
     if [ -f "$dir/failfind" ] && [ "$(cat "$dir/failfind")" = "$account" ]; then echo "lookup refused" >&2; exit 1; fi
+    if [ -f "$dir/failfind-after" ]; then
+      fa=$(cat "$dir/failfind-after"); fa_account=\${fa% *}; fa_n=\${fa#* }
+      if [ "$fa_account" = "$account" ]; then
+        c=$(cat "$dir/ffcount" 2>/dev/null || echo 0); c=$((c+1)); echo $c > "$dir/ffcount"
+        if [ "$c" -gt "$fa_n" ]; then echo "lookup refused" >&2; exit 1; fi
+      fi
+    fi
     [ -f "$dir/store/$account" ] || exit 44; cat "$dir/store/$account";;
   delete-generic-password|clear) if [ "$mode" = nodelete ]; then echo "user cancelled" >&2; exit 1; fi; rm -f "$dir/store/$account";;
   add-generic-password|store)
@@ -3510,6 +3548,225 @@ esac
         expect(readCloudCredentials()).toBeNull();
       });
 
+      // COR-N2 of 08ae482 / CX-COR-N1: the second logout reaches the legacy login in the secret store too.
+      test("COR-N2 (secret store): after the logout of the new login, the second logout removes the legacy login it left selected-by-nobody: removed, exit 0, and the third says none-found", async () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          user: undefined,
+          loginId: "login-a",
+        } as CloudCredentials);
+        writeCloudCredentials({
+          ...versioned("refresh-x", 3),
+          user: { id: "user-x", email: "x@example.test" },
+          loginId: "login-x",
+        } as CloudCredentials);
+        const ok = { logout: async () => ({ success: true }) } as unknown as ConsoleApiClient;
+        await logoutWith(ok);
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
+        expect(readFileSync(secretCopy("_legacy"), "utf8")).toContain("refresh-a");
+        const second = await logoutWith(ok);
+        expect(second).toMatchObject({ localRemoval: "removed", success: true });
+        expect(lastLogoutExit).toBe(0);
+        expect(existsSync(secretCopy("_legacy"))).toBe(false);
+        expect(readCloudCredentials()).toBeNull();
+        const third = await logoutWith(ok);
+        expect(third).toMatchObject({ localRemoval: "none-found" });
+      });
+
+      // CX-B21 of 08ae482: the login is READ as holding the refused token and the second look does not show it in any store.
+      const resetStores = () => {
+        rmSync(join(shimDir, "store"), { recursive: true, force: true });
+        rmSync(join(shimDir, "failfind-after"), { force: true });
+        rmSync(join(shimDir, "ffcount"), { force: true });
+        rmSync(join(getCloudAuthDir(), "users"), { recursive: true, force: true });
+        rmSync(join(getCloudAuthDir(), "active.json"), { force: true });
+      };
+      const fileCopyOf = (id: string) => join(getCloudAuthDir(), "users", id, "credentials.json");
+
+      test("CX-B21 (the active login: A newest in the secret store, B older in the file store; the lookup answers once and then refuses): whatever the moment it stops answering, B's file copy is never removed and the answer is never 'removed' with A still there", () => {
+        const outcomes: string[] = [];
+        for (let answers = 0; answers <= 6; answers++) {
+          resetStores();
+          writeCloudCredentials({
+            ...versioned("refresh-a", 3),
+            user: sameSlotUser,
+            loginId: "login-a",
+          } as CloudCredentials);
+          writeFileCopy("user-x", {
+            ...versioned("refresh-b", 1),
+            user: sameSlotUser,
+            loginId: "login-b",
+          } as CloudCredentials);
+          writeFileSync(join(shimDir, "failfind-after"), `user-x ${answers}`);
+          const outcome = deleteCloudCredentialsIfHolding("refresh-a");
+          outcomes.push(outcome);
+          rmSync(join(shimDir, "failfind-after"), { force: true });
+          // B is another login of the slot: it is never removed on the strength of a lookup that stopped answering.
+          expect(readFileSync(fileCopyOf("user-x"), "utf8")).toContain("refresh-b");
+          if (outcome === "busy") expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-a");
+          if (outcome === "removed") expect(existsSync(secretCopy("user-x"))).toBe(false);
+        }
+        expect(outcomes).toContain("busy");
+      });
+
+      test("CX-B21 (an inactive login: the refused A is the newest of a slot that is not the selected one, B older in the file store; the lookup answers N times and then refuses): B's file copy is never removed", () => {
+        const outcomes: string[] = [];
+        for (let answers = 0; answers <= 8; answers++) {
+          resetStores();
+          writeCloudCredentials({
+            ...versioned("refresh-a", 3),
+            user: sameSlotUser,
+            loginId: "login-a",
+          } as CloudCredentials);
+          writeFileCopy("user-x", {
+            ...versioned("refresh-b", 1),
+            user: sameSlotUser,
+            loginId: "login-b",
+          } as CloudCredentials);
+          writeCloudCredentials({
+            ...versioned("refresh-y", 5),
+            user: { id: "user-y", email: "y@example.test" },
+            loginId: "login-y",
+          } as CloudCredentials);
+          writeFileSync(join(shimDir, "failfind-after"), `user-x ${answers}`);
+          const outcome = deleteCloudCredentialsIfHolding("refresh-a");
+          outcomes.push(outcome);
+          rmSync(join(shimDir, "failfind-after"), { force: true });
+          expect(readFileSync(fileCopyOf("user-x"), "utf8")).toContain("refresh-b");
+          expect(readFileSync(secretCopy("user-y"), "utf8")).toContain("refresh-y");
+          if (outcome === "busy") expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-a");
+        }
+        expect(outcomes).toContain("busy");
+      });
+
+      // CX-B22 of 08ae482: the secret store refuses the write of the renewal while another login holds the file copy of the slot.
+      const bActiveAInFile = () => {
+        const loginB = { ...versioned("refresh-b", 3), user: sameSlotUser, loginId: "login-b" } as CloudCredentials;
+        writeCloudCredentials(loginB);
+        writeFileCopy("user-x", {
+          ...versioned("refresh-a", 1),
+          user: sameSlotUser,
+          loginId: "login-a",
+        } as CloudCredentials);
+        return loginB;
+      };
+      const renewedB = (): CloudCredentials =>
+        ({
+          ...versioned("refresh-b2", 0),
+          updatedAt: new Date().toISOString(),
+          user: sameSlotUser,
+          loginId: "login-b",
+          accessTokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        }) as CloudCredentials;
+
+      test("CX-B22 (the renewal, the secret store refuses the write, A holds the file copy): A is not overwritten, B stays the saved login, and the renewal is kept to be stored later", async () => {
+        const loginB = bActiveAInFile();
+        const renewed = renewedB();
+        const result = await refreshCredentialsForStore({
+          client: {
+            refresh: async () => {
+              setMode("fail");
+              return renewed;
+            },
+          } as unknown as ConsoleApiClient,
+          credentials: loginB,
+          write: writeCloudCredentials,
+          delete: deleteCloudCredentials,
+        });
+        setMode("ok");
+        expect(result.refreshToken).toBe("refresh-b2");
+        // Reopened from disk: A's file copy is exactly A, B's secret copy is B (the old token), B is what is read, and the renewal
+        // that consumed B's token is marked as pending.
+        expect(readFileSync(fileCopyOf("user-x"), "utf8")).toContain("refresh-a");
+        expect(readFileSync(fileCopyOf("user-x"), "utf8")).not.toContain("refresh-b2");
+        expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-b");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        expect(isRefreshUncertain("refresh-b")).toBe(true);
+      });
+
+      test("CX-B22 (the logout's own writer, the same refusal): the logout is sent with the renewal, A's file copy is not overwritten and nothing says the renewal was stored", async () => {
+        bActiveAInFile();
+        const renewed = renewedB();
+        const sent: string[] = [];
+        let first = true;
+        let fileCopyWhenSent = "";
+        const client = {
+          logout: async (request: { refreshToken: string }) => {
+            sent.push(request.refreshToken);
+            // What the slot's file copy holds while the logout request is out (the logout of the account removes the saved logins of
+            // that account afterwards, A's included, so the proof is taken here).
+            fileCopyWhenSent = readFileSync(fileCopyOf("user-x"), "utf8");
+            if (first) {
+              first = false;
+              throw new CloudAuthError("AUTH_EXPIRED", "expired", { status: 401 });
+            }
+            return { success: true };
+          },
+          refresh: async () => {
+            setMode("fail");
+            return renewed;
+          },
+        } as unknown as ConsoleApiClient;
+        const result = await logoutWith(client);
+        setMode("ok");
+        expect(sent).toEqual(["refresh-b", "refresh-b2"]);
+        expect(result).toMatchObject({ success: true, revoked: true });
+        expect(fileCopyWhenSent).toContain("refresh-a");
+        expect(fileCopyWhenSent).not.toContain("refresh-b2");
+        // The renewal was not stored, so the token it consumed stays marked (a writer that said "stored" would have cleared it).
+        expect(isRefreshUncertain("refresh-b")).toBe(true);
+      });
+
+      // CX-B20 / COR-N1 of 08ae482, by the command, with the times a real renewal has (it is dated when the answer arrives).
+      test("CX-B20 (the command, real times): A in the secret store, B (no name) stored later in the file store while the renewal is out, the renewal of A learns X and is dated NOW: B is still the login a new reading finds, A's renewal is where A was, nothing is created under X, and the logouts of B and then A leave nothing", async () => {
+        const accountA = {
+          ...versioned("refresh-a", 0),
+          updatedAt: new Date(Date.now() - 10_000).toISOString(),
+          user: undefined,
+          loginId: "login-a",
+          accessTokenExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+        } as CloudCredentials;
+        writeCloudCredentials(accountA);
+        let expired = true;
+        await quietWhoami({
+          me: async () => {
+            if (expired) {
+              expired = false;
+              throw new CloudAuthError("AUTH_EXPIRED", "expired", { status: 401 });
+            }
+            return meOf(null);
+          },
+          refresh: async () => {
+            setMode("fail");
+            writeCloudCredentials({
+              ...versioned("refresh-b", 0),
+              updatedAt: new Date(Date.now() - 1_000).toISOString(),
+              user: undefined,
+              loginId: "login-b",
+            } as CloudCredentials);
+            setMode("ok");
+            return {
+              ...versioned("refresh-a2", 0),
+              updatedAt: new Date().toISOString(),
+              user: sameSlotUser,
+              loginId: "login-a",
+              accessTokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+            } as CloudCredentials;
+          },
+        } as unknown as ConsoleApiClient);
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        expect(readFileSync(secretCopy("_legacy"), "utf8")).toContain("refresh-a2");
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
+        expect(existsSync(fileCopyOf("user-x"))).toBe(false);
+        const ok = { logout: async () => ({ success: true }) } as unknown as ConsoleApiClient;
+        await logoutWith(ok);
+        expect(existsSync(fileCopyOf("_legacy"))).toBe(false);
+        const second = await logoutWith(ok);
+        expect(second).toMatchObject({ localRemoval: "removed", success: true });
+        expect(existsSync(secretCopy("_legacy"))).toBe(false);
+        expect(readCloudCredentials()).toBeNull();
+      });
+
       const quietWhoami = async (client: ConsoleApiClient): Promise<void> => {
         const log = console.log;
         console.log = () => {};
@@ -3750,6 +4007,126 @@ esac
         expect(readCloudCredentials()?.refreshToken).toBe("refresh-b2");
         expect(readFileSync(join(getCloudAuthDir(), "users", "user-x", "credentials.json"), "utf8")).toContain(
           "refresh-a",
+        );
+      });
+
+      // COR-N1 of 08ae482: the renewal of a login that is NOT the effective one is dated NOW, later than the other login's copy;
+      // the effective login of the slot must still be the other one when the disk is read again.
+      for (const slot of [
+        { label: "a named slot", user: sameSlotUser as CloudCredentials["user"], id: "user-x" },
+        { label: "the legacy slot", user: undefined as CloudCredentials["user"], id: "_legacy" },
+      ]) {
+        const at = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
+        const renewalOfA = (): CloudCredentials =>
+          ({
+            ...versioned("refresh-a2", 0),
+            updatedAt: at(0),
+            user: slot.user,
+            loginId: "login-a",
+            accessTokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          }) as CloudCredentials;
+        const aOlder = (): CloudCredentials =>
+          ({
+            ...versioned("refresh-a", 0),
+            updatedAt: at(10_000),
+            user: slot.user,
+            loginId: "login-a",
+          }) as CloudCredentials;
+        const bNewer = (): CloudCredentials =>
+          ({
+            ...versioned("refresh-b", 0),
+            updatedAt: at(1_000),
+            user: slot.user,
+            loginId: "login-b",
+          }) as CloudCredentials;
+        const asContinuation = { continues: { refreshTokens: ["refresh-a"], loginId: "login-a" } };
+
+        test(`COR-N1 (${slot.label}; A older in the secret store, B newer in the file store; A renews now): A's renewal is stored and B is still the login a new reading finds`, () => {
+          writeCloudCredentials(aOlder());
+          setMode("fail");
+          writeCloudCredentials(bNewer());
+          setMode("ok");
+          expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+          const answer: unknown = writeCloudCredentials(renewalOfA(), process.env, asContinuation);
+          expect(answer).toBeUndefined();
+          // Read again from disk: the effective login is B, A's renewal is where A was.
+          expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+          expect(readFileSync(secretCopy(slot.id), "utf8")).toContain("refresh-a2");
+          expect(readFileSync(join(getCloudAuthDir(), "users", slot.id, "credentials.json"), "utf8")).toContain(
+            "refresh-b",
+          );
+        });
+
+        test(`COR-N1 (${slot.label}; B newer in the secret store, A older in the file store; A renews now): A's renewal is stored in the file store and B is still the login a new reading finds`, () => {
+          writeCloudCredentials(bNewer());
+          writeFileCopy(slot.id, aOlder());
+          expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+          const answer: unknown = writeCloudCredentials(renewalOfA(), process.env, asContinuation);
+          expect(answer).toBeUndefined();
+          expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+          expect(readFileSync(join(getCloudAuthDir(), "users", slot.id, "credentials.json"), "utf8")).toContain(
+            "refresh-a2",
+          );
+          expect(readFileSync(secretCopy(slot.id), "utf8")).toContain("refresh-b");
+        });
+      }
+
+      // The tie: the renewal is dated the very millisecond the other login's copy is. A read prefers the primary store on a tie, so
+      // the renewal of the login that is not the effective one must never be left equal to the other login's date.
+      let tie = "";
+      beforeEach(() => {
+        // Taken when each test starts: a date taken when the file is collected would be older than the other logins of a test.
+        tie = new Date(Date.now() - 500).toISOString();
+      });
+      const renewalAtTie = (): CloudCredentials =>
+        ({
+          ...versioned("refresh-a2", 0),
+          updatedAt: tie,
+          user: sameSlotUser,
+          loginId: "login-a",
+          accessTokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        }) as CloudCredentials;
+      const tieContinuation = { continues: { refreshTokens: ["refresh-a"], loginId: "login-a" } };
+
+      test("COR-N1 (tie, the renewal's own copy is the primary store's): B is in the file store, dated the same millisecond the renewal is: B is still the login a new reading finds", () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 0),
+          updatedAt: new Date(Date.now() - 10_000).toISOString(),
+          user: sameSlotUser,
+          loginId: "login-a",
+        } as CloudCredentials);
+        setMode("fail");
+        writeCloudCredentials({
+          ...versioned("refresh-b", 0),
+          updatedAt: tie,
+          user: sameSlotUser,
+          loginId: "login-b",
+        } as CloudCredentials);
+        setMode("ok");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        expect(writeCloudCredentials(renewalAtTie(), process.env, tieContinuation) as unknown).toBeUndefined();
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-a2");
+      });
+
+      test("COR-N1 (tie, the renewal's own copy is the file store's): B is in the secret store, dated the same millisecond the renewal is: B is still the login a new reading finds", () => {
+        writeCloudCredentials({
+          ...versioned("refresh-b", 0),
+          updatedAt: tie,
+          user: sameSlotUser,
+          loginId: "login-b",
+        } as CloudCredentials);
+        writeFileCopy("user-x", {
+          ...versioned("refresh-a", 0),
+          updatedAt: new Date(Date.now() - 10_000).toISOString(),
+          user: sameSlotUser,
+          loginId: "login-a",
+        } as CloudCredentials);
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        expect(writeCloudCredentials(renewalAtTie(), process.env, tieContinuation) as unknown).toBeUndefined();
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        expect(readFileSync(join(getCloudAuthDir(), "users", "user-x", "credentials.json"), "utf8")).toContain(
+          "refresh-a2",
         );
       });
 
@@ -4046,6 +4423,32 @@ esac
         expect(readCloudCredentials()?.refreshToken).toBe("refresh-c");
       });
 
+      // SEG-N1 of 08ae482: the secret store refuses the write while another login holds the FILE copy of the slot.
+      test("SEG-N1/R6 (the secret store refuses the continuation's write, another login holds the file copy of the slot): nothing is stored, the other login's file copy is intact and still the active login, and the answer is the not-stored one", () => {
+        const loginA = { ...versioned("refresh-a", 1), user: sameSlotUser, loginId: "login-a" } as CloudCredentials;
+        const loginB = { ...versioned("refresh-b", 3), user: sameSlotUser, loginId: "login-b" } as CloudCredentials;
+        writeCloudCredentials(loginA);
+        setMode("fail");
+        writeCloudCredentials(loginB);
+        setMode("ok");
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        setMode("fail");
+        const answer: unknown = writeCloudCredentials(
+          { ...versioned("refresh-a2", 4), user: sameSlotUser, loginId: "login-a" } as CloudCredentials,
+          process.env,
+          { continues: { refreshTokens: ["refresh-a"], loginId: "login-a" } },
+        );
+        setMode("ok");
+        expect(answer).toBe("renewal-not-written");
+        // Read back from disk: B's file copy is untouched and B is still the active login; A is where it was.
+        expect(readFileSync(join(getCloudAuthDir(), "users", "user-x", "credentials.json"), "utf8")).toContain(
+          "refresh-b",
+        );
+        expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-a");
+        expect(readFileSync(secretCopy("user-x"), "utf8")).not.toContain("refresh-a2");
+      });
+
       test("CDX-B20 control (secret store, loginId): nothing moved while the logout request was out: the login is removed, exit 0, and the neighbouring account stays", async () => {
         const accountA = { ...versioned("refresh-a", 1), user: undefined, loginId: "login-a" } as CloudCredentials;
         const accountC = {
@@ -4085,6 +4488,29 @@ esac
         });
         expect(outcome).toMatchObject({ removed: 0, ambiguousKept: true, ambiguousReason: "unconfirmed" });
         expect(readFileSync(join(shimDir, "store", "user-c"), "utf8")).toContain("refresh-c");
+      });
+
+      test("M10 (the command's own guard): ravi whoami learns the account of a login while the selection file cannot be read: nothing is stored under the account and the saved login is untouched", async () => {
+        writeCloudCredentials({
+          ...versioned("refresh-a", 1),
+          updatedAt: new Date(Date.now() - 10_000).toISOString(),
+          user: undefined,
+          loginId: "login-a",
+          accessTokenExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        } as CloudCredentials);
+        writeFileSync(join(getCloudAuthDir(), "active.json"), "{broken", { mode: 0o600 });
+        let outcome: unknown = "no error";
+        try {
+          await quietWhoami({ me: async () => meOf(null) } as unknown as ConsoleApiClient);
+        } catch (error) {
+          outcome = error;
+        }
+        // The command either stops with the error of the unreadable selection or goes on without storing anything under the
+        // account: both leave the saved login untouched. (The guard of the command is the second line of that defence.)
+        expect(outcome === "no error" || outcome instanceof Error).toBe(true);
+        expect(existsSync(secretCopy("user-x"))).toBe(false);
+        expect(readFileSync(secretCopy("_legacy"), "utf8")).toContain("refresh-a");
+        expect(readFileSync(secretCopy("_legacy"), "utf8")).not.toContain("user-x");
       });
 
       test("COR-N2 (nameless): a login that names no account, saved but not active, is still removed by its logout from the legacy slot; the named active account stays", () => {

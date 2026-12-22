@@ -273,8 +273,9 @@ function storeBusyError(env: NodeJS.ProcessEnv, what: string): CloudAuthError {
   );
 }
 
-// Declared `void` so every stand-in writer keeps its shape; a continuation that stored nothing answers `WRITE_NOT_STORED` at run
-// time, and only the renewal code (which compares the answer to that marker) looks at it.
+// Declared `void` so every stand-in writer (and every dependency typed after this function) keeps its shape; a continuation that
+// stored nothing answers `WRITE_NOT_STORED` at run time. Only the renewal code compares the answer to that marker, and the two
+// writers that wrap this one (the daemon's reader and the logout's) pass it on: each has a test that goes through the real store.
 export function writeCloudCredentials(
   credentials: CloudCredentials,
   env?: NodeJS.ProcessEnv,
@@ -326,6 +327,9 @@ function writeCloudCredentialsLocked(
   // write leaves two logins in one slot): the continuation replaces ITS OWN copy in place and never touches the other login's.
   let writeInFileStoreOnly = false;
   let keepFileCopy = false;
+  // What is stored: the credentials, except that the renewal of a login that is NOT the effective one never becomes newer than the
+  // other login's copy of the slot (a read returns the newest copy of a slot, so a newer date would change which login it finds).
+  let stored = credentials;
   // The slot the login is written in: its own, unless it is a continuation of a login that is NOT the active one and lives in the
   // legacy slot (no account known): learning the account must not move it to a slot that nothing lists (a secret store has no
   // list) while another login is selected, so it is renewed where it is.
@@ -349,6 +353,12 @@ function writeCloudCredentialsLocked(
     }
     const foreign = copies.filter((copy) => !isContinued(copy.saved));
     const own = copies.filter((copy) => isContinued(copy.saved));
+    if (foreign.length > 0 && !continuesActive) {
+      const newestForeign = Math.max(...foreign.map((copy) => Date.parse(copy.saved.updatedAt)));
+      if (Number.isFinite(newestForeign) && Date.parse(credentials.updatedAt) >= newestForeign) {
+        stored = { ...credentials, updatedAt: new Date(newestForeign - 1).toISOString() };
+      }
+    }
     if (foreign.length > 0) {
       // Another login is in the slot and the continued login is not: nothing is stored over it.
       if (own.length === 0) return WRITE_NOT_STORED;
@@ -366,7 +376,7 @@ function writeCloudCredentialsLocked(
   ensureStoreDirs(env);
   const finishInFileStore = (): undefined => {
     const fileBackend = resolveBackend({ ...env, [CLOUD_AUTH_BACKEND_ENV]: "file" }, "file");
-    fileBackend.write(writeSlot, `${JSON.stringify(credentials, null, 2)}\n`);
+    fileBackend.write(writeSlot, `${JSON.stringify(stored, null, 2)}\n`);
     const activated = continuesActive && shouldActivate(options, env, lock);
     if (activated) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
     // The legacy login is replaced only when the identified one really took its place as the active login.
@@ -374,15 +384,18 @@ function writeCloudCredentialsLocked(
       maybeDeletePromotedLegacy(userId, previousActive, originalLegacy, credentials, options.replacesRefreshToken, env);
     removeLegacyCredentialsFile(env);
     clearCloudLoginLostOfAccount(credentials.user, env);
-    repairUnreadableUncertainRefresh(env, otherLoginTokens(userId, env));
+    repairUnreadableUncertainRefresh(env, otherLoginTokens(writeSlot, env));
     rememberIdentitySafely(credentials, env);
     return undefined;
   };
   if (writeInFileStoreOnly) return finishInFileStore();
   try {
-    withBackendHelperLock(lock.fd, () => backend.write(writeSlot, `${JSON.stringify(credentials, null, 2)}\n`));
+    withBackendHelperLock(lock.fd, () => backend.write(writeSlot, `${JSON.stringify(stored, null, 2)}\n`));
   } catch (error) {
     if (backend.name !== "file") {
+      // The slot's file copy is ANOTHER login's: the write that the secret store refused does not fall back over it. Nothing is
+      // stored, and the renewal is kept to be stored later.
+      if (keepFileCopy) return WRITE_NOT_STORED;
       log.warn(`The ${backend.name} secret store refused the write; the login was stored in the file store instead`);
       return finishInFileStore();
     }
@@ -405,7 +418,7 @@ function writeCloudCredentialsLocked(
   // A working login of this account is stored again: the loss the owner was warned about for THIS account is over. The loss
   // of another account (one a refusal removed while this one stayed saved) is not.
   clearCloudLoginLostOfAccount(credentials.user, env);
-  repairUnreadableUncertainRefresh(env, otherLoginTokens(userId, env));
+  repairUnreadableUncertainRefresh(env, otherLoginTokens(writeSlot, env));
   rememberIdentitySafely(credentials, env);
 }
 
@@ -594,6 +607,10 @@ export function deleteCloudCredentialsIfHolding(
         );
         return "removed";
       }
+      // The login was READ as holding the refused token, but no store's copy was seen holding it on the second look (a lookup the
+      // secret store could not make reads as empty): which store holds it is not proved, so nothing is removed and the refused login
+      // stays saved to be tried again. The slot is never emptied on the strength of a read that did not repeat.
+      if (slot) return "busy";
       deleteCloudCredentialsLocked(env, lock);
       return "removed";
     }
@@ -625,9 +642,8 @@ export function deleteCloudCredentialsIfHolding(
           );
           return "removed-inactive";
         }
-        deleteCloudCredentialsForUserLocked(id, env, lock);
-        // Removed, but it was not the active login: nothing was lost for the owner of the active one (no notice for it).
-        return "removed-inactive";
+        // Read as holding the token, not seen so by any store on the second look: not proved, nothing is removed (see above).
+        return "busy";
       }
     }
     return "replaced";
@@ -895,6 +911,7 @@ export function deleteCloudCredentialsOfLogout(
         !listsEverything &&
         removedSlots.size === 1 &&
         removedSlots.has(LEGACY_CLOUD_AUTH_USER_ID) &&
+        activeBefore !== null &&
         activeBefore !== LEGACY_CLOUD_AUTH_USER_ID
       ) {
         raise("may-be-renewal");
@@ -1052,6 +1069,16 @@ function removeCopiesOf(userId: string, stores: CloudAuthSecretBackend[]): void 
         { retryable: true },
       );
     }
+  }
+}
+
+/** Whether nothing is selected (the selection file is not there); false when it exists, readable or not. */
+export function nothingIsSelected(env: NodeJS.ProcessEnv = process.env): boolean {
+  try {
+    return readSelectedCloudAuthUserIdStrict(env) === null;
+  } catch {
+    // no-cause: a selection that exists and cannot be read is a selection, not "nothing selected".
+    return false;
   }
 }
 

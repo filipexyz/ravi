@@ -90,7 +90,11 @@ export function breakStaleCloudRefreshLock(path: string, staleMs: number): boole
   const seen = snapshotLock(path);
   if (!seen) return true;
   const pid = Number.parseInt(seen.content.split(" ")[0] ?? "", 10);
-  if (Date.now() - seen.mtimeMs < staleMs && processAlive(pid)) return false;
+  const fresh = Date.now() - seen.mtimeMs < staleMs;
+  // A lock file that has no owner written yet (the holder created it exclusively and has not written its owner) is a live lock being
+  // taken, not a dead one: it is judged by its age alone, never by an owner that is not there to be asked.
+  const ownerNotWrittenYet = seen.content.trim() === "";
+  if (fresh && (ownerNotWrittenYet || processAlive(pid))) return false;
   beforeStaleLockRemoval?.(path);
   const aside = `${path}.stale-${randomBytes(8).toString("hex")}`;
   try {

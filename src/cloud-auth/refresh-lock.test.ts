@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { withCloudRefreshLock } from "./refresh-lock.js";
+import { breakStaleCloudRefreshLock, cloudRefreshLockPath, withCloudRefreshLock } from "./refresh-lock.js";
 
 let stateDir: string;
 
@@ -35,5 +35,30 @@ describe("Console login refresh lock", () => {
     );
     await Promise.all([holder, contender]);
     expect(events).toEqual(["first:start", "first:end", "second:start"]);
+  });
+
+  // COR-N7: the holder creates the lock file exclusively and writes its owner a moment later; a waiter that looks in between sees a
+  // file with no owner. That is a lock being taken, not a dead one: it must not be taken away (two holders would then refresh the
+  // same token, and the second one is answered AUTH_PENDING).
+  const emptyLock = (ageMs: number): string => {
+    const env = { ...process.env, RAVI_STATE_DIR: stateDir };
+    const path = cloudRefreshLockPath(env);
+    mkdirSync(join(stateDir, "cloud-auth"), { recursive: true });
+    writeFileSync(path, "");
+    const at = new Date(Date.now() - ageMs);
+    utimesSync(path, at, at);
+    return path;
+  };
+
+  test("a lock file whose owner is not written yet is a live lock: it is not judged stale", () => {
+    const path = emptyLock(0);
+    expect(breakStaleCloudRefreshLock(path, 120_000)).toBe(false);
+    expect(existsSync(path)).toBe(true);
+  });
+
+  test("a lock file with no owner that is older than the stale limit is taken away", () => {
+    const path = emptyLock(200_000);
+    expect(breakStaleCloudRefreshLock(path, 120_000)).toBe(true);
+    expect(existsSync(path)).toBe(false);
   });
 });

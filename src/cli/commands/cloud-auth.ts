@@ -21,8 +21,10 @@ import { redactCloudAuthPayload } from "../../cloud-auth/redaction.js";
 import {
   deleteCloudCredentials,
   deleteCloudCredentialsIfHolding,
+  deleteCloudCredentialsForUser,
   deleteCloudCredentialsOfLogout,
   isSameLoginLineage,
+  nothingIsSelected,
   persistMeIntoCredentials,
   readCloudCredentials,
   readSelectedCloudAuthUserIdStrict,
@@ -308,6 +310,9 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
     if (cloudError.code !== "CREDENTIALS_INVALID" || cloudError instanceof LocalLoginStoreError) {
       throw cloudError;
     }
+    // With nothing selected the login that could not be read is the legacy one (the logout reaches it): the removal that is
+    // told must be of that file, not of nothing.
+    if (!deps.deleteCredentials && nothingIsSelected()) deleteCloudCredentialsForUser(LEGACY_CLOUD_AUTH_USER_ID);
     del();
     const payload = {
       success: true,
