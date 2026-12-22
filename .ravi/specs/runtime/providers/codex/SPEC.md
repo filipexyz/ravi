@@ -227,8 +227,10 @@ Stored goal control initializes an experimental app-server connection without `t
   following `nextCursor`, bounded wait). Codex still lists a disabled server,
   with `runtimeStatus: "disabled"` and no tools; any entry with another or a
   missing status, or with tools, MUST fail the session closed with an error
-  that names the server(s) and points to `ravi mcp import`. An error, a
-  timeout or an answer without a `data` list MUST fail the session closed; a
+  that names the server(s) and points to `ravi mcp import`. Only a typed
+  timeout for this read allows one retry across the entire verification,
+  keeping the same thread, cursor and previous findings. A second timeout,
+  any other error or an answer without a `data` list MUST fail the session closed; a
   failed call (a Codex too old to answer it, for example) says the check was
   verified on Codex 0.172.0 and to update Codex, without guessing the
   installed version. No

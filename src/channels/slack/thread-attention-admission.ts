@@ -8,7 +8,7 @@ import {
   assertThreadAttentionSession,
   type RuntimeLaunchPrompt,
 } from "../../runtime/message-types.js";
-import { RuntimeStartCapacityError } from "../../runtime/start-admission.js";
+import { isRetryableStartRefusal } from "../../runtime/start-admission.js";
 
 interface NoticeRow {
   event_id: string;
@@ -177,7 +177,7 @@ export async function admitThreadAttention(
           db,
           `UPDATE slack_thread_attention_notices SET admission_status=?
       WHERE event_id=? AND admission_status='accepting'`,
-          error instanceof RuntimeStartCapacityError ? "refused" : "uncertain",
+          isRetryableStartRefusal(error) ? "refused" : "uncertain",
           id,
         ),
       { label: "thread-attention-refused" },

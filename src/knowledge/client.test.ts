@@ -1,3 +1,4 @@
+import { installRefreshLockProbe } from "../test/cloud-auth-state.js";
 import { describe, expect, it } from "bun:test";
 import { isCloudAuthError } from "../cloud-auth/errors.js";
 import { FetchTimeoutError } from "../utils/paths.js";
@@ -13,6 +14,8 @@ import {
   openKnowledgeClient,
 } from "./client.js";
 import type { KnowledgeTurn } from "./types.js";
+
+const expectRefreshLock = installRefreshLockProbe();
 
 const CONSOLE = "https://console.test";
 
@@ -153,6 +156,7 @@ describe("knowledge client", () => {
     let refreshes = 0;
     const console = fakeConsole((call) => {
       if (call.path === "/api/cli/auth/refresh") {
+        expectRefreshLock();
         refreshes += 1;
         return json({ accessToken: "access-2", refreshToken: "refresh-2" });
       }
@@ -189,6 +193,7 @@ describe("knowledge client", () => {
     let refreshes = 0;
     const console = fakeConsole((call) => {
       if (call.path === "/api/cli/auth/refresh") {
+        expectRefreshLock();
         refreshes += 1;
         return json({ accessToken: "access-2", refreshToken: "refresh-2" });
       }

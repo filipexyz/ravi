@@ -77,6 +77,58 @@ async function contractError(run: () => Promise<unknown> | unknown) {
 }
 
 describe("ravi sessions retained", () => {
+  it("resumes an explicit cold start and a first instruction without guessing a generation", async () => {
+    const cold = save("new", "create");
+    expect(cold.metadata.coldStart).toBeTrue();
+    const first = preserveRejectedRuntimeStart({
+      key: "bootstrap",
+      sessionName: "child",
+      prompt: {
+        prompt: "first",
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "owner" }, "ctx"),
+      },
+    }).item;
+    expect(first.metadata.coldStart).toBeUndefined();
+    const { cmd } = command();
+    expect(cmd.list(true).items.map((item) => item.plan)).toEqual(["resumed", "resumed"]);
+    const runOnce = mock(async () => {});
+    await resumeRetainedStarts({ runOnce, emit: async () => {} });
+    expect(runOnce).toHaveBeenCalledTimes(2);
+  });
+
+  for (const status of ["open", "seen"]) {
+    it(`isolates pre-upgrade refusals without identity — ${status}`, async () => {
+      const { getOrCreateSession } = await import("../../router/sessions.js");
+      getOrCreateSession("agent:main:original", "main", stateDir, { name: "old" });
+      const item = save("old", "unverified");
+      // Exact old metadata shape, with no indication whether a session existed at intake.
+      getDb()
+        .query(
+          "UPDATE inbox_items SET status=?, metadata_json=json_remove(metadata_json,'$.sessionCreatedAt','$.coldStart') WHERE id=?",
+        )
+        .run(status, item.id);
+      const before = peekLocalInboxItem(item.id)!;
+      const { cmd, published } = command();
+      const runOnce = mock(async () => {});
+      await resumeRetainedStarts({ runOnce, emit: async () => {} });
+      expect(runOnce).not.toHaveBeenCalled();
+      expect(cmd.list(true).items[0]).toMatchObject({
+        itemId: item.id,
+        plan: "deferred",
+        preview: "[Verify original session before resubmitting] unverified",
+      });
+      for (const force of [false, true]) {
+        expect(codeOf(await contractError(() => cmd.resume(item.id, force, true, true)))).toBe(
+          "RETAINED_START_UNVERIFIED",
+        );
+      }
+      expect(claimRetainedStart(item.id, [before.status], "resume_claimed", { sessionName: "old" })).toBe(false);
+      expect(published).toHaveLength(0);
+      await resumeRetainedStarts({ runOnce, emit: async () => {}, now: () => Date.now() + 2 * RETAINED_START_TTL_MS });
+      expect(peekLocalInboxItem(item.id)).toEqual(before);
+    });
+  }
+
   it.each([false, true])("rejects a forced expired bootstrap before publication, archived=%s", async (archived) => {
     const item = preserveRejectedRuntimeStart({
       key: "first",

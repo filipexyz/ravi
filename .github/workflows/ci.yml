@@ -22,7 +22,7 @@ on:
   pull_request: {}
   # The macOS jobs stay off pushes (see `managed-runtime-launcher`); this runs them on demand. A manual
   # run shares the `ci-<ref>` group below with pushes, where only one run waits: a pending push and a
-  # pending manual run replace each other. It never publishes: `version.yml` needs `event == 'push'`.
+  # pending manual run replace each other. It never publishes: no workflow publishes from a CI run.
   workflow_dispatch: {}
 
 # Every job only checks out and uploads artifacts, so the token needs read access to contents and nothing else.
@@ -176,6 +176,7 @@ jobs:
       - name: Lint
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: bun run lint
+
 
       - name: Test shutdown failure propagation
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
@@ -424,8 +425,8 @@ jobs:
         # red (7 macOS jobs in 6 push runs on 18-19/11/2026, runs 44306357454 to 44579877250; the
         # same jobs take 14-40 s when a runner exists). Pushes to dev/main therefore stay on Linux;
         # pull requests and manual runs keep macOS. Neither macOS job is part of `Quality Gate`, and
-        # `version.yml` publishes `@next` from a push run that succeeded, so after this change no macOS
-        # job stands between a push and the release: see the merge rule in quality/ci-gates.
+        # the CLI release (`release-signed.yml`) is a manual dispatch that runs no macOS test job:
+        # see the merge rule in quality/ci-gates.
         os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     steps:
       - uses: actions/checkout@v5

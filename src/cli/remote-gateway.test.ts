@@ -1940,6 +1940,29 @@ describe("remote gateway exit taxonomy", () => {
     expect(fail("true")?.message).not.toContain("paused");
   });
 
+  it("reads a ready PR put back to draft from its typed flag, with a next step that is not a rerun", () => {
+    const partial = {
+      phase: "verify",
+      repo: "o/r",
+      head: "fix/test",
+      localSha: "a".repeat(40),
+      refPublished: true,
+      prNumber: 9,
+      uncertain: false,
+    };
+    const fail = (draftRefused: unknown) =>
+      failedPublication({ code: "PR_PUBLICATION_INCOMPLETE", partial: { ...partial, draftRefused } });
+    const problem = fail(true);
+    expect(problem?.message).toContain("put the PR back to draft");
+    expect(problem?.message).toContain("phase verify, PR #9");
+    expect(problem?.suggestedAction).toContain("Ask the person");
+    expect(problem?.suggestedAction).not.toContain("rerun the same publication");
+    // Only the literal flag counts: remote text never becomes the headline or the next step.
+    expect(JSON.stringify(fail("PRIVATE_REMOTE"))).not.toContain("PRIVATE_REMOTE");
+    expect(fail("true")?.message).not.toContain("back to draft");
+    expect(fail(undefined)?.suggestedAction).toContain("rerun");
+  });
+
   // E12 (02/12): every failed publication used to read "pr publish failed (<code>). Check the input ...".
   it("reads a publication timeout from its typed fields and says where the budget is set", () => {
     const envelope = failedPublication({

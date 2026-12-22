@@ -12,6 +12,17 @@ normative: true
 
 ```bash
 # Disposable CI only. Review sessions use the static policy in CONTRIBUTING.md.
+# Shard 1: the storage fixture restores the outer directory and backend (also empty or absent).
+# Revocation and stale credentials report to a local spy under private file state.
+bun --no-env-file test src/cloud-auth/storage.test.ts src/cloud-auth/client.test.ts
+# Shard 1: a failing test still restores the enclosing state (the check sits in afterAll, outside the expected failure).
+bun --no-env-file test src/cloud-auth/fixture-cleanup.test.ts src/cloud-agents/client.test.ts
+# Shard 1: task documents use an explicit profile snapshot, so the default profile, plugin and workspace discovery are not read.
+bun --no-env-file test src/tasks/task-doc.test.ts
+# Shard 3: the refresh lock sits under the isolated state while the mocked refresh runs.
+bun --no-env-file test src/library/client-credentials.test.ts src/knowledge/client.test.ts
+# Shard 6
+bun --no-env-file test src/cli/commands/tasks-profiles.test.ts
 # Shard 5
 bun --no-env-file test src/nats-target.test.ts
 # Shard 4
@@ -24,7 +35,11 @@ bun test src/runtime/session-dispatcher.test.ts -t 'runtime recovery'
 RAVI_STATE_DIR="$(mktemp -d)" GITHUB_BASE_REF=dev bun src/ci/run-quality-gate.ts
 ```
 
-- In `src/test/ravi-state.test.ts`, release an injected cold response after removing its disposable state. Repeat host prewarm and accounting with isolated snapshots under both observed directory prefixes. Verify zero fallback fetches, distinct prices and no directory after settlement.
+- The refresh lock lives under the isolated state while a simulated refresh runs, and is gone before that state is removed. `installRefreshLockProbe` (`src/test/cloud-auth-state.ts`) checks the inner lock exists and the outer one does not, inside the mocked `fetch` of `src/cloud-auth/client.test.ts`, `src/cloud-agents/client.test.ts`, `src/knowledge/client.test.ts` and `src/library/client-credentials.test.ts`, then verifies release before cleanup and that the outer sentinel survives.
+- `src/tasks/task-doc.test.ts` and `src/cli/commands/tasks-profiles.test.ts` restore the enclosing `RAVI_STATE_DIR` and backend through the shared hook. `task-doc.test.ts` also passes the profile snapshot explicitly when it writes TASK.md, so no discovery runs. `tasks-profiles.test.ts` writes no TASK.md: it isolates profile discovery with mocked plugins and a temporary working directory.
+- In `src/test/ravi-state.test.ts`, release an injected cold response after removing its disposable state. Repeat host prewarm and accounting with isolated snapshots under both observed directory prefixes. Verify zero fallback fetches, distinct prices and no directory after settlement. Reopen the same path after cleanup and require one injected fetch.
+- Force temporary directory creation to fail after acquisition, reacquire immediately, and verify null and mismatched cleanup leave the owner intact.
+- Run `bun scripts/test-direct-interrupted-retention.ts` in disposable CI. Require `networkDenied: []` even when every test passes.
 - Fake-home cleanup -> missing state -> `getSessionByName` fails before the guard and passes after it, without touching any real data. PR #768's fixture restoration remains integrated.
 - A subprocess representing the installed daemon opens fixture real state with no new env/confirmation flag when its actual PID/entrypoint match the fixture PM2 registry. Missing/mismatching identity refuses actionably.
 - `bun test src/daemon-stdin.test.ts` starts a private real PM2, removes only
@@ -58,6 +73,7 @@ RAVI_STATE_DIR="$(mktemp -d)" GITHUB_BASE_REF=dev bun src/ci/run-quality-gate.ts
 - Source/worktree opens through BridgeStore and the PR publication journal refuse the fake production path before file creation or directory preparation.
 - Two isolated handles initialized sequentially for the same component both complete successfully and publish one ready marker. This check does not establish exclusive ownership across concurrent daemon processes; that limitation remains accepted.
 - The daemon-to-channel snapshot exercises automatic-output reservation and outbox read/summary/retention APIs. Schema, schema version and markers remain identical; runtime configuration revision, trace-turn identity, thread health and terminal manifest tables remain usable after integration.
+- Run `bun test src/channels/queue-load.test.ts src/channels/outbound-publish-outbox.test.ts`. Check the pending count and oldest timestamp, the latest publication across statuses and indexed plans over 33,000 completed publications with and without optional local indexes.
 - With a ready router but either lazy component marker absent, channel startup refuses before NATS. Direct circuit and outbox APIs also refuse without creating or rebuilding tables.
 - Cached statement APIs switch between isolated states without cross-state reads/writes and refuse after state selection is removed.
 - Hardlinked legacy database, WAL and SHM sources each refuse before any file moves; all source bytes remain intact.

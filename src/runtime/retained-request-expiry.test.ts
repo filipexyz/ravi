@@ -22,6 +22,24 @@ describe("notifyRetainedRequestExpired", () => {
     });
   });
 
+  it("still records each expiry when a sibling already notified the same chat", async () => {
+    const topics: string[] = [];
+    const result = await notifyRetainedRequestExpired(
+      async (topic) => {
+        topics.push(topic);
+      },
+      {
+        sessionName: "main",
+        prompt: { prompt: "held", source: SOURCE },
+        receipt: "sibling",
+        cause: "credential",
+        suppressNotice: true,
+      },
+    );
+    expect(result.notified).toBe(false);
+    expect(topics).toEqual(["ravi.session.main.runtime"]);
+  });
+
   it("reports not notified when the notice could not be sent, so the caller can tell the chat again", async () => {
     const result = await notifyRetainedRequestExpired(
       async (topic) => {

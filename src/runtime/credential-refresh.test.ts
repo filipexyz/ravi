@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { classifyRuntimeCredentialFailure } from "./credential-classifier.js";
 import { selectRuntimeCredential } from "./credential-pool.js";
@@ -6,6 +7,7 @@ import { refreshRuntimeCredential, refreshRuntimeCredentialPool } from "./creden
 import {
   createRuntimeCredential,
   getRuntimeCredential,
+  getRuntimeCredentialHealth,
   recordRuntimeCredentialFailure,
   recordRuntimeCredentialLimitPressure,
 } from "./credential-store.js";
@@ -44,6 +46,38 @@ describe("runtime credential refresh", () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
   });
+
+  for (const writer of ["failure", "pressure"] as const) {
+    it(`keeps generic expiry aligned for ${writer} and respects each outstanding deadline`, async () => {
+      for (const later of ["none", "credential", "health", "cooldown"]) {
+        const id = "rcred_" + later;
+        createRuntimeCredential(credentialInput(id, 1));
+        const signal = classifyRuntimeCredentialFailure({
+          runtimeProvider: "codex",
+          upstreamProvider: "openai",
+          credentialId: id,
+          httpStatus: 429,
+        });
+        const write = writer === "failure" ? recordRuntimeCredentialFailure : recordRuntimeCredentialLimitPressure;
+        write(id, { ...signal, resetAt: 2000 }, 1000);
+        expect(getRuntimeCredential(id)?.resetAt).toBe(2000);
+        expect(getRuntimeCredentialHealth(id)).toMatchObject({ cooldownUntil: 2000, resetAt: 2000 });
+        // Synthetic divergence isolates each column of the transactional recheck.
+        const db = getDb();
+        if (later === "credential") db.query("UPDATE runtime_credentials SET reset_at=3000 WHERE id=?").run(id);
+        if (later === "health")
+          db.query("UPDATE runtime_credential_health SET reset_at=3000 WHERE credential_id=?").run(id);
+        if (later === "cooldown")
+          db.query("UPDATE runtime_credential_health SET cooldown_until=3000 WHERE credential_id=?").run(id);
+        if (later !== "none") {
+          expect((await refreshRuntimeCredential(id, { now: 2000 })).action).toBe("skipped");
+          expect(getRuntimeCredential(id)?.status).toBe("cooldown");
+        }
+        const at = later === "none" ? 2000 : 3000;
+        expect((await refreshRuntimeCredential(id, { now: at })).action).toBe("recovered");
+      }
+    });
+  }
 
   it("recovers expired cooldown credentials before pool selection", async () => {
     createRuntimeCredential(credentialInput("rcred_high", 100));

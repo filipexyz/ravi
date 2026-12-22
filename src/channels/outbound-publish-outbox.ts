@@ -509,17 +509,19 @@ export function listPendingNoticeCandidates(
   return rows.map(rowToPublishRecord);
 }
 
+// Aggregate only pending index entries. The most recent publication is
+// independent of current status, including a subsequently suppressed job.
+export const PUBLISH_SUMMARY_SQL = `
+  SELECT COUNT(*) AS pending_count, MIN(created_at) AS oldest_pending_at,
+         MIN(next_attempt_at) AS next_attempt_at,
+         (SELECT MAX(published_at) FROM channel_outbound_publish_jobs
+          WHERE published_at IS NOT NULL) AS last_published_at
+    FROM channel_outbound_publish_jobs WHERE status = 'pending'
+`;
+
 export function getChannelOutboundPublishOutboxSummary(_now = Date.now()): ChannelOutboundPublishOutboxSummary {
   ensureChannelOutboundPublishOutboxSchema();
-  const row = getDb()
-    .prepare(
-      `SELECT COUNT(CASE WHEN status = 'pending' THEN 1 END) AS pending_count,
-              MIN(CASE WHEN status = 'pending' THEN created_at END) AS oldest_pending_at,
-              MIN(CASE WHEN status = 'pending' THEN next_attempt_at END) AS next_attempt_at,
-              MAX(published_at) AS last_published_at
-         FROM channel_outbound_publish_jobs`,
-    )
-    .get() as {
+  const row = getDb().prepare(PUBLISH_SUMMARY_SQL).get() as {
     pending_count: number;
     oldest_pending_at: number | null;
     next_attempt_at: number | null;
@@ -1041,6 +1043,8 @@ export function ensureChannelOutboundPublishOutboxSchema(database: Database = ge
         ON channel_outbound_publish_jobs(status, next_attempt_at, created_at);
       CREATE INDEX IF NOT EXISTS idx_channel_outbound_publish_jobs_published_retention
         ON channel_outbound_publish_jobs(status, published_at);
+      CREATE INDEX IF NOT EXISTS idx_channel_outbound_last_publish
+        ON channel_outbound_publish_jobs(published_at) WHERE published_at IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_channel_outbound_publish_jobs_error
         ON channel_outbound_publish_jobs(last_error_at);
     `);

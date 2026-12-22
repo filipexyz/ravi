@@ -171,3 +171,18 @@ Run the focused credential-reset-time and session-trace files in the isolated ru
 These are observable counterexamples, not a record of executed source mutations. The changed-fingerprint fixture does not isolate the compatible-key or parent-fork predicates. Replay fixtures exercise tool, mutation and uncertainty fences without isolating every interruption, supersession, trace-ID or empty-input predicate. Concurrent guards can also reject the same input.
 
 Inspect the adapter's delivery receipt separately from provider attempts. For a held child verify a single parent notice, no generic terminal outcome per new message, and an independent claim after a successful recovery. Distinguish static mutation predictions from executed mutant runs.
+
+- Run `bun test src/runtime/codex-profile-recovery.test.ts src/runtime/credential-wait.test.ts`. Verify one synthetic account check under concurrent requests, both orders of quota and refusal, stale evidence, backoff, expiry during verification and one resume.
+- Verify a bindable slot skips all native reads, a changed revision waits 30 seconds from claim acquisition, and the clock advancing during an expiry notice cannot release an expired sibling.
+- Exercise the default dispatcher with a synthetic Codex executable. Omit the upstream on a held request for a provider-specific profile and check one start. A healthy credential with a missing binding must leave the input held.
+- Leave a synthetic reader busy past the eight-second deadline on POSIX. Check that the wrapper and reader both exit. Reject missing and null usage permission.
+- Verify late limit pressure leaves a rejected profile blocked in `src/runtime/codex-profile-recovery.test.ts`. Reject symlinks, empty files and equal timestamps before any account read.
+- Verify obsolete timers cannot check a replacement hold in `src/runtime/credential-wait.test.ts`, and a non-profile 401 still clears the old window in `src/runtime/credential-store.test.ts`.
+- In `src/runtime/credential-refresh.test.ts`, compare generic failure and limit pressure writers at the reset boundary. Move each stored deadline forward independently and verify recovery waits for the last one.
+- In `codex-profile-recovery.test.ts`, permute the 600 s and 60 s limits and a refusal. Require zero reads before 600 s and one at expiry. Insert a limit during a successful probe. Commit a refusal or a longer deadline from another SQLite connection before the generic reset takes the write lock and verify only explicit reset can clear the new state early.
+- In `credential-wait-dispatcher.test.ts`, advance time during verification and notification. Count all expiry events and one successful notice per destination. Cover failed delivery, separate threads and chats, and automation.
+- Change the synthetic login between successful verification and acquisition of the reset write lock. Verify the old result cannot recover the replacement. Its own successful check can recover after backoff.
+
+### Native account protocol
+
+With Codex CLI 0.179.0, run `codex app-server generate-json-schema --out "$OUT"` in a disposable directory. The generated `v2/GetAccountRateLimitsResponse.json` has SHA-256 `ac815e50a5ab09bf60a8821a080d46eca479ceb76cf25aaf404777cb2d946a3d`. Its top-level `properties.ordinaryUsageAllowed.type` is `["boolean", "null"]`. Require explicit true. This checks the protocol, not a live account. Recheck the field when changing supported versions. A different schema hash alone must not decide whether to restore a profile.

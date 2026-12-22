@@ -535,6 +535,173 @@ describe("verified Git Data API publication", () => {
     expect(f.triggers).toHaveLength(1);
   });
 
+  it("waits for a PR head that trails the published ref, then completes once with no write to the PR", async () => {
+    f = publicationFixture();
+    f.setPr();
+    const sleeps: number[] = [];
+    f.options.publication.convergence = { sleep: async (ms: number) => void sleeps.push(ms) };
+    let reads = 0;
+    const lagging: GithubRequest = async (endpoint, method, body) => {
+      const value = (await f.request(endpoint, method, body)) as
+        | { head?: { sha: string } }
+        | { head?: { sha: string } }[];
+      const trails = (pr: { head?: { sha: string } }) => ({ ...pr, head: { ...pr.head, sha: "b".repeat(40) } });
+      if (endpoint.includes("/pulls?")) return (value as { head?: { sha: string } }[]).map(trails);
+      if (endpoint.endsWith("/pulls/7") && reads++ < 2) return trails(value as { head?: { sha: string } });
+      return value;
+    };
+    const result = await publish(lagging);
+    expect(result.pr).toMatchObject({ number: 7, reused: true, ready: true });
+    expect(sleeps).toEqual([250, 500, 1000]);
+    expect(f.watches).toHaveLength(1);
+    expect(f.triggers).toHaveLength(1);
+    expect(mutations().filter((call) => call.endpoint.includes("/pulls"))).toEqual([]);
+  });
+
+  it("fails closed after the bounded re-reads, keeps the ref and the PR untouched and lets a rerun finish", async () => {
+    f = publicationFixture();
+    f.setPr();
+    f.options.publication.convergence = { sleep: async () => {} };
+    let trailing = true;
+    const lagging: GithubRequest = async (endpoint, method, body) => {
+      const value = (await f.request(endpoint, method, body)) as
+        | { head?: { sha: string } }
+        | { head?: { sha: string } }[];
+      const trails = (pr: { head?: { sha: string } }) =>
+        trailing ? { ...pr, head: { ...pr.head, sha: "b".repeat(40) } } : pr;
+      if (endpoint.includes("/pulls?")) return (value as { head?: { sha: string } }[]).map(trails);
+      if (endpoint.endsWith("/pulls/7")) return trails(value as { head?: { sha: string } });
+      return value;
+    };
+    const failure = await publish(lagging).catch((error) => error);
+    expect(failure).toMatchObject({
+      code: "PR_PUBLICATION_INCOMPLETE",
+      details: { retryable: true, partial: { phase: "pr", refPublished: true, prNumber: 7 } },
+    });
+    expect(failure.message).toContain("head.sha");
+    expect(f.watches).toHaveLength(0);
+    expect(f.db.query("SELECT phase FROM pr_publication_events WHERE phase='complete'").all()).toEqual([]);
+    trailing = false;
+    expect((await publish(lagging)).pr).toMatchObject({ number: 7, ready: true });
+    expect(f.watches).toHaveLength(1);
+    expect(f.triggers).toHaveLength(1);
+  });
+
+  it("exhausts in the verify phase with the follow already reconciled, and a rerun changes nothing", async () => {
+    f = publicationFixture();
+    f.setPr();
+    f.options.publication.convergence = { sleep: async () => {} };
+    let trailing = true;
+    // The list read is right (the pr phase passes); only the final verification read trails.
+    const lagging: GithubRequest = async (endpoint, method, body) => {
+      const value = (await f.request(endpoint, method, body)) as { head?: { sha: string } };
+      if (endpoint.endsWith("/pulls/7") && trailing) return { ...value, head: { ...value.head, sha: "b".repeat(40) } };
+      return value;
+    };
+    const failure = await publish(lagging).catch((error) => error);
+    expect(failure).toMatchObject({
+      code: "PR_PUBLICATION_INCOMPLETE",
+      details: { retryable: true, partial: { phase: "verify", prNumber: 7 } },
+    });
+    expect(f.watches).toHaveLength(1);
+    expect(f.triggers).toHaveLength(1);
+    expect(f.db.query("SELECT phase FROM pr_publication_events WHERE phase='complete'").all()).toEqual([]);
+    // The journal says where it stopped: the follow rows are there and the failure is booked in `verify`.
+    expect(f.db.query("SELECT state FROM pr_publication_events WHERE phase='verify'").all()).toEqual([
+      { state: "failed" },
+    ]);
+    expect(f.db.query("SELECT state FROM pr_publication_events WHERE phase='follow'").all()).toEqual([
+      { state: "intent" },
+      { state: "confirmed" },
+    ]);
+    trailing = false;
+    expect((await publish(lagging)).pr).toMatchObject({ number: 7, ready: true });
+    expect(f.watches).toHaveLength(1);
+    expect(f.triggers).toHaveLength(1);
+  });
+
+  describe("a ready PR a person put back to draft", () => {
+    const refused = async (phase: "pr" | "verify") => {
+      f = publicationFixture();
+      f.setPr();
+      f.options.publication.convergence = { sleep: async () => {} };
+      const draftAgain: GithubRequest = async (endpoint, method, body) => {
+        const value = (await f.request(endpoint, method, body)) as { head?: { sha: string }; draft?: boolean };
+        // pr: the list trails and the first re-read is a draft. verify: only the final read is a draft.
+        if (phase === "pr" && endpoint.includes("/pulls?"))
+          return (value as unknown as { head: { sha: string } }[]).map((pr) => ({
+            ...pr,
+            head: { ...pr.head, sha: "b".repeat(40) },
+          }));
+        if (endpoint.endsWith("/pulls/7")) return { ...value, draft: true };
+        return value;
+      };
+      return publish(draftAgain).catch((error) => error);
+    };
+    for (const phase of ["pr", "verify"] as const)
+      it(`carries a typed refusal through the gateway projection in phase ${phase}, and promotes nothing`, async () => {
+        const failure = await refused(phase);
+        expect(failure).toMatchObject({
+          code: "PR_PUBLICATION_INCOMPLETE",
+          details: { retryable: false, partial: { phase, draftRefused: true, prNumber: 7 } },
+        });
+        const projected = projectPublicationDetails(failure.details);
+        expect(publicationFailureHeadline(failure.code, projected)).toContain("put the PR back to draft");
+        expect(publicationRecoveryAction(failure.code, projected)).toContain("Ask the person");
+        expect(f.calls.filter((call) => call.endpoint === "graphql")).toEqual([]);
+        // The follow exists only when the refusal came after it was reconciled.
+        expect(f.watches).toHaveLength(phase === "pr" ? 0 : 1);
+      });
+
+    it("keeps a draft this publication promoted a retryable result, without the refusal flag", async () => {
+      f = publicationFixture();
+      f.setPr(true);
+      f.options.publication.convergence = { sleep: async () => {} };
+      // The promotion is written; the final read still shows the draft.
+      const late: GithubRequest = async (endpoint, method, body) => {
+        const value = (await f.request(endpoint, method, body)) as { draft?: boolean };
+        return endpoint.endsWith("/pulls/7") ? { ...value, draft: true } : value;
+      };
+      const failure = await publish(late).catch((error) => error);
+      expect(failure).toMatchObject({ code: "PR_PUBLICATION_INCOMPLETE", details: { retryable: true } });
+      expect(failure.message).toContain("still draft");
+      expect(failure.details.partial.draftRefused).toBeUndefined();
+      expect(publicationRecoveryAction(failure.code, projectPublicationDetails(failure.details))).toContain("rerun");
+      expect(f.calls.filter((call) => call.endpoint === "graphql")).toHaveLength(1);
+    });
+  });
+
+  it("names a PR the publication just created even when its head never converges", async () => {
+    f = publicationFixture();
+    f.options.publication.convergence = { sleep: async () => {} };
+    const lagging: GithubRequest = async (endpoint, method, body) => {
+      const value = (await f.request(endpoint, method, body)) as { head?: { sha: string } };
+      const trails = { ...value, head: { ...value.head, sha: "b".repeat(40) } };
+      if ((endpoint.endsWith("/pulls") && method === "POST") || endpoint.endsWith("/pulls/7")) return trails;
+      return value;
+    };
+    const failure = await publish(lagging).catch((error) => error);
+    expect(failure).toMatchObject({
+      code: "PR_PUBLICATION_INCOMPLETE",
+      details: { partial: { phase: "pr", prNumber: 7, refPublished: true } },
+    });
+    expect(f.watches).toHaveLength(0);
+  });
+
+  it("says in the result whether the description names the published head, and never rewrites it", async () => {
+    f = publicationFixture();
+    const created = await publish();
+    expect(created.pr).toMatchObject({ reused: false, bodyHead: "current" });
+    f.pr()!.body = `Earlier.\n\nPublication: Git Data API via ravi pr publish; head ${"c".repeat(40)}. No git push.`;
+    const reused = await publish();
+    expect(reused.pr).toMatchObject({ reused: true, bodyHead: "stale" });
+    expect(f.pr()!.body).toContain("c".repeat(40));
+    expect(mutations().filter((call) => call.endpoint.endsWith("/pulls/7"))).toEqual([]);
+    f.pr()!.body = "written by a person";
+    expect((await publish()).pr).toMatchObject({ bodyHead: "unmarked" });
+    expect(f.pr()!.body).toBe("written by a person");
+  });
+
   for (const phase of ["follow", "verify"]) {
     it("never journals completion when polling pauses during " + phase, async () => {
       f = publicationFixture();

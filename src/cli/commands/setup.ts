@@ -2,16 +2,32 @@
  * Setup Command - Wizard interativo para configurar o Ravi
  */
 
+import { which } from "bun";
 import * as readline from "node:readline";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, appendFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { isStateNotReadyError } from "../../db/state-readiness.js";
 import { pm2ReadEnv } from "../../pm2-env-allowlist.js";
 import { tightenStateDirPermissions } from "../../security/state-dir-permissions.js";
 
-const RAVI_DOT_DIR = join(homedir(), ".ravi");
+import { getRaviStateDir } from "../../utils/paths.js";
+import { currentId, releaseId, ReleaseStore } from "../../distribution/releases.js";
+import { check } from "../../distribution/artifact.js";
+import { requireIdle } from "../../distribution/journal.js";
+import { setupDaemonArgs } from "../../distribution/lifecycle.js";
+import { getPm2Processes } from "../../pm2.js";
+import { confirmSetup, prepareSetupEnvironment } from "../../distribution/setup.js";
+import { findRaviPackageRoot } from "../../managed-runtime.js";
+import { getRuntimeBootObservation } from "../../runtime-process-identity.js";
+
+const RAVI_DOT_DIR = getRaviStateDir();
+function distributionSetup() {
+  requireIdle(RAVI_DOT_DIR);
+  if (!currentId(RAVI_DOT_DIR) && !releaseId(RAVI_DOT_DIR, findRaviPackageRoot(process.argv[1]))) return null;
+  return setupDaemonArgs(new ReleaseStore(RAVI_DOT_DIR), process.argv[1], getRuntimeBootObservation());
+}
 const ENV_FILE = join(RAVI_DOT_DIR, ".env");
 
 // ============================================================================
@@ -166,6 +182,11 @@ function appendEnvKey(key: string, value: string): void {
 async function stepOmni(): Promise<void> {
   heading(1, 5, "Omni Infrastructure", "nats-server + omni API via PM2");
 
+  if (distributionSetup()) {
+    check(which("pm2") && which("omni"), "setup requires pre-provisioned PM2 and Omni");
+    done("PM2 e Omni encontrados. Verifique a infraestrutura antes de iniciar o daemon.");
+    return;
+  }
   // Check pm2
   let hasPm2 = false;
   try {
@@ -331,9 +352,20 @@ async function stepDaemon(): Promise<void> {
 
   info("Aguardando o daemon preparar o estado (até 45 s na primeira vez)...");
   try {
-    execSync("ravi daemon start", { stdio: "pipe" });
+    const args = distributionSetup();
+    if (args) {
+      const live = () => getPm2Processes({ strict: true });
+      const existing = live().some((p) => p.name === "ravi" || p.name === "ravi-channels");
+      if (!existing) execFileSync(process.execPath, args.args, { stdio: "pipe", env: args.env, cwd: args.target.cwd });
+      confirmSetup(new ReleaseStore(RAVI_DOT_DIR), args.target.pin.sha256, live, () => {
+        execFileSync("pm2", ["save", "--force"], { stdio: "pipe", env: pm2ReadEnv() });
+      });
+      done("Daemon e registro do PM2 verificados");
+      return;
+    } else execSync("ravi daemon start", { stdio: "pipe" });
     done("Daemon iniciado via PM2");
   } catch (err: any) {
+    if (currentId(RAVI_DOT_DIR)) throw err;
     const msg = err?.stderr?.toString() || err?.stdout?.toString() || "";
     if (msg.includes("already running")) {
       done("Daemon já está rodando");
@@ -489,8 +521,10 @@ export async function runSetup(steps: SetupSteps = wizardSteps): Promise<void> {
   console.log(`  ${c.bold}Ravi Bot${c.reset} ${c.gray}— setup${c.reset}`);
   console.log(`  ${c.gray}${"─".repeat(30)}${c.reset}`);
 
+  const distribution = steps === wizardSteps && distributionSetup();
   await steps.omni();
-  await steps.environment();
+  if (distribution) await prepareSetupEnvironment(() => getPm2Processes({ strict: true }), steps.environment);
+  else await steps.environment();
   await steps.daemon();
 
   // The agent and settings live in the state the daemon creates. If it did not get ready, say so and
@@ -500,6 +534,18 @@ export async function runSetup(steps: SetupSteps = wizardSteps): Promise<void> {
     await steps.agent();
     await steps.settings();
     await steps.announce();
+    if (steps === wizardSteps) {
+      const setup = distributionSetup();
+      if (setup)
+        confirmSetup(
+          new ReleaseStore(RAVI_DOT_DIR),
+          setup.target.pin.sha256,
+          () => getPm2Processes({ strict: true }),
+          () => {
+            execFileSync("pm2", ["save", "--force"], { stdio: "pipe", env: pm2ReadEnv() });
+          },
+        );
+    }
   } else {
     console.log();
     warning("O daemon não preparou o estado, então o agente e as configurações ficaram para depois.");

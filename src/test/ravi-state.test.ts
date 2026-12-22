@@ -13,6 +13,24 @@ import { closeRouterDb, getDb } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "./ravi-state.js";
 
 describe("isolated Ravi state", () => {
+  it("releases a failed setup but ignores cleanup from a non-owner", async () => {
+    const outer = process.env.RAVI_STATE_DIR;
+    const suppression = process.env.RAVI_SUPPRESS_AUDIT_EVENTS;
+    // A NUL forces mkdtempSync to reject after the lock has been acquired.
+    await expect(createIsolatedRuntimeState("invalid\0prefix")).rejects.toThrow();
+    expect(process.env.RAVI_STATE_DIR).toBe(outer);
+    expect(process.env.RAVI_SUPPRESS_AUDIT_EVENTS).toBe(suppression);
+    const owner = await createIsolatedRaviState();
+    try {
+      await cleanupIsolatedRaviState(null);
+      await cleanupIsolatedRaviState(join(owner, "not-the-owner"));
+      expect(process.env.RAVI_STATE_DIR).toBe(owner);
+      expect(existsSync(join(tmpdir(), "ravi-test-state.lock"))).toBe(true);
+    } finally {
+      await cleanupIsolatedRaviState(owner);
+    }
+  });
+
   it("restores the outer sandbox before a later database consumer runs", async () => {
     const previousStateDir = process.env.RAVI_STATE_DIR;
     const outerStateDir = mkdtempSync(join(tmpdir(), "ravi-state-outer-test-"));
@@ -65,6 +83,26 @@ function delayedCatalogResponse() {
 }
 
 describe("runtime pricing isolation", () => {
+  it("requires a fresh fetch when reopening the same path after cleanup", async () => {
+    const dir = await createIsolatedRuntimeState("ravi-pricing-reset-");
+    await cleanupIsolatedRuntimeState(dir);
+    let calls = 0;
+    try {
+      expect(existsSync(dir)).toBe(false);
+      await loadPricingCatalog({
+        env: { RAVI_STATE_DIR: dir },
+        fetchImpl: async () => {
+          calls++;
+          return Response.json({});
+        },
+      });
+      expect(calls).toBe(1);
+    } finally {
+      resetPricingCatalogForTests();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reproduces a late cold-cache write in a disposable control directory", async () => {
     const root = mkdtempSync(join(tmpdir(), "ravi-pricing-control-"));
     const state = mkdtempSync(join(root, "state-"));

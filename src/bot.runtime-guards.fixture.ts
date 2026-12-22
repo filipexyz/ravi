@@ -1,6 +1,17 @@
 import type { RuntimePromptMessage } from "./runtime/types.js";
 import { PERSON_FAILURE_PREFIX, PERSON_FAILURE_SENTENCES } from "./runtime/person-failure-sentence.js";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, setDefaultTimeout } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  setDefaultTimeout,
+  spyOn,
+} from "bun:test";
 import type { ApprovalServiceDependencies } from "./approval/service.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "./test/ravi-state.js";
 
@@ -432,6 +443,7 @@ mock.module("./router/index.js", () => ({
   dbInsertCostEvent: dbInsertCostEventMock,
 }));
 
+let bridgeDebounceMs = 0;
 mock.module("./config-store.js", () => ({
   configStore: {
     getConfig: () => ({
@@ -439,6 +451,7 @@ mock.module("./config-store.js", () => ({
         main: {
           id: "main",
           cwd: "/tmp/ravi-test-bot/main",
+          debounceMs: bridgeDebounceMs,
           provider: activeProvider,
           model: "sonnet-test-model",
         },
@@ -953,6 +966,26 @@ describe("RaviBot runtime guards", () => {
       capabilities.some(
         (cap) => cap.permission === permission && cap.objectType === objectType && cap.objectId === objectId,
       );
+  });
+
+  it("dispatches each bridge turn immediately even with a live debounce window", async () => {
+    const bot = createBot();
+    const dispatcher = (bot as any).sessionDispatcher;
+    const immediate = spyOn(dispatcher, "handlePromptImmediate").mockImplementation(async () => {});
+    const name = "console-debounce";
+    bridgeDebounceMs = 60000;
+    dispatcher.streamingSessions.set(name, {});
+    try {
+      for (const id of ["one", "two"]) {
+        await bot.submitBridgePrompt(name, { ...makePrompt(id), _bridgeTurnId: id });
+        expect(immediate).toHaveBeenCalledWith(name, expect.objectContaining({ _bridgeTurnId: id }));
+      }
+      expect(dispatcher.debounceStates.size).toBe(0);
+    } finally {
+      dispatcher.streamingSessions.delete(name);
+      bridgeDebounceMs = 0;
+      immediate.mockRestore();
+    }
   });
 
   it("starts Codex without resuming a leftover Claude id when last-used is unset", async () => {
