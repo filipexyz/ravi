@@ -985,6 +985,47 @@ describe("one Console login refresh per machine", () => {
     }
   });
 
+  test("COR-N3 (9d10010): a one-shot command whose renewal was accepted but not saved (EIO) says what happens if it ends before the next try; the next command is held, sends nothing, and the owner is told", async () => {
+    const held = login("http://127.0.0.1:9", "refresh-0");
+    const renewed = { ...held, accessToken: "access-1", refreshToken: "refresh-1" };
+    writeCloudCredentials(held);
+    let sent = 0;
+    const client = {
+      refresh: async () => {
+        sent += 1;
+        return renewed;
+      },
+    } as unknown as ConsoleApiClient;
+    const input = {
+      client,
+      credentials: held,
+      read: () => readCloudCredentials(),
+      write: () => {
+        throw Object.assign(new Error("EIO: i/o error, write"), { code: "EIO" });
+      },
+      delete: deleteCloudCredentials,
+      lock: <T>(fn: () => Promise<T>) => fn(),
+    };
+    const first = await refreshCredentialsForStore(input).then(
+      () => null,
+      (caught: unknown) => caught as CloudAuthError,
+    );
+    expect(first).toBeInstanceOf(CloudAuthError);
+    expect(keepsQueuedAttempt(first)).toBe(true);
+    // The message tells the truth about a command that ends here.
+    expect(first?.message).toContain("if this command ends before then, a new login is needed");
+    // The process ends (its memory is gone): the next command finds the mark of the consumed token on the disk.
+    forgetProcessMemoryForTests();
+    const second = await refreshCredentialsForStore(input).then(
+      () => null,
+      (caught: unknown) => caught,
+    );
+    expect(sent).toBe(1);
+    expect(isConsoleRequestInterruptedError(second)).toBe(true);
+    // And the owner is told, with the approval link, once (the loss is recorded).
+    expect(readCloudLoginLost()).not.toBeNull();
+  });
+
   test("COR-N5: a lock file that cannot be opened BEFORE the renewal: nothing is sent, the login is untouched, nothing is marked or reported as lost, and the queued attempt is kept", async () => {
     const held = login("http://127.0.0.1:9", "refresh-0");
     writeCloudCredentials(held);
@@ -1868,7 +1909,9 @@ else
 fi
 mkdir -p "$dir/store"
 case "$cmd" in
-  find-generic-password|lookup) [ -f "$dir/store/$account" ] || exit 44; cat "$dir/store/$account";;
+  find-generic-password|lookup)
+    if [ -f "$dir/failfind" ] && [ "$(cat "$dir/failfind")" = "$account" ]; then echo "lookup refused" >&2; exit 1; fi
+    [ -f "$dir/store/$account" ] || exit 44; cat "$dir/store/$account";;
   delete-generic-password|clear) if [ "$mode" = nodelete ]; then echo "user cancelled" >&2; exit 1; fi; rm -f "$dir/store/$account";;
   add-generic-password|store)
     if [ "$mode" = fail ]; then echo "user cancelled" >&2; exit 1; fi
@@ -2106,7 +2149,7 @@ esac
         expect(existsSync(join(shimDir, "store", "user-a"))).toBe(true);
         // A secret-store login has no slot directory to list: the slot of the account that logged out is looked at anyway.
         expect(existsSync(join(getCloudAuthDir(), "users", "user-a"))).toBe(false);
-        const removed = deleteCloudCredentialsOfLogout({ refreshTokens: ["refresh-a"], userId: "user-a" });
+        const { removed } = deleteCloudCredentialsOfLogout({ refreshTokens: ["refresh-a"], userId: "user-a" });
         expect(removed).toBe(1);
         expect(existsSync(join(shimDir, "store", "user-a"))).toBe(false);
         expect(existsSync(join(shimDir, "store", "user-b"))).toBe(true);
@@ -2173,6 +2216,45 @@ esac
         });
       }
 
+      for (const revoke of ["succeeds", "fails"] as const) {
+        test(`CDX-B17 (residual): the lookup of the active login B is refused while the renewal made for A's logout is written, the revocation ${revoke}: the selection of B is kept (the pointer still names B), B stays saved, A is gone`, async () => {
+          const accountA = { ...versioned("refresh-a", 1), user: { id: "user-a", email: "a@example.test" } };
+          const accountB = { ...versioned("refresh-b", 2), user: { id: "user-b", email: "b@example.test" } };
+          writeCloudCredentials(accountA);
+          let logouts = 0;
+          const failFind = join(shimDir, "failfind");
+          const client = {
+            logout: async () => {
+              logouts += 1;
+              if (logouts === 1) {
+                writeCloudCredentials(accountB);
+                // From now on the secret store refuses to look B up (a cancelled prompt, a refused lookup): B reads as nothing.
+                writeFileSync(failFind, "user-b");
+                throw new CloudAuthError("AUTH_EXPIRED", "expired");
+              }
+              rmSync(failFind, { force: true });
+              if (revoke === "fails")
+                throw new CloudAuthError("SERVER_UNAVAILABLE", "console down", { retryable: true });
+              return { success: true };
+            },
+            refresh: async () => ({ ...accountA, accessToken: "access-a2", refreshToken: "refresh-a2" }),
+          } as unknown as ConsoleApiClient;
+          try {
+            await runLogout({ json: true }, { client });
+          } finally {
+            rmSync(failFind, { force: true });
+          }
+          // The selection was never moved to A (nor cleared with it): the pointer names B and B reads again.
+          const pointer = JSON.parse(readFileSync(join(getCloudAuthDir(), "active.json"), "utf8")) as {
+            activeUserId: string;
+          };
+          expect(pointer.activeUserId).toBe("user-b");
+          expect(existsSync(join(shimDir, "store", "user-a"))).toBe(false);
+          expect(existsSync(join(shimDir, "store", "user-b"))).toBe(true);
+          expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        });
+      }
+
       test("COR-N2 (nameless): a login that names no account, saved but not active, is still removed by its logout from the legacy slot; the named active account stays", () => {
         const nameless = { ...versioned("refresh-n", 1), user: undefined } as CloudCredentials;
         const named = { ...versioned("refresh-b", 2), user: { id: "user-b", email: "b@example.test" } };
@@ -2181,7 +2263,7 @@ esac
         writeCloudCredentials(nameless, process.env, { activateIf: () => false });
         expect(readCloudCredentials()?.user?.id).toBe("user-b");
         expect(existsSync(join(shimDir, "store", "_legacy"))).toBe(true);
-        const removed = deleteCloudCredentialsOfLogout({ refreshTokens: ["refresh-n"], userId: undefined });
+        const { removed } = deleteCloudCredentialsOfLogout({ refreshTokens: ["refresh-n"], userId: undefined });
         expect(removed).toBe(1);
         expect(existsSync(join(shimDir, "store", "_legacy"))).toBe(false);
         expect(existsSync(join(shimDir, "store", "user-b"))).toBe(true);

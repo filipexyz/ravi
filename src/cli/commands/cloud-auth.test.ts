@@ -605,11 +605,12 @@ describe("cloud auth root command handlers", () => {
       const previous = process.env.RAVI_CLOUD_AUTH_BACKEND;
       process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
       try {
-        const nameless = (email: string, refreshToken: string): CloudCredentials => ({
+        const nameless = (email: string, refreshToken: string, createdAt?: string): CloudCredentials => ({
           ...makeCredentials(),
           accessToken: `access-${refreshToken}`,
           refreshToken,
           user: { email },
+          ...(createdAt ? { createdAt } : {}),
         });
         const idOf = (credentials: CloudCredentials | null) => credentials?.user?.email ?? null;
         // Another person's login (another e-mail, no id either) takes the single legacy slot while A's logout request is out.
@@ -617,7 +618,11 @@ describe("cloud auth root command handlers", () => {
         await captureConsole(() =>
           runLogout(
             { json: true },
-            { client: logoutClient(() => writeCloudCredentials(nameless("b@example.test", "refresh-b"))) },
+            {
+              client: logoutClient(() =>
+                writeCloudCredentials(nameless("b@example.test", "refresh-b", "2026-12-22T00:00:00.000Z")),
+              ),
+            },
           ),
         );
         expect(idOf(readCloudCredentials())).toBe("b@example.test");
@@ -635,6 +640,254 @@ describe("cloud auth root command handlers", () => {
         else process.env.RAVI_CLOUD_AUTH_BACKEND = previous;
       }
     });
+
+    /**
+     * A synthetic model of the Console's logout contract (read in `ravi-console` `src/server/cli/auth.ts`): the logout is
+     * authenticated by the access token and only the session's CURRENT access token is accepted (`accessTokenJti` must
+     * match), otherwise the answer is AUTH_EXPIRED and nothing is revoked; the body's refresh token is not read. A valid
+     * logout revokes the whole session, so a refresh token rotated meanwhile dies with it.
+     */
+    function syntheticConsole(
+      session: { currentAccess: string; revoked: boolean },
+      network: "up" | "down",
+      renewed: () => CloudCredentials,
+    ) {
+      return {
+        logout: async (_input: unknown, accessToken?: string) => {
+          if (network === "down") throw new CloudAuthError("SERVER_UNAVAILABLE", "network down", { retryable: true });
+          if (accessToken !== session.currentAccess || session.revoked)
+            throw new CloudAuthError("AUTH_EXPIRED", "expired");
+          session.revoked = true;
+          return { success: true };
+        },
+        // A renewal rotates the session: the Console then knows only the new access token.
+        refresh: async () => {
+          session.currentAccess = "access-3";
+          return renewed();
+        },
+      } as unknown as ConsoleApiClient;
+    }
+
+    for (const network of ["up", "down"] as const) {
+      it(`CDX-N7 / N27 (no id, no e-mail), Console contract modelled, network ${network}: a renewal stored by another process during the logout does not outlive it`, async () => {
+        stateDir = await createIsolatedRaviState("ravi-logout-n27-");
+        const previous = process.env.RAVI_CLOUD_AUTH_BACKEND;
+        process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
+        try {
+          const anonymous = (refreshToken: string, accessToken: string): CloudCredentials => ({
+            ...makeCredentials(),
+            accessToken,
+            refreshToken,
+            user: null,
+          });
+          const session = { currentAccess: "access-1", revoked: false };
+          writeCloudCredentials(anonymous("refresh-1", "access-1"));
+          // The daemon renews during the logout request: the Console now only knows the new access token, and the renewal is saved.
+          const consoleModel = syntheticConsole(session, network, () => anonymous("refresh-3", "access-3"));
+          let renewedByAnotherProcess = false;
+          const renewingClient = {
+            logout: async (input: unknown, accessToken?: string) => {
+              if (!renewedByAnotherProcess) {
+                renewedByAnotherProcess = true;
+                session.currentAccess = "access-2";
+                writeCloudCredentials(anonymous("refresh-2", "access-2"));
+              }
+              return (consoleModel as unknown as { logout: (i: unknown, a?: string) => Promise<unknown> }).logout(
+                input,
+                accessToken,
+              );
+            },
+            refresh: (consoleModel as unknown as { refresh: () => Promise<unknown> }).refresh,
+          } as unknown as ConsoleApiClient;
+          const { result } = await captureConsole(() => runLogout({ json: true }, { client: renewingClient }));
+          expect(result).toMatchObject({ loggedOut: true });
+          // Whatever the network did, no login of this person is left saved.
+          expect(readCloudCredentials()).toBeNull();
+          // And with the network up the session is really revoked (through the second request, with the renewed access token).
+          expect(session.revoked).toBe(network === "up");
+        } finally {
+          if (previous === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
+          else process.env.RAVI_CLOUD_AUTH_BACKEND = previous;
+        }
+      });
+    }
+
+    for (const [name, a, b] of [
+      ["A has no id, B has one", { id: undefined, email: undefined }, { id: "user-b", email: "b@example.test" }],
+      [
+        "A has no id and no e-mail, B has neither",
+        { id: undefined, email: undefined },
+        { id: undefined, email: undefined },
+      ],
+      ["A is named, B has no id", { id: "user-a", email: "a@example.test" }, { id: undefined, email: undefined }],
+    ] as const) {
+      it(`CDX-N7 / COR-N1 (the command, Console simulated, AUTH_EXPIRED): ${name}: another login saved during the logout stays saved and active and is never renewed or logged out in A's place`, async () => {
+        stateDir = await createIsolatedRaviState("ravi-logout-expired-");
+        const previous = process.env.RAVI_CLOUD_AUTH_BACKEND;
+        process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
+        try {
+          const login = (
+            who: "a" | "b",
+            identity: { id: string | undefined; email: string | undefined },
+            refreshToken: string,
+            accessToken: string,
+          ): CloudCredentials => ({
+            ...makeCredentials(),
+            accessToken,
+            refreshToken,
+            createdAt: who === "a" ? "2026-12-01T00:00:00.000Z" : "2026-12-22T00:00:00.000Z",
+            user: identity.id || identity.email ? ({ id: identity.id, email: identity.email } as never) : null,
+          });
+          // The Console: each login is a session; only the session's CURRENT access token logs it out, otherwise AUTH_EXPIRED.
+          const sessions = {
+            "access-a1": { owner: "a", revoked: false, expired: true },
+            "access-a2": { owner: "a", revoked: false, expired: false },
+            "access-b1": { owner: "b", revoked: false, expired: false },
+            "access-b2": { owner: "b", revoked: false, expired: false },
+          } as Record<string, { owner: string; revoked: boolean; expired: boolean }>;
+          const renewals: string[] = [];
+          let bLoggedIn = false;
+          const client = {
+            logout: async (_input: unknown, accessToken?: string) => {
+              if (!bLoggedIn) {
+                // `ravi login` of B lands in another terminal while A's logout request is out.
+                bLoggedIn = true;
+                writeCloudCredentials(login("b", b, "refresh-b1", "access-b1"));
+              }
+              const session = accessToken ? sessions[accessToken] : undefined;
+              if (!session || session.expired) throw new CloudAuthError("AUTH_EXPIRED", "expired");
+              session.revoked = true;
+              return { success: true };
+            },
+            refresh: async (input: { refreshToken: string }) => {
+              renewals.push(input.refreshToken);
+              if (input.refreshToken === "refresh-a1") return login("a", a, "refresh-a2", "access-a2");
+              return login("b", b, "refresh-b2", "access-b2");
+            },
+          } as unknown as ConsoleApiClient;
+          writeCloudCredentials(login("a", a, "refresh-a1", "access-a1"));
+          await captureConsole(() => runLogout({ json: true }, { client }));
+          // A's session ended (through the renewal made for the logout) and B's did not: B was never renewed nor logged out.
+          expect(sessions["access-a2"]?.revoked).toBe(true);
+          expect(sessions["access-b1"]?.revoked).toBe(false);
+          expect(sessions["access-b2"]?.revoked).toBe(false);
+          expect(renewals).toEqual(["refresh-a1"]);
+          // B stays the saved login and the active one; nothing of A is left.
+          expect(readCloudCredentials()?.refreshToken).toBe("refresh-b1");
+        } finally {
+          if (previous === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
+          else process.env.RAVI_CLOUD_AUTH_BACKEND = previous;
+        }
+      });
+    }
+
+    for (const network of ["online-expired", "offline"] as const) {
+      it(`SEG-N27 / main decision (the command, Console simulated, ${network}): a new login B with no id and no e-mail that replaces A during its logout is never removed or revoked; the output says the local removal is incomplete and never "removed"`, async () => {
+        stateDir = await createIsolatedRaviState("ravi-logout-ambiguous-");
+        const previous = process.env.RAVI_CLOUD_AUTH_BACKEND;
+        process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
+        try {
+          const anonymous = (refreshToken: string, accessToken: string, createdAt: string): CloudCredentials => ({
+            ...makeCredentials(),
+            accessToken,
+            refreshToken,
+            createdAt,
+            user: null,
+          });
+          const sessions = {
+            "access-a1": { revoked: false, expired: true },
+            "access-a2": { revoked: false, expired: false },
+            "access-b1": { revoked: false, expired: false },
+          } as Record<string, { revoked: boolean; expired: boolean }>;
+          let bLoggedIn = false;
+          const client = {
+            logout: async (_input: unknown, accessToken?: string) => {
+              if (!bLoggedIn) {
+                bLoggedIn = true;
+                // B logs in (no id, no e-mail) while A's logout request is out and takes the single legacy slot.
+                writeCloudCredentials(anonymous("refresh-b1", "access-b1", "2026-12-22T00:00:00.000Z"));
+              }
+              if (network === "offline")
+                throw new CloudAuthError("SERVER_UNAVAILABLE", "network down", { retryable: true });
+              const session = accessToken ? sessions[accessToken] : undefined;
+              if (!session || session.expired) throw new CloudAuthError("AUTH_EXPIRED", "expired");
+              session.revoked = true;
+              return { success: true };
+            },
+            refresh: async () => anonymous("refresh-a2", "access-a2", "2026-12-01T00:00:00.000Z"),
+          } as unknown as ConsoleApiClient;
+          writeCloudCredentials(anonymous("refresh-a1", "access-a1", "2026-12-01T00:00:00.000Z"));
+          const { output, result } = await captureConsole(() => runLogout({ json: false }, { client }));
+          // B is neither removed nor revoked.
+          expect(readCloudCredentials()?.refreshToken).toBe("refresh-b1");
+          expect(sessions["access-b1"]?.revoked).toBe(false);
+          // The local removal is reported as incomplete, never as removed; the remote revocation is its own fact.
+          expect(result).toMatchObject({ loggedOut: false, localRemoval: "incomplete" });
+          expect(result).toMatchObject({ revoked: network === "online-expired" });
+          expect(output).toContain("Local removal incomplete");
+          expect(output).not.toContain("credentials removed");
+          expect(output).toContain(
+            network === "online-expired" ? "Console session: revoked" : "Console revoke did not complete",
+          );
+        } finally {
+          if (previous === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
+          else process.env.RAVI_CLOUD_AUTH_BACKEND = previous;
+        }
+      });
+    }
+
+    for (const [name, a, renewedA, b] of [
+      ["A and B have no id; A's renewal has none", { id: undefined }, { id: undefined }, { id: undefined }],
+      ["A has no id, its renewal learned one; B has none", { id: undefined }, { id: "user-a" }, { id: undefined }],
+      ["A is named; B has no id", { id: "user-a" }, { id: "user-a" }, { id: undefined }],
+    ] as const) {
+      it(`CDX-B18 (the command, Console simulated): ${name}; B logs in WHILE the renewal for the logout is in flight: B is never overwritten, removed, revoked or taken as the active login's loss`, async () => {
+        stateDir = await createIsolatedRaviState("ravi-logout-inflight-");
+        const previous = process.env.RAVI_CLOUD_AUTH_BACKEND;
+        process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
+        try {
+          const login = (
+            who: "a" | "b",
+            identity: { id: string | undefined },
+            refreshToken: string,
+            accessToken: string,
+          ): CloudCredentials => ({
+            ...makeCredentials(),
+            accessToken,
+            refreshToken,
+            createdAt: who === "a" ? "2026-12-01T00:00:00.000Z" : "2026-12-22T00:00:00.000Z",
+            user: identity.id ? ({ id: identity.id } as never) : null,
+          });
+          const sessions = {
+            "access-a1": { revoked: false, expired: true },
+            "access-a2": { revoked: false, expired: false },
+            "access-b1": { revoked: false, expired: false },
+          } as Record<string, { revoked: boolean; expired: boolean }>;
+          const client = {
+            logout: async (_input: unknown, accessToken?: string) => {
+              const session = accessToken ? sessions[accessToken] : undefined;
+              if (!session || session.expired) throw new CloudAuthError("AUTH_EXPIRED", "expired");
+              session.revoked = true;
+              return { success: true };
+            },
+            refresh: async () => {
+              // B logs in (another terminal) while A's renewal request is out.
+              writeCloudCredentials(login("b", b, "refresh-b1", "access-b1"));
+              return login("a", renewedA, "refresh-a2", "access-a2");
+            },
+          } as unknown as ConsoleApiClient;
+          writeCloudCredentials(login("a", a, "refresh-a1", "access-a1"));
+          await captureConsole(() => runLogout({ json: true }, { client }));
+          // B is still the saved and active login, its session was never logged out, A's session ended.
+          expect(readCloudCredentials()?.refreshToken).toBe("refresh-b1");
+          expect(sessions["access-b1"]?.revoked).toBe(false);
+          expect(sessions["access-a2"]?.revoked).toBe(true);
+        } finally {
+          if (previous === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
+          else process.env.RAVI_CLOUD_AUTH_BACKEND = previous;
+        }
+      });
+    }
 
     it("N23: a lock file that cannot be opened is a retryable error for a write and a busy removal, never a lock that serializes nothing", async () => {
       const { restore } = await withTwoAccounts();

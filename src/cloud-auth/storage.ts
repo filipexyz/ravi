@@ -124,13 +124,23 @@ export function readCloudCredentialsForUser(
   return Date.parse(second.updatedAt) > Date.parse(first.updatedAt) ? second : first;
 }
 
+/**
+ * What the writer knows about the active login besides what it could read: the pointer's account (when there is one) and
+ * whether reading that login threw. A pointer that points somewhere while the login reads as nothing is NOT "no active
+ * login": the selection exists and the login could not be read (an error, a cancelled prompt, a refused lookup).
+ */
+export interface ActivationContext {
+  pointerActiveUserId: string | null;
+  readFailed: boolean;
+}
+
 export interface WriteCloudCredentialsOptions {
   /**
    * Called right before the active login would become these credentials, with the login that is active NOW (read after
    * the credentials were written, not before). Returning false stores the login without making it active: a restored
    * login that was approved for a loss never takes the place of another account that became the saved one meanwhile.
    */
-  activateIf?: (active: CloudCredentials | null) => boolean;
+  activateIf?: (active: CloudCredentials | null, context: ActivationContext) => boolean;
   /**
    * Runs under the store lock, before anything is stored: throwing refuses the write. The restored-login approval uses
    * it to check, inside the exclusion, that the loss it was approved for is still the recorded one.
@@ -272,8 +282,10 @@ function writeCloudCredentialsLocked(
       log.warn(`The ${backend.name} secret store refused the write; the login was stored in the file store instead`);
       const fileBackend = resolveBackend({ ...env, [CLOUD_AUTH_BACKEND_ENV]: "file" }, "file");
       fileBackend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`);
-      if (shouldActivate(options, env, lock)) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
-      maybeDeletePromotedLegacy(userId, previousActive, env);
+      const activated = shouldActivate(options, env, lock);
+      if (activated) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
+      // The legacy login is replaced only when the identified one really took its place as the active login.
+      if (activated) maybeDeletePromotedLegacy(userId, previousActive, env);
       removeLegacyCredentialsFile(env);
       clearCloudLoginLostOfAccount(credentials.user, env);
       repairUnreadableUncertainRefresh(env, otherLoginTokens(userId, env));
@@ -288,9 +300,11 @@ function writeCloudCredentialsLocked(
     rmSync(getCloudUserCredentialsPath(getCloudAuthUsersDir(env), userId), { force: true });
   }
   options.afterCredentialWrite?.();
-  if (shouldActivate(options, env, lock))
-    writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
-  maybeDeletePromotedLegacy(userId, previousActive, env);
+  const activated = shouldActivate(options, env, lock);
+  if (activated) writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
+  // The legacy login is replaced only when the identified one really took its place as the active login: a write that did not
+  // take the pointer (another account stays active) never deletes the legacy login that is still the saved one of somebody.
+  if (activated) maybeDeletePromotedLegacy(userId, previousActive, env);
   removeLegacyCredentialsFile(env);
   // A working login of this account is stored again: the loss the owner was warned about for THIS account is over. The loss
   // of another account (one a refusal removed while this one stayed saved) is not.
@@ -331,12 +345,21 @@ function shouldActivate(options: WriteCloudCredentialsOptions, env: NodeJS.Proce
   // The pointer only moves while this holder still owns the lock: one suspended past its lock's break never commits late.
   if (!options.activateIf) return true;
   let active: CloudCredentials | null = null;
+  let readFailed = false;
   try {
     active = readCloudCredentials(env);
   } catch {
-    // no-cause: an unreadable active login is no active login here; the caller's rule decides with null.
+    // no-cause: the caller's rule decides with null and is told the read failed (an unreadable login is not an absent one).
+    readFailed = true;
   }
-  const activate = options.activateIf(active);
+  let pointerActiveUserId: string | null = null;
+  try {
+    pointerActiveUserId = readPointer(env)?.activeUserId ?? null;
+  } catch {
+    // no-cause: a pointer that cannot be read is told as a failed read of the active login.
+    readFailed = true;
+  }
+  const activate = options.activateIf(active, { pointerActiveUserId, readFailed });
   if (activate) options.afterActivationDecision?.();
   // Once more right before the pointer moves: a holder suspended past the break of its lock never commits late.
   return activate;
@@ -477,16 +500,29 @@ function slotsToLookAt(env: NodeJS.ProcessEnv, account: string): string[] {
   return [...ids];
 }
 
+/**
+ * Whether a saved login is the very login a logout is about: the same account id when both name one, otherwise the same
+ * lineage (a renewal keeps the installation and the `createdAt` of the login it renews; a new `ravi login`, even by the
+ * same person, starts a new one). A login that names no account id is therefore never taken for another person's login that
+ * happens to be saved next to it.
+ */
+export function isSameLoginLineage(saved: CloudCredentials, ours: CloudCredentials): boolean {
+  const savedId = saved.user?.id?.trim() || null;
+  const ourId = ours.user?.id?.trim() || null;
+  if (savedId && ourId) return savedId === ourId;
+  return saved.installationId === ours.installationId && saved.createdAt === ours.createdAt;
+}
+
 /** What a logout removes: the login it read, the one a renewal made of it, and any saved login of the same account. */
 export interface LoggedOutLogin {
   refreshTokens: string[];
   /** The account of the login, when it names one. */
   userId?: string | null | undefined;
-  /**
-   * The e-mail of the login. A login that names no account id is told from another such login by its e-mail (a different
-   * e-mail is another person's login and stays) and, when it has none, only by its refresh tokens.
-   */
+  /** The e-mail of the login: a saved login with the same e-mail and no account id is the same person's. */
   userEmail?: string | null | undefined;
+  /** Where the login comes from (`installationId` and `createdAt`): a renewal of it carries the same, another login does not. */
+  installationId?: string | undefined;
+  createdAt?: string | undefined;
 }
 
 /**
@@ -495,7 +531,20 @@ export interface LoggedOutLogin {
  * until no saved login of that account is left: a removal the secret store refuses or a login still there afterwards is a
  * retryable error (never a logout that reports success with the login still saved). Returns how many saved logins it removed.
  */
-export function deleteCloudCredentialsOfLogout(login: LoggedOutLogin, env: NodeJS.ProcessEnv = process.env): number {
+export interface LogoutRemoval {
+  /** How many saved logins were removed. */
+  removed: number;
+  /**
+   * A saved login that names no account id and no e-mail was kept: the logged-out login names neither either, and nothing
+   * proves the saved one is a renewal of it (a new login has its own `createdAt`) or somebody else's, so it was not touched.
+   */
+  ambiguousKept: boolean;
+}
+
+export function deleteCloudCredentialsOfLogout(
+  login: LoggedOutLogin,
+  env: NodeJS.ProcessEnv = process.env,
+): LogoutRemoval {
   const tokens = new Set(login.refreshTokens);
   const accountId = login.userId?.trim() ? sanitizeUserId(login.userId.trim()) : null;
   const accountSlot = accountId ?? LEGACY_CLOUD_AUTH_USER_ID;
@@ -504,8 +553,15 @@ export function deleteCloudCredentialsOfLogout(login: LoggedOutLogin, env: NodeJ
     if (tokens.has(saved.refreshToken)) return true;
     const savedId = saved.user?.id?.trim() ? sanitizeUserId(saved.user.id.trim()) : null;
     if (accountId) return savedId === accountId;
-    // A login that names no account id: another login without an id is the same one only when it carries the same e-mail
-    // (a replacement by someone else, with another e-mail or none, is never removed by this logout).
+    // The login names no account id: a saved login is it when it is a renewal of it (same installation and `createdAt`, even
+    // if the renewal learned the id) or, with no id, carries the same e-mail. Another person's login (another e-mail, or a new
+    // login of someone with none) is never removed by this logout.
+    const sameLineage =
+      login.installationId !== undefined &&
+      login.createdAt !== undefined &&
+      saved.installationId === login.installationId &&
+      saved.createdAt === login.createdAt;
+    if (sameLineage) return true;
     const savedEmail = saved.user?.email?.trim().toLowerCase() || null;
     return savedId === null && email !== null && savedEmail === email;
   };
@@ -547,7 +603,20 @@ export function deleteCloudCredentialsOfLogout(login: LoggedOutLogin, env: NodeJ
         );
       }
     }
-    return removed;
+    // Kept on purpose, and said: a login with no id and no e-mail saved next to one that has neither is not provably a renewal of
+    // it (that would carry its `installationId` and `createdAt`), so it is neither removed nor taken for removed.
+    let ambiguousKept = false;
+    if (!accountId && email === null) {
+      for (const id of slotsToLookAt(env, accountSlot)) {
+        try {
+          const saved = readCloudCredentialsForUser(id, env);
+          if (saved && !saved.user?.id?.trim() && !saved.user?.email?.trim() && !isIt(saved)) ambiguousKept = true;
+        } catch {
+          // no-cause: a slot that cannot be read is not shown to be an ambiguous login; nothing is claimed about it.
+        }
+      }
+    }
+    return { removed, ambiguousKept };
   });
 }
 

@@ -308,7 +308,7 @@ export class RenewalNotStoredError extends CloudAuthError {
   constructor(cause: unknown) {
     super(
       "SERVER_UNAVAILABLE",
-      "The renewed login could not be saved yet (the saved logins are busy or could not be written). It is kept and saved on the next try.",
+      "The renewed login could not be saved yet (the saved logins are busy or could not be written). It is kept in this process and saved on the next try; if this command ends before then, a new login is needed (the owner is told).",
       { retryable: true, cause },
     );
   }
