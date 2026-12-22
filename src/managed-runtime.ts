@@ -8,6 +8,8 @@ import {
   runtimeFileMetadata,
   type RuntimeBundleFingerprint,
 } from "./runtime-process-identity.js";
+import { agreedStores } from "./distribution/stores.js";
+import { recentReady } from "./channels/runner-ready.js";
 import { getRaviStateDir } from "./utils/paths.js";
 
 const RAVI_PACKAGE_NAMES = new Set(["ravi.bot", "@filipelabs/ravi"]);
@@ -146,6 +148,7 @@ export function managedRuntimeBundlePath(process: Pm2Process | undefined): strin
 }
 
 export type ManagedRuntimeIdentityOptions = {
+  legacyRunner?: { pid: number; startedAt: number };
   stateDir?: string;
   envFile?: string;
 };
@@ -324,6 +327,19 @@ export function managedRuntimeMatchesTarget(
     }
 
     if (!current || current.status !== "online") return false;
+    if (
+      target.cwd.includes("/distribution/releases/") &&
+      readRuntimeBootReceipt(current, options.stateDir)?.storeHash !==
+        agreedStores(options.stateDir ?? getRaviStateDir(), process.env)
+    )
+      return false;
+    if (
+      name === CHANNELS_PM2_PROCESS_NAME &&
+      target.cwd.includes("/distribution/releases/") &&
+      !recentReady(readRuntimeBootReceipt(current, options.stateDir)) &&
+      !(options.legacyRunner?.pid === current.pid && options.legacyRunner.startedAt === current.startedAt)
+    )
+      return false;
     if (normalizeRuntimePath(managedRuntimeBundlePath(current)) !== normalizeRuntimePath(target.bundlePath))
       return false;
     if (normalizeRuntimePath(current.cwd) !== normalizeRuntimePath(target.cwd)) return false;

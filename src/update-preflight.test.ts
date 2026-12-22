@@ -3,12 +3,13 @@ import { Database } from "bun:sqlite";
 import { spawn } from "bun";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join, relative } from "node:path";
 import { supervisorRefusalCode } from "./cli/commands/update.js";
 import { resolveManagedRuntimeTargetFromPackageRoot } from "./managed-runtime.js";
 import {
   boundedStabilityWindowMs,
   buildManagedRuntimeRebindSupervisorInvocation,
+  decodeManagedRuntimeRebindRequest,
   MANAGED_RUNTIME_REBIND_TIMEOUT_MS,
   MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV,
   maybeRunManagedRuntimeRebindFromEnv,
@@ -279,6 +280,82 @@ it("the update supervisor keeps the caller's environment; only its own pm2 calls
   expect(invocation.env.RAVI_CONTEXT_KEY).toBe("");
 });
 
+describe("GitHub release supervisor launch", () => {
+  let state: string;
+  beforeEach(() => {
+    state = realpathSync(mkdtempSync(join(tmpdir(), "ravi-supervisor-")));
+  });
+  afterEach(() => rmSync(state, { recursive: true, force: true }));
+
+  function release() {
+    return runtimePackageAt(join(state, "distribution", "releases", "a".repeat(64), "package"), "3.261201.1").target;
+  }
+
+  for (const recoveryId of [undefined, "b".repeat(64)]) {
+    it(`pins the offline environment for ${recoveryId ? "recovery" : "update"} and keeps the new request`, () => {
+      const target = release();
+      const stale = join(state, "old bun");
+      mkdirSync(stale);
+      const discarded = {
+        RAVI_DAEMON_CMD: "other",
+        RAVI_REPO: stale,
+        BUN_OPTIONS: "old",
+        BUN_CONFIG_PRELOAD: "old",
+        NODE_OPTIONS: "old",
+        NODE_PATH: stale,
+      };
+      const caller = {
+        ...discarded,
+        PATH: "/usr/bin",
+        RAVI_STATE_DIR: relative(process.cwd(), state),
+        RAVI_PM2_EXECUTABLE: join(stale, "bun"),
+        RAVI_CONTEXT_KEY: "old",
+        [REBIND_ENV]: "old",
+        BUN_CONFIG_INSTALL_AUTO: "auto",
+      };
+      const { command, args, cwd, env } = buildManagedRuntimeRebindSupervisorInvocation(target, [], caller, {
+        recoveryId,
+      });
+      expect(command).toBe(process.execPath);
+      expect(cwd).toBe(target.cwd);
+      expect(args).toEqual(["--no-install", "--no-env-file", "--config=/dev/null", target.bundlePath]);
+      expect(env.RAVI_PM2_EXECUTABLE).toBe(command);
+      expect(env.PATH.split(delimiter)).not.toContain(stale);
+      expect(env.RAVI_STATE_DIR).toBe(state);
+      expect(env.RAVI_BUNDLE).toBe(target.bundlePath);
+      expect(env.RAVI_DAEMON_CWD).toBe(cwd);
+      expect(env.RAVI_CONTEXT_KEY).toBe("");
+      expect(env.BUN_CONFIG_INSTALL_AUTO).toBe("disable");
+      for (const key of Object.keys(discarded)) expect(env[key]).toBeUndefined();
+      const request = decodeManagedRuntimeRebindRequest(env[REBIND_ENV]);
+      expect(request.schemaVersion).toBe(recoveryId ? 3 : 1);
+      expect(request.recoveryId).toBe(recoveryId);
+      expect(request.target).toEqual(target);
+      expect(env[MANAGED_RUNTIME_SUPERVISOR_BUDGET_ENV]).toBe(String(MANAGED_RUNTIME_REBIND_TIMEOUT_MS));
+    });
+  }
+
+  it("refuses conflicting release routing in the selected state before launch", () => {
+    const target = release();
+    writeFileSync(join(state, ".env"), "RAVI_DAEMON_CMD=other\n");
+    expect(() => buildManagedRuntimeRebindSupervisorInvocation(target, [], { RAVI_STATE_DIR: state })).toThrow(
+      "state file overrides release routing",
+    );
+  });
+
+  it("leaves a source supervisor on the checkout launch path", () => {
+    const { target } = runtimePackageAt(join(state, "checkout"), "3.261201.1");
+    mkdirSync(join(target.cwd, ".git"));
+    const { args, env } = buildManagedRuntimeRebindSupervisorInvocation(target, [], {
+      RAVI_STATE_DIR: state,
+      BUN_CONFIG_INSTALL_AUTO: "auto",
+    });
+    expect(args).toEqual([target.bundlePath]);
+    expect(env.RAVI_REPO).toBe(target.cwd);
+    expect(env.BUN_CONFIG_INSTALL_AUTO).toBe("auto");
+  });
+});
+
 describe("supervisor refusal reaches the CLI", () => {
   let stateDir: string;
   let inheritedStateDir: string | undefined;
@@ -473,7 +550,10 @@ function runtimePackage(version: string, under?: string) {
   const root = under
     ? join(under, "install", "global", "node_modules", "ravi.bot")
     : realpathSync(mkdtempSync(join(tmpdir(), "ravi-window-runtime-")));
-  if (under) mkdirSync(root, { recursive: true });
+  return runtimePackageAt(root, version);
+}
+
+function runtimePackageAt(root: string, version: string) {
   const bundlePath = join(root, "dist", "bundle", "index.js");
   mkdirSync(join(root, "dist", "bundle"), { recursive: true });
   writeFileSync(join(root, "package.json"), JSON.stringify({ name: "ravi.bot", version }), "utf8");
