@@ -8,6 +8,7 @@ import { runThreadMutation } from "../threads/schema-fence.js";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   publishGhPr,
+  publishedBodyHead,
   publishedHeadMismatches,
   verifyPublicationFollow,
   type GhPrPublication,
@@ -42,6 +43,10 @@ const input: GhPrPublication = {
     source: { channel: "slack", accountId: "slack", chatId: "C1", threadId: "1.2" },
   },
 };
+
+/** No real waiting: the re-reads are what the tests count. */
+const instant = { sleep: async () => {} };
+const STALE = "b".repeat(40);
 
 let stateDir: string | null = null;
 beforeEach(async () => {
@@ -610,8 +615,8 @@ describe("Git Data API publication boundary", () => {
       else pr.head.repo.full_name = "other/r";
       const request = f.deps.request;
       f.deps.request = (endpoint, method, body) =>
-        endpoint.includes("/pulls?") ? [pr] : request(endpoint, method, body);
-      await expect(publishGhPr(input, f.deps)).rejects.toMatchObject({
+        endpoint.includes("/pulls?") ? [pr] : endpoint.endsWith("/pulls/9") ? pr : request(endpoint, method, body);
+      await expect(publishGhPr(input, { ...f.deps, convergence: instant })).rejects.toMatchObject({
         code: mismatch === "repo" ? "PR_CONFLICT" : "PR_PUBLICATION_INCOMPLETE",
       });
       expect(f.triggers).toHaveLength(0);
@@ -628,9 +633,182 @@ describe("Git Data API publication boundary", () => {
           return { ...makePr(), head: { ...makePr().head, sha: "b".repeat(40) } };
         return request(endpoint, method, body);
       };
-      await expect(publishGhPr(input, f.deps)).rejects.toThrow(
-        failure === "graphql" ? "Could not mark" : "PR does not match",
+      await expect(publishGhPr(input, { ...f.deps, convergence: instant })).rejects.toThrow(
+        failure === "graphql" ? "Could not mark" : "still trails the published branch",
       );
     }
+  });
+});
+
+describe("PR head.sha trailing the published ref (22/12, #1503)", () => {
+  type Pr = ReturnType<typeof makePr>;
+  /**
+   * A GitHub whose pull request lags: the list read (and so the first read) shows `listHead`; each later read
+   * of the PR takes the next script entry (the last one repeats); the ref is read from `refs` the same way.
+   */
+  function lagging(
+    f: ReturnType<typeof fixture>,
+    script: { list?: (pr: Pr) => Pr; reads?: Array<(pr: Pr) => Pr>; refs?: string[] },
+  ) {
+    const sleeps: number[] = [];
+    const counts = { prReads: 0, refReads: 0 };
+    const inner = f.deps.request;
+    const request: GhPublicationRequest = (endpoint, method, body) => {
+      if (endpoint.includes("/git/ref/") && script.refs) {
+        f.calls.push({ endpoint, method, body });
+        return { object: { sha: script.refs[Math.min(counts.refReads++, script.refs.length - 1)] } };
+      }
+      const value = inner(endpoint, method, body) as Pr | Pr[];
+      if (endpoint.includes("/pulls?") && script.list) return (value as Pr[]).map(script.list);
+      if (endpoint.endsWith("/pulls/9") && script.reads) {
+        const mutate = script.reads[Math.min(counts.prReads++, script.reads.length - 1)]!;
+        return mutate(value as Pr);
+      }
+      return value;
+    };
+    const deps = {
+      ...f.deps,
+      request,
+      convergence: { sleep: async (ms: number) => void sleeps.push(ms) },
+    };
+    return { deps, sleeps, counts };
+  }
+  const lag = (pr: Pr): Pr => ({ ...pr, head: { ...pr.head, sha: STALE } });
+  const current = (pr: Pr): Pr => pr;
+  const writes = (f: ReturnType<typeof fixture>) => f.calls.filter((call) => call.method !== "GET");
+
+  it("waits for head.sha when it is the only difference, then completes with one follow and no write", async () => {
+    const f = fixture({ existing: true });
+    const l = lagging(f, { list: lag, reads: [lag, lag, current] });
+    const result = await publishGhPr(input, l.deps);
+    expect(result).toMatchObject({ ready: true, number: 9, reused: true });
+    // Two re-reads trailed, the third was right; the verify read shares the script's last (current) entry.
+    expect(l.sleeps).toEqual([250, 500, 1000]);
+    expect(f.watches).toHaveLength(1);
+    expect(f.triggers).toHaveLength(1);
+    expect(writes(f)).toEqual([]);
+  });
+
+  it("waits again in the final verification read", async () => {
+    const f = fixture({ existing: true });
+    // The list read is right; the verify read (the first read of pulls/9) trails once.
+    const l = lagging(f, { reads: [lag, current] });
+    expect(await publishGhPr(input, l.deps)).toMatchObject({ ready: true });
+    expect(l.sleeps).toEqual([250]);
+    expect(f.triggers).toHaveLength(1);
+  });
+
+  it("exhausts the bounded re-reads as a retryable incomplete publication, before any follow", async () => {
+    const f = fixture({ existing: true });
+    const l = lagging(f, { list: lag, reads: [lag] });
+    const failure = await publishGhPr(input, l.deps).catch((error) => error);
+    expect(failure).toMatchObject({
+      code: "PR_PUBLICATION_INCOMPLETE",
+      details: { retryable: true },
+    });
+    expect(failure.message).toContain("still trails the published branch after 4 re-reads");
+    expect(l.sleeps).toEqual([250, 500, 1000, 2000]);
+    expect(l.counts.prReads).toBe(4);
+    expect(f.watches).toHaveLength(0);
+    expect(f.triggers).toHaveLength(0);
+    expect(writes(f)).toEqual([]);
+  });
+
+  it("a rerun after exhaustion reconciles the follow once, and a third run changes nothing", async () => {
+    const f = fixture({ existing: true });
+    await expect(publishGhPr(input, lagging(f, { list: lag, reads: [lag] }).deps)).rejects.toMatchObject({
+      code: "PR_PUBLICATION_INCOMPLETE",
+    });
+    const healed = lagging(f, { list: current, reads: [current] });
+    const first = await publishGhPr(input, healed.deps);
+    const second = await publishGhPr(input, healed.deps);
+    expect(second.follow).toMatchObject({ watchId: first.follow.watchId, triggerId: first.follow.triggerId });
+    expect(f.watches).toHaveLength(1);
+    expect(f.triggers).toHaveLength(1);
+    expect(writes(f)).toEqual([]);
+  });
+
+  it("refuses without another PR read when the ref moves while waiting", async () => {
+    const f = fixture({ existing: true });
+    // First ref read (before the PR) is right; the one before the first re-read has moved.
+    const l = lagging(f, { list: lag, reads: [current], refs: [input.sha, STALE] });
+    await expect(publishGhPr(input, l.deps)).rejects.toMatchObject({ code: "REMOTE_REF_CHANGED" });
+    expect(l.counts.prReads).toBe(0);
+    expect(f.watches).toHaveLength(0);
+    expect(writes(f)).toEqual([]);
+  });
+
+  it("revalidates the ref after the PR converged and refuses a ref that moved in between", async () => {
+    const f = fixture({ existing: true });
+    // Reads: publish check, before re-read (right), after the PR converged (moved).
+    const l = lagging(f, { list: lag, reads: [current], refs: [input.sha, input.sha, STALE] });
+    await expect(publishGhPr(input, l.deps)).rejects.toMatchObject({ code: "REMOTE_REF_CHANGED" });
+    expect(l.counts.prReads).toBe(1);
+    expect(f.watches).toHaveLength(0);
+  });
+
+  it("refuses a pull request that changed identity while it settled", async () => {
+    for (const change of [{ node_id: "PR_other" }, { number: 10 }]) {
+      const f = fixture({ existing: true });
+      const l = lagging(f, { list: lag, reads: [(pr) => ({ ...pr, ...change })] });
+      const failure = await publishGhPr(input, l.deps).catch((error) => error);
+      expect(failure).toMatchObject({ code: "PR_PUBLICATION_INCOMPLETE" });
+      expect(failure.message).toContain("changed identity");
+      expect(f.watches).toHaveLength(0);
+    }
+  });
+
+  it("names a difference other than head.sha that appears on a re-read and stops reading", async () => {
+    const f = fixture({ existing: true });
+    const l = lagging(f, { list: lag, reads: [lag, (pr) => ({ ...lag(pr), state: "closed" })] });
+    const failure = await publishGhPr(input, l.deps).catch((error) => error);
+    expect(failure).toMatchObject({ code: "PR_PUBLICATION_INCOMPLETE" });
+    expect(failure.message).toContain("state=closed");
+    expect(failure.message).toContain("head.sha");
+    expect(l.counts.prReads).toBe(2);
+    expect(f.watches).toHaveLength(0);
+  });
+
+  it("does not wait when head.sha is not the only difference", async () => {
+    const f = fixture({ existing: true });
+    const l = lagging(f, { list: (pr) => ({ ...lag(pr), html_url: "https://github.com/o/r/pull/99" }) });
+    await expect(publishGhPr(input, l.deps)).rejects.toMatchObject({ code: "PR_PUBLICATION_INCOMPLETE" });
+    expect(l.sleeps).toEqual([]);
+    expect(l.counts.prReads).toBe(0);
+  });
+
+  it("never writes to the PR: a description edited by a person while waiting is left as it is", async () => {
+    const f = fixture({ existing: true });
+    const edited = (pr: Pr) => ({ ...pr, body: "edited by a person", title: "edited title" });
+    const l = lagging(f, { list: lag, reads: [lag, edited] });
+    const result = await publishGhPr(input, l.deps);
+    expect(result).toMatchObject({ ready: true, bodyHead: "unmarked" });
+    expect(writes(f)).toEqual([]);
+  });
+
+  describe("reused description contract", () => {
+    const marker = (sha: string) =>
+      `Reviewed.\n\nPublication: Git Data API via ravi pr publish; head ${sha}. No git push or pre-push hook was run by this command. Validation is described above and in CI.\n`;
+    it("classifies the description against the published head, never rewriting it", () => {
+      expect(publishedBodyHead(marker(input.sha), input.sha)).toBe("current");
+      expect(publishedBodyHead(marker(STALE), input.sha)).toBe("stale");
+      // The last publication line is the one that counts.
+      expect(publishedBodyHead(marker(STALE) + marker(input.sha), input.sha)).toBe("current");
+      expect(publishedBodyHead(marker(input.sha) + marker(STALE), input.sha)).toBe("stale");
+      expect(publishedBodyHead("written by a person", input.sha)).toBe("unmarked");
+      expect(publishedBodyHead(null, input.sha)).toBe("unmarked");
+      expect(publishedBodyHead(undefined, input.sha)).toBe("unmarked");
+    });
+    for (const [name, body, expected] of [
+      ["current", marker(input.sha), "current"],
+      ["stale", marker(STALE), "stale"],
+      ["unmarked", "human text", "unmarked"],
+    ] as const)
+      it(`reports ${name} on a reused PR without a write`, async () => {
+        const f = fixture({ existing: true });
+        const l = lagging(f, { reads: [(pr) => ({ ...pr, body })] });
+        expect(await publishGhPr(input, l.deps)).toMatchObject({ reused: true, bodyHead: expected });
+        expect(writes(f)).toEqual([]);
+      });
   });
 });

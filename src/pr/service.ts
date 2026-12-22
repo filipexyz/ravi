@@ -320,7 +320,13 @@ export async function executePublication(
       localSha: plan.localSha,
       remoteSha: plan.localSha,
       treeSha: plan.treeSha,
-      pr: { number: published.number, url: published.url, reused: published.reused, ready: true as const },
+      pr: {
+        number: published.number,
+        url: published.url,
+        reused: published.reused,
+        ready: true as const,
+        bodyHead: published.bodyHead,
+      },
       follow: {
         watchId: published.follow.watchId!,
         ciWatchId: published.follow.ciWatchId!,

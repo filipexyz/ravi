@@ -47,6 +47,11 @@ export const resultSchema = z.object({
     url: z.string().url(),
     reused: z.boolean(),
     ready: z.literal(true),
+    /**
+     * Whether the PR description names the published head: `stale` when a reused PR still says an earlier one
+     * (publish never edits an existing PR), `unmarked` when it carries no publication line. Absent: not read.
+     */
+    bodyHead: z.enum(["current", "stale", "unmarked"]).optional(),
   }),
   follow: z.object({
     watchId: z.string(),

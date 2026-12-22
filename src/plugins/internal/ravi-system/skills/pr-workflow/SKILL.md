@@ -36,7 +36,7 @@ ravi pr publish --execute --json \
 | código | o que fazer |
 |---|---|
 | `PUBLICATION_TIMEOUT` (`uncertain: true`) | pode ter subido parte: confira o head por REST (`gh api repos/<r>/git/ref/heads/<branch>`) e repita o **mesmo** comando com `--expect-sha` |
-| `PR_PUBLICATION_INCOMPLETE` | confira por REST o que já existe e repita o mesmo comando, sem upload novo |
+| `PR_PUBLICATION_INCOMPLETE` | confira por REST o que já existe e repita o mesmo comando, sem upload novo. Na fase `pr` com `head.sha`, o head da PR ainda atrasava o ref depois das releituras limitadas: o mesmo comando reconcilia |
 | `GITHUB_SECRET_DETECTED` (push protection, 422) | o blob tem algo com formato de token; em fixture, monte a string em tempo de execução |
 | `REMOTE_REF_CHANGED` / `NON_FAST_FORWARD` | o GitHub devolveu outro ref ou o remoto andou: confira por REST se o head remoto já é o seu SHA (a corrida interna às vezes publica e ainda assim reclama); se não é, integre o remoto por merge ou escolha outro branch |
 | `RUNTIME_CONTEXT_INACTIVE` | o turno fechou no meio; refaça com o turno aberto |

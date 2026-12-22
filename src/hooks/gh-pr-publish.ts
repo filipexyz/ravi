@@ -39,6 +39,40 @@ export interface GhPrPublicationDeps {
   phase?: (phase: PublicationPhase) => void;
   onPr?: (pr: PullRequest) => void;
   verifyFollow?: (input: GhPrPublication, result: GhWatchFollowResult, prNumber: number) => Promise<void>;
+  /** How long the PR's own head.sha may trail a ref that already holds the verified commit. */
+  convergence?: Partial<HeadConvergence>;
+}
+
+/**
+ * GitHub moves the branch ref first and the pull request's head.sha a moment later (22/12, #1503: two
+ * publications stopped in phase `pr` on `head.sha` alone and the next read was already right). The
+ * re-reads are few and short on purpose: they wait for that lag, never for a PR that is wrong.
+ */
+export interface HeadConvergence {
+  /** Re-reads of the PR after the first mismatch; the lag has to clear within these. */
+  rereads: number;
+  /** Wait before each re-read; the last value repeats if there are more re-reads than entries. */
+  delaysMs: readonly number[];
+  sleep: (ms: number) => Promise<void>;
+}
+export const DEFAULT_HEAD_CONVERGENCE: HeadConvergence = {
+  rereads: 4,
+  delaysMs: [250, 500, 1000, 2000],
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+/** What the PR description says about the head it was published for. */
+export type PublishedBodyHead = "current" | "stale" | "unmarked";
+const PUBLICATION_MARKER = /Publication: Git Data API via ravi pr publish; head ([a-f0-9]{40})\./g;
+/**
+ * `pr publish` writes the head SHA into the description of a PR it creates and never rewrites a PR that
+ * exists (title and body are the humans'). A reused PR can therefore still name an earlier head: report
+ * it, do not edit it. A description this command did not mark makes no claim, so it is `unmarked`.
+ */
+export function publishedBodyHead(body: string | null | undefined, sha: string): PublishedBodyHead {
+  const marks = [...(body ?? "").matchAll(PUBLICATION_MARKER)];
+  const last = marks.at(-1)?.[1];
+  return last === undefined ? "unmarked" : last === sha ? "current" : "stale";
 }
 
 function assertPublishedHead(pr: PullRequest, input: GhPrPublication): void {
@@ -152,6 +186,63 @@ export async function verifyPublicationFollow(
   resolvePublicationFollowContext(input.context);
 }
 
+/**
+ * The PR is the one that was verified except that its head.sha still trails the ref. Wait for GitHub to
+ * catch up, re-reading with every guard the first read had, and fail closed on anything else:
+ * - the ref must be exactly the published SHA before each re-read and again before concluding;
+ * - the PR must be the same pull request (number and node id) and must differ in head.sha alone;
+ * - the reads are bounded; exhaustion is a retryable incomplete publication, never a success.
+ * Nothing is written here: no upload, no ref move and no edit of the PR, so a human's concurrent
+ * change to its title or description is never overwritten.
+ */
+async function settlePublishedHead(
+  pr: PullRequest,
+  input: GhPrPublication,
+  readRefSha: () => Promise<string | undefined>,
+  request: GithubRequest,
+  convergence: Partial<HeadConvergence> | undefined,
+): Promise<PullRequest> {
+  const first = publishedHeadMismatches(pr, input);
+  if (!first.length) return pr;
+  // Only a lag of head.sha is waited for; any other difference is a wrong PR and is refused as before.
+  if (first.length !== 1 || first[0] !== "head.sha") {
+    assertPublishedHead(pr, input);
+    return pr;
+  }
+  const { rereads, delaysMs, sleep } = { ...DEFAULT_HEAD_CONVERGENCE, ...convergence };
+  const requireRef = async () => {
+    if ((await readRefSha()) !== input.sha)
+      throw prError("REMOTE_REF_CHANGED", "Remote branch moved while waiting for the PR head; nothing was written.");
+  };
+  for (let attempt = 0; attempt < rereads; attempt++) {
+    await sleep(delaysMs[Math.min(attempt, delaysMs.length - 1)] ?? 0);
+    resolvePublicationFollowContext(input.context);
+    await requireRef();
+    const next = parseGithub(pullSchema, await request(`repos/${input.repo}/pulls/${pr.number}`, "GET"));
+    if (next.number !== pr.number || next.node_id !== pr.node_id)
+      throw prError("PR_PUBLICATION_INCOMPLETE", "The pull request changed identity while its head was settling.");
+    const mismatches = publishedHeadMismatches(next, input);
+    if (!mismatches.length) {
+      // Revalidate what the conclusion rests on: the ref still holds the commit and the PR is still this one.
+      await requireRef();
+      return next;
+    }
+    if (mismatches.length !== 1 || mismatches[0] !== "head.sha") {
+      assertPublishedHead(next, input);
+      return next;
+    }
+  }
+  throw prError(
+    "PR_PUBLICATION_INCOMPLETE",
+    `The PR head.sha still trails the published branch after ${rereads} re-reads; publication incomplete. The ref and the PR identity were verified on every read.`,
+    {
+      retryable: true,
+      suggestedAction:
+        "Rerun the same publication with the same --expect-sha: nothing is uploaded again and the follow is reconciled once.",
+    },
+  );
+}
+
 /** Shared final publication step. Retry repairs the same PR and the existing follow registry. */
 export async function publishGhPr(input: GhPrPublication, deps: GhPrPublicationDeps = {}) {
   if (
@@ -174,10 +265,13 @@ export async function publishGhPr(input: GhPrPublication, deps: GhPrPublicationD
   resolvePublicationFollowContext(input.context);
   const request = deps.request ?? requestGhPublication;
   const root = `repos/${input.repo}`;
-  const ref = (await request(`${root}/git/ref/heads/${encodeURIComponent(input.head)}`, "GET")) as {
-    object?: { sha?: string };
-  };
-  if (ref.object?.sha !== input.sha)
+  const readRefSha = async () =>
+    (
+      (await request(`${root}/git/ref/heads/${encodeURIComponent(input.head)}`, "GET")) as {
+        object?: { sha?: string };
+      }
+    ).object?.sha;
+  if ((await readRefSha()) !== input.sha)
     throw prError("REMOTE_REF_CHANGED", "Remote branch does not match the verified local commit SHA");
   deps.phase?.("pr");
   let pr = await findPublicationPr(request, input.repo, input.head, input.base);
@@ -209,7 +303,7 @@ export async function publishGhPr(input: GhPrPublication, deps: GhPrPublicationD
       reused = true;
     }
   }
-  assertPublishedHead(pr, input);
+  pr = await settlePublishedHead(pr, input, readRefSha, request, deps.convergence);
   deps.onPr?.(pr);
   deps.phase?.("follow");
   deps.beforeFollow?.();
@@ -240,11 +334,24 @@ export async function publishGhPr(input: GhPrPublication, deps: GhPrPublicationD
       });
   }
   deps.phase?.("verify");
-  const verified = parseGithub(pullSchema, await request(`${root}/pulls/${pr.number}`, "GET"));
-  assertPublishedHead(verified, input);
+  const verified = await settlePublishedHead(
+    parseGithub(pullSchema, await request(`${root}/pulls/${pr.number}`, "GET")),
+    input,
+    readRefSha,
+    request,
+    deps.convergence,
+  );
   if (verified.draft)
     throw prError("PR_PUBLICATION_INCOMPLETE", "PR is still draft; publication incomplete.", { retryable: true });
   resolvePublicationFollowContext(input.context);
   assertPublicationProducer(input.repo, follow, deps.follow?.listWatches);
-  return { url: verified.html_url, number: verified.number, sha: input.sha, ready: true as const, reused, follow };
+  return {
+    url: verified.html_url,
+    number: verified.number,
+    sha: input.sha,
+    ready: true as const,
+    reused,
+    follow,
+    bodyHead: publishedBodyHead(verified.body, input.sha),
+  };
 }

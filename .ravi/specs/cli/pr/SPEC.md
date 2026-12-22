@@ -36,6 +36,24 @@ a success claim.
 
 - `--repo owner/repo` and `--base branch` are required. New PRs also require
   `--title` and `--body-file`; an existing PR keeps its human title/body.
+- GitHub moves the branch ref before the pull request's own `head.sha`
+  (22/12, #1503: two publications stopped in phase `pr` on `head.sha` alone and
+  the next read was right). When `head.sha` is the ONLY field that differs from
+  the verified publication, the PR MUST be re-read a bounded number of times
+  (4, after 250/500/1000/2000 ms), in the `pr` phase and again in the final
+  verification. Before each re-read the branch ref MUST still be exactly the
+  published SHA, the PR MUST still be the same pull request (number and node
+  id), and any other difference MUST fail at once naming it. Before concluding,
+  the ref MUST be read again. A changed ref is `REMOTE_REF_CHANGED`; exhaustion
+  is a retryable `PR_PUBLICATION_INCOMPLETE` in phase `pr`. The wait uploads
+  nothing and writes nothing to the PR, so a person's concurrent edit of its
+  title or description is never overwritten, and it happens before the follow is
+  touched, so a rerun reconciles the same watch and trigger.
+- An existing PR keeps its description, and `pr publish` writes its head SHA
+  only into a PR it creates. `pr.bodyHead` reports whether the final PR
+  description names the published head: `current`; `stale` (a reused PR still
+  names an earlier head, which is a divergence to correct by hand, never
+  rewritten here); or `unmarked` (no publication line, no claim).
 - `--expect-sha` optionally pins full HEAD. Default is capture HEAD during
   preflight and verify it again before moving the ref and before success.
 - Without `--execute`, including explicit `--dry-run`, return exit 3 and a

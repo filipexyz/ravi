@@ -54,6 +54,16 @@
   phase, the object and GitHub's message; a 5xx stays retryable and uncertain.
 - `bun test src/hooks/gh-pr-publish.test.ts src/hooks/gh-watch.test.ts`
   verifies PR reuse/ready, conflicts and existing follow reconciliation.
+- `bun test src/hooks/gh-pr-publish.test.ts` (block "PR head.sha trailing the
+  published ref") verifies, with a simulated GitHub whose PR trails the ref and
+  an injected sleep: convergence in the `pr` phase and in the final read with
+  exactly the bounded re-reads and delays and no write; exhaustion as a
+  retryable `PR_PUBLICATION_INCOMPLETE` before any follow; a rerun that creates
+  one watch and one trigger and a third that changes nothing; a ref that moves
+  before a re-read or after the PR converged (`REMOTE_REF_CHANGED`); a PR that
+  changes number or node id; another field differing on first read or on a
+  re-read (named, no waiting); a person's edit of the description left alone;
+  and `pr.bodyHead` as `current`, `stale` or `unmarked` on a reused PR.
 - `bun test --preload ./src/test/isolated-runtime-preload.ts src/hooks/gh-pr-publish.test.ts src/triggers/triggers.test.ts`
   verifies publication and reconciliation from a channel context carrying
   `instanceId`/`canonicalChatId` against actual trigger persistence. Only the
