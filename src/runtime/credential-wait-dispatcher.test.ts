@@ -7450,6 +7450,145 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  for (const path of [
+    "live",
+    "snapshot",
+    "stash",
+    "stash restore",
+    "after stop",
+    "live write failure",
+    "snapshot write failure",
+  ]) {
+    it(`REV-N2 keeps one private input through two cold restarts — ${path}`, async () => {
+      const { stashPendingRuntimeMessages, shutdownRuntimeStreamingSession } = await import("./host-session.js");
+      const config = configStore.getConfig();
+      const other = { ...config.agents.main!, id: "other" };
+      spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: { ...config.agents, other } });
+      const { dispatcher, enter, send, close } = snapshotHost();
+      const epoch = "first-stop";
+      dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+      let id: string;
+      try {
+        await enter("main", "first", "sent");
+        await send("main", {
+          ...steeringPrompt("retained"),
+          deliveryBarrier: "after_response",
+          _approvalSource: steeringPrompt("approval").source,
+        });
+        const live = dispatcher.streamingSessions.get("main")!;
+        const original = live.pendingMessages[1]!;
+        id = original.pendingId!;
+        expect(id).toBeTruthy();
+        expect(original.launchPrompt?.context?.messageId).toBe("message-retained");
+        if (path.startsWith("stash") || path === "after stop") {
+          stashPendingRuntimeMessages("main", live, dispatcher.stashedMessages);
+          expect(dispatcher.stashedMessages.get("main")?.some((m) => m.pendingId === id)).toBeTrue();
+          dispatcher.streamingSessions.delete("main");
+          shutdownRuntimeStreamingSession(live);
+        }
+        if (path !== "after stop") getOrCreateSession(SESSION_KEY, "other", stateDir!);
+        if (path.endsWith("write failure")) {
+          getDb().exec(`CREATE TEMP TRIGGER refuse_record BEFORE INSERT ON work_pause_inputs
+            BEGIN SELECT RAISE(ABORT,'refused record'); END`);
+        }
+        const launch = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+        if (path === "live write failure") {
+          await expect(
+            dispatcher.handlePromptImmediate("main", { prompt: "new", _agentId: "other" }),
+          ).rejects.toThrow();
+          expect(launch).not.toHaveBeenCalled();
+          expect(dispatcher.streamingSessions.get("main")).toBe(live);
+          expect(live.pendingMessages).toContain(original);
+          getDb().exec("DROP TRIGGER refuse_record");
+        }
+        if (path.startsWith("live")) {
+          await dispatcher.handlePromptImmediate("main", { prompt: "new", _agentId: "other" });
+          expect(launch).toHaveBeenCalledTimes(1);
+          expect(launch.mock.calls[0]![0].prompt.context).toBeUndefined();
+          expect(launch.mock.calls[0]![0].prompt._approvalSource).toBeUndefined();
+        }
+        if (path === "stash restore") {
+          await dispatcher["restartStashedSession"]("main", "runtime_credential_available");
+          expect(launch).not.toHaveBeenCalled();
+        }
+        const stop = () => dispatcher.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+        if (path === "snapshot write failure") expect(stop).toThrow();
+        else stop();
+        if (path !== "after stop") expect(dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)).toBeNull();
+        else
+          expect(dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY)).toContainEqual(
+            expect.objectContaining({ pendingId: id }),
+          );
+      } finally {
+        await close();
+      }
+
+      const records = () =>
+        getDb()
+          .query("SELECT state,admitted,payload FROM work_pause_inputs")
+          .all()
+          .map((row) => {
+            const { state, admitted, payload } = row as { state: string; admitted: number; payload: string };
+            return { state, admitted, payload: JSON.parse(payload) };
+          });
+      const expected = [
+        {
+          state: "recorded",
+          admitted: 0,
+          payload: { reason: "agent_changed", originalAgentId: "main", pendingId: id, request: "retained" },
+        },
+      ];
+      for (const previous of [epoch, "second-stop"]) {
+        closeRouterDb();
+        if (path === "after stop" && previous === epoch) getOrCreateSession(SESSION_KEY, "other", stateDir!);
+        const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const intake = liveIntake(next);
+        const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+        start.mockClear();
+        try {
+          intake.sub.recoverPendingRestarts();
+          const snapshot = dbGetDaemonRestartSessionSnapshot(previous, SESSION_KEY);
+          if (snapshot) {
+            const wake = buildDaemonRestartResumePrompt({
+              restartEpoch: previous,
+              sessionKey: SESSION_KEY,
+              reason: "test",
+              mode: "pending_only",
+            });
+            await next.handlePromptImmediate("main", wake);
+          }
+          await intake.sub["drainReleased"]();
+          expect(start).not.toHaveBeenCalled();
+          expect(records()).toEqual(expected);
+          const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+          expect(notices).toHaveLength(1);
+          expect(notices[0]?.assignedToAgentId).toBe("main");
+          expect(JSON.stringify(notices)).not.toContain("retained");
+          if (previous === epoch) {
+            dbUpsertDaemonRestartEpoch({ restartEpoch: "second-stop", reason: "test", createdAt: Date.now() });
+            next.recordDaemonRestartSnapshot({ restartEpoch: "second-stop", reason: "test" });
+            expect(dbGetDaemonRestartSessionSnapshot("second-stop", SESSION_KEY)).toBeNull();
+          } else {
+            // Equal text is not the same admission. Only the new envelope may launch.
+            await intake.send({ prompt: "retained", _agentId: "other", deliveryBarrier: "after_response" });
+            expect(intake.msg.ack).toHaveBeenCalledTimes(1);
+            await intake.sub["drainReleased"]();
+            expect(start).toHaveBeenCalledTimes(1);
+            const fresh = start.mock.calls[0]![0];
+            expect(fresh.prompt._agentId).toBe("other");
+            expect(fresh.prompt.context).toBeUndefined();
+            expect(fresh.prompt._approvalSource).toBeUndefined();
+            expect(fresh.prompt.source).toBeUndefined();
+            expect(fresh.stashedMessages.size).toBe(0);
+            expect(records()).toEqual(expected);
+          }
+        } finally {
+          next.shutdownAll();
+        }
+      }
+    });
+  }
+
   // Seed the queue boundary with a real admitted grant for the destination.
   // A plain producer-supplied agent ID never constitutes such a grant.
   for (const mode of ["allowed", "denied", "absent", "attempted", "revoked", "changed text", "missing executor"]) {
@@ -7505,11 +7644,11 @@ describe("recovery admission under contention", () => {
         if (mode === "missing executor") configured.mockReturnValue(config);
         await sub["drainReleased"]();
         await sub["drainReleased"]();
-        expect(seen).toEqual(mode === "allowed" ? [{ ...frozen, [types.recoveryTarget]: target }] : []);
+        expect(seen).toEqual([]);
         const rows = getDb().query("SELECT state FROM work_pause_inputs").all();
-        expect(rows).toEqual(mode === "attempted" ? [] : [{ state: mode === "allowed" ? "accepted" : "recorded" }]);
+        expect(rows).toEqual(mode === "attempted" ? [] : [{ state: "recorded" }]);
         const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
-        expect(notices).toHaveLength(mode === "allowed" || mode === "attempted" ? 0 : 1);
+        expect(notices).toHaveLength(mode === "attempted" ? 0 : 1);
       } finally {
         dispatcher.shutdownAll();
       }
