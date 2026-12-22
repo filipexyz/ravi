@@ -2,14 +2,15 @@
 
 This document is the single spec of the first hop (legacy global install A → managed release B).
 The earlier model documents (`first-migration*.md`, P0, residuals, fencing) and their code were
-removed from this branch on 22/12; they remain in the lab's `candidate` branch (head dc01c57; last
-state here at acb7f59). Every guarantee below names the test that proves it (file › describe ›
+removed on 22/12. Every guarantee below names the test that proves it (file › describe ›
 test). What this version does NOT guarantee is listed at the end.
 
 The operator runs ONE command from a release: `bun --no-env-file --config=/dev/null ravi-bootstrap.js --next
 --execute` (written `bun ravi-bootstrap.js …` below, for short). Recovery, when needed:
 `bun --no-env-file --config=/dev/null ravi-bootstrap.js --recover --execute`. R is that bootstrap.
-N1 (security review of PR #1516): R does NOT authenticate itself. R, the importer (`ravi-stage-from-dir.js`) and
+This spec is the MIGRATION of a machine that already runs a legacy Ravi (no `--fresh`). A machine without Ravi
+is a new installation instead: `--fresh`, by the release runbook (`design/release-ci-operator.md` §10).
+R does NOT authenticate itself. R, the importer (`ravi-stage-from-dir.js`) and
 the anchor are downloaded from the same release. Before running them the operator checks the attestation of
 both files (`gh attestation verify`, the exact command in the release runbook, `design/release-ci-operator.md`
 §10) and the anchor's fingerprint against the one noted at key generation; both run with
@@ -21,14 +22,14 @@ Only the form the lab rehearses migrates: Linux x64, a regular user, the Bun glo
 `ravi-nats`) run by that package, the default state `~/.ravi` as a real directory without a
 diverging RAVI_STATE_DIR, and a legacy version whose cleanup rules were read (today 3.261213.13).
 Anything else is refused in Portuguese, saying what to do, before the catalog is read and before any
-download, staging, stop or write (B15). The only processes R starts before such a refusal are READ probes,
-listed here (B28): the account lookup by UID that finds the trust anchor's home (`getent passwd <uid>` on Linux,
+download, staging, stop or write. The only processes R starts before such a refusal are READ probes,
+listed here: the account lookup by UID that finds the trust anchor's home (`getent passwd <uid>` on Linux,
 `dscacheutil -q user -a uid <uid>` on macOS; read only, always run first); one `pm2 jlist`, and only when this user's
-PM2 daemon is alive (its pid file, `kill -0`, and N13: that pid's command line is PM2's "God Daemon" of this
+PM2 daemon is alive (its pid file, `kill -0`, and that pid's command line is PM2's "God Daemon" of this
 `PM2_HOME`, so a stale pid file with a reused pid is not a PM2: `first-hop-eligibility.test.ts` › "N13"); without a
 live daemon there are ZERO calls to PM2 and nothing else is started besides the account lookup; and, once
 eligible, the references scan's `crontab -l` and `pm2 jlist`. The `ravi` entry must be online with a pid (a stopped registration is refused),
-and the user's `ravi` must be a symlink into this package in a writable directory (B5: a regular wrapper or
+and the user's `ravi` must be a symlink into this package in a writable directory (a regular wrapper or
 no link is refused, never moved silently).
 - `src/distribution/first-hop-eligibility.test.ts` › first-hop eligibility › "every other form is refused in Portuguese, with what to do", "macOS is refused before PM2 is even read".
 - `scripts/bootstrap-env.test.ts` › first hop refused before any effect (N16) › "an ineligible installation is refused with no fetch, connection or write, and no process but the account lookup" (the lookup is counted apart), and › "B15" (PM2 executions counted by a stand-in `pm2`: zero without a live daemon).
@@ -61,9 +62,9 @@ no link is refused, never moved silently).
 R records the link before the hop; the supervisor moves it once B is active and BEFORE the journal
 closes; a return moves it back; a link the user changed is never overwritten in either direction;
 temporary names are random and exclusive. A move that fails (no inode, no permission) does NOT commit the
-hop (B5): the journal stays `promoting` with `pathPending`, R says what to fix and that
+hop: the journal stays `promoting` with `pathPending`, R says what to fix and that
 `bun ravi-bootstrap.js --recover --execute` finishes it, and that recovery finishes the move (or accepts a
-link the operator changed) and only then closes the hop. B22: the recovery finishes B ONLY with B confirmed (and
+link the operator changed) and only then closes the hop. The recovery finishes B ONLY with B confirmed (and
 confirmed again right before the close); without B it tries the ordinary return to A (which may ask for the
 approval); with PM2 unreadable or not running it decides nothing. The preview (`bun ravi-bootstrap.js --recover`)
 says which of the three it will TRY, and never reads PM2 when its daemon is not running. R says "managed" only after reading where the link
@@ -87,13 +88,13 @@ link swap never removes or reuses a temporary name someone else created").
 - A B registration with no PID and no receipt (died before its entry guard) is accepted on PM2's
   evidence and removed by pm_id with the guarded delete: › "B10: …". Guarded delete:
   `legacy-record.test.ts` › guarded pm2 delete <id> (3 tests).
-- Only B's release or A's global package is ever removed by a return (B4, narrowed).
+- Only B's release or A's global package is ever removed by a return.
 - The returned A's new PID must hold this state's stores (its receipt's storeHash, or the open-files
-  proof when it has none), and the window has a floor that is REALLY waited (B12: a monotonic clock, at
+  proof when it has none), and the window has a floor that is REALLY waited (a monotonic clock, at
   least two samples, slow PM2 reads never shorten it), with health samples through all of it: › "B12: the returned A must hold this state's stores…", "B12: a
   first-hop return is never confirmed on a window below the floor…".
 - PM2's saved list is read back after every save and must hold A (or B) with its launch command and
-  restart setting, AND the roles recorded in the journal when the hop began (B8: the channel runner if it
+  restart setting, AND the roles recorded in the journal when the hop began (the channel runner if it
   existed, a local broker running and saved; an omission from both PM2's live list and the dump is caught); a failed save after A is up marks a repair pending and is
   never reported as success: `legacy-record.test.ts` › "B8: the broker and A's launch command are
   part of what must be saved"; `github-distribution.test.ts` › "keeps A in PM2's saved list when a check
@@ -101,7 +102,7 @@ link swap never removes or reuses a temporary name someone else created").
   is checked against the roles the hop began with…", "B8: B's saved registration must restart by itself", and at
   the return's own empty save › "B8 at the return's own empty save". The supervisor's two saves on the way to B
   call the same check, proven there only by the VM rehearsal (limit 13a).
-- Room for the copy-back is checked per DEVICE before anything is removed (B11): every staged copy counts,
+- Room for the copy-back is checked per DEVICE before anything is removed: every staged copy counts,
   the snapshot's own disk included (a distribution restore never renames the snapshot into place), files on
   one device add up, valid staged copies of a resumed restore are not counted twice, and on a legacy hop the
   room is reserved even when no copy is planned (a late write by B turns it into one after B is gone).
@@ -118,10 +119,10 @@ names the next step) or with `ravi update --rollback` (preview) and `ravi update
 interrupted FIRST hop is resolved only by R: `bun ravi-bootstrap.js --recover` (preview) and
 `bun ravi-bootstrap.js --recover --execute`. There is no autonomous recovery in this version (no worker started
 by the daemon, no automatic finishing of an update). PM2's saved list holds no Ravi while the stores are copied
-and while a return restores them (the two windows below), for every update. The v2 work (autonomous recovery and
-a saved list never emptied) is in `research/ravi-update-github/f6/`, with its two reviews.
+and while a return restores them (the two windows below), for every update. Autonomous recovery and a saved list that is never
+emptied are later work.
 
-## Known limitation: the forward window (decided 22/12, kept open in this round)
+## Known limitation: the forward window (decided 22/12, kept open)
 What happens: on the way to B, the supervisor removes A from PM2 and saves the list without
 `ravi`/`ravi-channels` before it copies the databases (the snapshot needs every writer stopped),
 then starts B and saves the list with B.
@@ -129,7 +130,7 @@ Duration: window ≈ size of the databases ÷ copy throughput of the customer's 
 and the `pm2 save`. Measured on the lab host UNDER the user's IO cap (25 MB/s write, 100 MB/s
 read): 53.2 s for a 1028 MB `ravi.db` (the cap alone accounts for ~41 s of writing). The real time
 depends on the customer's disk; no uncapped measurement was taken.
-Consequence (B25: the states are distinct, and "only NATS in the dump" proves nothing about the files):
+Consequence (the states are distinct, and "only NATS in the dump" proves nothing about the files):
 - during the COPY (A stopped, before B starts): a restart brings back only NATS and the databases are A's
   (the copy only reads them);
 - from B's FIRST OPEN until B's daemon start saves the list (`daemon-restart-supervision.ts`): a restart
@@ -201,7 +202,7 @@ touches `distribution/`. So:
 by a lab build: the bundle must carry `dist/bundle/lab-cuts`, which the lab build writes and only
 `pack-github-release.ts candidate-lab` accepts; the production pack refuses a tree that has it. A
 production artifact ignores a valid file; an unreadable file is no cut, with one log line.
-N9 (review of PR #1516): this hook stays in the production code: `src/update-test-cut.ts` (the points the
+This hook stays in the production code: `src/update-test-cut.ts` (the points the
 supervisor calls in `managed-runtime-rebind.ts`, and `bootTestCut` at the daemon's entry, `src/cli/env.ts`). Its
 lock is the marker file `dist/bundle/lab-cuts` next to the bundle. The production pack (`pack-github-release.ts
 candidate`) refuses a tree that carries it, and `verifyTree` refuses any file a signed manifest does not list
@@ -215,7 +216,7 @@ Each item is a known limit of the first release and a line in the hardening back
    journal is local, schema 1, with a nonce; there is no epoch or external witness.
 2. Exclusion against a concurrent actor with the same user, or one that controls PM2, during the
    windows: R and the supervisor hold `update.lock`, but a same-user process can still start a `ravi`.
-   In particular (V2 of the security review, proven on the lab host): the legacy CLI called by its
+   In particular (proven on a test host): the legacy CLI called by its
    ABSOLUTE path (`.../node_modules/ravi.bot/bin/ravi daemon start`) starts A on B's state, and A
    opens AND WRITES every store (it consumed a queued message). The PATH link is moved; the absolute
    path cannot be, because the global package is never modified. The only mark A 3.261213.13 already
@@ -226,14 +227,14 @@ Each item is a known limit of the first release and a line in the hardening back
    callers of the deep legacy path everywhere readable without root (the user's crontab,
    `/etc/crontab`, `/etc/cron.d/*`, systemd units and their drop-ins in `/etc/systemd/system`,
    `/run/systemd/system`, `/usr/local/lib/systemd/system`, `/usr/lib/systemd/system`,
-   `/lib/systemd/system` (N14) and the user's own, PM2 ecosystem files, PM2 apps other than Ravi's own,
+   `/lib/systemd/system` and the user's own, PM2 ecosystem files, PM2 apps other than Ravi's own,
    and the user's shell startup files) and refuses until they
    call `ravi` instead: `legacy-references.test.ts` › V2/N10 (one test per place). The refusal shows
-   only `file:line` and the masked deep path, never the line (N9: › "synthetic secrets … appear in no
-   output channel"). A LINK is followed (B1 of the 3rd security re-read: dotfiles managers,
+   only `file:line` and the masked deep path, never the line (› "synthetic secrets … appear in no
+   output channel"). A LINK is followed (dotfiles managers,
    `systemctl --user link`): › "a linked ~/.bashrc … refuses"; a dangling link, a unit masked by a link
    to /dev/null or a directory runs nothing. A source of the user's own that cannot be read whole
-   (including a link to a target the user cannot read) refuses (B16); a SYSTEM file (/etc, /run, /usr,
+   (including a link to a target the user cannot read) refuses; a SYSTEM file (/etc, /run, /usr,
    /lib) this user cannot read is listed to the operator as "check it yourself", like what needs root.
    NOT covered, and the operator is told to check it: what needs root to read (root's and other users'
    crontabs and units, unreadable system units), and scripts started by hand.
@@ -241,42 +242,42 @@ Each item is a known limit of the first release and a line in the hardening back
    first open (the return checks the files it moves, not an adversary editing them meanwhile).
 4. Boot-time recovery: a host restart inside the forward or the return window leaves only NATS
    until the operator runs the recovery (both windows are documented above).
-5. R's own position and timing (N18): R runs in the caller's process, without a bound on every
+5. R's own position and timing: R runs in the caller's process, without a bound on every
    PM2 call; a parent killed after the supervisor committed is covered only by the supervisor's
    relink before the journal closes.
-6. The operational counterpart of every model test of the removed P0 (N20): nonce swap, lost
+6. The operational counterpart of every model test of the removed P0: nonce swap, lost
    projection, inode swap, reopening a B-only store, lost confirmation and effect reordering are
    not each exercised through R and the supervisor with real resources.
-7. The legacy package's dependency tree (N21): only its bundle is hashed; a changed dependency with
+7. The legacy package's dependency tree: only its bundle is hashed; a changed dependency with
    an identical bundle is not detected before A stops.
 8. macOS, npm global installs, root, systemd/manual daemons, other PM2 layouts, a non-default
    state and every legacy version other than 3.261213.13: refused, not migrated (section 1).
 9. The save PM2 makes INSIDE B's daemon start (`daemon-restart-supervision.ts`, before the runner and
    before the hop's own checked save): a death there leaves the broker and B's daemon without the runner.
-   B25: `bun ravi-bootstrap.js --recover` does NOT show which services are up (its preview reads the
+   `bun ravi-bootstrap.js --recover` does NOT show which services are up (its preview reads the
    transaction, the snapshot and the files, not PM2). The operator reads the services with `pm2 jlist` (or
-   `pm2 ls`) and `pm2 show ravi-channels`; the recovery then returns to A. Not patched in this round.
-10. Hardening backlog from the second Codex review, not in this round: N19/N29 (collisions of store names
-   with another store's sidecars, absolute credential paths), N22 (removal list of two bundles proven only
-   by lab rehearsal), N23 (proc proof on a real new PID without storeHash), N26 (the dump before every copy), V1 (a PID reused after a restart outside PM2's list), V2 (a WAL opened read-only),
-   V3 (forward-window restart: proven by the VM rehearsal, not by an automated test). Also only by the VM
-   rehearsal, without a named automated test of the whole path: N30–N34 and N38 (R's message sequence as
+   `pm2 ls`) and `pm2 show ravi-channels`; the recovery then returns to A. Not patched in this version.
+10. Hardening backlog, not in this version: collisions of store names with another store's sidecars, and
+   absolute credential paths; the removal list of two bundles, proven only by rehearsal; the /proc proof on a
+   real new PID without storeHash; the dump before every copy; a PID reused after a restart outside PM2's list;
+   a WAL opened read-only; a restart in the forward window (proven by rehearsal, not by an automated test). Also
+   proven only by rehearsal, with no named automated test of the whole path: R's message sequence as
    distributed, a discarded copy on another device, the resumed global copy, the approved broker connection,
-   the reboot lists, an independent audit of every test write), V1–V5 of the security reviews.
-11. R and the trust anchor (the old N3): o R e a âncora são ativos do release no repositório; a confiança
-   inicial é a do repositório (N1: o R não se autentica; a conferência do primeiro contato é a atestação do R e do
+   the PM2 lists after a reboot, and an independent audit of every write a test makes.
+11. R and the trust anchor: o R e a âncora são ativos do release no repositório; a confiança
+   inicial é a do repositório (o R não se autentica; a conferência do primeiro contato é a atestação do R e do
    importador, mais a impressão digital da âncora contra a anotação; ver o início deste documento); o R imprime
    a impressão digital da âncora e o operador a confere com a que
    anotou na geração da chave (decisão do operador em 22/12: assinatura no CI com aprovação do Luís; o canal
    autenticado público fica no backlog). Implemented in `src/distribution/anchor-fingerprint.ts` (the
    fingerprint, shared with the signer and the key generator) and `src/distribution/anchor-notice.ts` (R's
    notice and gate): at the start of `--next`, `--stable` and `--recover` that pass the environment's local check
-   (B28: `scripts/bootstrap-env.ts` may stop before, on a broker mismatch, with nothing done and nothing
+   (`scripts/bootstrap-env.ts` may stop before, on a broker mismatch, with nothing done and nothing
    authorized), before any effect, R prints "Âncora de confiança: impressão
    digital <hex>; confira com a que você anotou ao gerar a chave", with the 8 groups and the epoch. An
    anchor that cannot be read, is unsafe or holds no valid key refuses `--next` and `--stable` there;
    `--recover` only warns ("a recuperação segue: a volta à instalação global não usa a âncora") and goes on: the
-   return to A never depends on the anchor or the catalog (B6), so the customer's way out works with a
+   return to A never depends on the anchor or the catalog, so the customer's way out works with a
    lost or corrupted anchor (› "--recover: a missing, unreadable or loosely-moded anchor only warns"). Format: SHA-256 of the 32 raw bytes of
    the Ed25519 public key, lowercase hex (64), also in 8 groups of 8. Tests: `anchor-fingerprint.test.ts`,
    `bootstrap-env.test.ts` › "B2 (3rd security re-read)", and R's own preview and execution on a fixture
@@ -284,11 +285,11 @@ Each item is a known limit of the first release and a line in the hardening back
    `--next`/`--stable`/`--recover` they read the fingerprint R printed and compare it with the one NOTED when
    the key was generated (kept apart from this host), never with a value printed by this same tool or file.
    What it does NOT give: the comparison is the operator's; R cannot know the noted value.
-12. B2 (the stores compared again under the store locks before the previous release gets them) is written
+12. The second comparison of the stores (under the store locks, before the previous release gets them) is written
    for any pair, but today only the first hop decides "nothing to restore": for a managed pair the guard is
    unreachable (`manifest` is the binding). Its test is the first hop's (› "B2: a write B makes after the
    first comparison").
-13. Proof limits of the final round (decided 22/12), each with what the operator does:
+13. Proof limits (decided 22/12), each with what the operator does:
    a. The supervisor's own saved-list checks at its two saves on the way to B (after A stops, and after B
    starts) have no named test of the first hop (no test runs the supervisor for it); the check itself and
    the return's save are tested, the two supervisor calls only by the VM rehearsal. If one of them failed to
@@ -298,17 +299,17 @@ Each item is a known limit of the first release and a line in the hardening back
    b. The catalog guard while the supervisor compensates a REAL partial stop of A is tested through the
    store factory, not through a real partial stop. If that compensation failed, the hop stays interrupted:
    `bun ravi-bootstrap.js --recover --execute` returns to A and never reads the catalog (› "B6/B17").
-   c. In the unit test of the PATH repair (B22), B's identity uses a stand-in (the fixture's PIDs are not real
-   processes); the real check (the supervisor's own) ran on the VM (V6). If it refused a healthy B, the repair
+   c. In the unit test of the PATH repair, B's identity uses a stand-in (the fixture's PIDs are not real
+   processes); the real check (the supervisor's own) ran on the VM. If it refused a healthy B, the repair
    would not finish B and the recovery would return to A with nothing lost; the operator runs the update again.
-   N41: the named B22 tests prove the internal chain (the supervisor's close step, R's repair function, the
+   the named PATH-repair tests prove the internal chain (the supervisor's close step, R's repair function, the
    return from the receipt); which of R's two paths runs (finish B, or return to A) and the preview's wording
-   are proven by the VM rehearsal (`b5path.sh`), not by a named test of R's dispatch.
-14. Declared after the fourth Codex re-read (decided 22/12), with no code in this version:
-   a. N39: R's PATH repair confirms B by its identity, receipts, dump and topology, but NOT by the daemon's
+   are proven by the rehearsal of a failed PATH move, not by a named test of R's dispatch.
+14. Further limits of this version (decided 22/12):
+   a. R's PATH repair confirms B by its identity, receipts, dump and topology, but NOT by the daemon's
    `ready` phase as the supervisor does: right after a restart, B could be confirmed while it is still booting.
    If B then fails to start, the receipt stays, and `bun ravi-bootstrap.js --recover` (preview, then
    `--execute`) returns to A from it.
-   b. N42: narrow edits the tests would not catch (listed in the review): one of the two dump checks of the
+   b. Narrow edits the tests would not catch: one of the two dump checks of the
    repair, a looser B identity, the nonce re-read, R's dispatch to the repair, the `crontab -l` timeout alone,
    and the three supervisor points of item 13. Hardening backlog.

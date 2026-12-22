@@ -29,7 +29,12 @@ import { check } from "../src/distribution/artifact.js";
 import { choose, currentId, ReleaseStore } from "../src/distribution/releases.js";
 import { firstHopRefusal, hostEligibilityProbe, pm2DaemonAlive } from "../src/distribution/first-hop-eligibility.js";
 import { anchorGate, anchorPolicyFor } from "../src/distribution/anchor-notice.js";
-import { bNotConfirmed, finishFirstHopRepair, pathRepairPending } from "../src/distribution/first-hop-repair.js";
+import {
+  bNotConfirmed,
+  finishFirstHopRepair,
+  pathRepairPending,
+  repairUnconfirmedAfterMoveMessage,
+} from "../src/distribution/first-hop-repair.js";
 import { legacyTransaction } from "../src/distribution/legacy-transaction.js";
 import {
   hostReferenceProbe,
@@ -280,6 +285,11 @@ if (import.meta.main) {
                 : 'ravi: a migração foi concluída: o "ravi" do PATH agora usa a versão nova.',
             );
             process.exit(0);
+          }
+          if (repaired.kind === "unconfirmed" && repaired.pathMayHaveMoved) {
+            // The second read failed after the PATH move: nothing is decided, but the link may already point to B.
+            console.error(repairUnconfirmedAfterMoveMessage(repaired.reason, RECOVER));
+            process.exit(1);
           }
           if (repaired.kind === "unconfirmed") {
             // N40: without reading PM2 nothing is decided: no finish, no return.

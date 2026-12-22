@@ -65,7 +65,11 @@ import { PM2_CHANNELS_SHELL_COMMAND, PM2_INERT_STDIN_SHELL_COMMAND } from "../..
 import { agreedStores } from "../../distribution/stores.js";
 import { checkSavedProcesses, checkSavedTopology } from "../../distribution/saved-processes.js";
 import { settleFirstHopPath } from "../../distribution/legacy-path.js";
-import { finishFirstHopRepair, pathRepairPending } from "../../distribution/first-hop-repair.js";
+import {
+  finishFirstHopRepair,
+  pathRepairPending,
+  repairUnconfirmedAfterMoveMessage,
+} from "../../distribution/first-hop-repair.js";
 import { closeConfirmedHop, managedRuntimeSnapshot } from "../../managed-runtime-rebind.js";
 import * as artifactModule from "../../distribution/artifact.js";
 import { recoveryInvocation, recoveryAnswer, requireRecoveryCapabilities } from "../../distribution/lifecycle.js";
@@ -1405,6 +1409,31 @@ describe("return to a legacy global predecessor", () => {
     });
     expect(unread.ok ? "" : unread.kind).toBe("unconfirmed");
     expect(pending(state)?.phase).toBe("promoting");
+  });
+
+  it("N43: PM2 unreadable only on the SECOND read, after the PATH move: still pending, and R says the link may have moved", async () => {
+    const { f, repairDeps } = await pathFailedHop();
+    let reads = 0;
+    let moves = 0;
+    const outcome = finishFirstHopRepair(state, {
+      ...repairDeps,
+      getProcesses: () => {
+        reads += 1;
+        if (reads === 1) return f.processes;
+        throw new Error("pm2 unreadable");
+      },
+      relinkPath: () => (moves++, "relinked"),
+    });
+    expect(moves).toBe(1); // the link was moved before the second read
+    expect(outcome).toEqual({ ok: false, kind: "unconfirmed", reason: "pm2 unreadable", pathMayHaveMoved: true });
+    expect(pending(state)?.phase).toBe("promoting");
+    expect(pending(state)?.pathPending).toBe(true);
+    expect(existsSync(join(state, "distribution/committed.json"))).toBe(false);
+    const told = repairUnconfirmedAfterMoveMessage("pm2 unreadable", "bun ravi-bootstrap.js --recover --execute");
+    expect(told).toContain("A migração continua pendente");
+    expect(told).toContain('o "ravi" do PATH pode já apontar para a versão nova');
+    expect(told).toContain("é seguro");
+    expect(told).not.toContain("Nada foi mudado");
   });
 
   it("B22: a receipt written WITH the mark by an earlier build is read as a confirmed B and returns", async () => {

@@ -59,7 +59,7 @@ export function bNotConfirmed(
 
 export type FirstHopRepairOutcome =
   | { ok: true; outcome: "relinked" | "absent" | "changed" }
-  | { ok: false; kind: "b-lost" | "path" | "unconfirmed"; reason: string };
+  | { ok: false; kind: "b-lost" | "path" | "unconfirmed"; reason: string; pathMayHaveMoved?: true };
 
 /** Finishes B, or says why it cannot. The caller holds the update lock. */
 export function finishFirstHopRepair(stateDir: string, deps: FirstHopRepairDeps): FirstHopRepairOutcome {
@@ -84,9 +84,20 @@ export function finishFirstHopRepair(stateDir: string, deps: FirstHopRepairDeps)
   check(again && again.nonce === tx.nonce, "the transaction changed during the PATH repair");
   // N16 (security, 4th re-read): B is confirmed AGAIN right before the close, on a fresh read.
   const now = read();
-  if (typeof now === "string") return { ok: false, kind: "unconfirmed", reason: now };
+  // The PATH move above may already have happened: the repair stays pending, and repeating it accepts that link.
+  if (typeof now === "string") return { ok: false, kind: "unconfirmed", reason: now, pathMayHaveMoved: true };
   const lostNow = bNotConfirmed(stateDir, tx, now, deps);
   if (lostNow) return { ok: false, kind: "b-lost", reason: lostNow };
   finish(stateDir, tx.pair.to, managedRuntimeSnapshot(now));
   return { ok: true, outcome: settled.outcome };
+}
+
+/** What R says when PM2 could not be read again after the PATH move: pending, link possibly moved, safe to repeat. */
+export function repairUnconfirmedAfterMoveMessage(reason: string, recoverCommand: string): string {
+  return (
+    `ravi: não consegui ler o PM2 para confirmar a versão nova antes de fechar a migração (${reason}). ` +
+    'A migração continua pendente e o "ravi" do PATH pode já apontar para a versão nova; nada foi parado. ' +
+    'Restabeleça o PM2 (rode "pm2 ping" e confira "pm2 jlist") e repita, é seguro: ' +
+    `bun ravi-bootstrap.js --recover (prévia) e ${recoverCommand}`
+  );
 }
