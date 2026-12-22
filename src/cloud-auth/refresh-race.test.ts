@@ -18,7 +18,13 @@ import { join } from "node:path";
 import { ConsoleApiClient, refreshCredentialsForStore, savedRefreshTokens } from "./client.js";
 import { CloudAuthError, isConsoleRequestInterruptedError } from "./errors.js";
 import { readCloudLastIdentity, rememberCloudIdentity } from "./last-identity.js";
-import { clearCloudLoginLostIf, cloudLoginLostPath, readCloudLoginLost, recordCloudLoginLost } from "./login-lost.js";
+import {
+  clearCloudLoginLostIf,
+  clearCloudLoginLostOfAccount,
+  cloudLoginLostPath,
+  readCloudLoginLost,
+  recordCloudLoginLost,
+} from "./login-lost.js";
 import { cloudRefreshLockPath } from "./refresh-lock.js";
 import {
   clearUncertainRefresh,
@@ -415,6 +421,37 @@ describe("one Console login refresh per machine", () => {
     expect(existsSync(cloudLoginLostPath())).toBe(true);
     writeCloudCredentials(login("http://127.0.0.1:9", "refresh-new"));
     expect(existsSync(cloudLoginLostPath())).toBe(false);
+  });
+
+  test("a login that names no account never clears the loss notice of a named account (CodeRabbit 5011707185)", () => {
+    recordCloudLoginLost({
+      code: "AUTH_EXPIRED",
+      reason: "test",
+      consoleUrl: null,
+      userId: "user-named",
+      userEmail: "named@example.test",
+      organizationName: null,
+    });
+    clearCloudLoginLostOfAccount(null);
+    clearCloudLoginLostOfAccount({ id: null, email: null });
+    expect(existsSync(cloudLoginLostPath())).toBe(true);
+    clearCloudLoginLostOfAccount({ id: "user-named" });
+    expect(existsSync(cloudLoginLostPath())).toBe(false);
+  });
+
+  test("recording a mark never replaces an unreadable file (it already holds every renewal), and a failed repair keeps it (CodeRabbit 5011707191, 5011707201)", () => {
+    mkdirSync(join(uncertainRefreshPath(), ".."), { recursive: true });
+    writeFileSync(uncertainRefreshPath(), "{not json", { mode: 0o600 });
+    recordUncertainRefresh("refresh-x", Date.now());
+    expect(readFileSync(uncertainRefreshPath(), "utf8")).toBe("{not json");
+    expect(isRefreshUncertain("refresh-other")).toBe(true);
+    // A repair whose write cannot happen leaves the original, not a hole in the holds.
+    const dirPath = uncertainRefreshPath();
+    rmSync(dirPath, { force: true });
+    mkdirSync(dirPath);
+    repairUnreadableUncertainRefresh(process.env, ["refresh-keep"]);
+    expect(existsSync(dirPath)).toBe(true);
+    rmSync(dirPath, { recursive: true, force: true });
   });
 
   test("the race answer of the Console is retryable and points at the stored login", async () => {

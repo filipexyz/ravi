@@ -163,7 +163,8 @@ function restoredLoginWriter(lost: CloudLoginLost) {
             }
           : () => {
               // A login with no user id is matched by its token against the active login.
-              const saved = userId ? readCloudCredentialsForUser(userId) : readCloudCredentials();
+              // The predecessor may sit in the legacy slot (stored before its user id was known): look there too; the token decides.
+              const saved = (userId ? readCloudCredentialsForUser(userId) : null) ?? readCloudCredentials();
               if (!saved || saved.refreshToken !== previousToken) {
                 throw new CloudAuthError(
                   "AUTH_EXPIRED",

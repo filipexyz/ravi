@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { underStoreExclusion } from "./store-exclusion.js";
@@ -112,6 +112,9 @@ function recordUncertainRefreshUnlocked(
   liveRefreshTokens?: readonly string[],
 ): boolean {
   const store = readStore(env);
+  // An unreadable file already holds every renewal (fail closed, on disk): it is not replaced by a file that names only this
+  // one, which would release the marks of the other saved logins. Repair (a new login) is what rewrites it.
+  if (store.state === "unreadable" && existsSync(uncertainRefreshPath(env))) return true;
   let kept = store.state === "ok" ? store.entries.filter((entry) => entry.tokenHash !== hash) : [];
   if (liveRefreshTokens) {
     // The entries of refresh tokens no saved login holds any more (replaced by a renewal, or removed with a logout) can
@@ -165,13 +168,12 @@ export function repairUnreadableUncertainRefresh(
   if (readStore(env).state !== "unreadable") return;
   if (otherLoginTokens) {
     const now = Date.now();
-    if (
-      writeStore(
-        otherLoginTokens.map((token) => ({ tokenHash: tokenHash(token), at: now })),
-        env,
-      )
-    )
-      return;
+    // When the marks cannot be preserved the unreadable file stays: it holds every renewal (fail closed); the next login retries.
+    writeStore(
+      otherLoginTokens.map((token) => ({ tokenHash: tokenHash(token), at: now })),
+      env,
+    );
+    return;
   }
   try {
     rmSync(uncertainRefreshPath(env), { force: true });

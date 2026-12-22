@@ -82,8 +82,9 @@ function sameLostAccount(
 ): boolean {
   if (existing.userId && input.userId) return existing.userId === input.userId;
   if (existing.userEmail && input.userEmail) return existing.userEmail.toLowerCase() === input.userEmail.toLowerCase();
-  // An account that names nothing is not told apart from the record: the first loss stands, as before.
-  return !existing.userId && !existing.userEmail ? true : !input.userId && !input.userEmail;
+  // A record that names no account cannot be told apart from this login: it goes with it. A record that names an account
+  // is never cleared by a login that names nothing (that account's loss stands).
+  return !existing.userId && !existing.userEmail;
 }
 
 export function readCloudLoginLost(env: NodeJS.ProcessEnv = process.env): CloudLoginLost | null {
