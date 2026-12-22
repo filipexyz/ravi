@@ -5751,15 +5751,27 @@ describe("recovery admission under contention", () => {
 
   for (const order of ["restored first", "fresh first", "two restored", "two fresh"]) {
     const phases = order === "two fresh" ? ["healthy"] : ["healthy", "paused", "between pulls", "second preparation"];
-    if (order === "restored first") phases.push("trace blocked", "boot prepared", "boot queued", "boot missing target");
+    if (order === "restored first")
+      phases.push(
+        "trace blocked",
+        "boot prepared",
+        "boot queued",
+        "boot missing target",
+        "published",
+        "published repair",
+        "published recreated",
+      );
     for (const scenario of phases) {
-      const traceFault = scenario === "trace blocked";
-      const reboot = scenario.startsWith("boot ");
+      const published = scenario.startsWith("published");
+      const traceFault = scenario === "trace blocked" || published;
+      const reboot = scenario.startsWith("boot ") || published;
       const blocked = traceFault || reboot;
       const phase = scenario === "boot queued" ? "between pulls" : blocked ? "second preparation" : scenario;
-      const label = blocked
-        ? `SEC-N18 occupied recovery slot — ${scenario}`
-        : `SEC-N13 compatible inputs after ACK — ${order} — ${phase}`;
+      const label = published
+        ? `CONC-B1 pause after publication — ${scenario}`
+        : blocked
+          ? `SEC-N18 occupied recovery slot — ${scenario}`
+          : `SEC-N13 compatible inputs after ACK — ${order} — ${phase}`;
       it(label, async () => {
         const pause = phase !== "healthy";
         const late = phase === "between pulls" || phase === "second preparation";
@@ -5947,12 +5959,12 @@ describe("recovery admission under contention", () => {
               }
               expect(!!stash[0]!.clientMessageId).toBe(phase === "second preparation");
               expect(traceFailures).toBe(traceFault ? 1 : 0);
-              if (traceFault) {
+              if (traceFault && !published) {
                 control = await pauseMoved(sub, now);
                 expect(control.ack).toHaveBeenCalledTimes(1);
               }
             }
-            expect(control?.nak).toHaveBeenCalledTimes(traceFault ? 0 : 1);
+            if (!published) expect(control?.nak).toHaveBeenCalledTimes(traceFault ? 0 : 1);
             expect(release).toHaveBeenCalledTimes(phase === "between pulls" ? 0 : 1);
             expect(commit).not.toHaveBeenCalled();
             expect(markers()).toEqual(late ? [firstBody] : []);
@@ -5971,13 +5983,15 @@ describe("recovery admission under contention", () => {
               expect(claimed(held!.epoch)).toEqual(firstClaims);
               clearPauseFaults();
             }
-            if (blocked) dispatcher["releaseRuntimeSessionStartReservation"]("busy");
+            if (blocked && !published) dispatcher["releaseRuntimeSessionStartReservation"]("busy");
+            const deliveries: Array<(typeof receipts)[number]["msg"]> = [];
             if (reboot) {
               expect(dispatcher["capacityBlockedRestarts"].has("moved")).toBeTrue();
               const restart = { restartEpoch: "blocked-boot", reason: "planned" };
               dbUpsertDaemonRestartEpoch({ ...restart, createdAt: Date.now() });
               dispatcher.stopPoolReclaimer();
               expect(dispatcher.recordDaemonRestartSnapshot(restart)).toBe(1);
+              if (published) dispatcher["releaseRuntimeSessionStartReservation"]("busy");
               dispatcher.shutdownAll();
               closeSessionStore();
               closeRouterDb();
@@ -5997,7 +6011,10 @@ describe("recovery admission under contention", () => {
               }).toEqual(owner);
               expect(!!savedSecond.clientMessageId).toBe(phase === "second preparation");
               expect(snapshot.metadata?.currentTurnPendingIds ?? []).toEqual([]);
-              const publish = mock(async () => {});
+              const sent: RuntimeLaunchPrompt[] = [];
+              const publish = mock(async (_name: string, payload: RuntimeLaunchPrompt) => {
+                sent.push(payload);
+              });
               await deliverDaemonRestartSessionEvent(
                 { sessionName: "moved", sessionKey: SESSION_KEY, kind: "active", ...restart, snapshot },
                 {
@@ -6008,12 +6025,67 @@ describe("recovery admission under contention", () => {
                   publish,
                 },
               );
-              expect(publish).not.toHaveBeenCalled();
-              expect(
-                getDb()
-                  .query("SELECT COUNT(*) AS n FROM work_pause_snapshots WHERE restart_epoch=?")
-                  .get(restart.restartEpoch),
-              ).toEqual({ n: 1 });
+              if (published) {
+                expect(savedSecond.credentialDeadline).toBeUndefined();
+                expect(sent).toHaveLength(1);
+                expect(dbHasDaemonRestartResumeDelivery(restart.restartEpoch, SESSION_KEY)).toBeTrue();
+                const ledger = { sessionKey: SESSION_KEY, restartEpoch: restart.restartEpoch, pendingId: secondId! };
+                expect(restartLedgerDelivered(ledger)).toBeFalse();
+                if (scenario === "published recreated") {
+                  getDb().query("UPDATE sessions SET created_at=created_at+1000 WHERE session_key=?").run(SESSION_KEY);
+                }
+                const enqueue = (streamSequence: number) => {
+                  const msg = {
+                    subject: "session.moved.prompt",
+                    info: { streamSequence },
+                    ack: mock(() => {}),
+                    nak: mock(() => {}),
+                    working: mock(() => {}),
+                  };
+                  deliveries.push(msg);
+                  sub["schedulePromptDispatch"]("moved", structuredClone(sent[0]!), msg as never);
+                  return sub["sessionDispatchTails"].get("moved")!;
+                };
+                const tail = Promise.withResolvers<void>();
+                sub["sessionDispatchTails"].set("moved", tail.promise);
+                const dispatch = enqueue(300);
+                try {
+                  control = await pauseMoved(sub, now);
+                  expect(control.ack).toHaveBeenCalledTimes(1);
+                  expect(control.nak).not.toHaveBeenCalled();
+                  expect(deliveries[0]!.ack).not.toHaveBeenCalled();
+                  if (scenario === "published repair") {
+                    getDb().exec(`CREATE TEMP TRIGGER refuse_input BEFORE INSERT ON work_pause_inputs
+                      WHEN NEW.state='waiting' BEGIN SELECT RAISE(ABORT,'database or disk is full'); END`);
+                  }
+                } finally {
+                  tail.resolve();
+                }
+                await dispatch;
+                if (scenario === "published repair") {
+                  await sub["drainReleased"]();
+                  expect(deliveries[0]!.ack).not.toHaveBeenCalled();
+                  expect(claimed(restart.restartEpoch)).toEqual([]);
+                  expect(rows()).toEqual([]);
+                  clearPauseFaults();
+                  await sub["drainReleased"]();
+                }
+                await enqueue(300);
+                await enqueue(301);
+                expect(sub["pendingRestarts"].size).toBe(0);
+                expect(restartLedgerDelivered(ledger)).toBeFalse();
+                for (const msg of deliveries) {
+                  expect(msg.ack).toHaveBeenCalledTimes(1);
+                  expect(msg.nak).not.toHaveBeenCalled();
+                }
+              } else {
+                expect(publish).not.toHaveBeenCalled();
+                expect(
+                  getDb()
+                    .query("SELECT COUNT(*) AS n FROM work_pause_snapshots WHERE restart_epoch=?")
+                    .get(restart.restartEpoch),
+                ).toEqual({ n: 1 });
+              }
             }
             await sub["drainReleased"]();
             expect(markers()).toEqual(late ? [firstBody] : []);
@@ -6039,11 +6111,21 @@ describe("recovery admission under contention", () => {
             resumedPull.resolve();
             for (const result of loop.mock.results.slice(1)) await result.value;
             await sub["drainReleased"]();
+            for (const msg of deliveries) expect(msg.ack).toHaveBeenCalledTimes(1);
+            if (scenario === "published recreated") {
+              expect(rows()).toEqual([]);
+              expect(claimed("blocked-boot")).toEqual([]);
+              expect(markers()).toEqual(["held-original"]);
+              expect(claimed(held!.epoch)).toEqual(ids);
+              checkAcks();
+              return;
+            }
             if (blocked) {
               const result = `B=${beforeRelease}->${secondRow()
                 .map((row) => row.state)
                 .join(",")} bodies=${markers().join(",")}`;
               expect(result).toBe("B=waiting->accepted bodies=held-original,held-second");
+              if (published) expect(claimed("blocked-boot")).toEqual([secondId!]);
               expect(blockedTarget).toEqual({ sessionKey: owner.session_key, createdAt: owner.session_created_at });
               expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
               expect(dispatcher.pendingStartSessions.size).toBe(0);
