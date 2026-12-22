@@ -7914,6 +7914,73 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  it("REV-B2 rolls back all stash records if the second write fails", () => {
+    const dispatcher = dispatcherForRecovery();
+    const { createdAt } = getSession(SESSION_KEY)!;
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "main", executorId: "old" };
+    const queue = ["left", "right"].map((prompt) => ({
+      ...createQueuedRuntimeUserMessage({ prompt }),
+      queueOwner: owner,
+    }));
+    dispatcher.stashedMessages.set("main", queue);
+    const records = () => getDb().query("SELECT state FROM work_pause_inputs").all();
+    const notices = () => listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+    getDb().exec(`CREATE TEMP TRIGGER refuse_second_stash BEFORE INSERT ON work_pause_inputs
+      WHEN json_extract(NEW.payload,'$.request')='right' BEGIN SELECT RAISE(ABORT,'second stash write'); END`);
+    try {
+      expect(() => dispatcher["retainReassignedStash"]("main")).toThrow("second stash write");
+      expect(dispatcher.stashedMessages.get("main")).toBe(queue);
+      expect(records()).toEqual([]);
+      expect(notices()).toHaveLength(0);
+      getDb().exec("DROP TRIGGER refuse_second_stash");
+      expect(dispatcher["retainReassignedStash"]("main")).toBeTrue();
+      expect(dispatcher.stashedMessages.has("main")).toBeFalse();
+      expect(records()).toEqual([{ state: "recorded" }, { state: "recorded" }]);
+      expect(notices()).toHaveLength(2);
+    } finally {
+      getDb().exec("DROP TRIGGER IF EXISTS refuse_second_stash");
+      dispatcher.shutdownAll();
+    }
+  });
+
+  for (const shape of ["single", "folded"]) {
+    it(`REV-B2 fences an ordinary executor change at handoff — ${shape}`, async () => {
+      const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+      getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const config = configStore.getConfig();
+      const parts = (shape === "single" ? ["left"] : ["left", "right"]).map((prompt) =>
+        createQueuedRuntimeUserMessage({ prompt }),
+      );
+      const live = existingConsumer([mergeRuntimeSteeringCohort(parts, parts.at(-1)!)]);
+      const input = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session: live,
+        stashedMessages: new Map(),
+        transformTurnPrompt: async ({ combinedPrompt }) => {
+          spyOn(configStore, "getConfig").mockReturnValue({
+            ...config,
+            agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+          });
+          return combinedPrompt;
+        },
+      });
+      try {
+        expect((await input.next()).done).toBeTrue();
+        expect(
+          getDb()
+            .query(`SELECT json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs
+        WHERE state='recorded' AND admitted=0 ORDER BY rowid`)
+            .all(),
+        ).toEqual(parts.map(({ pendingId: id }) => ({ id })));
+        expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(
+          parts.length,
+        );
+      } finally {
+        await input.return(undefined);
+      }
+    });
+  }
+
   it("REV-N2 finishes unrelated snapshots before reporting a retention write failure", async () => {
     const { dispatcher, enter, send, close } = snapshotHost();
     const restartEpoch = "retention-failure";
@@ -8360,6 +8427,7 @@ describe("recovery admission under contention", () => {
         const folded = prepareRuntimeInterruptSuccessor("main", live)!.message;
         expect(folded.foldedFrom?.map((atom) => atom.pendingId)).toEqual([first.pendingId, later.pendingId]);
         expect(folded.foldedFrom?.[0]?.clientMessageId).toBe(first.clientMessageId);
+        expect(folded.foldedFrom?.[0]?.unhandedAfterFailure === true).toBe(phase === "prepared");
         expect(live.pendingMessages[0]).toBe(first);
         live.currentTurnSuperseded = true;
         getOrCreateSession(SESSION_KEY, "other", stateDir!);
@@ -11097,6 +11165,30 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
       [
+        "stash-atomic",
+        "session-dispatcher",
+        "queue.length > 1 ? getDb().transaction(filter).immediate() : filter()",
+        "filter()",
+        "REV-B2 rolls back all stash records if the second write fails",
+        "toEqual",
+      ],
+      [
+        "ordinary-handoff",
+        "delivery-queue",
+        "if (retainChangedOwner(copy)) return true;",
+        "",
+        "REV-B2 fences an ordinary executor change at handoff — single",
+        "toBeTrue",
+      ],
+      [
+        "folded-prepared",
+        "delivery-queue",
+        "if (merged.foldedFrom)",
+        "if (false)",
+        "REV-N2 keeps the standalone input during interruption and records folded parts once — prepared",
+        "toBe",
+      ],
+      [
         "live-parts",
         "delivery-queue",
         "if (parts?.length && parts.some((part) => part.pauseReceipt))",
@@ -11107,8 +11199,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "live-append",
         "session-dispatcher",
-        "        appendUniqueRuntimeMessages(existing.pendingMessages, bindQueueOwner(existing, queuedMessages));",
-        "        appendUniqueRuntimeMessages(existing.pendingMessages, queuedMessages);",
+        "appendUniqueRuntimeMessages(live.pendingMessages, bindQueueOwner(live, messages));",
+        "appendUniqueRuntimeMessages(live.pendingMessages, messages);",
         "REV-B2 live pause keeps its receipt — direct",
         "toEqual",
       ],

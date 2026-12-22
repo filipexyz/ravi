@@ -393,6 +393,12 @@ export function prepareRuntimeInterruptSuccessor(
   }
 
   const merged = mergeRuntimeSteeringCohort(cohort, interrupting);
+  // Capture proof while the superseded turn still owns its preparation IDs.
+  if (merged.foldedFrom)
+    markUnhandedAfterFailure(
+      session,
+      merged.foldedFrom.filter((part) => part.clientMessageId),
+    );
   const cohortSet = new Set(cohort);
   const active = session.pendingMessages.filter(
     (message) => message.pendingId !== undefined && activePendingIds.has(message.pendingId),
@@ -1613,6 +1619,13 @@ export async function* createRuntimeMessageGenerator({
         .deferred();
       if (changed) return true;
     } else if (retainReleasedInput(message.launchPrompt)) return true;
+    // Configuration can change during the asynchronous preparation of an
+    // ordinary turn, even when there is no pause receipt or replacement slot.
+    if (!message.pauseReceipt && message.queueOwner && session.currentTurnHandedOff === false) {
+      const copy = { ...message };
+      markUnhandedAfterFailure(session, [copy]);
+      if (retainChangedOwner(copy)) return true;
+    }
     return holdPausedAtom(session.sessionKey, message);
   };
   const checkOwnership = <T>(check: () => T, transform?: RuntimeTurnPromptTransform): T => {
@@ -2046,6 +2059,7 @@ export async function* createRuntimeMessageGenerator({
       // Nothing asynchronous may separate this receipt from the first adapter pull.
       for (const message of deliverable) {
         delete message.unhandedAfterFailure;
+        for (const part of message.foldedFrom ?? []) delete part.unhandedAfterFailure;
         const binding = message.launchPrompt?.[bootstrapBinding];
         if (!binding && !message.boundNotes) continue;
         binding?.onRestartYield?.();

@@ -565,7 +565,8 @@ export class RuntimeSessionDispatcher {
     const queue = this.stashedMessages.get(name);
     if (!queue?.length) return false;
     // Publish the filtered queue only after all local writes succeed.
-    const kept = queue.filter((atom) => !retainChangedOwner(atom));
+    const filter = () => queue.filter((atom) => !retainChangedOwner(atom));
+    const kept = queue.length > 1 ? getDb().transaction(filter).immediate() : filter();
     if (kept.length === queue.length) return false;
     if (kept.length) this.stashedMessages.set(name, kept);
     else {
@@ -679,7 +680,7 @@ export class RuntimeSessionDispatcher {
       );
     });
     if (!owned.length) return 0;
-    appendUniqueRuntimeMessages(live.pendingMessages, bindQueueOwner(live, owned));
+    appendLiveRuntimeMessages(live, owned);
     const taken = new Set(owned);
     const remaining = queue.filter((m) => !taken.has(m));
     if (remaining.length) this.stashedMessages.set(name, remaining);
@@ -2716,7 +2717,7 @@ export class RuntimeSessionDispatcher {
           ? this.readyForTransfer(sessionName, daemonRestartMessages)
           : [createQueuedRuntimeUserMessage(prompt)];
         if (!queuedMessages.length) return;
-        appendUniqueRuntimeMessages(existing.pendingMessages, bindQueueOwner(existing, queuedMessages));
+        appendLiveRuntimeMessages(existing, queuedMessages);
         updateRuntimeLiveState(sessionName, {
           activity: "thinking",
           summary: existing.turnActive ? `queued ${existing.pendingMessages.length}` : "prompt queued",
@@ -5253,7 +5254,7 @@ export class RuntimeSessionDispatcher {
       ? this.readyForTransfer(sessionName, daemonRestartMessages)
       : [createQueuedRuntimeUserMessage(prompt)];
     if (!queuedMessages.length) return;
-    appendUniqueRuntimeMessages(existing.pendingMessages, bindQueueOwner(existing, queuedMessages));
+    appendLiveRuntimeMessages(existing, queuedMessages);
     updateRuntimeLiveState(sessionName, {
       activity: "thinking",
       summary: existing.turnActive ? `queued ${existing.pendingMessages.length}` : "prompt queued",
@@ -5831,6 +5832,11 @@ export function stashPromptForStartingSession(
   queued.push(message);
   stashedMessages.set(sessionName, queued);
   return queued;
+}
+
+// A pause can collect a successor as soon as it enters the live queue.
+function appendLiveRuntimeMessages(live: RuntimeHostStreamingSession, messages: RuntimeUserMessage[]): void {
+  appendUniqueRuntimeMessages(live.pendingMessages, bindQueueOwner(live, messages));
 }
 
 export function appendUniqueRuntimeMessages(
