@@ -4,6 +4,7 @@ import { resolveSession } from "../../router/sessions.js";
 import type { RuntimeLaunchPrompt } from "../../runtime/message-types.js";
 import { isRetryableStartRefusal } from "../../runtime/start-admission.js";
 import { getThreadWaitBlocked, THREAD_WAIT_BLOCKED_EVENT_PREFIX } from "../../threads/wait-blocked.js";
+import { getSlackThreadLifecycle } from "./thread-lifecycle-store.js";
 
 /**
  * Admission of a blocked-wait reminder at the parent (22/12 review of #1525, B1): one durable receipt per delivery
@@ -31,11 +32,14 @@ export function isThreadWaitBlockedPrompt(prompt: RuntimeLaunchPrompt): boolean 
 }
 
 /**
- * The producer's own state binds the delivery id: the thread's row names the turn, episode, wait and highest reminder
+ * The producer's own state binds the delivery id: the thread's lifecycle record names its parent, and its row names the turn, episode, wait and highest reminder
  * number it has reserved or confirmed. An id outside that (a forged prompt, a thread that was never reminded) is not
  * this producer's reminder.
  */
-function boundToProducer(requestId: string, eventId: string): boolean {
+function boundToProducer(requestId: string, parentSessionKey: string, eventId: string): boolean {
+  // The reminder goes to the thread's own parent: the session that records it must be that parent, whatever the
+  // prompt says about itself (22/12 review of #1525, N5).
+  if (getSlackThreadLifecycle(requestId)?.parentSessionKey !== parentSessionKey) return false;
   const record = getThreadWaitBlocked(requestId);
   if (!record) return false;
   const top = Math.max(record.notices, record.pendingNotice ?? 0);
@@ -99,7 +103,7 @@ export async function admitThreadWaitBlocked(
     .prepare("SELECT 1 AS found FROM slack_thread_wait_blocked_admissions WHERE event_id = ?")
     .get(eventId);
   if (known) return true;
-  if (!boundToProducer(meta.requestId, eventId)) return false;
+  if (!boundToProducer(meta.requestId, parentSessionKey, eventId)) return false;
   const claimed = executeWrite(
     getDb(),
     (db) => {

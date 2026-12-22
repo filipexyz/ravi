@@ -213,6 +213,18 @@ describe("admission of a blocked-wait reminder at the parent", () => {
     expect(getDb().prepare("SELECT count(*) AS n FROM slack_thread_wait_blocked_admissions").get()).toEqual({ n: 0 });
   });
 
+  it("is bound to the thread's own parent: another session cannot record the real id of a reminder (review N5)", async () => {
+    getOrCreateSession("adm-other", "main", "/tmp/ravi", { name: "adm-other" });
+    const other = (await import("../../router/sessions.js")).resolveSession("adm-other")!;
+    const forged = reminder(4, { parentSessionKey: other.sessionKey });
+    expect(await admitThreadWaitBlocked("adm-other", forged, handle)).toBe(false);
+    expect(handled).toHaveLength(0);
+    expect(getDb().prepare("SELECT count(*) AS n FROM slack_thread_wait_blocked_admissions").get()).toEqual({ n: 0 });
+    // The real reminder still reaches its own parent.
+    expect(await admitThreadWaitBlocked(PARENT_KEY, reminder(4), handle)).toBe(true);
+    expect(handled).toHaveLength(1);
+  });
+
   it("a reserved but not yet confirmed reminder is bound; a receipt outlives the row moving on", async () => {
     producerRow(1700000000000, 3, 4);
     expect(await admitThreadWaitBlocked(PARENT_KEY, reminder(4), handle)).toBe(true);
