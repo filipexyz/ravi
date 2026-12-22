@@ -5055,6 +5055,9 @@ describe("recovery admission under contention", () => {
               expect(sent).toHaveLength(1);
               const planned = next["sessionDispatcher"]["prepareDaemonRestartResumePrompt"]("moved", sent[0]!, null);
               plannedCopies = planned?.messages.filter((m) => m.pendingId === id).length ?? 0;
+              // A preparation snapshot can also carry a continuation. Reject a stale
+              // plan before the collector waits for an extra turn on the old tree.
+              if (recover === "preparation") expect(plannedCopies).toEqual(0);
               expect((await dispatch(intake, "moved", sent[0]!, 122)).ack).toHaveBeenCalledTimes(1);
             }
             await intake["drainReleased"]();
@@ -8513,7 +8516,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "session-dispatcher",
         " || dbRestartHeldInputClaimed(prior)",
         "",
-        "SEC-N16 keeps one owner across epochs — boot — before — refreshed",
+        "SEC-N16 keeps one owner across epochs — preparation — before — refreshed",
         "toEqual",
       ],
       [
@@ -9344,26 +9347,29 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
               ? source
               : "credential-wait-dispatcher";
       const bridge =
-        label === "restart-prepare-attempt"
-          ? "session-dispatcher"
-          : label === "paused-atomic"
-            ? "delivery-queue"
-            : source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
-              ? "session-dispatcher"
-              : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
-                ? "prompt-subscription"
-                : undefined;
+        label === "epoch-spent"
+          ? "bot"
+          : label === "restart-prepare-attempt"
+            ? "session-dispatcher"
+            : label === "paused-atomic"
+              ? "delivery-queue"
+              : source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
+                ? "session-dispatcher"
+                : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
+                  ? "prompt-subscription"
+                  : undefined;
       // Mirror just the path under test outside src. All other imports point at the
       // same real modules so spies, error identities and fixture state stay shared.
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));
       const copy = (name: string, text: string) => {
         const linked = text.replace(
           /(from |import\(|import |mock\.module\()"(\.\.?\/[^"]+)"/g,
-          (match, prefix, path) => {
+          (_match, prefix, path) => {
             const absolute = join(baseDir(name), path);
             if (absolute === join(baseDir(source), source + ".js"))
               return prefix + JSON.stringify("./" + source + ".js");
-            if (bridge && path === "./" + bridge + ".js") return match;
+            if (bridge && absolute === join(baseDir(bridge), bridge + ".js"))
+              return prefix + JSON.stringify("./" + bridge + ".js");
             return prefix + JSON.stringify(absolute);
           },
         );
