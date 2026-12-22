@@ -20138,6 +20138,7 @@ export type PrPublishReturn = {
   head: string;
   localSha: string;
   pr: {
+    bodyHead?: "current" | "stale" | "unmarked";
     number: number;
     ready: true;
     reused: boolean;

@@ -47,6 +47,11 @@ export const resultSchema = z.object({
     url: z.string().url(),
     reused: z.boolean(),
     ready: z.literal(true),
+    /**
+     * Whether the PR description names the published head: `stale` when a reused PR still says an earlier one
+     * (publish never edits an existing PR), `unmarked` when it carries no publication line. Absent: not read.
+     */
+    bodyHead: z.enum(["current", "stale", "unmarked"]).optional(),
   }),
   follow: z.object({
     watchId: z.string(),
@@ -71,6 +76,8 @@ export const partialSchema = z.object({
   prNumber: z.number().int().positive().nullable(),
   uncertain: z.boolean(),
   localPollingPaused: z.literal(true).optional(),
+  /** A person put a ready PR back to draft while the publication ran: it was not promoted again. */
+  draftRefused: z.literal(true).optional(),
 });
 /** Where a publication was when its budget ran out. Uploaded counts are objects GitHub confirmed in this attempt. */
 export const timeoutSchema = z.object({
@@ -168,12 +175,17 @@ const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([
 /** Every code with its own next step; each also has its own headline (`publicationFailureHeadline`). */
 export const PUBLICATION_RECOVERY_CODES: readonly string[] = [...PUBLICATION_RECOVERY_ACTIONS.keys()];
 
+export const DRAFT_REFUSED_RECOVERY =
+  "Ask the person who set the PR back to draft before running ravi pr publish again: a rerun finds a draft and promotes it.";
+
 export const PAUSED_CI_RECOVERY =
   "See dist/bundle/watch-local-state.md in the installed package. After a successful poll, rerun the same publication with --expect-sha.";
 
 export function publicationRecoveryAction(code: string, details: Record<string, unknown> = {}): string {
   if (code === "PR_PUBLICATION_INCOMPLETE" && partialSchema.safeParse(details.partial).data?.localPollingPaused)
     return PAUSED_CI_RECOVERY;
+  if (code === "PR_PUBLICATION_INCOMPLETE" && partialSchema.safeParse(details.partial).data?.draftRefused)
+    return DRAFT_REFUSED_RECOVERY;
   return (
     PUBLICATION_RECOVERY_ACTIONS.get(code) ??
     "Inspect ravi pr publish --help and correct the reported condition before retrying."
@@ -204,7 +216,9 @@ export function publicationFailureHeadline(code: string, details: Record<string,
     case "PR_PUBLICATION_INCOMPLETE": {
       const partial = partialSchema.safeParse(details.partial);
       if (!partial.success) return "pr publish stopped before it finished; part of it may already be on GitHub.";
-      const { phase, refPublished, prNumber, localPollingPaused } = partial.data;
+      const { phase, refPublished, prNumber, localPollingPaused, draftRefused } = partial.data;
+      if (draftRefused)
+        return `A person put the PR back to draft while pr publish ran (phase ${phase}${prNumber ? `, PR #${prNumber}` : ""}); it was not promoted again.`;
       if (localPollingPaused)
         return `Local CI polling is paused. pr publish stopped in phase ${phase}${prNumber ? ` (PR #${prNumber})` : ""}.`;
       return `pr publish stopped in phase ${phase}${refPublished ? ", after the branch reached GitHub" : ""}${prNumber ? ` (PR #${prNumber})` : ""}.`;
