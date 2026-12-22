@@ -149,6 +149,8 @@ export class ConsoleSyncBridge {
           ids: failedIds,
           errorCode: "SYNC_EVENT_REJECTED",
           retryable: false,
+          // Only rows still under this send's own lease: a reservation that ran out and was taken by another sender is not ours.
+          leaseId: batch.leaseId,
         });
       }
       if (upload.cursor) setSyncCursor("sync", "last_upload", upload.cursor, target);

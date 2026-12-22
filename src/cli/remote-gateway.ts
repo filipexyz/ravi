@@ -51,7 +51,7 @@ import {
 } from "./agent-contract.js";
 import { APPROVAL_ID_PATTERN } from "../link/client.js";
 import { CALLER_CWD_HEADER, parseCallerCwd } from "./caller-cwd.js";
-import { cloudContractCatalogCopy, safeDomainSetupMessage } from "./cloud-error-contract.js";
+import { cloudContractCatalogCopy, LOGIN_RENEWAL_NEXT_STEP, safeDomainSetupMessage } from "./cloud-error-contract.js";
 import { plannedPageDomainDns, plannedPageDomainDnsLines, projectPageDomainSetups } from "../pages/domain-setup.js";
 import { localMediaSendCatalogCopy } from "./media-send-auth.js";
 import {
@@ -1619,6 +1619,14 @@ function remoteDenialId(remote: Record<string, unknown>): number | undefined {
   return undefined;
 }
 
+function isRemoteLoginWait(remote: CompleteContractErrorBody["error"]): boolean {
+  return (
+    (remote.code === "CONSOLE_REQUEST_TIMEOUT" || remote.code === "CONSOLE_REQUEST_CANCELLED") &&
+    remote.transient === false &&
+    remote.mayHaveRun === false
+  );
+}
+
 function projectRemoteContractDetails(
   op: string,
   body: CompleteContractErrorBody,
@@ -1630,8 +1638,12 @@ function projectRemoteContractDetails(
     // A transient failure that may have run (a busy daemon, a timeout after the effect) must reach the agent as
     // such, or it treats the outcome as a plain failure and repeats a write blind. Booleans only, and an explicit
     // `false` ("nothing ran") stays `false`: it is a different decision from the field being absent.
-    ...(remote.transient === true ? { transient: true } : {}),
-    ...(remote.transient === true && typeof remote.mayHaveRun === "boolean" ? { mayHaveRun: remote.mayHaveRun } : {}),
+    // `transient: false` next to a known `mayHaveRun` is a failure that is not temporary (a wait for a new login): it
+    // keeps both, so the remote JSON says what the local envelope says.
+    ...(typeof remote.transient === "boolean" ? { transient: remote.transient } : {}),
+    ...(typeof remote.transient === "boolean" && typeof remote.mayHaveRun === "boolean"
+      ? { mayHaveRun: remote.mayHaveRun }
+      : {}),
     status,
     ...(typeof remote.cause === "string" ? { cause: redactDiagnosticText(remote.cause) } : {}),
     ...(remote.context ? { context: projectDiagnosticContext(remote.context) } : {}),
@@ -1693,6 +1705,10 @@ function projectRemoteContractDetails(
     }
   } else if (profileCatalog) {
     details.suggestedAction = profileCatalog.suggestedAction;
+  } else if (isRemoteLoginWait(remote)) {
+    // A wait for a new login (the one pair this process's own classifier produces: not transient, nothing ran): the local
+    // words say what to do. The generic catalog line of an identity or connector op would send the person to repeat a read.
+    details.suggestedAction = LOGIN_RENEWAL_NEXT_STEP;
   } else if (identityCatalog && body.outcome === "failed") {
     details.suggestedAction = identityCatalog.suggestedAction;
   } else if (connectorCatalog) {

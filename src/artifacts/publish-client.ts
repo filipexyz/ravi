@@ -202,6 +202,8 @@ function publishMutationLimits(
 ): ConsoleRequestLimits {
   const signal = deps.signal ? { signal: deps.signal } : {};
   if (budgetMs === undefined || !Number.isFinite(budgetMs)) return { ...signal };
+  // A caller that already cancelled is a cancel, whatever is left of the budget: the request layer classifies it.
+  if (deps.signal?.aborted) return { ...signal };
   const elapsed = Math.max(0, (deps.nowMs ?? Date.now)() - startedAt);
   const left = budgetMs - elapsed - CONSOLE_PUBLISH_BUDGET_MARGIN_MS;
   if (left < CONSOLE_PUBLISH_MIN_WAIT_MS) {

@@ -3172,7 +3172,10 @@ function awaitingLoginImportAction(
   if (typeof loginStep !== "string") return undefined;
   if (!progress) return loginStep;
   const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
-  const failed = number(progress.failedBatch);
+  // `failedBatch` is the zero-based index of the batch that met the wall (the structured field of the JSON); the words
+  // count from one, as a person does: the first batch is batch 1.
+  const failedIndex = number(progress.failedBatch);
+  const failed = failedIndex === null ? null : failedIndex + 1;
   const total = number(progress.batches);
   const created = number(progress.rowsCreated);
   // The import is not "the command that did not run": earlier batches were applied, only the one that met the wall was

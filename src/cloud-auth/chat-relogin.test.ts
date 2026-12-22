@@ -3,7 +3,13 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chatReloginPendingPath, resumeChatRelogin, startChatRelogin, type StartDeviceLogin } from "./chat-relogin.js";
-import { readCloudCredentials, writeCloudCredentials } from "./storage.js";
+import {
+  acquireStoreWriteLock,
+  deleteCloudCredentials,
+  readCloudCredentials,
+  STORE_WRITE_LOCK_WAIT_ENV,
+  writeCloudCredentials,
+} from "./storage.js";
 import { CloudAuthError } from "./errors.js";
 import {
   type CloudLoginLost,
@@ -283,6 +289,64 @@ describe("an approved login is written only for the loss that is still recorded,
     await relogin.outcome;
     // The record check passes (the same episode), so only the activation rule keeps B active over A.
     expect(readCloudCredentials()?.user?.id).toBe("user-2");
+  });
+
+  test("N8: a renewal written right after the approval (the project default is read) is not refused for the loss that just ended", async () => {
+    const episode = record("user-1", "a@example.test");
+    const first = creds("user-1", "a@example.test");
+    const renewed = { ...first, accessToken: "access-renewed", refreshToken: "refresh-renewed" };
+    const relogin = await startChatRelogin(episode, {
+      startDeviceLogin: async (input) => ({
+        authUrl: "https://console.example.test/device?code=ABCD",
+        userCode: "ABCD",
+        expiresInSeconds: 900,
+        complete: async () => {
+          input.acceptCredentials(first);
+          input.writeCredentials(first);
+          // The login stored, its loss ended; the next write is the renewed login of the same approval.
+          input.writeCredentials(renewed);
+          return { credentials: renewed };
+        },
+      }),
+    });
+    expect(await relogin.outcome).toMatchObject({ status: "restored" });
+    expect(readCloudCredentials()?.refreshToken).toBe("refresh-renewed");
+  });
+
+  test("B1: a single account whose login a refusal removed: an approval that cannot take the lock is not a success, keeps the loss, and works once the lock is free", async () => {
+    const previousWait = process.env[STORE_WRITE_LOCK_WAIT_ENV];
+    process.env[STORE_WRITE_LOCK_WAIT_ENV] = "150";
+    try {
+      // The refusal removed the only login (no active account) and recorded the loss the owner was told about.
+      writeCloudCredentials(creds("user-1", "a@example.test"));
+      deleteCloudCredentials();
+      const episode = record("user-1", "a@example.test");
+      expect(readCloudCredentials()).toBeNull();
+
+      // Another holder has the store lock (alive, recent): the approval cannot get exclusive access.
+      const held = acquireStoreWriteLock(process.env);
+      expect(held).not.toBeNull();
+      const first = await startChatRelogin(episode, {
+        startDeviceLogin: loginWithSwitch(creds("user-1", "a@example.test"), () => {}),
+      });
+      const outcome = await first.outcome;
+      // No false success: not restored, nothing stored, and the loss is still recorded for the next attempt.
+      expect(outcome.status).toBe("failed");
+      expect(readCloudCredentials()).toBeNull();
+      expect(readCloudLoginLost()?.id).toBe(episode.id);
+
+      // The lock is released: the owner tries again (the same loss, a new approval) and the right account is active.
+      held?.release();
+      const second = await startChatRelogin(episode, {
+        startDeviceLogin: loginWithSwitch(creds("user-1", "a@example.test"), () => {}),
+      });
+      expect(await second.outcome).toMatchObject({ status: "restored" });
+      expect(readCloudCredentials()?.user?.id).toBe("user-1");
+      expect(readCloudLoginLost()).toBeNull();
+    } finally {
+      if (previousWait === undefined) delete process.env[STORE_WRITE_LOCK_WAIT_ENV];
+      else process.env[STORE_WRITE_LOCK_WAIT_ENV] = previousWait;
+    }
   });
 
   test("the loss ended before the write (a logout, another episode): nothing is stored", async () => {

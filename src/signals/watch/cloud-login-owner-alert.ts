@@ -6,7 +6,7 @@ import {
   resumeChatRelogin,
   startChatRelogin,
 } from "../../cloud-auth/chat-relogin.js";
-import { clearCloudLoginLost, type CloudLoginLost, readCloudLoginLost } from "../../cloud-auth/login-lost.js";
+import { clearCloudLoginLostIf, type CloudLoginLost, readCloudLoginLost } from "../../cloud-auth/login-lost.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
 import { logger } from "../../utils/logger.js";
@@ -45,8 +45,8 @@ export interface CloudLoginOwnerAlertInput {
   readLost?: () => CloudLoginLost | null;
   /** The saved login, to tell a stale record from a live one. Default: `readCloudCredentials` (null when unreadable). */
   readSaved?: () => { user?: { id?: string | null } | null } | null;
-  /** Ends a stale record. Default: `clearCloudLoginLost`. */
-  clearLost?: () => void;
+  /** Ends a stale record (only this episode: a newer loss is kept). Default: `clearCloudLoginLostIf`. */
+  clearLost?: (lost: CloudLoginLost) => void;
   /** Starts the device login whose link the owner approves. Default: `startChatRelogin`. */
   startRelogin?: (lost: CloudLoginLost) => Promise<ChatRelogin>;
   /**
@@ -224,8 +224,9 @@ export async function runCloudLoginOwnerAlert(
     const savedId = saved?.user?.id ?? null;
     if (savedId && lost.userId && savedId !== lost.userId) {
       if (input.execute) {
-        (input.clearLost ?? (() => clearCloudLoginLost()))();
-        if (dbGetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING)) dbSetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING, "");
+        (input.clearLost ?? ((stale) => clearCloudLoginLostIf(stale.id)))(lost);
+        // The marker of THIS episode only: a newer loss that replaced it keeps its own.
+        if (readMarker()?.id === lost.id) dbSetSetting(CLOUD_LOGIN_OWNER_ALERT_SETTING, "");
       }
       return { id: "signals.watch.cloud_login.owner", notified: false, skipped: "stale" };
     }

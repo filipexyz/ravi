@@ -1,4 +1,15 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
@@ -84,46 +95,144 @@ export interface WriteCloudCredentialsOptions {
    * login that was approved for a loss never takes the place of another account that became the saved one meanwhile.
    */
   activateIf?: (active: CloudCredentials | null) => boolean;
+  /**
+   * Runs under the store lock, before anything is stored: throwing refuses the write. The restored-login approval uses
+   * it to check, inside the exclusion, that the loss it was approved for is still the recorded one.
+   */
+  validate?: () => void;
   /** Test seam: runs after the activation was decided (and before the pointer moves), still inside the store lock. */
   afterActivationDecision?: () => void;
 }
 
 const STORE_WRITE_LOCK = "store-write.lock";
-const STORE_WRITE_LOCK_WAIT_MS = 5_000;
-const STORE_WRITE_LOCK_STALE_MS = 30_000;
+const STORE_WRITE_LOCK_OWNER = "owner";
+const STORE_WRITE_LOCK_WAIT_MS = 10_000;
+/** A lock whose owner file is missing (the owner died between creating the directory and writing it) is broken after this. */
+const STORE_WRITE_LOCK_ORPHAN_MS = 2_000;
+/** A holder that is alive is not judged stale before this: a write of a login takes milliseconds. */
+const STORE_WRITE_LOCK_HARD_STALE_MS = 120_000;
+/** Test knob: how long to wait for the lock, in ms. */
+export const STORE_WRITE_LOCK_WAIT_ENV = "RAVI_CLOUD_AUTH_LOCK_WAIT_MS";
 
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+interface StoreLockOwner {
+  pid: number;
+  nonce: string;
+  at: number;
+}
+
+function readLockOwner(lockDir: string): StoreLockOwner | null {
+  try {
+    const parsed = JSON.parse(readFileSync(join(lockDir, STORE_WRITE_LOCK_OWNER), "utf8")) as Partial<StoreLockOwner>;
+    if (typeof parsed.pid === "number" && typeof parsed.nonce === "string" && typeof parsed.at === "number") {
+      return { pid: parsed.pid, nonce: parsed.nonce, at: parsed.at };
+    }
+  } catch {
+    // no-cause: no readable owner means a lock whose owner is not known yet (or never will be): the caller decides.
+  }
+  return null;
+}
+
+function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: the process exists and is somebody else's. ESRCH: it is gone.
+    return (error as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
+/** Whether a lock that is in the way may be broken, and what the observer saw (so only that lock is broken). */
+function breakableStoreLock(lockDir: string): { breakable: boolean; nonce: string | null } {
+  const owner = readLockOwner(lockDir);
+  if (owner) {
+    const dead = !processIsAlive(owner.pid);
+    const ancient = Date.now() - owner.at > STORE_WRITE_LOCK_HARD_STALE_MS;
+    return { breakable: dead || ancient, nonce: owner.nonce };
+  }
+  let age = 0;
+  try {
+    age = Date.now() - statSync(lockDir).mtimeMs;
+  } catch {
+    // no-cause: the lock went away while it was looked at; nothing is in the way any more.
+    return { breakable: false, nonce: null };
+  }
+  return { breakable: age > STORE_WRITE_LOCK_ORPHAN_MS, nonce: null };
+}
+
+/**
+ * Break the lock the observer looked at: moved aside atomically (so two breakers cannot both remove "the" lock), then
+ * checked to be the same owner; if another holder had taken it in between, it is put back.
+ */
+function breakStoreLock(lockDir: string, observedNonce: string | null): void {
+  const aside = `${lockDir}.dead.${randomUUID()}`;
+  try {
+    renameSync(lockDir, aside);
+  } catch {
+    // no-cause: somebody else broke or released it first; the next turn of the loop looks again.
+    return;
+  }
+  const moved = readLockOwner(aside);
+  if ((moved?.nonce ?? null) !== observedNonce) {
+    try {
+      renameSync(aside, lockDir);
+      return;
+    } catch {
+      // no-cause: a new lock already stands in its place; the live holder we moved aside is gone for good, as a crash would.
+    }
+  }
+  rmSync(aside, { recursive: true, force: true });
+}
+
 /**
  * The lock every write of a saved login takes (a login, a renewal, an approval): the decision of which login is active
  * and the move of the pointer happen under it, so two processes cannot decide on the same pointer and then both move
- * it (a restored account overwriting an account saved a moment later). It is a directory created atomically; a lock
- * whose holder died is broken after a while. Returns null when it could not be taken in time.
+ * it (a restored account overwriting an account saved a moment later). It is a directory created atomically with an
+ * owner (pid and a nonce of its own): a lock whose holder died is broken at once, one whose holder lived 2 minutes is
+ * broken as stale, and a holder only ever removes its own lock. Returns null when it could not be taken in time.
  */
-function acquireStoreWriteLock(env: NodeJS.ProcessEnv): (() => void) | null {
+export interface StoreWriteLock {
+  release: () => void;
+  /** Whether this holder still owns the lock (it may have been broken as stale while the holder was suspended). */
+  stillMine: () => boolean;
+}
+
+export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | null {
   try {
     ensureStoreDirs(env);
   } catch {
-    // no-cause: without the directory there is no lock to take; the write below reports its own failure.
-    return null;
+    // no-cause: without a usable state directory there is nothing to serialize against; the write below reports its own
+    // failure, and this pass-through lock owns everything it can.
+    return { release: () => {}, stillMine: () => true };
   }
-  const path = join(getCloudAuthDir(env), STORE_WRITE_LOCK);
-  const deadline = Date.now() + STORE_WRITE_LOCK_WAIT_MS;
+  const lockDir = join(getCloudAuthDir(env), STORE_WRITE_LOCK);
+  const waitMs = Number(env[STORE_WRITE_LOCK_WAIT_ENV]) || STORE_WRITE_LOCK_WAIT_MS;
+  const deadline = Date.now() + waitMs;
   for (;;) {
     try {
-      mkdirSync(path, { mode: STORE_DIR_MODE });
-      return () => rmSync(path, { recursive: true, force: true });
+      mkdirSync(lockDir, { mode: STORE_DIR_MODE });
+      const nonce = randomUUID();
+      writeFileSync(
+        join(lockDir, STORE_WRITE_LOCK_OWNER),
+        JSON.stringify({ pid: process.pid, nonce, at: Date.now() } satisfies StoreLockOwner),
+      );
+      return {
+        release: () => {
+          // Only the owner removes it: a lock broken as stale and taken by somebody else is not ours any more.
+          if (readLockOwner(lockDir)?.nonce === nonce) rmSync(lockDir, { recursive: true, force: true });
+        },
+        stillMine: () => readLockOwner(lockDir)?.nonce === nonce,
+      };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") return null;
-      try {
-        if (Date.now() - statSync(path).mtimeMs > STORE_WRITE_LOCK_STALE_MS) {
-          rmSync(path, { recursive: true, force: true });
-          continue;
-        }
-      } catch {
-        // no-cause: the lock went away between the two calls; the next turn of the loop takes it.
+      // Not "somebody holds it": the directory cannot be used here, so there is nothing to serialize against.
+      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") return { release: () => {}, stillMine: () => true };
+      const inTheWay = breakableStoreLock(lockDir);
+      if (inTheWay.breakable) {
+        breakStoreLock(lockDir, inTheWay.nonce);
         continue;
       }
       if (Date.now() >= deadline) return null;
@@ -137,11 +246,22 @@ export function writeCloudCredentials(
   env: NodeJS.ProcessEnv = process.env,
   options: WriteCloudCredentialsOptions = {},
 ): void {
-  const release = acquireStoreWriteLock(env);
+  const lock = acquireStoreWriteLock(env);
+  // Every write of a saved login (a login, a renewal, an approval) needs the exclusion: without it nothing is stored, the
+  // loss record stays and the caller is told to try again (never a restored login that is not there, never a pointer
+  // moved by a writer another process is racing).
+  if (!lock) {
+    throw new CloudAuthError(
+      "SERVER_UNAVAILABLE",
+      "The saved logins of this machine are being written by another process; the login was not stored. Try again.",
+      { retryable: true },
+    );
+  }
   try {
-    writeCloudCredentialsLocked(credentials, env, options, release !== null);
+    options.validate?.();
+    writeCloudCredentialsLocked(credentials, env, options, lock);
   } finally {
-    release?.();
+    lock.release();
   }
 }
 
@@ -149,7 +269,7 @@ function writeCloudCredentialsLocked(
   credentials: CloudCredentials,
   env: NodeJS.ProcessEnv,
   options: WriteCloudCredentialsOptions,
-  locked: boolean,
+  lock: StoreWriteLock,
 ): void {
   migrateLegacyCloudAuthStore(env);
   const userId = resolveWriteUserId(credentials);
@@ -157,14 +277,14 @@ function writeCloudCredentialsLocked(
   const previousActive = readPointer(env)?.activeUserId ?? null;
 
   ensureStoreDirs(env);
+  assertStillOwner(lock);
   try {
     backend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`);
   } catch (error) {
     if (backend.name !== "file") {
       const fileBackend = resolveBackend({ ...env, [CLOUD_AUTH_BACKEND_ENV]: "file" }, "file");
       fileBackend.write(userId, `${JSON.stringify(credentials, null, 2)}\n`);
-      if (shouldActivate(options, env, locked))
-        writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
+      if (shouldActivate(options, env, lock)) writePointer({ version: 1, activeUserId: userId, backend: "file" }, env);
       maybeDeletePromotedLegacy(userId, previousActive, env);
       removeLegacyCredentialsFile(env);
       clearCloudLoginLost(env);
@@ -175,7 +295,7 @@ function writeCloudCredentialsLocked(
     throw error;
   }
 
-  if (shouldActivate(options, env, locked))
+  if (shouldActivate(options, env, lock))
     writePointer({ version: 1, activeUserId: userId, backend: backend.name }, env);
   maybeDeletePromotedLegacy(userId, previousActive, env);
   removeLegacyCredentialsFile(env);
@@ -185,11 +305,30 @@ function writeCloudCredentialsLocked(
   rememberIdentitySafely(credentials, env);
 }
 
-function shouldActivate(options: WriteCloudCredentialsOptions, env: NodeJS.ProcessEnv, locked: boolean): boolean {
+function assertStillOwner(lock: StoreWriteLock): void {
+  if (!lock.stillMine()) {
+    throw new CloudAuthError(
+      "SERVER_UNAVAILABLE",
+      "The saved logins of this machine were taken over by another process while this one was written; nothing more was written. Try again.",
+      { retryable: true },
+    );
+  }
+}
+
+/** Whether this machine's saved logins can all be listed (the file backend keeps one file per account; keychains do not). */
+export function cloudAuthBackendEnumeratesLogins(env: NodeJS.ProcessEnv = process.env): boolean {
+  try {
+    return resolveBackend(env).name === "file";
+  } catch {
+    // no-cause: a backend that cannot be resolved cannot be enumerated either.
+    return false;
+  }
+}
+
+function shouldActivate(options: WriteCloudCredentialsOptions, env: NodeJS.ProcessEnv, lock: StoreWriteLock): boolean {
+  // The pointer only moves while this holder still owns the lock: one suspended past its lock's break never commits late.
+  assertStillOwner(lock);
   if (!options.activateIf) return true;
-  // A decision that depends on the active login is only made under the store lock: without it the login is stored and
-  // not activated (safe), never decided against a pointer another process may be moving.
-  if (!locked) return false;
   let active: CloudCredentials | null = null;
   try {
     active = readCloudCredentials(env);
@@ -198,6 +337,8 @@ function shouldActivate(options: WriteCloudCredentialsOptions, env: NodeJS.Proce
   }
   const activate = options.activateIf(active);
   if (activate) options.afterActivationDecision?.();
+  // Once more right before the pointer moves: a holder suspended past the break of its lock never commits late.
+  assertStillOwner(lock);
   return activate;
 }
 
@@ -222,7 +363,21 @@ function clearLossOfDeletedUser(userId: string, env: NodeJS.ProcessEnv): void {
   }
 }
 
+/** Runs a change of the saved logins under the store lock; if it cannot be taken in time the change still goes on (as before). */
+function underStoreLock<T>(env: NodeJS.ProcessEnv, run: () => T): T {
+  const lock = acquireStoreWriteLock(env);
+  try {
+    return run();
+  } finally {
+    lock?.release();
+  }
+}
+
 export function deleteCloudCredentials(env: NodeJS.ProcessEnv = process.env): void {
+  underStoreLock(env, () => deleteCloudCredentialsLocked(env));
+}
+
+function deleteCloudCredentialsLocked(env: NodeJS.ProcessEnv): void {
   migrateLegacyCloudAuthStore(env);
   const pointer = readPointer(env);
   const activeUserId = pointer?.activeUserId;
@@ -248,6 +403,10 @@ export function deleteCloudCredentials(env: NodeJS.ProcessEnv = process.env): vo
 }
 
 export function deleteCloudCredentialsForUser(userId: string, env: NodeJS.ProcessEnv = process.env): void {
+  underStoreLock(env, () => deleteCloudCredentialsForUserLocked(userId, env));
+}
+
+function deleteCloudCredentialsForUserLocked(userId: string, env: NodeJS.ProcessEnv): void {
   migrateLegacyCloudAuthStore(env);
   const sanitized = sanitizeUserId(userId);
   clearLossOfDeletedUser(userId, env);

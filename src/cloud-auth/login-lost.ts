@@ -108,3 +108,8 @@ export function clearCloudLoginLostOf(userId: string, env: NodeJS.ProcessEnv = p
   const existing = readCloudLoginLost(env);
   if (existing?.userId && existing.userId === userId) clearCloudLoginLost(env);
 }
+
+/** Remove the record only if it is still this episode: a newer loss that replaced it meanwhile is not touched. */
+export function clearCloudLoginLostIf(id: string, env: NodeJS.ProcessEnv = process.env): void {
+  if (readCloudLoginLost(env)?.id === id) clearCloudLoginLost(env);
+}

@@ -34,9 +34,14 @@ import type {
 import { DEFAULT_CONSOLE_URL } from "./types.js";
 import { completeVerificationUri } from "./verification-uri.js";
 import { readCloudLastIdentity } from "./last-identity.js";
-import { clearCloudLoginLost, recordCloudLoginLost } from "./login-lost.js";
+import { clearCloudLoginLostIf, readCloudLoginLost, recordCloudLoginLost } from "./login-lost.js";
 import { withCloudRefreshLock } from "./refresh-lock.js";
-import { listCloudAuthUserIds, readCloudCredentials, readCloudCredentialsForUser } from "./storage.js";
+import {
+  cloudAuthBackendEnumeratesLogins,
+  listCloudAuthUserIds,
+  readCloudCredentials,
+  readCloudCredentialsForUser,
+} from "./storage.js";
 import { logger } from "../utils/logger.js";
 
 const log = logger.child("cloud-auth:client");
@@ -750,17 +755,15 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
       noteLoginLost(input, held, base, read);
       throw held;
     }
+    let refreshed: CloudCredentials;
     try {
-      const refreshed = await input.client.refresh(
+      refreshed = await input.client.refresh(
         {
           refreshToken: base.refreshToken,
           installationId: base.installationId,
         },
         base,
       );
-      input.write(refreshed);
-      clearUncertainRefresh(base.refreshToken);
-      return refreshed;
     } catch (error) {
       const cloudError = mapRefreshFailure(error);
       const latest = read();
@@ -785,17 +788,26 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
         );
       }
       if (!LOGIN_LOST_CODES.has(cloudError.code)) throw cloudError;
-      if (!latest || latest.refreshToken === base.refreshToken) {
-        input.delete();
-      }
+      const deleted = !latest || latest.refreshToken === base.refreshToken;
+      if (deleted) input.delete();
       const lost = loginLostError(cloudError);
-      try {
-        (input.onLoginLost ?? recordLoginLostDefault)(lost, base);
-      } catch {
-        // no-cause: the notice record is best effort; the refusal below still reaches the caller with its cause.
+      // The loss is recorded only for a login this refusal really removed. A late answer for an account that is no longer
+      // the saved one (another account is saved now) removed nothing: telling the owner to approve it would be a notice
+      // for an account that left.
+      if (deleted) {
+        try {
+          (input.onLoginLost ?? recordLoginLostDefault)(lost, base);
+        } catch {
+          // no-cause: the notice record is best effort; the refusal below still reaches the caller with its cause.
+        }
       }
       throw lost;
     }
+    // Outside the try: a failure to STORE the renewed login is not a refusal of the Console (it must not delete the login
+    // or record a loss); it reaches the caller as what it is.
+    input.write(refreshed);
+    clearUncertainRefresh(base.refreshToken);
+    return refreshed;
   });
 }
 
@@ -819,9 +831,11 @@ function noteLoginLost(
     if (saved && !sameCloudLogin(saved, credentials)) return;
     (input.onLoginLost ?? recordLoginLostDefault)(error, credentials);
     if (input.onLoginLost) return;
+    const mine = readCloudLoginLost()?.id;
     const after = read();
-    if (after && sameCloudLogin(after, credentials) && after.refreshToken !== credentials.refreshToken) {
-      clearCloudLoginLost();
+    // Taken back only if the record is still the one just written (a newer loss of another episode is not ours to remove).
+    if (mine && after && sameCloudLogin(after, credentials) && after.refreshToken !== credentials.refreshToken) {
+      clearCloudLoginLostIf(mine);
     }
   } catch {
     // no-cause: the notice record is best effort; the interruption below still reaches the caller.
@@ -829,7 +843,13 @@ function noteLoginLost(
 }
 
 /** The refresh tokens of every saved login (all accounts): the entries of any other token are no longer needed. */
-function savedRefreshTokens(readActive: () => CloudCredentials | null): string[] | undefined {
+export function savedRefreshTokens(
+  readActive: () => CloudCredentials | null,
+  enumerates: () => boolean = cloudAuthBackendEnumeratesLogins,
+): string[] | undefined {
+  // A keychain or libsecret keeps logins this list cannot see: with it, nothing is pruned (a hold is never dropped for a
+  // login the list did not show).
+  if (!enumerates()) return undefined;
   const tokens = new Set<string>();
   try {
     const active = readActive();
@@ -942,7 +962,11 @@ async function readJsonBodyOfRequest(
   try {
     return await readJsonBody(response);
   } catch (error) {
-    throw classifyConsoleNetworkError(error, inspectExecutionPlane(), request);
+    const interrupted = classifyConsoleNetworkError(error, inspectExecutionPlane(), request);
+    // A failure the Console already answered by status (a 503, a 429) stays that failure when its body is slow or cut:
+    // the status is known, the body is only its explanation. Only a body that was to carry the answer is an interruption.
+    if (!response.ok && interrupted.code === "CONSOLE_REQUEST_TIMEOUT") return null;
+    throw interrupted;
   }
 }
 

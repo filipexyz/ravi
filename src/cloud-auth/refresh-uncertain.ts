@@ -22,7 +22,7 @@ import { getRaviStateDir } from "../utils/paths.js";
  * caller (it is logged), and only another process can send that token (the limit of a best-effort file).
  */
 /** Not a policy: a guard against a runaway file. An entry of a credential that is still saved is never dropped for it. */
-const MAX_ENTRIES = 256;
+const MAX_ENTRIES = 4096;
 
 interface Entry {
   tokenHash: string;
@@ -79,7 +79,7 @@ function writeStore(entries: Entry[], env: NodeJS.ProcessEnv): boolean {
     }
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const temp = `${path}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify({ version: 2, entries: entries.slice(-MAX_ENTRIES) }), { mode: 0o600 });
+    writeFileSync(temp, JSON.stringify({ version: 2, entries }), { mode: 0o600 });
     renameSync(temp, path);
     return true;
   } catch {
@@ -108,7 +108,10 @@ export function recordUncertainRefresh(
     const live = new Set(liveRefreshTokens.map(tokenHash));
     kept = kept.filter((entry) => live.has(entry.tokenHash));
   }
-  return writeStore([...kept, { tokenHash: hash, at: now }].slice(-MAX_ENTRIES), env);
+  const next = [...kept, { tokenHash: hash, at: now }];
+  // With the list of saved logins no entry of one is ever dropped (they are bounded by the saved logins themselves); the
+  // guard against a runaway file only applies when nothing is known about what is saved.
+  return writeStore(liveRefreshTokens ? next : next.slice(-MAX_ENTRIES), env);
 }
 
 /** Whether a renewal with this refresh token did not finish and is therefore not sent again. */

@@ -394,6 +394,26 @@ describe("pages ship: the wait and the cancel cover the response body", () => {
     expect(console_.hits.publish).toBe(0);
   });
 
+  it("a signal already aborted wins over an exhausted budget: a cancel, not a timeout that offers a repeat", async () => {
+    const clock = 1_000_000;
+    const controller = new AbortController();
+    controller.abort(new Error("owner gave up"));
+    const { deps: d } = deps({ signal: controller.signal, nowMs: () => clock });
+
+    const error = (await publishArtifactToConsole(
+      source,
+      { ...shipOptions, externalBudgetMs: 180_000, externalBudgetStartedAt: clock - 170_000 },
+      d,
+    ).then(
+      () => null,
+      (e: unknown) => e,
+    )) as ConsoleRequestInterruptedError;
+
+    expect(error.code).toBe("CONSOLE_REQUEST_CANCELLED");
+    expect(error.retryable).toBe(false);
+    expect(console_.hits.publish).toBe(0);
+  });
+
   it("a body that finishes inside the deadline still succeeds", async () => {
     console_.publishBodyStallMs = 50;
     const { deps: d } = deps({ mutationTimeoutMs: 3_000 });

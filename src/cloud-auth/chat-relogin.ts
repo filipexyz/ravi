@@ -136,19 +136,29 @@ function accountCheck(lost: CloudLoginLost) {
  * nobody else is, or it already is: the check runs after the credentials are written, right before the pointer moves.
  */
 function restoredLoginWriter(lost: CloudLoginLost) {
+  let stored = false;
   return (credentials: CloudCredentials): void => {
-    const current = readCloudLoginLost();
-    if (!current || current.id !== lost.id) {
-      throw new CloudAuthError("AUTH_EXPIRED", "This approval no longer applies: the loss it was for ended.", {
-        retryable: false,
-      });
-    }
     writeCloudCredentials(credentials, process.env, {
+      // Revalidated INSIDE the store lock, in the same exclusion as the write: a logout or another account's loss that
+      // landed after the approval arrived cannot slip in between the check and the storing. For the FIRST write only:
+      // that write is what ends the loss, and the writes after it in the same login (a renewal while the project default
+      // is read) belong to the restored login.
+      validate: stored
+        ? undefined
+        : () => {
+            const current = readCloudLoginLost();
+            if (!current || current.id !== lost.id) {
+              throw new CloudAuthError("AUTH_EXPIRED", "This approval no longer applies: the loss it was for ended.", {
+                retryable: false,
+              });
+            }
+          },
       activateIf: (active) => {
         const activeId = active?.user?.id ?? null;
         return !activeId || !credentials.user?.id || activeId === credentials.user.id;
       },
     });
+    stored = true;
   };
 }
 

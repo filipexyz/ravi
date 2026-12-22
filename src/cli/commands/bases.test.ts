@@ -541,7 +541,8 @@ describe("the import progress wrapper keeps what the Console said about the fail
       deferred: true,
       mayHaveRun: false,
     });
-    const progress = { failedBatch: 2, batches: 3, rowsCreated: 1 };
+    // Zero-based index of the batch that met the wall (the second of three), as the import loop records it.
+    const progress = { failedBatch: 1, batches: 3, rowsCreated: 1 };
     const contract = basesContractError("bases rows import", withImportProgress(held, progress), {} as never);
     const action = String(contract.details.suggestedAction);
     // The login comes first; the import is re-run only once it is back, and the progress says it stopped part way.
@@ -605,6 +606,54 @@ describe("ravi bases rows import: a refusal the Console named keeps the catalog 
     expect(envelope.consoleRefusal).toBeUndefined();
     expect(envelope.message).not.toBe("Console refused the request for a reason this CLI version does not know.");
   });
+});
+
+describe("ravi bases rows import: a wait for a new login at the first, second and third batch", () => {
+  const waiting = () =>
+    new ConsoleRequestInterruptedError("timeout", {
+      method: "POST",
+      purpose: "login_refresh",
+      deferred: true,
+      mayHaveRun: false,
+    });
+
+  for (const failingBatch of [0, 1, 2]) {
+    it(`the batch at index ${failingBatch} says batch ${failingBatch + 1} of 3 and how many rows the earlier batches kept`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ravi-bases-import-wait-"));
+      tempDirs.push(dir);
+      const file = join(dir, "deals.csv");
+      writeFileSync(file, "Deal Name,Amount\nAcme,100\nBeta,200\nCeta,300\n");
+      const calls: Call[] = [];
+      let posts = 0;
+      const deps = makeDeps(calls, (call) => {
+        if (call.method === "GET") return baseDetail();
+        const index = posts;
+        posts += 1;
+        if (index === failingBatch) throw waiting();
+        return { rows: [row(1, `row_${index}`)], users: {}, idempotentReplay: false };
+      });
+
+      const { output } = await captureFailure(() =>
+        new BasesRowsCommands(deps).import("crm", file, undefined, "1", "sales", undefined, true, true),
+      );
+      const envelope = JSON.parse(output).error;
+
+      // The structured field is the zero-based index; the words count from one, name the rows kept, and say the failed
+      // batch was not applied (the earlier ones were).
+      expect(envelope.importProgress).toMatchObject({
+        failedBatch: failingBatch,
+        batches: 3,
+        rowsCreated: failingBatch,
+      });
+      expect(envelope.suggestedAction).toContain(`at batch ${failingBatch + 1} of 3`);
+      expect(envelope.suggestedAction).toContain(
+        `${failingBatch} row(s) from the earlier batches were created and are kept`,
+      );
+      expect(envelope.suggestedAction).toContain("that batch was not applied");
+      expect(envelope.suggestedAction).not.toContain("the command did not run");
+      expect(envelope.suggestedAction.indexOf("ravi login")).toBeLessThan(envelope.suggestedAction.indexOf("re-run"));
+    });
+  }
 });
 
 describe("ravi bases props", () => {

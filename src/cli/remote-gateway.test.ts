@@ -9,7 +9,7 @@ import { enforceRaviAppRunResult } from "../apps/error-contract.js";
 import { AUTOMATION_HOLD_CAUSES, AUTOMATION_HOLD_SUGGESTED_ACTION } from "../permissions/source/hold.js";
 import { projectAppCliFailure } from "../apps/failure.js";
 import { resolveAccountHome } from "../utils/account-home.js";
-import { CloudAuthError } from "../cloud-auth/errors.js";
+import { CloudAuthError, ConsoleRequestInterruptedError } from "../cloud-auth/errors.js";
 import { TurnRefusalError } from "../cloud-auth/turn-refusal.js";
 import { contractErrorResponse } from "../sdk/gateway/errors.js";
 import { renderContractError } from "./agent-contract.js";
@@ -2168,6 +2168,30 @@ describe("ravi link failures over the gateway", () => {
     const serialized = JSON.stringify(error?.envelope());
     expect(error?.details.cause).toBe(`${reason}\nCaused by: [redacted:provider.body]`);
     expect(serialized).not.toContain("LINK_RELAY_SECRET_798");
+  });
+});
+
+describe("a wait for a new login over the gateway", () => {
+  it("keeps what ran, that it is not transient, and the local words of the login step, for an identity op", async () => {
+    const waiting = new ConsoleRequestInterruptedError("timeout", {
+      method: "POST",
+      purpose: "login_refresh",
+      deferred: true,
+      mayHaveRun: false,
+    });
+    const local = cloudErrorToContractError("identity link", waiting);
+    const response = contractErrorResponse(local);
+
+    const remote = remoteGatewayErrorToContractError(
+      "identity link",
+      result({ status: response.status, body: await response.text() }),
+    );
+
+    expect(remote?.details.transient).toBe(false);
+    expect(remote?.details.mayHaveRun).toBe(false);
+    // The identity catalog would say "check the state, a read can be repeated": the login step is selected instead.
+    expect(remote?.details.suggestedAction).toBe(local.details.suggestedAction);
+    expect(String(remote?.details.suggestedAction)).toContain("ravi login");
   });
 });
 

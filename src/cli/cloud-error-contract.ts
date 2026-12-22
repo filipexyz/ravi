@@ -265,12 +265,15 @@ function interruptedCopy(error: CloudAuthError): string | null {
     : null;
 }
 
+/** What a wait for a new login says to do. Fixed local words: the remote relay selects them, it never copies remote text. */
+export const LOGIN_RENEWAL_NEXT_STEP =
+  "the command did not run: the login renewal did not finish and the Console may have changed the saved login, so it is not sent again; the owner is told in the chat with a link to approve a new login (or run `ravi login` in a terminal), and what was queued for the Console is kept";
+
 function interruptedSuggestedAction(error: ConsoleRequestInterruptedError): string {
-  if (error.purpose === "login_refresh")
-    return "the command did not run: the login renewal did not finish and the Console may have changed the saved login, so it is not sent again; the owner is told in the chat with a link to approve a new login (or run `ravi login` in a terminal), and what was queued for the Console is kept";
+  if (error.purpose === "login_refresh") return LOGIN_RENEWAL_NEXT_STEP;
   if (error.code === "CONSOLE_REQUEST_CANCELLED") {
     if (error.beforeSend)
-      return "the request was cancelled before it was sent, so nothing changed: run the command again only if the cancel was not intended";
+      return "the request was cancelled before it was sent, so that request changed nothing (earlier steps of the command, such as a host, an upload session or files, may have run): run the command again only if the cancel was not intended";
     return error.mayHaveRun
       ? "the request was cancelled after it was sent and the Console may have applied it: read the state first (for pages, `ravi pages published`) before repeating it"
       : "the request was cancelled after it was sent; it only reads data: run the command again only if the cancel was not intended";
@@ -436,7 +439,7 @@ function suggestedAction(code: CloudAuthError["code"]): string {
       return "retry when the provider is available";
     case "CONSOLE_REQUEST_TIMEOUT":
     case "CONSOLE_REQUEST_CANCELLED":
-      return "check the state in the Console before repeating a command that changes it; a read can be repeated";
+      return "check the state in the Console before repeating a command that changes it; a read can be repeated; if the message names a login renewal, a new login is needed (the owner approves it in the chat, or run `ravi login` in a terminal)";
     case "HOST_UNREACHABLE":
       return "run the same `ravi pages` command on the host, or retry after the host CLI gateway socket is available";
     case "CLOUD_PUBLISH_NOT_IMPLEMENTED":

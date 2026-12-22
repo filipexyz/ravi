@@ -100,7 +100,9 @@ describe("owner notice of a lost Console login", () => {
       readLost: () => unfinished,
       // Another account (user-2) is the saved login now: nobody is sent to approve user-1.
       readSaved: () => ({ user: { id: "user-2" } }),
-      clearLost: () => {
+      clearLost: (stale: CloudLoginLost) => {
+        // Only the episode the sweep read is ended (the real default is `clearCloudLoginLostIf` on this id).
+        expect(stale.id).toBe(unfinished.id);
         cleared += 1;
       },
       startRelogin: async () => {
