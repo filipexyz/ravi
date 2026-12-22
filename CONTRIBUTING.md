@@ -12,24 +12,20 @@ This guide covers building Ravi from source, running the checks CI runs, and sen
 
 Both release workflows use GitHub-hosted runners, Node 24 and pinned npm 11.21.1.
 The publish job has `id-token: write`. Bun still installs and builds dependencies;
-`npm publish` publishes `ravi.bot`, `@ravi-os/sdk` and `@ravi-os/voice` with provenance.
+`npm publish` publishes `@ravi-os/sdk` and `@ravi-os/voice` with provenance (the CLI `ravi.bot` left npm).
 The SDK and voice manifests identify this repository and its package directory for provenance.
 
 **Manual prerequisite — Luís, or an npm maintainer who can change each package's
 settings, must configure each package on npmjs.com.** This is separate from
 merging a workflow change; no secret or package policy is changed by the PR.
 
-1. Open **Packages → ravi.bot → Settings → Trusted publishing → Add trusted publisher → GitHub Actions**.
-   Set **Organization or user** to `filipexyz`, **Repository** to `ravi`, and
-   **Workflow filename** to `version.yml` (filename only). Leave **Environment name**
-   empty; this workflow does not use a GitHub environment.
-2. Enable **Allow npm publish** and **Allow npm dist-tag**. New configurations allow
-   staged publishing by default; this workflow requires direct publication and
-   dist-tag management as separate allowed actions.
-3. Repeat for **Packages → @ravi-os/sdk → Settings → Trusted publishing** with the
-   same owner/repository, filename **`sdk-release.yml`**, no environment, and both
-   allowed actions enabled.
-   For **@ravi-os/voice**, the package does not exist on npm until its first publish,
+1. `ravi.bot` (the CLI) is no longer published to npm: its releases are GitHub Releases
+   signed in CI (`.github/workflows/release-signed.yml`, runbook `design/release-ci-operator.md`).
+   Remove the `version.yml` trusted publisher from **Packages → ravi.bot** if it still exists.
+2. Open **Packages → @ravi-os/sdk → Settings → Trusted publishing → Add trusted publisher → GitHub Actions**
+   with owner `filipexyz`, repository `ravi`, filename **`sdk-release.yml`**, no environment,
+   and enable **Allow npm publish** and **Allow npm dist-tag** (staged publishing is not used).
+3. For **@ravi-os/voice**, the package does not exist on npm until its first publish,
    so npm has no settings page for it yet. The first release of the voice kit
    authenticates with the `NPM_TOKEN` fallback (the token must be able to publish
    under the `@ravi-os` scope). Dispatch **Voice Release** on `dev`. Then add the

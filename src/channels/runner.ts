@@ -1,6 +1,7 @@
 import { assertRuntimeMaintenanceInactive } from "../runtime-maintenance.js";
 import { TrackedWorkDrain, type WorkDrainProof, type WorkDrainStatus } from "../runtime/work-drain.js";
-import { recordManagedRuntimeBoot, retireManagedRuntimeBoot } from "../runtime-process-identity.js";
+import { monitorRunner } from "./runner-ready.js";
+import { refreshRunnerReady, recordManagedRuntimeBoot, retireManagedRuntimeBoot } from "../runtime-process-identity.js";
 import { closeAllRaviDbs } from "../db/close-all.js";
 import { canonicalStatePath, runAsSchemaConsumer } from "../db/state-boundary.js";
 import { getCredentialsDbPath } from "../credentials/store.js";
@@ -638,11 +639,11 @@ export async function pauseAfterRunnerStateRefusal(
 export async function runChannelRunnerFromEnv(): Promise<void> {
   assertRuntimeMaintenanceInactive();
   logger.setLevel(resolveChannelRunnerLogLevel());
-  if (!recordManagedRuntimeBoot("ravi-channels"))
-    log.warn("Could not record process boot identity; runtime alignment will remain unverified");
   // `stop` needs the runner and the runner's drift callback needs `stop`; the callback
   // cannot fire before the first reconcile passes have been refused, long after both exist.
   let stopRunner: ((signal: string, exitCode?: number) => Promise<void>) | null = null;
+  // Entry identifies a process that may need to be recovered even if startup never finishes.
+  let recorded = recordManagedRuntimeBoot("ravi-channels", false);
   let runner: ChannelRunner;
   try {
     runner = await startChannelRunner({
@@ -654,11 +655,24 @@ export async function runChannelRunnerFromEnv(): Promise<void> {
     await pauseAfterRunnerStateRefusal(cause);
     throw cause;
   }
+  // Consumer.start() is asynchronous. A status check immediately after start can be premature.
+  const poll = monitorRunner(
+    () => runner.status(),
+    (ready) => {
+      if (!recorded && ready) recorded = recordManagedRuntimeBoot("ravi-channels", true);
+      else if (recorded) refreshRunnerReady(ready);
+    },
+  );
+  poll();
+  const readiness = setInterval(poll, 1_000);
+  readiness.unref();
 
   let stopping = false;
   const stop = async (signal: string, exitCode = 0) => {
     if (stopping) return;
     stopping = true;
+    clearInterval(readiness);
+    if (recorded) refreshRunnerReady(false);
     log.info("Received channel runner shutdown signal", { signal });
     if (exitCode !== 0) {
       await drainAndExitForRelaunch({

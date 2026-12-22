@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { StateSchemaNotReadyError } from "../db/schema-owner.js";
 import { StateDatabaseError, StateNotPreparedError } from "../db/state-boundary.js";
 import * as runtimeIdentity from "../runtime-process-identity.js";
+import { monitorRunner, recentReady, runnerReady } from "./runner-ready.js";
 import * as runtimeState from "../db/runtime-state.js";
 import { configStore } from "../config-store.js";
 import * as nativeDrivers from "./native/driver.js";
@@ -1154,5 +1155,164 @@ describe("channel runner built-in native drivers", () => {
     expect(manager.health()).toEqual([]);
     expect(manager.deliveries()).toEqual([]);
     await manager.stop();
+  });
+});
+
+type ReadyStatus = Parameters<typeof runnerReady>[0];
+
+function readinessStatus(patch: {
+  running?: boolean;
+  enabled?: boolean;
+  infrastructureReady?: boolean;
+  consuming?: boolean;
+  adapters?: string[];
+}): ReadyStatus {
+  return {
+    running: patch.running ?? true,
+    outbound: {
+      enabled: patch.enabled ?? true,
+      infrastructureReady: patch.infrastructureReady ?? true,
+      consuming: patch.consuming ?? true,
+    },
+    adapters: (patch.adapters ?? ["connected"]).map((status) => ({ status })),
+  };
+}
+
+describe("channel runner readiness", () => {
+  it("is ready only when running, with outbound infrastructure and consumption, and every adapter settled", () => {
+    expect(runnerReady(readinessStatus({}))).toBe(true);
+    expect(runnerReady(readinessStatus({ running: false }))).toBe(false);
+    expect(runnerReady(readinessStatus({ infrastructureReady: false }))).toBe(false);
+    // Consumer.start() is asynchronous: enabled but not yet consuming is not ready.
+    expect(runnerReady(readinessStatus({ consuming: false }))).toBe(false);
+    // A runner that does not consume outbound is ready without a consumer.
+    expect(runnerReady(readinessStatus({ enabled: false, consuming: false }))).toBe(true);
+    expect(runnerReady(readinessStatus({ enabled: false, infrastructureReady: false }))).toBe(false);
+  });
+
+  it("counts connected and disabled adapters as settled, and a starting, reconnecting or failed one as not", () => {
+    expect(runnerReady(readinessStatus({ adapters: [] }))).toBe(true);
+    expect(runnerReady(readinessStatus({ adapters: ["connected", "disabled"] }))).toBe(true);
+    for (const status of ["starting", "reconnecting", "disconnected", "error"]) {
+      expect(runnerReady(readinessStatus({ adapters: ["connected", status] })), status).toBe(false);
+    }
+  });
+
+  it("publishes what each observation says, and a failed observation as not ready", () => {
+    const published: boolean[] = [];
+    let next: () => ReadyStatus = () => readinessStatus({ consuming: false });
+    const poll = monitorRunner(
+      () => next(),
+      (ready) => published.push(ready),
+    );
+    poll();
+    next = () => readinessStatus({});
+    poll();
+    next = () => {
+      throw new Error("status unavailable");
+    };
+    poll();
+    next = () => readinessStatus({ running: false });
+    poll();
+    expect(published).toEqual([false, true, false, false]);
+  });
+
+  it("accepts a readiness receipt only when it is true, timestamped, not from the future and under 5 s old", () => {
+    const now = 1_000_000;
+    expect(recentReady({ runnerReady: true, readyAt: now - 1 }, now)).toBe(true);
+    expect(recentReady({ runnerReady: true, readyAt: now }, now)).toBe(true);
+    expect(recentReady({ runnerReady: true, readyAt: now - 4_999 }, now)).toBe(true);
+    expect(recentReady({ runnerReady: true, readyAt: now - 5_000 }, now)).toBe(false);
+    expect(recentReady({ runnerReady: true, readyAt: now + 1 }, now)).toBe(false);
+    expect(recentReady({ runnerReady: false, readyAt: now }, now)).toBe(false);
+    expect(recentReady({ runnerReady: true }, now)).toBe(false);
+    expect(recentReady({}, now)).toBe(false);
+    expect(recentReady(null, now)).toBe(false);
+  });
+});
+
+describe("managed runner readiness receipt", () => {
+  /**
+   * Starts the runner entry point with every side effect captured: the runner's own start, the boot receipt, the readiness
+   * refresh, the 1 s timer (captured, never scheduled) and the process signal handlers. Returns what the entry registered.
+   */
+  async function bootRunner(options: { recorded: boolean; status: () => ReadyStatus }) {
+    const record = spyOn(runtimeIdentity, "recordManagedRuntimeBoot").mockImplementation(() => options.recorded);
+    const refresh = spyOn(runtimeIdentity, "refreshRunnerReady").mockImplementation(() => {});
+    const start = spyOn(ChannelRunner.prototype, "start").mockImplementation(async () => {});
+    const status = spyOn(ChannelRunner.prototype, "status").mockImplementation(
+      () => options.status() as unknown as ReturnType<ChannelRunner["status"]>,
+    );
+    const timers: Array<{ poll: () => void; unref: ReturnType<typeof mock> }> = [];
+    const interval = spyOn(globalThis, "setInterval").mockImplementation(((poll: () => void) => {
+      const timer = { poll, unref: mock(() => timer) };
+      timers.push(timer);
+      return timer;
+    }) as unknown as typeof setInterval);
+    const handlers = spyOn(process, "on").mockImplementation((() => process) as unknown as typeof process.on);
+    // The entry point never returns once started; it is observed, not awaited.
+    void runChannelRunnerFromEnv();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return {
+      record,
+      refresh,
+      timers,
+      restore() {
+        for (const spy of [record, refresh, start, status, interval, handlers]) spy.mockRestore();
+      },
+    };
+  }
+
+  it("records the boot unready, then keeps the receipt fresh from the 1 s poll without recording again", async () => {
+    let current = readinessStatus({ consuming: false });
+    const boot = await bootRunner({ recorded: true, status: () => current });
+    try {
+      expect(boot.record.mock.calls).toEqual([["ravi-channels", false]]);
+      expect(boot.timers).toHaveLength(1);
+      expect(boot.timers[0]?.unref).toHaveBeenCalled();
+      // The first observation is taken at once and says not ready: the receipt must not claim readiness yet.
+      expect(boot.refresh.mock.calls).toEqual([[false]]);
+      current = readinessStatus({});
+      boot.timers[0]?.poll();
+      current = readinessStatus({ running: false });
+      boot.timers[0]?.poll();
+      expect(boot.refresh.mock.calls).toEqual([[false], [true], [false]]);
+      expect(boot.record).toHaveBeenCalledTimes(1);
+    } finally {
+      boot.restore();
+    }
+  });
+
+  it("records the boot again, ready, when the first record failed and the runner becomes ready", async () => {
+    let current = readinessStatus({ consuming: false });
+    const boot = await bootRunner({ recorded: false, status: () => current });
+    try {
+      // Unready and unrecorded: there is no receipt to refresh and nothing to record yet.
+      expect(boot.record.mock.calls).toEqual([["ravi-channels", false]]);
+      expect(boot.refresh).not.toHaveBeenCalled();
+      current = readinessStatus({});
+      boot.timers[0]?.poll();
+      expect(boot.record.mock.calls).toEqual([
+        ["ravi-channels", false],
+        ["ravi-channels", true],
+      ]);
+      expect(boot.refresh).not.toHaveBeenCalled();
+    } finally {
+      boot.restore();
+    }
+  });
+
+  it("treats a status that throws as not ready instead of leaving the last ready receipt in place", async () => {
+    let current: () => ReadyStatus = () => readinessStatus({});
+    const boot = await bootRunner({ recorded: true, status: () => current() });
+    try {
+      current = () => {
+        throw new Error("status unavailable");
+      };
+      boot.timers[0]?.poll();
+      expect(boot.refresh.mock.calls).toEqual([[true], [false]]);
+    } finally {
+      boot.restore();
+    }
   });
 });

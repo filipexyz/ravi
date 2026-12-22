@@ -258,6 +258,19 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Instance gating: disabled, ignored, unregistered, and accounts owned by their native channel.
     "src/omni/consumer-unregistered.test.ts",
   ],
+  // GitHub Releases install/update and the first hop from a legacy install: the safety suites must keep running.
+  "src/distribution/": [
+    "src/distribution/legacy-record.test.ts",
+    "src/distribution/legacy-proof.test.ts",
+    "src/distribution/legacy-path.test.ts",
+    "src/distribution/first-hop-eligibility.test.ts",
+    "src/distribution/legacy-references.test.ts",
+    "src/cli/commands/github-distribution.test.ts",
+    "scripts/bootstrap-env.test.ts",
+  ],
+  // The release guard of the daemon and runner entry, over the launcher and the effective state directory.
+  "src/cli/entry-guard.ts": ["src/cli/entry-guard.test.ts", "src/db/schema-lock.test.ts"],
+  "src/cli/env.ts": ["src/cli/entry-guard.test.ts", "src/db/schema-lock.test.ts"],
   "src/db.ts": ["src/db.test.ts", "src/db/journal-mode-retry.test.ts"],
   "src/db/schema-owner.ts": ["src/db/schema-owner.test.ts", "src/db/schema-lock.test.ts"],
   "src/db/schema-lock.ts": ["src/db/schema-lock.test.ts"],

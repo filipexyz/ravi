@@ -9,15 +9,17 @@ status: active
 
 # CI Quality Gates Runbook
 
-## When Version And Publish Fails In Git Hooks
+## When An npm Release (SDK or voice) Fails In Git Hooks
 
-Inspect the failing step's commands: `Commit and tag version` also pushes the
-tag and branch, so a failure there is not necessarily a pre-commit failure.
+The CLI no longer has a Version And Publish job: its release is `release-signed.yml` (runbook `design/release-ci-operator.md`). This section applies to `sdk-release.yml` and `voice-release.yml`.
+
+Inspect the failing step's commands: the version commit step also pushes the
+branch, so a failure there is not necessarily a pre-commit failure.
 `REAL_STATE_ACCESS_REFUSED` from a test means missing fixture/launcher isolation.
 Repair both owners; keep the guard and hooks active. Run only the affected
 tests and `bun test src/ci/pre-push.test.ts` locally on the production host.
-After merge, verify final dev CI, the release run, its remote tag and the npm
-`next` version. A green CI or local tag is not a completed release.
+After merge, verify final dev CI, the release run and the npm version under
+its dist-tag. A green CI or local tag is not a completed release.
 
 ## When The Runtime Isolation Regression Fails
 
@@ -41,7 +43,7 @@ gh api repos/<repo>/check-runs/<job_id>/annotations --jq '.[] | .message'
 
 ## Before merging a pull request that touches the launcher or the preload guards
 
-The push run no longer has a macOS job, so the `@next` release waits for none. For a pull request that touches the paths listed in `SPEC.md` (managed runtime launcher, PM2, state boundary and schema fence, retained preload guards, `ci.yml`), read the two macOS jobs on its head before merging. `success` goes on. `cancelled` with no steps is a missing runner: re-run it and wait. `failure` with steps blocks the merge, even when `Quality Gate` is green. Other pull requests need no macOS job to be green.
+The push run no longer has a macOS job, and no release waits for one. For a pull request that touches the paths listed in `SPEC.md` (managed runtime launcher, PM2, state boundary and schema fence, retained preload guards, `ci.yml`), read the two macOS jobs on its head before merging. `success` goes on. `cancelled` with no steps is a missing runner: re-run it and wait. `failure` with steps blocks the merge, even when `Quality Gate` is green. Other pull requests need no macOS job to be green.
 
 ## When The Gate Says A Test File Runs In No CI Job
 

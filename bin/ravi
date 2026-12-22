@@ -33,6 +33,9 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 # running anything. A held turn may write its cwd, so the CLI never takes either
 # from there: an empty config (/dev/null) and no .env file.
 RAVI_BUN=(bun --no-env-file --config=/dev/null)
+if [[ "$PROJECT_DIR" == */distribution/releases/*/package ]]; then
+  RAVI_BUN+=(--no-install)
+fi
 
 # Fixed SSH transport entry: it forwards bytes only and has no local operator
 # context. The daemon verifies each signed human request. No extra argv accepted.
