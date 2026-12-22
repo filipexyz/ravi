@@ -1,4 +1,5 @@
 import type { RuntimeRestartNoticeInFlight } from "./restart-notice.js";
+import { MAX_SILENT_TURN_REPLAYS } from "./turn-liveness.js";
 import type { NativeBackgroundTask, UndeliveredBackgroundWake } from "./background-work.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { SessionEntry } from "../router/index.js";
@@ -110,6 +111,14 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
    * to reconcile nothing, and the retry is a fresh physical delivery.
    */
   retainsInputCohort?: boolean;
+  /** Pending IDs of the inputs folded into this one, so each keeps its own delivery receipt. */
+  foldedPendingIds?: string[];
+  /** The inputs this atom was composed from, in order, so one of them can be taken out again later. */
+  foldedFrom?: RuntimeUserMessage[];
+  /** The restart epoch this copy was restored for, when it came from a snapshot. */
+  restartEpoch?: string;
+  /** Nonce the host gave the handoff that last held this input: a replay of that attempt carries it. */
+  restartAttempt?: string;
 }
 
 export function runtimeTurnAttemptTerminalEventType(
@@ -241,6 +250,16 @@ export interface RuntimeHostStreamingSession {
   traceRunId?: string;
   /** Pending message ids yielded to the currently active provider turn. */
   currentTurnPendingIds?: string[];
+  /** Pending IDs of the restored atoms of the turn in flight whose ledger receipts wait for the provider. */
+  restartReceiptPendingIds?: (string | undefined)[];
+  /** The attempt nonce of the turn that holds `restartReceiptPendingIds`: only that attempt is confirmed by its ACK. */
+  restartReceiptAttempt?: string;
+  /** The provider emitted an event that proves it took the current turn. Kept in memory, whether or not the receipt
+   * write succeeded: it is consumption, not a durable receipt. Cleared at every handoff. */
+  restartTurnTaken?: boolean;
+  /** The queued atoms the turn in flight was handed, as they were at the handoff. The loop prunes the queue of an
+   * interrupted turn the provider cannot prove effect-free, so what the turn still owes is read from here. */
+  currentTurnActiveAtoms?: RuntimeUserMessage[];
   /** Set synchronously at the actual provider handoff, after asynchronous preparation. */
   currentTurnHandedOff?: boolean;
   /**
@@ -287,6 +306,7 @@ export interface RuntimeHostStreamingSession {
   currentCrashRecoveryAttemptId?: string;
   /** First durable terminal fence for the current provider delivery. */
   currentCrashRecoveryTerminal?: {
+    attemptId?: string;
     status: RuntimeTurnAttemptTerminalStatus;
     completedAt: number;
     startedTool: boolean;
@@ -368,6 +388,13 @@ export interface RuntimeMessageStashOptions {
    * messages are kept and counted in `silentTurnReplays`, so the same input is not re-run forever.
    */
   replaySilentTurn?: boolean;
+  /**
+   * The restored inputs a superseded turn still owes that no successor carries (another participant interrupted it),
+   * given the successors that are kept. A turn that cannot be kept (no proof that it left no effect) loses its own
+   * queue entries, but the provider emitted nothing that proves it took these inputs, so they go with the stash as
+   * deliveries of their own, as the restart snapshot keeps them.
+   */
+  owedSupersededInputs?: (successors: RuntimeUserMessage[]) => RuntimeUserMessage[];
 }
 
 export function stashPendingRuntimeMessages(
@@ -400,28 +427,52 @@ export function stashPendingRuntimeMessages(
       : options.reconcileCurrentTurn
         ? getReplayablePendingRuntimeMessages(session)
         : getCrashRecoveryReplayablePendingRuntimeMessages(session, options.crashRecovery);
-  if (replayableMessages.length === 0) {
+  const owedActive =
+    !keepSupersededTurn && session.currentTurnSuperseded === true && options.owedSupersededInputs
+      ? options.owedSupersededInputs(replayableMessages).map((atom) => ({ ...atom, clientMessageId: undefined }))
+      : [];
+  if (replayableMessages.length === 0 && owedActive.length === 0) {
     return 0;
   }
   const reconciliationIds = options.reconcileCurrentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
 
   const keptTurnIds = keepSupersededTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
   const replayedTurnIds = replaySilentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
-  stashedMessages.set(
-    sessionName,
-    replayableMessages.map((message) => {
+  stashedMessages.set(sessionName, [
+    ...owedActive,
+    ...replayableMessages.flatMap((message) => {
       const cloned = cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable || replaySilentTurn);
+      const parts = message.foldedFrom;
+      if (isCurrentTurnMessage(message, replayedTurnIds) && parts?.length) {
+        // The replay budget is each input's, not the group's: an input already re-run once does not run again
+        // because it was folded under a new message, and the group goes back whole only if every input may.
+        const eligible = parts.filter((part) => (part.silentTurnReplays ?? 0) < MAX_SILENT_TURN_REPLAYS);
+        if (eligible.length < parts.length) {
+          return eligible.map((part) => ({
+            ...part,
+            foldedPendingIds: undefined,
+            silentTurnReplays: (part.silentTurnReplays ?? 0) + 1,
+          }));
+        }
+        return [
+          {
+            ...cloned,
+            silentTurnReplays: (message.silentTurnReplays ?? 0) + 1,
+            foldedFrom: parts.map((part) => ({ ...part, silentTurnReplays: (part.silentTurnReplays ?? 0) + 1 })),
+          },
+        ];
+      }
       const stashed = isCurrentTurnMessage(message, replayedTurnIds)
         ? { ...cloned, silentTurnReplays: (message.silentTurnReplays ?? 0) + 1 }
         : cloned;
       // The recovered turn runs as its own turn: without the cohort marker an idle restored runtime would
       // fold a compatible follow-up from the same chat into it.
-      return message.pendingId && keptTurnIds?.has(message.pendingId)
-        ? { ...stashed, retainsInputCohort: true }
-        : stashed;
+      return [
+        message.pendingId && keptTurnIds?.has(message.pendingId) ? { ...stashed, retainsInputCohort: true } : stashed,
+      ];
     }),
-  );
-  return replayableMessages.length;
+  ]);
+  return replayableMessages.length + owedActive.length;
 }
 
 export function stashCurrentTurnRuntimeMessages(
@@ -477,13 +528,29 @@ function isCurrentTurnMessage(message: RuntimeUserMessage, currentTurnIds: Reado
 }
 
 /** How many times the current turn's input was already re-run after a silent turn. */
+/** The IDs of every input of the turn in flight: the atoms it was handed, and the inputs folded into them. */
+export function currentTurnInputIds(
+  session: Pick<RuntimeHostStreamingSession, "pendingMessages" | "currentTurnPendingIds">,
+): Set<string> {
+  const ids = new Set(session.currentTurnPendingIds ?? []);
+  for (const message of session.pendingMessages ?? []) {
+    if (message.pendingId && ids.has(message.pendingId))
+      for (const folded of message.foldedPendingIds ?? []) ids.add(folded);
+  }
+  return ids;
+}
+
 export function countSilentTurnReplays(
   session: Pick<RuntimeHostStreamingSession, "pendingMessages" | "currentTurnPendingIds">,
 ): number {
   const ids = new Set(session.currentTurnPendingIds ?? []);
   let replays = 0;
   for (const message of session.pendingMessages ?? []) {
-    if (isCurrentTurnMessage(message, ids)) replays = Math.max(replays, message.silentTurnReplays ?? 0);
+    if (!isCurrentTurnMessage(message, ids)) continue;
+    // The budget is the input's: a group is as spent as its least-replayed input, since only the inputs with
+    // budget left go back (see `stashPendingRuntimeMessages`).
+    const inputs = message.foldedFrom?.length ? message.foldedFrom : [message];
+    replays = Math.max(replays, Math.min(...inputs.map((input) => input.silentTurnReplays ?? 0)));
   }
   return replays;
 }

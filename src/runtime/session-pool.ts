@@ -207,6 +207,17 @@ function isInteractiveChannelIntro(prompt?: RuntimeLaunchPrompt | null): boolean
   return origin?.producer === "channel" && origin.action === "session.bootstrap";
 }
 
+/**
+ * A turn a person waits for in real time on a surface with no chat (an adapter marks it with `_interactiveWait`).
+ * Honoured only on the session-relay `send` origin the adapter gives it, so the field is not a way into the
+ * interactive lane for automations, observers or tasks, and the core never reads the adapter's own data.
+ */
+export function isInteractiveWait(prompt?: RuntimeLaunchPrompt | null): boolean {
+  if (prompt?._interactiveWait !== true) return false;
+  const origin = resolveRuntimeTurnOrigin(prompt?._turnOrigin);
+  return origin?.producer === "session-relay" && origin.action === "send";
+}
+
 export function classifyRuntimeSessionStartLane(
   sessionName?: string | null,
   prompt?: RuntimeLaunchPrompt | null,
@@ -218,6 +229,9 @@ export function classifyRuntimeSessionStartLane(
     return "background";
   }
   if (isInteractiveChannelIntro(prompt)) {
+    return "interactive";
+  }
+  if (isInteractiveWait(prompt)) {
     return "interactive";
   }
   const provenance = classifyTurnProvenance({ prompt });
