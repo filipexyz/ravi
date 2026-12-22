@@ -15,7 +15,6 @@ import { ConsoleApiClient, getMeWithAutoRefresh } from "../cloud-auth/client.js"
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import { writeUserOnlyFile } from "../cloud-auth/secret-backends.js";
 import { deleteCloudCredentials, readCloudCredentials, writeCloudCredentials } from "../cloud-auth/storage.js";
-import type { CloudCredentials } from "../cloud-auth/types.js";
 import { logger } from "../utils/logger.js";
 import { getRaviStateDir } from "../utils/paths.js";
 import {
@@ -513,8 +512,10 @@ async function consoleSession(): Promise<ConsoleSession> {
   const { credentials: fresh } = await getMeWithAutoRefresh({
     client,
     credentials,
-    write: (c: CloudCredentials) => writeCloudCredentials(c),
-    delete: () => deleteCloudCredentials(),
+    // The store's own functions, as they are: the renewal check runs inside the store lock and a refusal removes only the
+    // login it was about (the helper recognizes the store's `delete`).
+    write: writeCloudCredentials,
+    delete: deleteCloudCredentials,
   });
   return { client, accessToken: fresh.accessToken, consoleUrl: credentials.consoleUrl };
 }

@@ -164,13 +164,19 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
   }
   if (!kernelLockAvailable()) return { fd: null, release: () => {} };
   const waitMs = Number(env[STORE_WRITE_LOCK_WAIT_ENV]) || STORE_WRITE_LOCK_WAIT_MS;
+  let lock: ReturnType<typeof acquireKernelLock>;
   try {
-    const lock = acquireKernelLock(storeLockPath(env), waitMs);
-    return lock ? { fd: lock.fd, release: lock.release } : null;
-  } catch {
-    // no-cause: the lock file cannot be opened here (the directory is unusable): nothing to serialize against.
-    return { fd: null, release: () => {} };
+    lock = acquireKernelLock(storeLockPath(env), waitMs);
+  } catch (error) {
+    // The lock file exists in the way of a lock (a directory, no permission) while the credentials directory may be fine:
+    // going on without exclusion would let writers and removers cross each other. Nothing is changed; the cause is kept.
+    throw new CloudAuthError(
+      "SERVER_UNAVAILABLE",
+      "The lock file of the saved logins cannot be opened; nothing was changed. Fix or remove the lock file in the Ravi Cloud state directory and try again.",
+      { retryable: true, cause: error },
+    );
   }
+  return lock ? { fd: lock.fd, release: lock.release } : null;
 }
 
 /** The error of a change of the saved logins that could not take the lock: nothing was changed. */
@@ -194,6 +200,9 @@ export function writeCloudCredentials(
   // moved by a writer another process is racing).
   if (!lock) throw storeBusyError(env, "the login was not stored.");
   try {
+    // A legacy login file is migrated first, under THIS lock: the check below reads the stores, and a read that finds the
+    // file would otherwise ask for the lock this very call holds and wait out its whole time.
+    migrateLegacyCloudAuthStore(env, true);
     options.validate?.();
     writeCloudCredentialsLocked(credentials, env, options, lock);
   } finally {
@@ -363,7 +372,13 @@ export function deleteCloudCredentialsIfHolding(
   refreshToken: string,
   env: NodeJS.ProcessEnv = process.env,
 ): "removed" | "removed-inactive" | "replaced" | "busy" {
-  const lock = acquireStoreWriteLock(env);
+  let lock: StoreWriteLock | null;
+  try {
+    lock = acquireStoreWriteLock(env);
+  } catch {
+    // no-cause: a lock file that cannot be opened is a lock not had: the refused login is still saved and nothing was decided.
+    return "busy";
+  }
   // Busy is not "replaced": the refused login is still the saved one and nothing was decided about it.
   if (!lock) return "busy";
   try {
@@ -380,23 +395,95 @@ export function deleteCloudCredentialsIfHolding(
       return "removed";
     }
     // Not the active login any more (another account was saved and became active meanwhile): the refused login may still be
-    // saved in its own slot, and only that slot is removed (the active account is never touched).
+    // saved in its own slot, and only that slot is removed (the active account is never touched). Only the READING of a slot
+    // is forgiven; a removal the secret store refuses reaches the caller (the login is still saved).
+    let ids: string[] = [];
     try {
-      for (const id of listCloudAuthUserIds(env)) {
-        const saved = readCloudCredentialsForUser(id, env);
-        if (saved && saved.refreshToken === refreshToken) {
-          deleteCloudCredentialsForUserLocked(id, env, lock);
-          // Removed, but it was not the active login: nothing was lost for the owner of the active one (no notice for it).
-          return "removed-inactive";
-        }
-      }
+      ids = listCloudAuthUserIds(env);
     } catch {
-      // no-cause: a login that cannot be read cannot be shown to hold the refused token, so nothing is removed.
+      // no-cause: the slots cannot be listed, so none can be shown to hold the refused token and nothing is removed.
+    }
+    for (const id of ids) {
+      let saved: CloudCredentials | null = null;
+      try {
+        saved = readCloudCredentialsForUser(id, env);
+      } catch {
+        // no-cause: a login that cannot be read cannot be shown to hold the refused token, so it is not removed.
+        continue;
+      }
+      if (saved && saved.refreshToken === refreshToken) {
+        deleteCloudCredentialsForUserLocked(id, env, lock);
+        // Removed, but it was not the active login: nothing was lost for the owner of the active one (no notice for it).
+        return "removed-inactive";
+      }
     }
     return "replaced";
   } finally {
     lock.release();
   }
+}
+
+/** What a logout removes: the login it read, the one a renewal made of it, and any saved login of the same account. */
+export interface LoggedOutLogin {
+  refreshTokens: string[];
+  /** The account of the login, when it names one. A login that names nobody removes only logins that name nobody. */
+  userId?: string | null | undefined;
+}
+
+/**
+ * The removal of a logout, decided under one store lock: every saved login of the account that logged out is removed (the
+ * one that was read, the renewed one, a renewal another process stored meanwhile), and no other account's. It does not end
+ * until no saved login of that account is left: a removal the secret store refuses or a login still there afterwards is a
+ * retryable error (never a logout that reports success with the login still saved). Returns how many saved logins it removed.
+ */
+export function deleteCloudCredentialsOfLogout(login: LoggedOutLogin, env: NodeJS.ProcessEnv = process.env): number {
+  const tokens = new Set(login.refreshTokens);
+  const accountId = login.userId?.trim() ? sanitizeUserId(login.userId.trim()) : null;
+  const isIt = (saved: CloudCredentials): boolean => {
+    if (tokens.has(saved.refreshToken)) return true;
+    const savedId = saved.user?.id?.trim() ? sanitizeUserId(saved.user.id.trim()) : null;
+    return accountId ? savedId === accountId : savedId === null;
+  };
+  return underStoreLock(env, "nothing was removed.", (lock) => {
+    migrateLegacyCloudAuthStore(env, true);
+    let removed = 0;
+    for (const id of listCloudAuthUserIds(env)) {
+      let saved: CloudCredentials | null = null;
+      try {
+        saved = readCloudCredentialsForUser(id, env);
+      } catch (error) {
+        // A slot that cannot be read cannot be told from another account's, unless it is this account's own slot.
+        if (accountId && id === accountId) {
+          deleteCloudCredentialsForUserLocked(id, env, lock);
+          removed += 1;
+          continue;
+        }
+        if (!accountId && id === LEGACY_CLOUD_AUTH_USER_ID) throw error;
+        continue;
+      }
+      if (saved && isIt(saved)) {
+        deleteCloudCredentialsForUserLocked(id, env, lock);
+        removed += 1;
+      }
+    }
+    for (const id of listCloudAuthUserIds(env)) {
+      let saved: CloudCredentials | null = null;
+      try {
+        saved = readCloudCredentialsForUser(id, env);
+      } catch {
+        // no-cause: a slot that cannot be read is not shown to be this account's; the pass above removed what it could tell.
+        continue;
+      }
+      if (saved && isIt(saved)) {
+        throw new CloudAuthError(
+          "SERVER_UNAVAILABLE",
+          "The login to remove is still saved after the removal; the logout is not complete. Try again.",
+          { retryable: true },
+        );
+      }
+    }
+    return removed;
+  });
 }
 
 export function deleteCloudCredentialsForUser(userId: string, env: NodeJS.ProcessEnv = process.env): void {

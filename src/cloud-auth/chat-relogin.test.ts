@@ -6,7 +6,9 @@ import { chatReloginPendingPath, resumeChatRelogin, startChatRelogin, type Start
 import {
   acquireStoreWriteLock,
   deleteCloudCredentials,
+  getCloudAuthDir,
   readCloudCredentials,
+  readCloudCredentialsForUser,
   STORE_WRITE_LOCK_WAIT_ENV,
   writeCloudCredentials,
 } from "./storage.js";
@@ -440,6 +442,67 @@ describe("an approved login is written only for the loss that is still recorded,
       }
       deleteCloudCredentials();
     }
+  });
+
+  test("5012292940: an older login of the account in its own slot does not stand in for the predecessor: the renewal of a login stored in the legacy slot is matched there", async () => {
+    // An older saved login of user-1 (its own slot) exists; the approval comes by e-mail only (legacy slot) and its renewal gains the id.
+    writeCloudCredentials({ ...creds("user-1", "a@example.test"), refreshToken: "refresh-older" });
+    const anonymous = { ...creds("user-1", "a@example.test"), user: { email: "a@example.test" } } as CloudCredentials;
+    const episode = recordCloudLoginLost({
+      code: "CONSOLE_REQUEST_TIMEOUT",
+      reason: "r",
+      consoleUrl: lost.consoleUrl,
+      userId: null,
+      userEmail: "a@example.test",
+      organizationName: null,
+    });
+    const renewed = {
+      ...anonymous,
+      user: { id: "user-1", email: "a@example.test" },
+      accessToken: "access-renewed",
+      refreshToken: "refresh-renewed",
+    } as CloudCredentials;
+    let late: unknown = null;
+    const relogin = await startChatRelogin(episode, {
+      startDeviceLogin: async (input) => ({
+        authUrl: "https://console.example.test/device?code=ABCD",
+        userCode: "ABCD",
+        expiresInSeconds: 900,
+        complete: async () => {
+          input.acceptCredentials(anonymous);
+          input.writeCredentials(anonymous);
+          try {
+            input.writeCredentials(renewed);
+          } catch (error) {
+            late = error;
+          }
+          return { credentials: renewed };
+        },
+      }),
+    });
+    await relogin.outcome;
+    expect(late).toBeNull();
+    expect(readCloudCredentialsForUser("user-1")?.refreshToken).toBe("refresh-renewed");
+  });
+
+  test("5012292950: a look at the saved login that fails (its file cannot be read) is a failed outcome, never a rejected outcome", async () => {
+    const approver = creds("user-1", "a@example.test");
+    const episode = record("user-1", "a@example.test");
+    const relogin = await startChatRelogin(episode, {
+      startDeviceLogin: async (input) => ({
+        authUrl: "https://console.example.test/device?code=ABCD",
+        userCode: "ABCD",
+        expiresInSeconds: 900,
+        complete: async () => {
+          input.acceptCredentials(approver);
+          input.writeCredentials(approver);
+          // The saved login is damaged by another process right after the write.
+          writeFileSync(join(getCloudAuthDir(), "users", "user-1", "credentials.json"), "{ not json");
+          return { credentials: approver };
+        },
+      }),
+    });
+    expect(await relogin.outcome).toMatchObject({ status: "failed" });
   });
 
   test("B12 (Codex): an approval whose login is removed by a logout right after it was written (while the project default is read) is not confirmed as restored", async () => {

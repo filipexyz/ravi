@@ -18,7 +18,7 @@ import { readOrCreateInstallationKey } from "../../cloud-auth/installation-key.j
 import { redactCloudAuthPayload } from "../../cloud-auth/redaction.js";
 import {
   deleteCloudCredentials,
-  deleteCloudCredentialsIfHolding,
+  deleteCloudCredentialsOfLogout,
   persistMeIntoCredentials,
   readCloudCredentials,
   shouldPersistHydratedIdentity,
@@ -327,10 +327,14 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
     // Only the login this command logged out is removed: the one it read and, if a renewal replaced it, the renewed one. A
     // refusal of the renewal may already have removed it and promoted another saved account; that account is not this
     // command's to remove. (A stand-in store given by a caller keeps its single removal.)
+    // The removal is decided under one store lock and does not end while a saved login of this account is left: a busy store,
+    // a removal the secret store refuses or a login another process saved meanwhile is a retryable error, never a
+    // "removed" with the login still saved.
     if (del === deleteCloudCredentials) {
-      for (const token of new Set([credentials.refreshToken, logoutCredentials.refreshToken])) {
-        deleteCloudCredentialsIfHolding(token);
-      }
+      deleteCloudCredentialsOfLogout({
+        refreshTokens: [credentials.refreshToken, logoutCredentials.refreshToken],
+        userId: logoutCredentials.user?.id ?? credentials.user?.id,
+      });
     } else {
       del();
     }

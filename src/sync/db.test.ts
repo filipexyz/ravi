@@ -10,6 +10,7 @@ import {
   inspectSyncRecord,
   listPendingOutboxBatch,
   markOutboxAcked,
+  markOutboxDelivered,
   markOutboxFailed,
   retryOutbox,
   setSyncCursor,
@@ -92,6 +93,28 @@ describe("sync db", () => {
     expect(inspectSyncRecord(event.id)?.record.status).toBe("pending");
     markOutboxAcked([event.id], 3000);
     expect(inspectSyncRecord(event.id)?.record.status).toBe("acked");
+  });
+
+  it("5012292984: a row the Console accepted goes from leased to acked in one write, with both timestamps (never stranded as sent)", () => {
+    const event = enqueueSyncEvent({
+      domain: "crm",
+      eventType: "crm.test",
+      entityType: "item",
+      entityId: "item_delivered",
+      idempotencyKey: "item:delivered",
+      payload: {},
+    })!;
+    const batch = listPendingOutboxBatch({ limit: 1, maxBytes: 4096, now: 1000 });
+    expect(batch.items.map((item) => item.id)).toEqual([event.id]);
+    expect(markOutboxDelivered([event.id], 4000)).toBe(1);
+    const record = inspectSyncRecord(event.id)?.record as
+      | { status: string; sentAt: number | null; ackedAt: number | null }
+      | undefined;
+    expect(record?.status).toBe("acked");
+    expect(record?.sentAt).toBe(4000);
+    expect(record?.ackedAt).toBe(4000);
+    expect(getSyncStatusSummary().outbox.leased).toBe(0);
+    expect(markOutboxDelivered([], 4000)).toBe(0);
   });
 
   it("enqueues and applies inbox events idempotently", async () => {

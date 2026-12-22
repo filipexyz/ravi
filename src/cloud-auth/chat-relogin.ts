@@ -6,7 +6,7 @@ import { CloudAuthError } from "./errors.js";
 import { writeUserOnlyFile } from "./secret-backends.js";
 import { readCloudCredentials, readCloudCredentialsForUser, writeCloudCredentials } from "./storage.js";
 import { type CloudLoginLost, readCloudLoginLost } from "./login-lost.js";
-import type { CloudCredentials } from "./types.js";
+import { type CloudCredentials, LEGACY_CLOUD_AUTH_USER_ID } from "./types.js";
 
 /** A re-login the owner approves from a link, with no terminal. */
 export interface ChatRelogin {
@@ -141,8 +141,10 @@ function restoredLoginWriter(lost: CloudLoginLost) {
   let lastStoredToken: string | null = null;
   let lastStoredAccount: { id: string | null; email: string | null } | null = null;
   const write = (credentials: CloudCredentials): void => {
-    const userId = credentials.user?.id ?? null;
     const previousToken = lastStoredToken;
+    // The slot the PRECEDING write stored into: a login stored before its user id was known sits in the legacy slot, and its
+    // renewal (which names the user) is the next version of THAT one, whatever older login of that user is saved elsewhere.
+    const previousSlot = lastStoredAccount?.id ?? LEGACY_CLOUD_AUTH_USER_ID;
     writeCloudCredentials(credentials, process.env, {
       // Revalidated INSIDE the store lock, in the same exclusion as the write: a logout or another account's loss that
       // landed after the approval arrived cannot slip in between the check and the storing. The first write is what ends
@@ -163,9 +165,8 @@ function restoredLoginWriter(lost: CloudLoginLost) {
               }
             }
           : () => {
-              // A login with no user id is matched by its token against the active login.
-              // The predecessor may sit in the legacy slot (stored before its user id was known): look there too; the token decides.
-              const saved = (userId ? readCloudCredentialsForUser(userId) : null) ?? readCloudCredentials();
+              // The predecessor is looked for where the preceding write put it; the token decides.
+              const saved = readCloudCredentialsForUser(previousSlot);
               if (!saved || saved.refreshToken !== previousToken) {
                 throw new CloudAuthError(
                   "AUTH_EXPIRED",
@@ -197,6 +198,16 @@ function restoredLoginWriter(lost: CloudLoginLost) {
   return Object.assign(write, { stillSaved });
 }
 
+/** Whether the restored login is still saved; a look that fails (the store changed under it) is "not shown to be saved", never a thrown outcome. */
+function savedAfterApproval(stillSaved: () => boolean): boolean {
+  try {
+    return stillSaved();
+  } catch {
+    // no-cause: a failed look cannot confirm the login is saved, so the owner is told it failed (the next look decides); nothing is hidden.
+    return false;
+  }
+}
+
 function trackOutcome(
   complete: () => Promise<{ credentials: CloudCredentials }>,
   state: { rejectedOtherAccount: boolean; rejectedEmail: string | null },
@@ -207,7 +218,7 @@ function trackOutcome(
       ({ credentials }): ChatReloginOutcome =>
         // "Restored" is said only if the restored login is still saved when the approval ends: a logout or a refusal during
         // what the login does after the write (the project default is read) must not be confirmed to the owner as restored.
-        stillSaved()
+        savedAfterApproval(stillSaved)
           ? { status: "restored", userEmail: credentials.user?.email ?? null }
           : { status: "failed", cause: "The restored login is no longer saved on this machine." },
       (error: unknown): ChatReloginOutcome => {

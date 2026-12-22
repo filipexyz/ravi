@@ -281,6 +281,15 @@ export function markOutboxAcked(ids: string[], now = Date.now()): number {
   return updateOutboxStatus(ids, "acked", now, { ackedAt: now });
 }
 
+/**
+ * A row the Console accepted: sent and acknowledged in ONE write. Two writes (sent, then acked) left a row stranded as
+ * `sent` when the second failed, a state no later batch selects and no failure under the lease can reach.
+ */
+export function markOutboxDelivered(ids: string[], now = Date.now()): number {
+  if (ids.length === 0) return 0;
+  return updateOutboxStatus(ids, "acked", now, { sentAt: now, ackedAt: now });
+}
+
 export function markOutboxFailed(input: MarkOutboxFailedInput): number {
   if (input.ids.length === 0) return 0;
   const now = input.now ?? Date.now();

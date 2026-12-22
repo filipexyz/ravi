@@ -718,9 +718,10 @@ export interface RefreshCredentialsForStoreInput {
    * store lock MUST pass `options.validate` on to it, which runs inside the lock before anything is stored and throws to
    * refuse the write. A kept renewal is checked through it, so a logout or another login that lands between the look and the
    * write is never written over, whatever wrapper sits between this code and the store. A writer that ignores the options
-   * still gets the check just before the write (outside its lock): a declared limit, not the daemon's case.
+   * still gets the check just before the write (outside its lock): a declared limit, not the daemon's case. A writer that
+   * chose not to store the renewal answers `RENEWAL_NOT_WRITTEN`; any other return means it was stored.
    */
-  write: (credentials: CloudCredentials, env?: NodeJS.ProcessEnv, options?: WriteCloudCredentialsOptions) => void;
+  write: (credentials: CloudCredentials, env?: NodeJS.ProcessEnv, options?: WriteCloudCredentialsOptions) => unknown;
   delete: () => void;
   /**
    * Removes the saved login only if it still holds this refresh token, decided inside the store's lock, and says what
@@ -782,12 +783,18 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
       try {
         // The check and the write are one step under the store lock (the writer of the store runs the check inside it): a
         // logout or another login that lands between them is never written over.
-        storeRenewalIf(input, unstored, stillPredecessor);
-        forgetUnstoredRenewal(base.refreshToken);
-        clearUncertainRefresh(base.refreshToken);
+        const written = storeRenewalIf(input, unstored, stillPredecessor);
+        // A writer that decided not to store it leaves it kept, and the mark of the consumed token stays.
+        if (written) {
+          forgetUnstoredRenewal(base.refreshToken);
+          clearUncertainRefresh(base.refreshToken);
+        }
         return unstored;
       } catch (error) {
-        if (!(error instanceof PredecessorChanged)) throw error;
+        if (!(error instanceof PredecessorChanged)) {
+          // The same retryable failure as for the first store: the upload waits for the credentials, it did not fail.
+          throw error instanceof CloudAuthError && error.retryable ? new RenewalNotStoredError(error) : error;
+        }
         forgetUnstoredRenewal(base.refreshToken);
       }
     }
@@ -862,9 +869,14 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
         const conditional =
           input.deleteIfHolding ?? (input.delete === deleteCloudCredentials ? deleteCloudCredentialsIfHolding : null);
         if (conditional) {
-          const outcome = conditional(base.refreshToken);
-          deleted = outcome === "removed";
-          stillRefused = outcome === "busy";
+          try {
+            const outcome = conditional(base.refreshToken);
+            deleted = outcome === "removed";
+            stillRefused = outcome === "busy";
+          } catch {
+            // no-cause: the secret store refused to remove the refused login: it is still saved and its loss is still owed to the owner.
+            stillRefused = true;
+          }
         } else {
           input.delete();
           deleted = true;
@@ -894,14 +906,17 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
     // Outside the try: a failure to STORE the renewed login is not a refusal of the Console (it must not delete the login
     // or record a loss); it reaches the caller as what it is.
     try {
-      input.write(refreshed);
+      if (input.write(refreshed) === RENEWAL_NOT_WRITTEN) {
+        // The writer did not store it on purpose (the login it renews is not the active one): kept like one that failed to
+        // be stored, so the consumed token is never sent again and the renewal is stored when that login is the saved one.
+        keepUnstoredRenewal(input, base, refreshed, read, now);
+        return refreshed;
+      }
     } catch (storeFailure) {
       // The Console already rotated the token it was sent: it is not sent again by anyone, and the renewed login is kept in
       // this process to be stored by the next try. If this process ends first, the login is lost with an owner notice (the
       // next holder of the old token is held back and records it). No wait is added and nothing is written without the lock.
-      const remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
-      if (!remembered) log.warn("A rotated login could not be stored and this could not be remembered on disk");
-      rememberUnstoredRenewal(base.refreshToken, refreshed);
+      keepUnstoredRenewal(input, base, refreshed, read, now);
       throw storeFailure instanceof CloudAuthError && storeFailure.retryable
         ? new RenewalNotStoredError(storeFailure)
         : storeFailure;
@@ -909,6 +924,26 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
     clearUncertainRefresh(base.refreshToken);
     return refreshed;
   });
+}
+
+/**
+ * What a writer returns when it decided, on purpose, not to store a renewal (the login it renews is not the active one any
+ * more): the renewal is then kept in this process and remembered like one that could not be stored, never cleared as if
+ * it were saved.
+ */
+export const RENEWAL_NOT_WRITTEN = "renewal-not-written" as const;
+
+/** Remembers a renewal that was not stored: the consumed token is held back on disk and the renewal waits in this process. */
+function keepUnstoredRenewal(
+  _input: RefreshCredentialsForStoreInput,
+  base: CloudCredentials,
+  refreshed: CloudCredentials,
+  read: () => CloudCredentials | null,
+  now: () => number,
+): void {
+  const remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
+  if (!remembered) log.warn("A rotated login could not be stored and this could not be remembered on disk");
+  rememberUnstoredRenewal(base.refreshToken, refreshed);
 }
 
 /** The saved login is no longer the one a kept renewal renews: the renewal is dropped, nothing is written over it. */
@@ -928,9 +963,9 @@ function storeRenewalIf(
   input: RefreshCredentialsForStoreInput,
   renewal: CloudCredentials,
   stillValid: () => void,
-): void {
+): boolean {
   stillValid();
-  input.write(renewal, process.env, { validate: stillValid });
+  return input.write(renewal, process.env, { validate: stillValid }) !== RENEWAL_NOT_WRITTEN;
 }
 
 /**

@@ -1,8 +1,18 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { serve } from "bun";
 import { ConsoleApiClient } from "../../cloud-auth/client.js";
 import { readCloudLoginLost } from "../../cloud-auth/login-lost.js";
-import { readCloudCredentials, readCloudCredentialsForUser, writeCloudCredentials } from "../../cloud-auth/storage.js";
+import {
+  acquireStoreWriteLock,
+  deleteCloudCredentialsIfHolding,
+  getCloudAuthDir,
+  readCloudCredentials,
+  readCloudCredentialsForUser,
+  STORE_WRITE_LOCK_WAIT_ENV,
+  writeCloudCredentials,
+} from "../../cloud-auth/storage.js";
 import { CloudAuthError } from "../../cloud-auth/errors.js";
 import type { CloudCredentials, CredentialExchangeInput } from "../../cloud-auth/types.js";
 import { closeConsoleScopeStore, getConsoleScopeDefault } from "../../console-scope/store.js";
@@ -445,6 +455,163 @@ describe("cloud auth root command handlers", () => {
         expect(result).toMatchObject({ loggedOut: true, revoked: true });
         expect(readCloudCredentialsForUser("user-a")).toBeNull();
         expect(readCloudCredentialsForUser("user-b")?.refreshToken).toBe("refresh-b");
+      } finally {
+        restore();
+      }
+    });
+
+    const logoutClient = (during?: () => void): ConsoleApiClient =>
+      ({
+        logout: mock(async () => {
+          during?.();
+          return { success: true };
+        }),
+      }) as unknown as ConsoleApiClient;
+    const savedIds = (): Record<string, string | null> => ({
+      a: readCloudCredentialsForUser("user-a")?.refreshToken ?? null,
+      b: readCloudCredentialsForUser("user-b")?.refreshToken ?? null,
+    });
+
+    it("SEG-B1: a store that stays busy for the whole wait is a retryable error, not a logout that reports success; nothing is removed and the other account stays", async () => {
+      const { restore } = await withTwoAccounts();
+      const previousWait = process.env[STORE_WRITE_LOCK_WAIT_ENV];
+      process.env[STORE_WRITE_LOCK_WAIT_ENV] = "150";
+      const holder = acquireStoreWriteLock(process.env);
+      try {
+        expect(holder).not.toBeNull();
+        let thrown: unknown;
+        const { output } = await captureConsole(async () => {
+          try {
+            await runLogout({ json: true }, { client: logoutClient() });
+          } catch (error) {
+            thrown = error;
+          }
+        });
+        expect(thrown).toBeInstanceOf(CloudAuthError);
+        expect(thrown).toMatchObject({ code: "SERVER_UNAVAILABLE", retryable: true });
+        // Nothing on screen says the login was removed, and both logins are still saved.
+        expect(output).not.toContain("removed");
+        expect(output).not.toContain("loggedOut");
+        expect(savedIds()).toEqual({ a: "refresh-a", b: "refresh-b" });
+        expect(readCloudCredentials()?.user?.id).toBe("user-a");
+      } finally {
+        holder?.release();
+        if (previousWait === undefined) delete process.env[STORE_WRITE_LOCK_WAIT_ENV];
+        else process.env[STORE_WRITE_LOCK_WAIT_ENV] = previousWait;
+        restore();
+      }
+    });
+
+    it("SEG-B1: the same logout, once the store is free, removes A and only A", async () => {
+      const { restore } = await withTwoAccounts();
+      try {
+        const { result } = await captureConsole(() => runLogout({ json: true }, { client: logoutClient() }));
+        expect(result).toMatchObject({ loggedOut: true, revoked: true });
+        expect(savedIds()).toEqual({ a: null, b: "refresh-b" });
+      } finally {
+        restore();
+      }
+    });
+
+    it("SEG-B1: a renewal of the same account stored by another process while the logout ran is removed too (the account is not left logged in)", async () => {
+      const { restore } = await withTwoAccounts();
+      try {
+        const { result } = await captureConsole(() =>
+          runLogout(
+            { json: true },
+            {
+              client: logoutClient(() => {
+                // Another process renews A (the token the logout read and the one it logged out are both gone from the store).
+                writeCloudCredentials(account("user-a", "refresh-a-newer"));
+              }),
+            },
+          ),
+        );
+        expect(result).toMatchObject({ loggedOut: true });
+        expect(savedIds()).toEqual({ a: null, b: "refresh-b" });
+        expect(readCloudCredentials()?.user?.id).toBe("user-b");
+      } finally {
+        restore();
+      }
+    });
+
+    it("SEG-B1: another account saved and made active while the logout ran stays saved and active, and so does B", async () => {
+      const { restore } = await withTwoAccounts();
+      try {
+        await captureConsole(() =>
+          runLogout(
+            { json: true },
+            { client: logoutClient(() => writeCloudCredentials(account("user-c", "refresh-c"))) },
+          ),
+        );
+        expect(savedIds()).toEqual({ a: null, b: "refresh-b" });
+        expect(readCloudCredentialsForUser("user-c")?.refreshToken).toBe("refresh-c");
+        expect(readCloudCredentials()?.user?.id).toBe("user-c");
+      } finally {
+        restore();
+      }
+    });
+
+    it("SEG-B1: a removal that fails (the login cannot be deleted) is an error, never a logout that reports success with the login still saved", async () => {
+      const { restore } = await withTwoAccounts();
+      const slot = join(getCloudAuthDir(process.env), "users", "user-a");
+      expect(existsSync(slot)).toBe(true);
+      try {
+        chmodSync(slot, 0o500);
+        let thrown: unknown;
+        const { output } = await captureConsole(async () => {
+          try {
+            await runLogout({ json: true }, { client: logoutClient() });
+          } catch (error) {
+            thrown = error;
+          }
+        });
+        expect(thrown).toBeDefined();
+        expect(output).not.toContain("loggedOut");
+        expect(savedIds()).toEqual({ a: "refresh-a", b: "refresh-b" });
+      } finally {
+        chmodSync(slot, 0o700);
+        restore();
+      }
+    });
+
+    it("SEG-B1 / 5012292977: the conditional removal of a login in an inactive slot lets the failure of the removal reach the caller (never 'replaced')", async () => {
+      const { restore } = await withTwoAccounts();
+      const slot = join(getCloudAuthDir(process.env), "users", "user-b");
+      try {
+        chmodSync(slot, 0o500);
+        // B is saved but not the active login; the refused login in hand is B's.
+        expect(() => deleteCloudCredentialsIfHolding("refresh-b")).toThrow();
+        expect(savedIds().b).toBe("refresh-b");
+      } finally {
+        chmodSync(slot, 0o700);
+        restore();
+      }
+    });
+
+    it("5012292977: the conditional removal of an inactive slot removes it (and says so); an unknown token is 'replaced'", async () => {
+      const { restore } = await withTwoAccounts();
+      try {
+        expect(deleteCloudCredentialsIfHolding("refresh-unknown")).toBe("replaced");
+        expect(deleteCloudCredentialsIfHolding("refresh-b")).toBe("removed-inactive");
+        expect(savedIds()).toEqual({ a: "refresh-a", b: null });
+      } finally {
+        restore();
+      }
+    });
+
+    it("N23: a lock file that cannot be opened is a retryable error for a write and a busy removal, never a lock that serializes nothing", async () => {
+      const { restore } = await withTwoAccounts();
+      try {
+        // A directory where the lock file should be: the credentials directory itself is fine.
+        const path = join(getCloudAuthDir(process.env), "store.lock");
+        const { rmSync } = await import("node:fs");
+        rmSync(path, { force: true });
+        mkdirSync(path);
+        expect(() => writeCloudCredentials(account("user-c", "refresh-c"))).toThrow(/lock file of the saved logins/);
+        expect(deleteCloudCredentialsIfHolding("refresh-a")).toBe("busy");
+        expect(savedIds()).toEqual({ a: "refresh-a", b: "refresh-b" });
+        expect(readCloudCredentialsForUser("user-c")).toBeNull();
       } finally {
         restore();
       }

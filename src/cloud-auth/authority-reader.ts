@@ -21,7 +21,7 @@ import {
   type AuthorityDocument,
 } from "./authority-document.js";
 import { writeAuthorityStatus } from "./authority-status.js";
-import { ConsoleApiClient, refreshCredentialsForStore } from "./client.js";
+import { ConsoleApiClient, RENEWAL_NOT_WRITTEN, refreshCredentialsForStore } from "./client.js";
 import { isCloudAuthError } from "./errors.js";
 import { writeUserOnlyFile } from "./secret-backends.js";
 import {
@@ -333,7 +333,9 @@ export class AuthorityDocumentReader {
       client,
       credentials,
       write: (next, _env, options) => {
-        if (!stillActive()) return;
+        // The login this renewal belongs to is not the active one any more: nothing is written over the active one, and the
+        // renewal helper is told so it keeps the renewal (and the mark of the consumed token) instead of clearing them.
+        if (!stillActive()) return RENEWAL_NOT_WRITTEN;
         // The look at the active login is made again INSIDE the store lock, right before the write (and after the check the
         // renewal itself asked for): a logout or a login to another account that lands in between is never written over.
         try {
@@ -346,6 +348,7 @@ export class AuthorityDocumentReader {
           });
         } catch (error) {
           if (!(error instanceof RenewalNoLongerActive)) throw error;
+          return RENEWAL_NOT_WRITTEN;
         }
       },
       delete: () => {

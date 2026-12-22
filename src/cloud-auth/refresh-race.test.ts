@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { serve, spawn, spawnSync } from "bun";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ConsoleApiClient, refreshCredentialsForStore, savedRefreshTokens } from "./client.js";
-import { CloudAuthError, isConsoleRequestInterruptedError } from "./errors.js";
+import { ConsoleApiClient, RENEWAL_NOT_WRITTEN, refreshCredentialsForStore, savedRefreshTokens } from "./client.js";
+import { CloudAuthError, isConsoleRequestInterruptedError, keepsQueuedAttempt } from "./errors.js";
 import { readCloudLastIdentity, rememberCloudIdentity } from "./last-identity.js";
 import {
   clearCloudLoginLostIf,
@@ -18,6 +18,7 @@ import { acquireKernelLock } from "./store-lock.js";
 import {
   clearUncertainRefresh,
   forgetProcessMemoryForTests,
+  forgetUnstoredRenewal,
   isRefreshUncertain,
   recordUncertainRefresh,
   rememberUnstoredRenewal,
@@ -885,6 +886,108 @@ describe("one Console login refresh per machine", () => {
     // Nothing of the kept renewal reached the store: the saved login is still the old one (the logout was simulated by the read).
     expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
     expect(unstoredRenewalOf("refresh-0")).toBeUndefined();
+  });
+
+  test("5012292959: a kept renewal whose storing fails again for a busy store keeps the queued attempt (same as the first failure)", async () => {
+    const held = login("http://127.0.0.1:9", "refresh-0");
+    const renewed = { ...held, accessToken: "access-1", refreshToken: "refresh-1" };
+    writeCloudCredentials(held);
+    rememberUnstoredRenewal("refresh-0", renewed);
+    recordUncertainRefresh("refresh-0", 1);
+    const holder = acquireKernelLock(join(getCloudAuthDir(), "store.lock"), 1000);
+    const previousWait = process.env.RAVI_CLOUD_AUTH_LOCK_WAIT_MS;
+    process.env.RAVI_CLOUD_AUTH_LOCK_WAIT_MS = "100";
+    try {
+      expect(holder).not.toBeNull();
+      const error = await refreshCredentialsForStore({
+        client: {
+          refresh: async () => {
+            throw new Error("must not renew");
+          },
+        } as unknown as ConsoleApiClient,
+        credentials: held,
+        read: () => readCloudCredentials(),
+        write: writeCloudCredentials,
+        delete: deleteCloudCredentials,
+        lock: (fn) => fn(),
+      }).then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(CloudAuthError);
+      // The queued upload waits for the credentials; it did not fail, so its attempt is not spent.
+      expect(keepsQueuedAttempt(error)).toBe(true);
+      // The renewal is still kept for the next try.
+      expect(unstoredRenewalOf("refresh-0")).toBeDefined();
+    } finally {
+      holder?.release();
+      if (previousWait === undefined) delete process.env.RAVI_CLOUD_AUTH_LOCK_WAIT_MS;
+      else process.env.RAVI_CLOUD_AUTH_LOCK_WAIT_MS = previousWait;
+      forgetUnstoredRenewal("refresh-0");
+    }
+  });
+
+  test("a legacy login file does not make the renewal check wait for the lock the write itself holds", async () => {
+    const legacy = login("http://127.0.0.1:9", "refresh-legacy");
+    const { getCloudCredentialsPath } = await import("./storage.js");
+    const { chmodSync, mkdirSync: mkdir } = await import("node:fs");
+    const { dirname } = await import("node:path");
+    mkdir(dirname(getCloudCredentialsPath()), { recursive: true, mode: 0o700 });
+    writeFileSync(getCloudCredentialsPath(), `${JSON.stringify(legacy)}\n`, { mode: 0o600 });
+    chmodSync(getCloudCredentialsPath(), 0o600);
+    const previousWait = process.env.RAVI_CLOUD_AUTH_LOCK_WAIT_MS;
+    process.env.RAVI_CLOUD_AUTH_LOCK_WAIT_MS = "3000";
+    try {
+      const started = Date.now();
+      let seen: string | undefined;
+      writeCloudCredentials({ ...legacy, refreshToken: "refresh-next" }, process.env, {
+        validate: () => {
+          seen = readCloudCredentials()?.refreshToken;
+        },
+      });
+      // The check read the migrated login at once; it did not queue behind the lock this call holds.
+      expect(seen).toBe("refresh-legacy");
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      if (previousWait === undefined) delete process.env.RAVI_CLOUD_AUTH_LOCK_WAIT_MS;
+      else process.env.RAVI_CLOUD_AUTH_LOCK_WAIT_MS = previousWait;
+    }
+  });
+
+  test("N24: a writer that decides not to store a renewal on purpose leaves it kept and the consumed token marked; the same for a kept renewal", async () => {
+    const held = login("http://127.0.0.1:9", "refresh-0");
+    const renewed = { ...held, accessToken: "access-1", refreshToken: "refresh-1" };
+    writeCloudCredentials(held);
+    const fresh = await refreshCredentialsForStore({
+      client: { refresh: async () => renewed } as unknown as ConsoleApiClient,
+      credentials: held,
+      read: () => readCloudCredentials(),
+      write: () => RENEWAL_NOT_WRITTEN,
+      delete: deleteCloudCredentials,
+      lock: (fn) => fn(),
+    });
+    // The caller still gets the renewal for its own call; the store holds nothing of it; it is kept and the old token is held back.
+    expect(fresh.refreshToken).toBe("refresh-1");
+    expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
+    expect(unstoredRenewalOf("refresh-0")).toBeDefined();
+    expect(isRefreshUncertain("refresh-0")).toBe(true);
+    // Later, with the writer storing again, the kept renewal is stored and the marks go.
+    const stored = await refreshCredentialsForStore({
+      client: {
+        refresh: async () => {
+          throw new Error("must not renew");
+        },
+      } as unknown as ConsoleApiClient,
+      credentials: held,
+      read: () => readCloudCredentials(),
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+      lock: (fn) => fn(),
+    });
+    expect(stored.refreshToken).toBe("refresh-1");
+    expect(readCloudCredentials()?.refreshToken).toBe("refresh-1");
+    expect(unstoredRenewalOf("refresh-0")).toBeUndefined();
+    expect(isRefreshUncertain("refresh-0")).toBe(false);
   });
 
   test("N16: a logout that completes between the look and the write of a kept renewal is NOT undone (a real logout, the stores read again)", async () => {

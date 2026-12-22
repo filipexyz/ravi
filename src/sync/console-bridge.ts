@@ -14,9 +14,8 @@ import {
   enqueueRemoteEvent,
   getSyncCursor,
   listPendingOutboxBatch,
-  markOutboxAcked,
+  markOutboxDelivered,
   markOutboxFailed,
-  markOutboxSent,
   setSyncCursor,
   type ApplyInboxBatchInput,
   type ListPendingOutboxBatchInput,
@@ -143,8 +142,8 @@ export class ConsoleSyncBridge {
       const sentIds = upload.ackedIds;
       const ackedIds = upload.ackedIds;
       const failedIds = upload.failedIds;
-      markOutboxSent(sentIds);
-      if (ackedIds.length > 0) markOutboxAcked(ackedIds);
+      // One write: a row never stays "sent" (selected by no later batch, out of reach of the failure under the lease below).
+      markOutboxDelivered(ackedIds);
       if (failedIds.length > 0) {
         markOutboxFailed({
           ids: failedIds,
