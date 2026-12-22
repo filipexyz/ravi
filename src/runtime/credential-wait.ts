@@ -141,7 +141,16 @@ export class RuntimeCredentialWaiter {
     // First move held inputs to their own sessions' current names (#1503, B11): a renamed session's input follows it
     // to its own wait. Only then does a new owner of this name end the previous owner's wait here (B24).
     if (!state.checking) {
-      this.deps.reconcileTargets?.(sessionName);
+      try {
+        this.deps.reconcileTargets?.(sessionName);
+      } catch (error) {
+        // A failed reconciliation (store busy, unreadable row) must not end the wait: keep it and recheck later.
+        log.warn("Reconciling held inputs failed; checking again on the next recheck", { sessionName, error });
+        if (this.waits.get(sessionName) !== state) return "released";
+        if (state.timer !== undefined) this.clearTimer(state.timer);
+        this.schedule(sessionName, state);
+        return "waiting";
+      }
       if (this.waits.get(sessionName) !== state) return "released";
     }
     const current = () => {

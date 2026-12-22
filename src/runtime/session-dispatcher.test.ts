@@ -3169,7 +3169,11 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
 
   // N26 conciliation with #1503 (no new ID): an atom restored for A waits in the stash under a name that B now owns.
   // The snapshot keeps it under A's current name and key, and never under B; with A expired it is dropped.
-  it.each(["originRenamed", "originExpired"] as const)(
+  // COR-N2.4 (8f29bbd): each guard on its own. originOtherAgent: A's key now runs another agent than the one the atom
+  // was restored for, so it is dropped. foreignTarget: the atom's recovery target names B's key, so A's name resolves
+  // to a snapshot that is not A's and the atom is dropped. originRenamed also checks that A, not live, resumes
+  // pending_only.
+  it.each(["originRenamed", "originExpired", "originOtherAgent", "foreignTarget"] as const)(
     "keeps a stashed atom restored for a renamed session under that session, never the new owner of the name (%s)",
     async (mode) => {
       const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-restored-owner-");
@@ -3185,8 +3189,16 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         const dispatcher = createDispatcher(2);
         const ofA = {
           ...createQueuedRuntimeUserMessage({ prompt: "work of A" }),
-          restoredFor: { sessionKey: keyA, agentId: "dev" },
+          restoredFor: { sessionKey: keyA, agentId: mode === "originOtherAgent" ? "other-agent" : "dev" },
         };
+        if (mode === "foreignTarget") {
+          const { recoveryTarget } = await import("./message-types.js");
+          const created = getSession(keyB)!.createdAt;
+          ofA.launchPrompt = {
+            ...(ofA.launchPrompt ?? { prompt: "work of A" }),
+            [recoveryTarget]: { sessionKey: keyB, createdAt: created },
+          };
+        }
         const ofB = createQueuedRuntimeUserMessage({ prompt: "work of B" });
         dispatcher.stashedMessages.set("shared", [ofA, ofB]);
         dispatcher.recordDaemonRestartSnapshot({ restartEpoch: "epoch-owner", reason: "test", stoppedAt: now });
@@ -3194,6 +3206,11 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
           (dbGetDaemonRestartPendingMessages("epoch-owner", key) as RuntimeUserMessage[]).map((m) => m.message.content);
         expect(contents(keyB)).toEqual(["work of B"]);
         expect(contents(keyA)).toEqual(mode === "originRenamed" ? ["work of A"] : []);
+        if (mode === "originRenamed") {
+          const snapshot = dbGetDaemonRestartSessionSnapshot("epoch-owner", keyA);
+          expect(snapshot?.sessionName).toBe("owner-a-renamed");
+          expect(snapshot?.metadata?.crashRecoveryRestartResumeMode).toBe("pending_only");
+        }
       } finally {
         await cleanupIsolatedRaviState(stateDir);
       }
@@ -9337,7 +9354,9 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
   // Security N2 (c60927a): a start under way for B, the name back to A, then A's wake. It passes the owner check and
   // waits in the stash bound to A, while B's runtime is the one that will take the stash. It is not delivered yet: a
   // refused copy still gives the report back, and only A's own runtime taking it marks the claim delivered.
-  it.each(["refusedCopyGivesBack", "originRuntimeTakes"] as const)(
+  // COR-N2.1/N2.2 (8f29bbd): the same holds when A's live runtime takes the stash (transferToLive) or a cold start
+  // of A registers with it; after that, a copy refused under the name's new owner undoes nothing.
+  it.each(["refusedCopyGivesBack", "originRuntimeTakes", "transferToLive", "coldStart"] as const)(
     "security N2: a wake stashed during another owner's start is delivered only when its origin takes it (%s)",
     async (mode) => {
       await withTaskSession("ravi-cred-n2-", async ({ sessionName, stateDir }) => {
@@ -9399,6 +9418,50 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           takeOwnedStash(dispatcher.stashedMessages, sessionName, { sessionKey: otherKey, agentId: "main" }),
         ).toEqual([]);
         expect(claim()).toEqual(["released"]);
+        if (mode === "transferToLive" || mode === "coldStart") {
+          dispatcher.pendingStartSessions.delete(sessionName);
+          if (mode === "transferToLive") {
+            const liveA = createTaskBoundSession({ turnActive: true, sessionKey });
+            dispatcher.streamingSessions.set(sessionName, liveA);
+            (dispatcher as unknown as { transferToLive(n: string, l: unknown): number }).transferToLive(
+              sessionName,
+              liveA,
+            );
+            expect(liveA.pendingMessages).toHaveLength(1);
+          } else {
+            const launch = spyOn(launcherModule, "startRuntimeSession").mockImplementation(async (options) => {
+              // Not yet registered: the claim waits for the runtime that holds the inputs.
+              expect(claim()).toEqual(["released"]);
+              const liveA = createTaskBoundSession({ turnActive: true, sessionKey });
+              liveA.pendingMessages.push(...(options.stashedMessages.get(options.sessionName) ?? []));
+              options.stashedMessages.delete(options.sessionName);
+              options.streamingSessions.set(options.sessionName, liveA);
+              options.onRuntimeRegistered?.();
+            });
+            try {
+              const resume = buildStashedRestartPrompt(dispatcher.stashedMessages.get(sessionName) ?? []);
+              expect(resume).not.toBeNull();
+              await dispatcher.startStreamingSession(sessionName, resume!);
+              expect(launch).toHaveBeenCalledTimes(1);
+            } finally {
+              launch.mockRestore();
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(claim()).toEqual(["delivered"]);
+          const lostAfterDelivery = lost();
+          // The name moves to B and a later copy of the wake reaches B's runtime: refused, and the delivered claim
+          // stays delivered (no report goes back, nothing is lost twice).
+          renameSessionName(sessionKey, `${sessionName}-a`);
+          renameSessionName(otherKey, sessionName);
+          const liveB = createTaskBoundSession({ turnActive: false, sessionKey: otherKey });
+          dispatcher.streamingSessions.set(sessionName, liveB);
+          await dispatcher.handlePromptImmediate(sessionName, structuredClone(wake) as never);
+          expect(liveB.pendingMessages).toEqual([]);
+          expect(claim()).toEqual(["delivered"]);
+          expect(lost()).toBe(lostAfterDelivery);
+          return;
+        }
         if (mode === "refusedCopyGivesBack") {
           // The name moves to B again and a copy of the wake is refused: the report goes back to A's native recovery.
           renameSessionName(sessionKey, `${sessionName}-a`);

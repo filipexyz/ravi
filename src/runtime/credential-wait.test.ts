@@ -100,6 +100,35 @@ describe("RuntimeCredentialWaiter", () => {
     expect(seen).toEqual([{ ...SELECTION, model: "opus" }]);
   });
 
+  it("keeps the wait and schedules the next recheck when reconciling the held inputs throws", async () => {
+    let fail = true;
+    let reconciles = 0;
+    const h = harness({
+      reconcileTargets: () => {
+        reconciles += 1;
+        if (fail) throw new Error("database is locked");
+      },
+    });
+    h.waiter.arm("s1", SELECTION);
+    expect(h.timers).toHaveLength(1);
+    // The timer fires the check: the reconciliation throws before anything else runs.
+    const fired = h.timers[0]!;
+    fired.callback();
+    await Promise.resolve();
+    expect(reconciles).toBe(1);
+    expect(h.waiter.has("s1")).toBe(true);
+    // A fresh timer replaces the one that fired, so the wait is never left without a recheck.
+    expect(h.timers).toHaveLength(2);
+    expect(h.timers[1]!.cleared).toBe(false);
+    expect(await h.waiter.check("s1")).toBe("waiting");
+    expect(h.waiter.has("s1")).toBe(true);
+    // Once the store reads again, the next recheck proceeds and resumes.
+    fail = false;
+    h.setAvailable(true);
+    expect(await h.waiter.check("s1")).toBe("resumed");
+    expect(h.resumed).toEqual(["s1"]);
+  });
+
   it("survives a failing pool read and stops scheduling after stop()", async () => {
     let calls = 0;
     const h = harness({

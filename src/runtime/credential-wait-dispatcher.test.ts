@@ -8909,6 +8909,85 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  it("SEG-N1 a capacity-blocked restart starts with the current owner's envelope and keeps another owner's inputs", async () => {
+    const dispatcher = dispatcherForRecovery();
+    const mine = {
+      ...createQueuedRuntimeUserMessage({ prompt: "mine", source: { ...SOURCE, sourceMessageId: "mine" } }),
+      restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+    };
+    // Newer than mine: without the owner filter it would choose the start's envelope (source, chat, agent).
+    const foreign = {
+      ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: { ...SOURCE, sourceMessageId: "foreign" } }),
+      restoredFor: { sessionKey: "agent:main:gone", agentId: "main" },
+    };
+    dispatcher.stashedMessages.set("main", [mine, foreign]);
+    const blocked = dispatcher as unknown as { capacityBlockedRestarts: Map<string, unknown> };
+    blocked.capacityBlockedRestarts.set("main", undefined);
+    const envelopes: Array<string | undefined> = [];
+    const start = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (_name, prompt) => {
+      envelopes.push(prompt.source?.sourceMessageId);
+    });
+    try {
+      (dispatcher as unknown as { drainBlockedRestarts(): void }).drainBlockedRestarts();
+      await Promise.resolve();
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(envelopes).toEqual(["mine"]);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toEqual([
+        mine.pendingId,
+        foreign.pendingId,
+      ]);
+      // Only another owner's inputs left: nothing starts, and they stay for their owner.
+      start.mockClear();
+      dispatcher.stashedMessages.set("main", [foreign]);
+      blocked.capacityBlockedRestarts.set("main", undefined);
+      (dispatcher as unknown as { drainBlockedRestarts(): void }).drainBlockedRestarts();
+      expect(start).not.toHaveBeenCalled();
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toEqual([foreign.pendingId]);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("COR-N3 a name without a session at the transport restart starts only its own inputs for its first owner", async () => {
+    // No session row for "main" when the restart begins: there is no previous owner to protect.
+    const dispatcher = dispatcherForRecovery();
+    const recovery = dispatcher as unknown as {
+      waitForTransportRestartBackoff(ms: number): Promise<void>;
+      restartStashedSession(name: string, reason: string): Promise<void>;
+    };
+    const ownerless = createQueuedRuntimeUserMessage({
+      prompt: "ownerless-input",
+      source: { ...SOURCE, sourceMessageId: "ownerless" },
+    });
+    // Newer than the ownerless input: without the owner filter it would choose the start's envelope.
+    const foreign = {
+      ...createQueuedRuntimeUserMessage({ prompt: "gone-input", source: { ...SOURCE, sourceMessageId: "gone" } }),
+      restoredFor: { sessionKey: "agent:main:gone", agentId: "main" },
+    };
+    dispatcher.stashedMessages.set("main", [ownerless, foreign]);
+    spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+    const envelopes: Array<string | undefined> = [];
+    const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+      envelopes.push(options.prompt.source?.sourceMessageId);
+    });
+    spyOn(recovery, "waitForTransportRestartBackoff").mockImplementation(async () => {
+      // The name gains its first session while the restart sleeps.
+      getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    });
+    try {
+      if (getSessionByName("main")) expect(deleteSession(SESSION_KEY)).toBeTrue();
+      expect(getSessionByName("main")).toBeNull();
+      await recovery.restartStashedSession("main", "provider_transport_failure");
+      // The first owner starts with the input accepted for the name; the input stamped for another owner neither
+      // chooses the envelope nor leaves the stash.
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(envelopes).toEqual(["ownerless"]);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toContain(foreign.pendingId);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
   for (const change of ["stable", "reuse", "cold replacement"]) {
     it(`SEC-N3 transport backoff keeps each accepted input with its generation — ${change}`, async () => {
       const types = await import("./message-types.js");

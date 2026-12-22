@@ -4726,6 +4726,9 @@ export class RuntimeSessionDispatcher {
       // (reconcileTransportStash), so the start takes only the current owner's inputs, never another's.
       const currentOwner = currentQueueOwner(sessionName);
       if (owner && !currentOwner) return;
+      // A name that had no session when the restart began has no previous owner to protect: its unstamped inputs
+      // were accepted for the name itself, and the first session to own it takes them. An input stamped for any
+      // other owner never starts here (COR-N3).
       const refreshedStash =
         this.stashedMessages.get(sessionName)?.filter((m) => matchesRestoredOwner(m, currentOwner)) ?? [];
       const refreshedPrompt = refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash) : null;
@@ -4822,13 +4825,17 @@ export class RuntimeSessionDispatcher {
         continue;
       if (isWorkPaused(sessionKeyForWork(name))) continue;
       const stash = this.stashedMessages.get(name)!.filter(isCurrentBootstrapInput);
-      const prompt = buildStashedRestartPrompt(stash);
+      // The start's envelope comes only from the current owner's inputs; another owner's stay in the stash (SEG-N1).
+      const owner = currentQueueOwner(name);
+      const owned = stash.filter((m) => matchesRestoredOwner(m, owner));
+      const prompt = buildStashedRestartPrompt(owned);
       if (!prompt) {
         this.capacityBlockedRestarts.delete(name);
-        this.stashedMessages.delete(name);
+        if (stash.length) this.stashedMessages.set(name, stash);
+        else this.stashedMessages.delete(name);
         continue;
       }
-      if (retryLeader && stash[0] !== retryLeader) {
+      if (retryLeader && owned[0] !== retryLeader) {
         this.capacityBlockedRestarts.delete(name);
         this.stashedMessages.set(name, stash);
         continue;
