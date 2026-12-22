@@ -363,8 +363,8 @@ describe("05d0daa review premises", () => {
     );
     expect(runbook).toContain('"Prevent self-review" **LIGADO**: a conta de aprovação nunca dispara releases.');
     expect(runbook).toContain("**na interface web, logado com a conta de aprovação** (seção 7). Nunca aprove por API");
-    // rehearsal 3(d): approving through the API with the agents' token must be refused
-    expect(runbook).toContain("(d) Com o token que os agentes usam, tente aprovar o run de ensaio pela API:");
+    // rehearsal 4b: approving through the API with the agents' token must be refused
+    expect(runbook).toContain("Com o token que os agentes usam, tente aprovar pela API:");
     expect(runbook).toContain("actions/runs/<id>/pending_deployments");
     expect(runbook).toContain("Aprovado = PARE: a conta de aprovação está errada.");
     // LITE ruleset of main, and the approver reads the signer diff himself
@@ -380,6 +380,114 @@ describe("05d0daa review premises", () => {
     expect(runbook).toContain("Deployment branches and tags: Selected branches → só `main`, sem tags.");
     expect(runbook).toContain("(a) Prova DETERMINÍSTICA da regra do ambiente, por leitura da API");
     expect(runbook).toContain("`total_count` = 1");
+  });
+
+  it("the agents' token is not admin, and no key is installed before 3(e) and 4b pass", () => {
+    const runbook = readFileSync(join(repo, "design/release-ci-operator.md"), "utf8");
+    for (const phrase of [
+      "O token que os agentes usam NÃO pode ser admin do repositório (PAT fine-grained ou App sem Administration; nunca o token clássico do dono, que é admin)",
+      "Quem aplica esta seção e mexe em ambiente, ruleset e imutabilidade é o dono, com a credencial DELE, fora das máquinas de agentes.",
+      "**Precondição dura:** nenhuma chave (de teste ou de produção) é instalada no ambiente antes de as etapas 3(e) e 4b do ensaio (seção 13) passarem.",
+      "(e) Com o token que os agentes usam: `gh api repos/filipexyz/ravi --jq .permissions.admin` tem de dar `false`. `true` = PARE",
+      "e com o token dos agentes sem poder de admin (seção 7; ensaios 3(e) e 4b)",
+      "mas NÃO instale o segredo ainda (precondição dura da seção 7: só depois das etapas 3(e) e 4b)",
+    ]) {
+      expect(runbook).toContain(phrase);
+    }
+    expect(runbook).not.toContain("3(d)");
+  });
+
+  it("the API refusal rehearsal (4b) sits after the wait of step 4 and before the human approval of step 5, with evidence", () => {
+    const runbook = readFileSync(join(repo, "design/release-ci-operator.md"), "utf8");
+    const step4 = runbook.indexOf("4. **Primeiro release `next`.**");
+    const step4b = runbook.indexOf("4b. **Recusa da aprovação pelo token dos agentes**");
+    const step5 = runbook.indexOf("5. **Aprovação** humana");
+    expect(step4).toBeGreaterThan(0);
+    expect(step4b).toBeGreaterThan(step4);
+    expect(step5).toBeGreaterThan(step4b);
+    const block = runbook.slice(step4b, step5);
+    for (const phrase of [
+      "com o run da etapa 4 ESPERANDO no `sign`, antes da aprovação humana da etapa 5",
+      "Antes: `gh api repos/filipexyz/ravi/actions/runs/<id>/pending_deployments` mostra a pendência do ambiente `release-signing`",
+      "a conta revisora PELO ID",
+      '"prevent self-review" ligado',
+      "bypass desligado (`.can_admins_bypass` = false)",
+      "o autor do dispatch distinto dela",
+      "Depois: a mesma pendência continua presente",
+      "Ausência de pendência, erro de transporte ou parâmetro inválido = prova INCONCLUSIVA: PARE, não passe.",
+    ]) {
+      expect(block).toContain(phrase);
+    }
+    expect(runbook.slice(step5, step5 + 400)).toContain(
+      "gh api repos/filipexyz/ravi/actions/runs/<id>/approvals --jq '.[] | [.user.login,.state]'",
+    );
+  });
+
+  it("each tool is bound to the APPROVED run that published it; the attestation alone does not prove approval", () => {
+    const runbook = readFileSync(join(repo, "design/release-ci-operator.md"), "utf8");
+    // the binding of §10 step 5 itself (the same approvals command also appears in §13 step 5)
+    const step5 = runbook.slice(
+      runbook.indexOf("**A atestação sozinha NÃO prova aprovação**"),
+      runbook.indexOf("6. Como esse usuário, importe"),
+    );
+    expect(step5).toContain(
+      "`gh api repos/filipexyz/ravi/actions/runs/<id>/approvals --jq '.[] | [.user.login,.state]'` dá `<conta de aprovação>  approved`",
+    );
+    expect(step5).toContain("diferente ou ausente: PARE.");
+    for (const phrase of [
+      "**A atestação sozinha NÃO prova aprovação**",
+      "tem de ser IGUAL à linha `tool-sha256 <nome> <hash>` do Prepare da tentativa que publicou este release",
+      "`gh api repos/filipexyz/ravi/actions/runs/<id>/approvals --jq '.[] | [.user.login,.state]'` dá `<conta de aprovação>  approved`",
+      "depois de conferir a atestação E a amarra ao run aprovado do passo 5",
+      "Na VM, confira a atestação das ferramentas E a amarra ao run aprovado (seção 10, passo 5)",
+      "confira a atestação E a amarra ao run aprovado (seção 10, passo 5), importe os arquivos da `.3`",
+    ]) {
+      expect(runbook).toContain(phrase);
+    }
+  });
+
+  it("the first hop starts after steps 1 to 6 without --fresh, and recovery needs no new import, anchor or catalog", () => {
+    const runbook = readFileSync(join(repo, "design/release-ci-operator.md"), "utf8");
+    const spec = readFileSync(join(repo, "design/first-migration-legacy.md"), "utf8").replace(/\s+/g, " ");
+    for (const phrase of [
+      "**Preparar a migração** de uma instalação legada elegível: execute os passos 1 a 6 desta seção na MESMA conta, como o usuário do Ravi, com o release `next` escolhido",
+      "PULE o passo 7 (a instalação nova com `--fresh`) e NUNCA use `--fresh` sobre uma instalação A",
+      "**Voltar de um salto interrompido** (outro procedimento)",
+      "`bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --execute`, sem `--fresh`",
+      "use o bootstrap autenticado que já está retido",
+      "NÃO exija nova importação, nova âncora nem catálogo válido para a volta ao legado",
+      "rode-o com o prefixo completo `bun --no-install --no-env-file --config=/dev/null`",
+    ]) {
+      expect(runbook).toContain(phrase);
+    }
+    for (const phrase of [
+      "PREPARE the migration: run steps 1 to 6 of the release runbook §10 in the SAME account, as the Ravi user",
+      "WITHOUT step 7, and NEVER `--fresh` over an install A",
+      "RETURN from an interrupted hop (a separate procedure): use the authenticated bootstrap already retained",
+      "no new import, new anchor or catalog update is required",
+      "run them with the full prefix `bun --no-install --no-env-file --config=/dev/null`",
+      "`--recover --execute` recusa quando o daemon do PM2 deste usuário não está no ar: nada é lido, decidido, travado nem escrito (exit 1); restabeleça o PM2, confira que não restam processos do Ravi órfãos e repita a prévia.",
+    ]) {
+      expect(spec).toContain(phrase.replace(/\s+/g, " "));
+    }
+  });
+
+  it("attempt selection, expiry after the cleanup and the reach of the cache contract are written down", () => {
+    const runbook = readFileSync(join(repo, "design/release-ci-operator.md"), "utf8");
+    for (const phrase of [
+      "Selecione a tentativa pelo ID do release efetivamente publicado",
+      "`draft-preserved` e `unknown` NÃO bastam para dizer que uma tentativa publicou",
+      "Se a identidade da tentativa não puder ser estabelecida, interrompa a promoção.",
+      "desligue de novo o agendamento",
+      "religue depois do primeiro release de produção",
+      "não cobre job só com `secrets.` e permissão de leitura",
+      "não workflows reutilizáveis",
+      'o runner reconhece "release gerenciado" pela convenção de caminho `<estado>/distribution/releases/`',
+      "o release é o da versão escolhida no passo 1 da seção 1 (ou o da cabeça do canal na data), e a comparação é contra o Prepare DELE",
+      "- V9: PM2 que morre depois da prova de vida",
+    ]) {
+      expect(runbook).toContain(phrase);
+    }
   });
 
   it("runs are named by version, so the approved run of the previous release can be found", () => {

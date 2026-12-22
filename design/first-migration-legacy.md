@@ -15,6 +15,17 @@ the anchor are downloaded from the same release. Before running them the operato
 both files (`gh attestation verify`, the exact command in the release runbook, `design/release-ci-operator.md`
 §10) and the anchor's fingerprint against the one noted at key generation; both run with
 `bun --no-install --no-env-file --config=/dev/null`, so a `.env` or `bunfig.toml` of the current directory never applies.
+PREPARE the migration: run steps 1 to 6 of the release runbook §10 in the SAME account, as the Ravi user, with the
+chosen `next` release (R refuses without the anchor installed in the home, step 4, and reads the catalog that step 6
+imports); confirm that the `next` head is the wanted version; WITHOUT step 7, and NEVER `--fresh` over an install A;
+then run `bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --execute`.
+
+RETURN from an interrupted hop (a separate procedure): use the authenticated bootstrap already retained (the same
+`ravi-bootstrap.js` checked when the migration started): the preview `--recover`, then `--recover --execute` with the
+line R prints, token included; no new import, new anchor or catalog update is required (the return to A never reads
+them: `ReleaseStore.recovery` reads neither). R prints its commands in the short form (`bun ravi-bootstrap.js
+--recover …`): run them with the full prefix `bun --no-install --no-env-file --config=/dev/null`, keeping the rest of
+the line (the transaction token included).
 
 ## 1. Eligibility (narrow, decided 22/12): refused before ANY effect
 Only the form the lab rehearses migrates: Linux x64, a regular user, the Bun global package
@@ -112,6 +123,8 @@ link swap never removes or reuses a temporary name someone else created").
 - A return closes only from its proven end, and a repeated recovery confirms: › "N14: a legacy
   return closes only from its proven end (restored), never from saved"; the success test checks
   the `legacy-returned.json` outcome.
+
+`--recover --execute` recusa quando o daemon do PM2 deste usuário não está no ar: nada é lido, decidido, travado nem escrito (exit 1); restabeleça o PM2, confira que não restam processos do Ravi órfãos e repita a prévia.
 
 ## Interrupted updates in this version (decided 22/12)
 An interrupted update is resolved by the operator: on the next `ravi update` (which refuses, in Portuguese, and
