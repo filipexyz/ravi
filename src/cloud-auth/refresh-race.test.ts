@@ -4236,6 +4236,46 @@ esac
         expect(existsSync(secretCopy("_legacy"))).toBe(false);
       });
 
+      // CX-B25 of 50002c5 (the Codex lens): the same refused lookup with NOTHING selected must not read as a logout that worked.
+      test("CX-B25 (nothing selected; the secret store REFUSES the lookup of the legacy login and the file copy cannot be read): incomplete, exit 1, nothing revoked, and once the store answers the next logout revokes the login", async () => {
+        unselectedLegacyAlone();
+        writeFileCopy("_legacy", {
+          ...versioned("refresh-b", 2),
+          user: undefined,
+          loginId: "login-b",
+        } as CloudCredentials);
+        const legacyFile = join(getCloudAuthDir(), "users", "_legacy", "credentials.json");
+        chmodSync(legacyFile, 0o644);
+        let revocations = 0;
+        const ok = {
+          logout: async () => {
+            revocations += 1;
+            return { success: true };
+          },
+        } as unknown as ConsoleApiClient;
+        const refuse = join(shimDir, "failfind");
+        writeFileSync(refuse, "_legacy");
+        let first: Record<string, unknown>;
+        try {
+          first = await logoutWith(ok);
+        } finally {
+          rmSync(refuse, { force: true });
+        }
+        expect(first).toMatchObject({ success: false, loggedOut: false, localRemoval: "incomplete", revoked: false });
+        expect(lastLogoutExit).toBe(1);
+        expect(revocations).toBe(0);
+        // Persisted state: the copy that cannot be read is gone; the secret-store copy is still saved; no pointer was made.
+        expect(existsSync(legacyFile)).toBe(false);
+        expect(readFileSync(secretCopy("_legacy"), "utf8")).toContain("refresh-a");
+        expect(readSelectedCloudAuthUserIdStrict()).toBeNull();
+        // The store answers again: the next logout reads the legacy login, revokes it and removes it.
+        const second = await logoutWith(ok);
+        expect(second).toMatchObject({ success: true, loggedOut: true, revoked: true, localRemoval: "removed" });
+        expect(lastLogoutExit).toBe(0);
+        expect(revocations).toBe(1);
+        expect(existsSync(secretCopy("_legacy"))).toBe(false);
+      });
+
       test("SEG-N2 of fdb1039 (nothing selected; a VALID legacy login, and the old credentials file cannot be read): the legacy login is not removed without being revoked", async () => {
         unselectedLegacyAlone();
         mkdirSync(dirname(getCloudCredentialsPath()), { recursive: true, mode: 0o700 });

@@ -186,6 +186,84 @@ describe("Console login refresh lock", () => {
     expect(ran).toBe(false);
   });
 
+  // CX-B24 of 50002c5 (the Codex lens): what a waiter does to the lock FILE (moves it aside and does not give it back where there are
+  // no hard links; or reads it as old) must never let a second process into the renewal while the first one is still in it.
+  const holdWhile = async (
+    env: NodeJS.ProcessEnv,
+    damage: (lockPath: string) => void,
+  ): Promise<{ maxInside: number; intruderRan: boolean; intruderError: unknown; afterRelease: boolean }> => {
+    const path = cloudRefreshLockPath(env);
+    let inside = 0;
+    let maxInside = 0;
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = withCloudRefreshLock(
+      async () => {
+        inside += 1;
+        maxInside = Math.max(maxInside, inside);
+        await held;
+        inside -= 1;
+      },
+      { env },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    damage(path);
+    let intruderRan = false;
+    let intruderError: unknown = null;
+    try {
+      await withCloudRefreshLock(
+        async () => {
+          intruderRan = true;
+          inside += 1;
+          maxInside = Math.max(maxInside, inside);
+          inside -= 1;
+        },
+        { env, timeoutMs: 400 },
+      );
+    } catch (error) {
+      intruderError = error;
+    }
+    release();
+    await first;
+    let afterRelease = false;
+    await withCloudRefreshLock(
+      async () => {
+        afterRelease = true;
+      },
+      { env },
+    );
+    return { maxInside, intruderRan, intruderError, afterRelease };
+  };
+
+  test("CX-B24 (no hard links; a waiter moved the lock file aside and could not give it back): the second process does not enter while the first one is inside, and enters once it leaves", async () => {
+    const env = { ...process.env, RAVI_STATE_DIR: stateDir };
+    setCloudRefreshLockLinkForTests(() => {
+      throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    });
+    const result = await holdWhile(env, (lockPath) => {
+      expect(readFileSync(lockPath, "utf8").startsWith(`${process.pid} `)).toBe(true);
+      unlinkSync(lockPath);
+    });
+    expect(result.intruderRan).toBe(false);
+    expect(result.intruderError).toMatchObject({ code: "SERVER_UNAVAILABLE", retryable: true });
+    expect(result.maxInside).toBe(1);
+    expect(result.afterRelease).toBe(true);
+  });
+
+  test("CX-B24 (hard links; a waiter read the lock as older than the stale limit between its inspection and its removal): the second process does not enter while the first one is inside, and enters once it leaves", async () => {
+    const env = { ...process.env, RAVI_STATE_DIR: stateDir };
+    const result = await holdWhile(env, (lockPath) => {
+      const old = new Date(Date.now() - 600_000);
+      utimesSync(lockPath, old, old);
+    });
+    expect(result.intruderRan).toBe(false);
+    expect(result.intruderError).toMatchObject({ code: "SERVER_UNAVAILABLE", retryable: true });
+    expect(result.maxInside).toBe(1);
+    expect(result.afterRelease).toBe(true);
+  });
+
   // CX-B24 of 7013052 (the alternative lock path, no hard links): a creator suspended after it created the lock and before it wrote
   // the owner must not go on once a waiter took the (ownerless, old) lock away and replaced it with its own.
   test("CX-B24 (no hard links, the creator is suspended after creating the lock): a waiter that took the old ownerless lock away holds it, and the creator does not run", async () => {

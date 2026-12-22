@@ -16,6 +16,7 @@ import {
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { CloudAuthError } from "./errors.js";
+import { acquireKernelLock, type KernelLock, kernelLockAvailable } from "./store-lock.js";
 
 /**
  * How long a refresh waits for another local process that is refreshing the
@@ -26,9 +27,9 @@ export const CLOUD_REFRESH_LOCK_TIMEOUT_MS = 45_000;
 /** A lock older than this, or whose holder is gone, is taken away. */
 export const CLOUD_REFRESH_LOCK_STALE_MS = 120_000;
 /**
- * A lock file with no owner written yet is a lock being taken, not a dead one, for this long. This version never leaves one (it
- * publishes the lock with its owner already written, see `withCloudRefreshLock`), but a version that created the file first and
- * wrote the owner after can leave one when it dies between the two steps; after this time it is taken away like any stale lock.
+ * A lock file with no owner written yet is a lock being taken, not a dead one, for this long. This version leaves one only where
+ * hard links do not exist (it then creates the file first and writes the owner after); a version that does the same can leave one
+ * when it dies between the two steps. After this time it is taken away like any stale lock.
  */
 export const CLOUD_REFRESH_LOCK_OWNER_GRACE_MS = 5_000;
 /**
@@ -262,6 +263,52 @@ export async function withCloudRefreshLock<T>(fn: () => Promise<T>, options: Clo
       { cause: error, retryable: false },
     );
   }
+  // The kernel lock comes first and is held for the whole run: it is freed by the kernel the moment this process ends, it has no age
+  // to judge and no owner to read, so a process stopped for longer than the stale limit, a lock file that a waiter moved aside, or a
+  // file system with no hard links cannot let a second process in. The file lock below stays for systems with no kernel lock and
+  // for versions that do not take this one.
+  let kernel: KernelLock | null = null;
+  if (kernelLockAvailable()) {
+    const kernelPath = `${path}.flock`;
+    for (;;) {
+      try {
+        kernel = acquireKernelLock(kernelPath, 0);
+      } catch (error) {
+        throw new CloudAuthError(
+          "SERVER_UNAVAILABLE",
+          `The Console login refresh lock could not be taken: ${(error as NodeJS.ErrnoException).code ?? "unknown error"}.`,
+          { cause: error, retryable: false },
+        );
+      }
+      if (kernel) break;
+      if (Date.now() >= deadline) {
+        throw new CloudAuthError(
+          "SERVER_UNAVAILABLE",
+          `Another local process has been refreshing the Console login for ${Math.round(timeoutMs / 1000)}s; retry, and the newest stored login is used.`,
+          { retryable: true },
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
+    }
+  }
+  try {
+    return await withCloudRefreshFileLock(fn, { path, owner, timeoutMs, deadline, staleMs, options });
+  } finally {
+    kernel?.release();
+  }
+}
+
+interface FileLockRun {
+  path: string;
+  owner: string;
+  timeoutMs: number;
+  deadline: number;
+  staleMs: number;
+  options: CloudRefreshLockOptions;
+}
+
+async function withCloudRefreshFileLock<T>(fn: () => Promise<T>, run: FileLockRun): Promise<T> {
+  const { path, owner, timeoutMs, deadline, staleMs, options } = run;
   for (;;) {
     // The lock is PUBLISHED, never created and filled in: its owner is written to a file of its own first and that file is linked
     // to the lock path in one step, which fails if the path exists. A lock file anyone can see therefore always names its owner,

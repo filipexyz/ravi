@@ -1196,7 +1196,9 @@ export function removeUnreadableLoginOnLogout(
     removeCopiesOf(slot, unreadable);
     // A copy of the slot was kept (one that parses, or one whose read failed): the login is not logged out of this machine. The
     // command says so and does not count it as removed; the next logout reaches the copy and revokes it.
-    return keptCopies > 0 ? "removed-kept-valid" : "removed";
+    // Nothing selected and a secret store that answered "nothing" is the same: the store may hold the login (CX-B25), so the logout
+    // is not complete either.
+    return keptCopies > 0 || secretStoreAnsweredNothing ? "removed-kept-valid" : "removed";
   });
 }
 
