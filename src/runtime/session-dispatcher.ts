@@ -3137,10 +3137,21 @@ export class RuntimeSessionDispatcher {
       if (Array.isArray(ids) && ids.length) return ids.includes(message.pendingId);
       return metadata.turnActive !== true;
     });
+    // A pause can win a published wake before its first dispatch. A
+    // replacement row then owns that input, even after release. Never
+    // manufacture a provider receipt just to suppress transport copies.
+    const claimed = saved.length ? readSnapshotMetadata().claimedHeldInputs : undefined;
+    const transferred = new Set(Array.isArray(claimed) ? claimed : []);
+    const ordinarySettled = (pendingId: string) =>
+      transferred.has(pendingId) ||
+      restartLedgerDelivered({ sessionKey, restartEpoch: restartResume.restartEpoch, pendingId });
+    const pausedInput =
+      transferred.size > 0 &&
+      pendingMessages.some((m) => !m.restartReceipt && restartInputIds(m).some((id) => transferred.has(id)));
     const candidates = [...pendingMessages];
     // A credential hold restores the first input itself. Otherwise a valid
     // generation owns exactly one wake, never another copy of the first input.
-    if (!restartResume.pendingOnly && !heldFirst && !alreadyContinuing && (dependency || !rejected)) {
+    if (!restartResume.pendingOnly && !heldFirst && !alreadyContinuing && (dependency || (!rejected && !pausedInput))) {
       const wake = dependency ? this.bindBootstrapInput(sessionName, prompt, { original: prompt, dependency }) : prompt;
       const message = createQueuedRuntimeUserMessage(wake);
       if (dependency) {
@@ -3162,10 +3173,7 @@ export class RuntimeSessionDispatcher {
           ? message.foldedFrom
           : undefined;
       if (!parts?.length) return [message];
-      const delivered = (part: RuntimeUserMessage) =>
-        restartInputIds(part).every((pendingId) =>
-          restartLedgerDelivered({ sessionKey, restartEpoch: restartResume.restartEpoch, pendingId }),
-        );
+      const delivered = (part: RuntimeUserMessage) => restartInputIds(part).every(ordinarySettled);
       const owed = parts.filter((part) => !delivered(part));
       if (owed.length === parts.length) return [message];
       if (!owed.length) {
@@ -3206,7 +3214,7 @@ export class RuntimeSessionDispatcher {
         // A composed atom stands for several inputs: it is delivered only when every one of them was.
         const ids = restartInputIds(message);
         const restartEpoch = restartResume.restartEpoch;
-        if (ids.every((pendingId) => restartLedgerDelivered({ sessionKey, restartEpoch, pendingId }))) {
+        if (ids.every(ordinarySettled)) {
           alreadyDelivered++;
           return false;
         }

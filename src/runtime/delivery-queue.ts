@@ -1307,7 +1307,21 @@ function isRestartInputTaken(
     ...restartReplayIdentity(message, attempt, carrier),
   };
   const ids = restartInputIds(message);
-  return ids.length > 0 && ids.every((id) => isRestartHandoffTaken(session.sessionKey, id, copy));
+  return (
+    ids.length > 0 &&
+    ids.every(
+      (id) =>
+        isRestartHandoffTaken(session.sessionKey, id, copy) || transferredToPause(session.sessionKey, id, message),
+    )
+  );
+}
+
+function transferredToPause(key: string, id: string, message: RuntimeUserMessage): boolean {
+  return (
+    !!message.restartEpoch &&
+    !message.restartReceipt &&
+    dbRestartHeldInputClaimed({ epoch: message.restartEpoch, key, id })
+  );
 }
 
 /** The restored inputs of these atoms the provider did not take, as atoms: a composed atom gives back its owed
@@ -1328,7 +1342,10 @@ export function owedRestartAtoms(sessionKey: string, atoms: readonly RuntimeUser
       restartAttempt: message.restartAttempt,
       ...(replay ? { replayAttempt: attempt, requireUnconfirmed } : {}),
     };
-    return ids.length > 0 && ids.every((id) => isRestartInputConsumed(sessionKey, id, copy));
+    return (
+      ids.length > 0 &&
+      ids.every((id) => isRestartInputConsumed(sessionKey, id, copy) || transferredToPause(sessionKey, id, message))
+    );
   };
   return atoms.flatMap((atom): RuntimeUserMessage[] => {
     const parts = atom.foldedFrom;
@@ -1576,21 +1593,24 @@ export async function* createRuntimeMessageGenerator({
       holdPausedAtom(session.sessionKey, message)
     );
   };
-  const filterQueue = (
-    messages: RuntimeUserMessage[],
-    keep: (message: RuntimeUserMessage) => boolean,
-    transform?: RuntimeTurnPromptTransform,
-  ) => {
+  const checkOwnership = <T>(check: () => T, transform?: RuntimeTurnPromptTransform): T => {
     try {
-      // A later failed hold must not leave an earlier item in both queues.
-      // Defer the write lock until a paused input actually needs a row.
-      const filter = () => messages.filter(keep);
-      return messages.length > 1 ? getDb().transaction(filter).deferred() : filter();
+      return check();
     } catch (error) {
       session.durableTurnPreparationFailed = true;
       settlePromptTransform(sessionName, transform, "release", "restart ownership check failed");
       throw error;
     }
+  };
+  const filterQueue = (
+    messages: RuntimeUserMessage[],
+    keep: (message: RuntimeUserMessage) => boolean,
+    transform?: RuntimeTurnPromptTransform,
+  ) => {
+    // A later failed hold must not leave an earlier item in both queues.
+    // Defer the write lock until a paused input actually needs a row.
+    const filter = () => messages.filter(keep);
+    return checkOwnership(() => (messages.length > 1 ? getDb().transaction(filter).deferred() : filter()), transform);
   };
   while (!session.done) {
     const seen = new Set<string>();
@@ -1615,7 +1635,7 @@ export async function* createRuntimeMessageGenerator({
         session.pendingMessages = unique;
     }
     // A restored input another turn holds is dropped before it can be composed with an independent one.
-    const takenInQueue = reconcileRestartInputs(session, session.pendingMessages);
+    const takenInQueue = checkOwnership(() => reconcileRestartInputs(session, session.pendingMessages));
     if (takenInQueue.size) {
       recordRestartInputDropped(session, sessionName, takenInQueue, "queue");
       session.pendingMessages = applyRestartReplacements(session.pendingMessages, takenInQueue);
@@ -1936,7 +1956,9 @@ export async function* createRuntimeMessageGenerator({
       // A restored input the provider already took, or another turn holds, never goes out twice. A composed atom
       // gives back only the inputs still owed, in their order; the next pass composes them again. A replay the host
       // marked, with the attempt nonce of the turn that holds or took the input, is the same delivery.
-      const restartTaken = cancelled ? new Map() : reconcileRestartInputs(session, deliverable, arrivedAs);
+      const restartTaken = cancelled
+        ? new Map()
+        : checkOwnership(() => reconcileRestartInputs(session, deliverable, arrivedAs), promptTransform);
       if (restartTaken.size) {
         recordRestartInputDropped(session, sessionName, restartTaken, "handoff");
         session.pendingMessages = applyRestartReplacements(session.pendingMessages, restartTaken);

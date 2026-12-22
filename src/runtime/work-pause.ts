@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import { restartLedgerDelivered } from "./start-admission-inbox.js";
+import { isRestartHandoffTaken } from "./restart-handoff.js";
 import { logger } from "../utils/logger.js";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
 import { RecoveryTargetChanged, isRetryableStartRefusal } from "./start-admission.js";
@@ -311,13 +313,27 @@ function transferPausedRestartInputs(epoch: string, key: string): void {
       const id = atom?.pendingId;
       if (
         !id ||
-        atom.credentialDeadline === undefined ||
         !atom.launchPrompt ||
         atom.restartTarget?.sessionKey !== key ||
         atom.restartTarget.createdAt !== session.created_at ||
         (snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt))
       )
         continue;
+      // Ordinary inputs have no credential deadline. The publication is
+      // already durable, so transfer their ownership before the wake ACK.
+      // Bootstrap inputs have their own admission and validation protocol.
+      if (atom.credentialDeadline === undefined && !atom.restartReceipt) {
+        if (atom.bootstrapInput || atom.retainedSupplement) continue;
+        transferOrdinaryRestart(
+          key,
+          epoch,
+          atom,
+          snapshotAttempted(atom, active.has(id), snapshot.metadata?.currentTurnHandedOff),
+          atom.restartTarget.createdAt,
+          snapshot.sessionName !== session.name,
+        );
+        continue;
+      }
       // The generator and pause must compete for the same uncommitted
       // receipt even if another shutdown saved this copy in a later epoch.
       if (!atom.restartReceipt || atom.restartReceipt.committed) atom.restartReceipt = { epoch, key, id };
@@ -331,6 +347,52 @@ function transferPausedRestartInputs(epoch: string, key: string): void {
       );
     }
   }).immediate();
+}
+
+// Call under the same write transaction as storeInput. Transferring
+// ownership is not a provider event. A folded body can include inputs
+// already consumed by another copy, so keep only the original owed parts.
+function transferOrdinaryRestart(
+  key: string,
+  publishedEpoch: string | undefined,
+  carrier: RuntimeUserMessage,
+  attempted: boolean,
+  createdAt?: number,
+  renamed = false,
+): void {
+  for (const part of carrier.foldedFrom?.length ? carrier.foldedFrom : [carrier]) {
+    const id = part.pendingId;
+    const prompt = part.launchPrompt;
+    const target = prompt?.[recoveryTarget] ?? part.restartTarget;
+    if (
+      !id ||
+      !prompt ||
+      part.bootstrapInput ||
+      part.retainedSupplement ||
+      (target && (target.sessionKey !== key || (createdAt !== undefined && target.createdAt !== createdAt))) ||
+      (renamed && isBoundToSessionName(prompt))
+    )
+      continue;
+    // A new snapshot republishes all parts under one epoch. In a live
+    // fold the restored parts keep their own epochs and fresh ones have none.
+    const epoch = publishedEpoch ?? part.restartEpoch;
+    if (epoch) {
+      if (
+        isRestartHandoffTaken(key, id, { restartEpoch: epoch, replay: false, attempt: part.restartAttempt }) ||
+        restartLedgerDelivered({ sessionKey: key, restartEpoch: epoch, pendingId: id })
+      )
+        continue;
+      if (!dbTryClaimRestartHeldInput({ epoch, key, id })) continue;
+    }
+    storeTransferredAtom(
+      key,
+      part,
+      attempted || !!carrier.replay || !!carrier.yieldedRequest || (part !== carrier && stashedAttempted(part)),
+      blockingPause(key, prompt)?.id ?? null,
+      undefined,
+      target?.createdAt ?? createdAt,
+    );
+  }
 }
 
 // An unblocked successor recovered from an otherwise paused snapshot has no pause id.
@@ -388,10 +450,19 @@ function storeInput(
     );
 }
 
-// A retry schedule represents the next logical attempt. The previous client id
-// only groups its inputs and is replaced by the generator at provider handoff.
+function hasOrdinaryRestartInput(atom: RuntimeUserMessage): boolean {
+  return (
+    !atom.restartReceipt &&
+    !atom.bootstrapInput &&
+    !!atom.launchPrompt &&
+    !!atom.pendingId &&
+    (!!atom.restartEpoch || !!atom.foldedFrom?.some((part) => part.restartEpoch))
+  );
+}
+
 export function holdPausedAtom(key: string, atom: RuntimeUserMessage, attempted = false): boolean {
-  if (!atom.restartReceipt || atom.restartReceipt.committed) return transferAtom(key, atom, attempted, "blocked");
+  if (!hasOrdinaryRestartInput(atom) && (!atom.restartReceipt || atom.restartReceipt.committed))
+    return transferAtom(key, atom, attempted, "blocked");
   if (!blockingPause(key, atom.launchPrompt ?? { prompt: atom.message.content })) return false;
   return getDb()
     .transaction(() => transferAtom(key, atom, attempted, "blocked"))
@@ -419,6 +490,31 @@ function transferAtom(
     // handoff commits this receipt, the saved attempt classification wins.
     attempted = receipt.attempted ?? attempted;
   }
+  if (hasOrdinaryRestartInput(atom)) {
+    transferOrdinaryRestart(
+      key,
+      undefined,
+      atom,
+      attempted,
+      prompt[recoveryTarget]?.createdAt ?? atom.restartTarget?.createdAt ?? originalCreatedAt,
+    );
+    return true;
+  }
+  storeTransferredAtom(key, atom, attempted, pause?.id ?? null, fallback, originalCreatedAt);
+  return true;
+}
+
+function storeTransferredAtom(
+  key: string,
+  atom: RuntimeUserMessage,
+  attempted: boolean,
+  pauseId: string | null,
+  fallback?: string,
+  originalCreatedAt?: number,
+): void {
+  const prompt = atom.launchPrompt ?? { prompt: atom.message.content };
+  // A retry schedule represents the next logical attempt. The previous client id
+  // only groups its inputs and is replaced by the generator at provider handoff.
   const retry =
     atom.pendingId &&
     !atom.replay &&
@@ -426,13 +522,12 @@ function transferAtom(
     isScheduledProviderCapacityRetry(atom.providerCapacityRetry)
       ? { pendingId: atom.pendingId, clientMessageId: atom.clientMessageId, state: atom.providerCapacityRetry }
       : undefined;
-  storeInput(key, retry ? { ...prompt, _workRetry: retry } : prompt, pause?.id ?? null, {
+  storeInput(key, retry ? { ...prompt, _workRetry: retry } : prompt, pauseId, {
     admitted: true,
     attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
     receipt: atom.pendingId ?? fallback,
     originalCreatedAt,
   });
-  return true;
 }
 
 // Transfer before releasing the slot. No later user prompt is needed to pick up

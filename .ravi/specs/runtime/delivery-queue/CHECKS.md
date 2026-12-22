@@ -116,6 +116,7 @@ Run the focused work-pause, delivery-queue and start-admission-resume tests in C
 - In the lifecycle tests, redeliver one child instruction twice and race two drains. Require one dispatch after release and zero before.
 - In the dispatcher tests, fail a child write after stopping the parent, enqueue new parent work and retry the control. Check debounce, deferred, stashed and active inputs.
 - In the work pause tests, boot twice with mixed pending and attempted inputs, release and boot again. Count deliveries and local records. Repeat the verified owner's release in another DM on the same session and require refusal.
+- Mix a pending credential receipt with a folded ordinary group containing one consumed part and one owed part. Refuse the second write, verify full rollback and retry. After release, repeat the wake and queue a late copy beside fresh work. Only the owed part, credential input and fresh work may be read, once each. Check transfer claims separately from provider receipts.
 - In the adapter tests, check standalone text, an unprocessed attachment and a media caption.
 
 - Pause both sides of a directed instruction, release only the receiver and race drains. Require zero delivery until the sender is released.

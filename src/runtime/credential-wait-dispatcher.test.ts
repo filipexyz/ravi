@@ -5551,6 +5551,175 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  it("CONC-B1 transfers only the owed part of a published group and fences a late copy", async () => {
+    const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+    const { wake, epoch, id: heldId } = await publishedHold("stable");
+    const [held] = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
+    const input = (body: string): RuntimeUserMessage => ({
+      ...createQueuedRuntimeUserMessage(steeringPrompt(body)),
+      restartTarget: held!.restartTarget,
+    });
+    const spent = input("consumed");
+    const owed = input("still owed");
+    const group = mergeRuntimeSteeringCohort([spent, owed], owed);
+    const replay = { ...input("replay"), replay: true };
+    const attempted = { ...input("attempted"), clientMessageId: "already handed off" };
+    const ledger = (pendingId: string) => ({ sessionKey: SESSION_KEY, restartEpoch: epoch, pendingId });
+    commitRestartLedgerReceipts([ledger(spent.pendingId!)]);
+    const items = [held, group, replay, attempted];
+    getDb()
+      .query(
+        "UPDATE daemon_restart_session_snapshots SET pending_messages_json=?,pending_message_count=? WHERE restart_epoch=? AND session_key=?",
+      )
+      .run(JSON.stringify(items), items.length, epoch, SESSION_KEY);
+    const dispatcher = dispatcherForRecovery();
+    const { send, msg, sub } = liveIntake(dispatcher);
+    const paused = applyWorkControl(SESSION_KEY, "owner", "pause-group", "!pause");
+    const seen = releasedTexts();
+    const stored = () =>
+      getDb()
+        .query(
+          "SELECT state,json_extract(payload,'$.prompt') AS body FROM work_pause_inputs WHERE admitted=1 ORDER BY rowid",
+        )
+        .all();
+    try {
+      // Fail after the credential claim. Both ownership domains must roll back.
+      getDb().exec(`CREATE TEMP TRIGGER refuse_input BEFORE INSERT ON work_pause_inputs
+        WHEN json_extract(NEW.payload,'$.prompt')='still owed' BEGIN SELECT RAISE(ABORT,'database or disk is full'); END`);
+      await send(wake);
+      expect(msg.ack).not.toHaveBeenCalled();
+      expect(stored()).toEqual([]);
+      expect(claimed(epoch)).toEqual([]);
+      clearPauseFaults();
+      await sub["drainReleased"]();
+      msg.info.streamSequence++;
+      await send(wake);
+      expect(msg.ack).toHaveBeenCalledTimes(2);
+      expect(msg.nak).not.toHaveBeenCalled();
+      expect(stored()).toEqual([
+        { body: held!.launchPrompt!.prompt, state: "waiting" },
+        { body: "still owed", state: "waiting" },
+        { body: "replay", state: "recorded" },
+        { body: "attempted", state: "recorded" },
+      ]);
+      expect(claimed(epoch)).toEqual([heldId, owed.pendingId, replay.pendingId, attempted.pendingId]);
+      expect(restartLedgerDelivered(ledger(spent.pendingId!))).toBeTrue();
+      expect(restartLedgerDelivered(ledger(owed.pendingId!))).toBeFalse();
+      expect(restartLedgerDelivered(ledger(heldId))).toBeFalse();
+      expect(applyWorkControl(SESSION_KEY, "owner", "resume-group", "!resume " + paused.id).resumed).toBeTrue();
+      await sub["drainReleased"]();
+      await sub["drainReleased"]();
+      expect(seen).toEqual(["main/held-original", "main/still owed"]);
+      expect(dispatcher["prepareDaemonRestartResumePrompt"]("main", structuredClone(wake), null)).toBeNull();
+      const independent = input("new input");
+      const copy = { ...owed, restartEpoch: epoch };
+      const session = existingConsumer([copy, independent]);
+      const generator = createRuntimeMessageGenerator({ sessionName: "main", session, stashedMessages: new Map() });
+      try {
+        expect((await generator.next()).value?.message.content).toBe("new input");
+        expect(session.currentTurnPendingIds).toEqual([independent.pendingId!]);
+        session.onTurnComplete?.();
+      } finally {
+        await generator.return(undefined);
+      }
+    } finally {
+      clearPauseFaults();
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("SEC-N24 keeps a consumed ordinary copy out of a live pause", async () => {
+    const { holdPausedAtom } = await import("./work-pause.js");
+    const { epoch } = await publishedHold("stable");
+    const atom = createQueuedRuntimeUserMessage({ prompt: "already consumed" });
+    atom.restartEpoch = epoch;
+    const input = { sessionKey: SESSION_KEY, restartEpoch: epoch, pendingId: atom.pendingId! };
+    registerRestartHandoff(SESSION_KEY, atom.pendingId!, epoch);
+    settleRestartHandoffs(SESSION_KEY, [atom.pendingId]);
+    expect(restartLedgerDelivered(input)).toBeTrue();
+    // Confirmation also survives the end of a turn in this process when
+    // SQLite refused its provider receipt. Use two copies of that attempt.
+    const handoff = await import("./restart-handoff.js");
+    const confirmed = createQueuedRuntimeUserMessage({ prompt: "confirmed in memory" });
+    confirmed.restartEpoch = epoch;
+    confirmed.restartAttempt = "confirmed";
+    registerRestartHandoff(SESSION_KEY, confirmed.pendingId!, epoch);
+    const ids = [confirmed.pendingId];
+    const turn = {
+      sessionKey: SESSION_KEY,
+      restartReceiptPendingIds: ids,
+      restartReceiptAttempt: confirmed.restartAttempt,
+    };
+    handoff.claimRestartHandoffs(SESSION_KEY, ids, turn, confirmed.restartAttempt);
+    getDb().exec(`CREATE TEMP TRIGGER refuse_event BEFORE INSERT ON inbox_item_events
+      WHEN NEW.event_type = 'bootstrap_restart_yielded' BEGIN SELECT RAISE(ABORT, 'write refused'); END`);
+    try {
+      handoff.acknowledgeRestartHandoffs(turn);
+    } finally {
+      getDb().exec("DROP TRIGGER refuse_event");
+      handoff.releaseRestartHandoffs(SESSION_KEY, ids, turn);
+    }
+    expect(restartLedgerDelivered({ ...input, pendingId: confirmed.pendingId! })).toBeFalse();
+    applyWorkControl(SESSION_KEY, "owner", "live", "!pause");
+    for (const copy of [atom, { ...atom }, confirmed, { ...confirmed }])
+      expect(holdPausedAtom(SESSION_KEY, copy)).toBeTrue();
+    expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([]);
+    expect(claimed(epoch)).toEqual([]);
+  });
+
+  it("COR-N13 filters the renamed stash by the original owner's consumption", async () => {
+    const { recoveryTarget } = await import("./message-types.js");
+    const dispatcher = dispatcherForRecovery();
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    const atom = createQueuedRuntimeUserMessage({
+      prompt: "spent",
+      [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+    });
+    const fresh = createQueuedRuntimeUserMessage({
+      prompt: "new",
+      [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+    });
+    atom.restartEpoch = "previous";
+    registerRestartHandoff(SESSION_KEY, atom.pendingId!, atom.restartEpoch);
+    settleRestartHandoffs(SESSION_KEY, [atom.pendingId]);
+    dispatcher.stashedMessages.set("main", [atom, fresh]);
+    changeOwner("reuse");
+    const restart = { restartEpoch: "renamed-stash", reason: "planned" };
+    try {
+      dbUpsertDaemonRestartEpoch({ ...restart, createdAt: Date.now() });
+      dispatcher.recordDaemonRestartSnapshot(restart);
+      const saved = dbGetDaemonRestartPendingMessages(restart.restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
+      expect(saved.map((m) => m.message.content)).toEqual(["new"]);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("COR-N13 partitions a foreign duplicate before deduplicating the stash", async () => {
+    const { recoveryTarget } = await import("./message-types.js");
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    const mine = createQueuedRuntimeUserMessage({
+      prompt: "mine",
+      [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+    });
+    const foreign = createQueuedRuntimeUserMessage({
+      prompt: "foreign",
+      [recoveryTarget]: { sessionKey: "another", createdAt },
+    });
+    foreign.pendingId = mine.pendingId;
+    mine.restartEpoch = foreign.restartEpoch = "partition";
+    const stash = new Map([["main", [foreign, mine]]]);
+    const session = existingConsumer();
+    const generator = createRuntimeMessageGenerator({ sessionName: "main", session, stashedMessages: stash });
+    try {
+      expect((await generator.next()).value?.message.content).toBe("mine");
+      expect(stash.get("main")).toEqual([foreign]);
+      session.onTurnComplete?.();
+    } finally {
+      await generator.return(undefined);
+    }
+  });
+
   it("SEC-N18 paused boot keeps the saved generation and rejects a foreign key", async () => {
     const { markUnhandedAfterFailure } = await import("./host-session.js");
     const { reconcilePausedSnapshot, drainReleasedWork } = await import("./work-pause.js");
@@ -5985,6 +6154,7 @@ describe("recovery admission under contention", () => {
             }
             if (blocked && !published) dispatcher["releaseRuntimeSessionStartReservation"]("busy");
             const deliveries: Array<(typeof receipts)[number]["msg"]> = [];
+            let publishedWake: RuntimeLaunchPrompt | undefined;
             if (reboot) {
               expect(dispatcher["capacityBlockedRestarts"].has("moved")).toBeTrue();
               const restart = { restartEpoch: "blocked-boot", reason: "planned" };
@@ -6030,6 +6200,7 @@ describe("recovery admission under contention", () => {
               if (published) {
                 expect(savedSecond.credentialDeadline).toBeUndefined();
                 expect(sent).toHaveLength(1);
+                publishedWake = structuredClone(sent[0]!);
                 expect(dbHasDaemonRestartResumeDelivery(restart.restartEpoch, SESSION_KEY)).toBeTrue();
                 const ledger = { sessionKey: SESSION_KEY, restartEpoch: restart.restartEpoch, pendingId: secondId! };
                 expect(restartLedgerDelivered(ledger)).toBeFalse();
@@ -6127,7 +6298,11 @@ describe("recovery admission under contention", () => {
                 .map((row) => row.state)
                 .join(",")} bodies=${markers().join(",")}`;
               expect(result).toBe("B=waiting->accepted bodies=held-original,held-second");
-              if (published) expect(claimed("blocked-boot")).toEqual([secondId!]);
+              if (published) {
+                expect(claimed("blocked-boot")).toEqual([secondId!]);
+                // Replan a fresh transport copy after release, without intake receipt deduplication.
+                expect(dispatcher["prepareDaemonRestartResumePrompt"]("moved", publishedWake!, null)).toBeNull();
+              }
               expect(blockedTarget).toEqual({ sessionKey: owner.session_key, createdAt: owner.session_created_at });
               expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
               expect(dispatcher.pendingStartSessions.size).toBe(0);
@@ -6932,6 +7107,12 @@ describe("recovery admission under contention", () => {
       const { wake, epoch, id } = await publishedHold();
       const dispatcher = dispatcherForRecovery();
       const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      // A provider event can only settle ordinary registrations. A held
+      // input must still use its original claim, never the ordinary ledger.
+      if (phase === "inherited") {
+        settleRestartHandoffs(SESSION_KEY, [id]);
+        expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch: epoch, pendingId: id })).toBeFalse();
+      }
       const receipt = atom.restartReceipt!;
       const sibling = createQueuedRuntimeUserMessage({ prompt: "unspent sibling" });
       const duplicate = phase === "duplicate" || phase === "inherited";
@@ -6960,6 +7141,7 @@ describe("recovery admission under contention", () => {
         expect(prepared).toEqual([ids]);
         expect("error" in result).toEqual(false);
         if ("error" in result) throw result.error;
+        expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch: epoch, pendingId: id })).toBeFalse();
         expect(claimed(epoch)).toEqual([id]);
         if (phase === "handoff") {
           expect(result.done).toBeTrue();
@@ -9179,6 +9361,62 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "published-ordinary",
+        "work-pause",
+        "if (atom.credentialDeadline === undefined && !atom.restartReceipt) {",
+        "if (atom.credentialDeadline === undefined && !atom.restartReceipt) { continue;",
+        "CONC-B1 pause after publication — published repair",
+        "toHaveBeenCalled",
+      ],
+      [
+        "published-consumed",
+        "work-pause",
+        "restartLedgerDelivered({ sessionKey: key, restartEpoch: epoch, pendingId: id })",
+        "false",
+        "CONC-B1 transfers only the owed part",
+        "toEqual",
+      ],
+      [
+        "published-redelivery",
+        "session-dispatcher",
+        "transferred.has(pendingId) ||",
+        "",
+        "CONC-B1 pause after publication — published repair",
+        "toBeNull",
+      ],
+      [
+        "published-queued",
+        "delivery-queue",
+        "dbRestartHeldInputClaimed({ epoch: message.restartEpoch, key, id })",
+        "false",
+        "CONC-B1 transfers only the owed part",
+        "toBe",
+      ],
+      [
+        "owned-stash",
+        "session-dispatcher",
+        "owedRestartAtoms(snapshot.sessionKey, owned)",
+        'owedRestartAtoms("agent:main:other", owned)',
+        "COR-N13 filters the renamed stash",
+        "toEqual",
+      ],
+      [
+        "owned-before-dedup",
+        "delivery-queue",
+        "withoutRepeatedRestartInputs(owned)",
+        "withoutRepeatedRestartInputs(stashed)",
+        "COR-N13 partitions a foreign duplicate",
+        'Received: "foreign"',
+      ],
+      [
+        "credential-not-ledger",
+        "session-dispatcher",
+        "if (!binding?.dependency && !message.restartReceipt) {",
+        "if (!binding?.dependency) {",
+        "COR-N2 checks restart ownership — inherited",
+        "toBeFalse",
+      ],
       [
         "renamed-live",
         "session-dispatcher",
