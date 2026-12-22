@@ -1110,6 +1110,10 @@ export function removeUnreadableLoginOnLogout(
   env: NodeJS.ProcessEnv = process.env,
 ): "removed" | "nothing-removed" | "readable-now" {
   return underStoreLock(env, "nothing was removed.", (lock) => {
+    // An old credentials file that cannot be read is the error the operator can act on (its mode, its content): it is raised here,
+    // under the lock this call already holds, instead of letting each read below wait for a second grip on the same lock and then
+    // report a change that never happened. Nothing is removed on that evidence.
+    migrateLegacyCloudAuthStore(env, true);
     let selected: string | null;
     try {
       selected = readSelectedCloudAuthUserIdStrict(env);

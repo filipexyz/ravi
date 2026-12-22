@@ -4198,6 +4198,31 @@ esac
         expect(readFileSync(secretCopy("_legacy"), "utf8")).toContain("refresh-a");
       }, 60_000);
 
+      // SEG-N1 of 7c2a532: a SELECTED valid login and an old credentials file that cannot be read.
+      test("SEG-N1 of 7c2a532 (a valid selected login and an old credentials file that cannot be read): the logout stops at once with the error of the file, removes nothing, and never waits for its own lock", async () => {
+        writeCloudCredentials({
+          ...versioned("refresh-x", 3),
+          user: { id: "user-x", email: "x@example.test" },
+          loginId: "login-x",
+        } as CloudCredentials);
+        mkdirSync(dirname(getCloudCredentialsPath()), { recursive: true, mode: 0o700 });
+        writeFileSync(getCloudCredentialsPath(), "{broken", { mode: 0o644 });
+        const ok = { logout: async () => ({ success: true }) } as unknown as ConsoleApiClient;
+        const started = Date.now();
+        let failure: unknown = null;
+        try {
+          await logoutWith(ok);
+        } catch (error) {
+          failure = error;
+        }
+        const elapsed = Date.now() - started;
+        // The cause the operator can act on, not "run it again".
+        expect(String(failure)).not.toContain("changed while it was being logged out");
+        expect(String(failure)).toMatch(/credentials|mode|invalid/i);
+        expect(elapsed).toBeLessThan(3_000);
+        expect(readFileSync(secretCopy("user-x"), "utf8")).toContain("refresh-x");
+      }, 60_000);
+
       // CX-B23 of fdb1039: what is removed is decided under the lock, after the failed read, from what is saved NOW.
       test("CX-B23 (a login another terminal saved after the failed read): it reads now, so nothing is removed and the command says to run it again", () => {
         selectOtherAccount();
