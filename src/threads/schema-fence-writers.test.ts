@@ -398,11 +398,17 @@ function audit(file: string, text: string, tables: Set<string>): Finding[] {
   return findings;
 }
 
+const CONSOLE_APP_PREFIX = "apps/console/";
+
 function isProductionSource(file: string): boolean {
   // Tests cannot write live state; vendored dependencies and build output are
   // not owned source. All other JS/TS, including scripts, packages and generated
   // source, is discovered regardless of its directory or current writer names.
+  // The one exception is the Console app in apps/console: a separate package with
+  // its own Postgres database, which never opens Ravi's SQLite state, so its SQL
+  // names its own tables. Only that exact prefix is left out.
   return (
+    !file.startsWith(CONSOLE_APP_PREFIX) &&
     /\.[cm]?[jt]sx?$/.test(file) &&
     !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(file) &&
     !/\.d\.[cm]?ts$/.test(file) &&
@@ -492,6 +498,21 @@ describe("thread fence writer coverage", () => {
       audit("scripts/tool.ts", `const table="sessions"; db.exec(\`UPDATE \${table} AS t SET title=?\`);`, tables),
     ).toEqual([]);
     for (const file of ["scripts/new-store.ts", "packages/future/store.js", "bin/new-store.mjs"]) {
+      expect(isProductionSource(file)).toBe(true);
+      expect(audit(file, 'db.exec("UPDATE threads AS t SET title=?");', tables).length).toBeGreaterThan(0);
+    }
+  });
+
+  it("leaves out only the Console app in apps/console, which has its own Postgres database", () => {
+    for (const file of ["apps/console/src/server/admin/projects.ts", "apps/console/workers/mcp/src/index.ts"]) {
+      expect(isProductionSource(file)).toBe(false);
+    }
+    for (const file of [
+      "apps/other/store.ts",
+      "apps/consoles/store.ts",
+      "src/apps/console/store.ts",
+      "apps/store.ts",
+    ]) {
       expect(isProductionSource(file)).toBe(true);
       expect(audit(file, 'db.exec("UPDATE threads AS t SET title=?");', tables).length).toBeGreaterThan(0);
     }
