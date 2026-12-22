@@ -6,6 +6,7 @@
  */
 import { appendFileSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runSecretHelperForTests } from "../secret-backends.js";
 import { acquireStoreWriteLock, writeCloudCredentials } from "../storage.js";
 import type { CloudCredentials } from "../types.js";
 
@@ -21,7 +22,15 @@ function sleep(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-if (role === "C") {
+if (role === "R") {
+  // Starts a secret-store helper under a lock the test describes in the environment, and says what became of it.
+  const result = runSecretHelperForTests(
+    { lockDir: process.env.RAVI_TEST_LOCK_DIR ?? "", nonce: process.env.RAVI_TEST_LOCK_NONCE ?? "" },
+    process.env.RAVI_TEST_HELPER_COMMAND ?? "",
+    JSON.parse(process.env.RAVI_TEST_HELPER_ARGS ?? "[]") as string[],
+  );
+  writeFileSync(join(dir, "R-status"), String(result.status));
+} else if (role === "C") {
   // A probe of mutual exclusion: inside the lock it makes its own marker, and finding another process's marker is a
   // violation. Many of these run at once; `violations` must stay absent.
   const iterations = Number(process.env.RAVI_TEST_ITERATIONS ?? "5");

@@ -125,8 +125,6 @@ const STORE_WRITE_LOCK_ORPHAN_MS = 2_000;
 const STORE_LOCK_LEFTOVER_MS = 60 * 60_000;
 /** Two readings of one process start (a recorded one and the system's) closer than this are the same process. */
 const PROCESS_START_TOLERANCE_MS = 10_000;
-/** The recorded registration time of a secret helper and its start as the system reads it differ by less than this. */
-const HELPER_START_TOLERANCE_MS = 3_000;
 /** Test knob: how long to wait for the lock, in ms. */
 export const STORE_WRITE_LOCK_WAIT_ENV = "RAVI_CLOUD_AUTH_LOCK_WAIT_MS";
 
@@ -249,40 +247,89 @@ function breakStoreLock(lockDir: string, observedNonce: string | null): boolean 
   }
 }
 
+/** Test knob: "unavailable" makes the question "who holds this file open" unanswerable, as on a machine with no way to ask. */
+export const HELPER_PROBE_ENV = "RAVI_CLOUD_AUTH_HOLDER_PROBE";
+
 /**
- * Ends the helper a dead holder left running (a keychain or Secret Service write that was waiting for a prompt): it would
- * store its payload later, over a login written since. Read from the dead holder's lock, BEFORE the lock changes hands,
- * and confirmed gone before it does. The helper's shell recorded "pid start" when it registered; a process is signalled
- * only if it is a secret helper (or the shell about to become one) AND its start is the recorded one: another process that
- * got the pid later, even one of the same name, started at another time and is never touched. Returns false when a helper
- * was found and could not be confirmed gone (the lock then stays where it is).
+ * The processes that hold this file open, or null when that cannot be told here. A secret-store helper is started with the
+ * registration file of its lock open (its descriptor 3), so this is exactly the helpers of that lock: a process that only
+ * has a pid that was theirs is not in it, and nothing about time or names is compared.
  */
-function endOrphanedBackendChild(childFile: string): boolean {
-  let recorded: { pid: number; registeredAt: number } | null = null;
+function processesHolding(file: string, env: NodeJS.ProcessEnv): number[] | null {
+  if (env[HELPER_PROBE_ENV] === "unavailable") return null;
+  let target: string;
   try {
-    const [pidText, atText] = readFileSync(childFile, "utf8").trim().split(" ");
-    const pid = Number(pidText);
-    const registeredAt = Number(atText) * 1000;
-    if (Number.isInteger(pid) && pid > 1 && Number.isFinite(registeredAt)) recorded = { pid, registeredAt };
+    const info = statSync(file);
+    target = `${info.dev}:${info.ino}`;
   } catch {
-    // no-cause: no helper was registered (no file): nothing was left running.
+    // no-cause: there is no registration file: no helper was ever started under that lock.
+    return [];
+  }
+  if (existsSync("/proc/self/fd")) {
+    const holders: number[] = [];
+    for (const entry of readdirSync("/proc")) {
+      const pid = Number(entry);
+      if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue;
+      try {
+        for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+          const info = statSync(`/proc/${pid}/fd/${fd}`);
+          if (`${info.dev}:${info.ino}` === target) {
+            holders.push(pid);
+            break;
+          }
+        }
+      } catch {
+        // no-cause: a process we may not look into (or one that just ended) is not a helper of ours.
+      }
+    }
+    return holders;
+  }
+  const result = spawnSync("lsof", ["-t", "--", file], { encoding: "utf8", timeout: 3_000, env: process.env });
+  // lsof exits 1 with no output when nothing holds the file; anything else that is not a clean answer is "cannot tell".
+  if (result.error || (result.status !== 0 && result.status !== 1)) return null;
+  return result.stdout
+    .split(/\s+/)
+    .map(Number)
+    .filter((pid) => Number.isInteger(pid) && pid > 1 && pid !== process.pid);
+}
+
+/**
+ * Ends the secret-store helpers that a dead holder's lock left running (a write waiting on a prompt would store its payload
+ * later, over a login written since), for every lock that was broken. Done by whoever now holds the lock, before it returns
+ * it to its caller. Only the processes that hold the registration file of such a lock are signalled; when who holds it
+ * cannot be told, or an end cannot be confirmed, nothing is signalled that is not proven and the lock is not handed on
+ * (returns false).
+ */
+function settleBrokenHolders(authDir: string, env: NodeJS.ProcessEnv): boolean {
+  let names: string[];
+  try {
+    names = readdirSync(authDir).filter((name) => name.startsWith(`${STORE_WRITE_LOCK}.dead.`));
+  } catch {
+    // no-cause: no state directory to look in: nothing was broken.
     return true;
   }
-  if (!recorded || !processIsAlive(recorded.pid)) return true;
-  const command =
-    spawnSync("ps", ["-o", "command=", "-p", String(recorded.pid)], { encoding: "utf8", timeout: 2_000 }).stdout ?? "";
-  if (!/\b(security|secret-tool)\b/.test(command)) return true;
-  const startedAt = processStartedAt(recorded.pid);
-  // The start could not be read, or it is not the one recorded: not the helper that was registered. Never signalled.
-  if (startedAt === null || Math.abs(startedAt - recorded.registeredAt) > HELPER_START_TOLERANCE_MS) return true;
-  try {
-    process.kill(recorded.pid, "SIGKILL");
-  } catch {
-    // no-cause: it ended on its own between the check and the signal; the confirmation below decides.
+  for (const name of names) {
+    const registration = join(authDir, name, "helper");
+    if (!existsSync(registration)) continue;
+    const holders = processesHolding(registration, env);
+    if (holders === null) return false;
+    for (const pid of holders) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // no-cause: it ended on its own between the lookup and the signal; the confirmation below decides.
+      }
+    }
+    const until = Date.now() + 2_000;
+    let remaining = holders;
+    while (remaining.length > 0 && Date.now() < until) {
+      sleepSync(20);
+      remaining = remaining.filter((pid) => processIsAlive(pid));
+    }
+    if (remaining.length > 0) return false;
+    rmSync(registration, { force: true });
   }
-  const until = Date.now() + 2_000;
-  while (processIsAlive(recorded.pid) && Date.now() < until) sleepSync(20);
-  return !processIsAlive(recorded.pid);
+  return true;
 }
 
 /** Tests only: one breaker's attempt to break the lock it observed (by the nonce it saw). */
@@ -371,19 +418,12 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
       const inTheWay = breakableStoreLock(lockDir);
       // A lock that is in the way and cannot be broken (or whose break did not go through) is waited for until the
       // deadline: a failing break never turns the loop into a spin.
-      // A dead holder's helper is ended and confirmed gone BEFORE its lock changes hands (nobody can take the lock, and so
-      // nobody can write a newer login for the helper's late answer to land on, while it is still alive).
-      if (inTheWay.breakable && inTheWay.nonce && !endOrphanedBackendChild(join(lockDir, "child"))) {
-        if (Date.now() >= deadline) return null;
-        sleepSync(15);
-        continue;
-      }
       if (inTheWay.breakable && breakStoreLock(lockDir, inTheWay.nonce)) continue;
       if (Date.now() >= deadline) return null;
       sleepSync(15);
       continue;
     }
-    return {
+    const lock: StoreWriteLock = {
       nonce,
       release: () => {
         // Only the owner removes it: a lock broken as stale and taken by somebody else is not ours any more. It goes away
@@ -401,6 +441,16 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
       },
       stillMine: () => readLockOwner(lockDir)?.nonce === nonce,
     };
+    // A holder that died may have left a secret-store helper behind: it is ended, and confirmed gone, while this lock is
+    // held and before it goes to the caller (nobody writes a newer login for a helper's late answer to land on). If that
+    // cannot be proven the lock is given back and the wait goes on to the deadline.
+    if (!settleBrokenHolders(authDir, env)) {
+      lock.release();
+      if (Date.now() >= deadline) return null;
+      sleepSync(50);
+      continue;
+    }
+    return lock;
   }
 }
 

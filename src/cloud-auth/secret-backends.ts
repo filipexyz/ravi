@@ -1,5 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { CloudAuthError } from "./errors.js";
 import type { CloudAuthBackendName } from "./types.js";
@@ -216,10 +226,11 @@ function defaultCommandExists(command: string): boolean {
 
 /**
  * The lock a secret-store helper runs under: its directory and the nonce of its holder. While it is set, a helper that
- * writes a secret is started by a small shell that (1) checks the lock is still its holder's, (2) records its own pid and
- * start time in the lock directory, (3) checks again, and only then REPLACES itself by the helper (`exec`). So a helper
- * never starts under a lock that is no longer its holder's, and one that outlives a dead holder is always registered where
- * whoever breaks that lock will find it (and end it before the lock changes hands).
+ * writes a secret is started with an open file of the lock directory handed to it as an extra descriptor. The helper
+ * carries it from the moment it exists, through any prompt, until it ends: whoever finds the lock of a holder that died
+ * can tell, by who holds that file open, exactly which processes are the helper (a process that merely got the pid later
+ * does not hold it), and end them before anything else is written. There is no pid or start time to compare and no shell
+ * in between: the registration cannot be missing for a helper that was started.
  */
 let helperLock: { lockDir: string; nonce: string } | null = null;
 
@@ -233,17 +244,28 @@ export function withBackendHelperLock<T>(lock: { lockDir: string; nonce: string 
   }
 }
 
-/** The status a registered helper's shell exits with when the lock is not its holder's: the helper never started. */
+/** The status of a helper that was not started because the lock is no longer its holder's. */
 export const HELPER_LOCK_LOST_STATUS = 111;
+/** The file of a lock directory the helper holds open. */
+export const HELPER_REGISTRATION_FILE = "helper";
+/** Test knob: a file path; the helper start waits there (after the registration is open, before the last check). */
+export const HELPER_BARRIER_ENV = "RAVI_TEST_HELPER_BARRIER";
 
-const HELPER_WRAPPER = [
-  'd="$1"; n="$2"; shift 2',
-  'mine() { grep -q "\\"nonce\\":\\"$n\\"" "$d/owner" 2>/dev/null; }',
-  `mine || exit ${HELPER_LOCK_LOST_STATUS}`,
-  `printf '%s %s' "$$" "$(date +%s)" > "$d/child" 2>/dev/null || exit ${HELPER_LOCK_LOST_STATUS}`,
-  `mine || exit ${HELPER_LOCK_LOST_STATUS}`,
-  'exec "$@"',
-].join("\n");
+function lockIsStillHolders(lock: { lockDir: string; nonce: string }): boolean {
+  try {
+    const owner = JSON.parse(readFileSync(join(lock.lockDir, "owner"), "utf8")) as { nonce?: unknown };
+    return owner.nonce === lock.nonce;
+  } catch {
+    // no-cause: no readable owner is a lock that is not this holder's.
+    return false;
+  }
+}
+
+const HELPER_LOCK_LOST: CommandResult = {
+  status: HELPER_LOCK_LOST_STATUS,
+  stdout: "",
+  stderr: "the lock is no longer this helper's holder's; the helper was not started",
+};
 
 function defaultRunCommand(
   command: string,
@@ -251,18 +273,37 @@ function defaultRunCommand(
   options: { input?: string; track?: boolean } = {},
 ): CommandResult {
   const lock = options.track ? helperLock : null;
-  const result = lock
-    ? spawnSync("sh", ["-c", HELPER_WRAPPER, "sh", lock.lockDir, lock.nonce, command, ...args], {
-        encoding: "utf8",
-        input: options.input,
-        env: process.env,
-      })
-    : spawnSync(command, args, { encoding: "utf8", input: options.input, env: process.env });
-  return {
-    status: result.status,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-  };
+  if (!lock) {
+    const result = spawnSync(command, args, { encoding: "utf8", input: options.input, env: process.env });
+    return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+  }
+  if (!lockIsStillHolders(lock)) return HELPER_LOCK_LOST;
+  let registration: number;
+  try {
+    registration = openSync(join(lock.lockDir, HELPER_REGISTRATION_FILE), "a", 0o600);
+  } catch {
+    // no-cause: the registration cannot be opened (the lock is gone): the helper is not started.
+    return HELPER_LOCK_LOST;
+  }
+  try {
+    const barrier = process.env[HELPER_BARRIER_ENV];
+    if (barrier) {
+      writeFileSync(`${barrier}.reached`, "1");
+      while (!existsSync(`${barrier}.go`)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    }
+    // The last check, with the registration already open: a lock that moved on since is never written under.
+    if (!lockIsStillHolders(lock)) return HELPER_LOCK_LOST;
+    const result = spawnSync(command, args, {
+      encoding: "utf8",
+      input: options.input,
+      env: process.env,
+      // The registration goes to the helper as its descriptor 3 (and stays open in this process until the helper ends).
+      stdio: ["pipe", "pipe", "pipe", registration],
+    });
+    return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+  } finally {
+    closeSync(registration);
+  }
 }
 
 /** Tests only: runs a helper the way a secret-store write does, under the given lock. */
