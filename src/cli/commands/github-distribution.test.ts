@@ -6,10 +6,12 @@ import {
   chmodSync,
   existsSync,
   cpSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -1567,6 +1569,55 @@ describe("return to a legacy global predecessor", () => {
       expect(bare.status).toBe(1);
       expect(bare.stderr).toContain("esta aprovação não corresponde");
       expect(recoverable(state)?.nonce).toBe(tx.nonce);
+    });
+  }
+
+  // V8: R's --recover --execute with this user's PM2 daemon NOT running. A stand-in `pm2` records every call and answers
+  // like a freshly started, empty daemon would ("[]"): without the guard, R would read it and decide on an empty list.
+  function stateBytes(dir: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    const walk = (d: string) => {
+      for (const name of readdirSync(d)) {
+        const path = join(d, name);
+        const info = lstatSync(path);
+        if (info.isDirectory()) walk(path);
+        else out[path] = `${info.mode}:${info.isSymbolicLink() ? readlinkSync(path) : digest(readFileSync(path))}`;
+      }
+    };
+    walk(dir);
+    return out;
+  }
+  for (const variant of ["PATH repair pending", "ordinary interruption"] as const) {
+    it(`V8 (${variant}): with no PM2 daemon, --recover --execute reads no PM2, decides nothing and changes nothing`, async () => {
+      if (variant === "PATH repair pending") await pathFailedHop();
+      else await legacyReturn({ snapshot: true, noReturn: true });
+      writeFileSync(join(state, ".env"), "NATS_URL=nats://127.0.0.1:14999\n");
+      const bin = join(root, "v8-bin");
+      mkdirSync(bin, { recursive: true });
+      const calls = join(root, "v8-pm2-calls");
+      writeFileSync(join(bin, "pm2"), `#!/bin/sh\necho "$*" >> ${calls}\necho '[]'\n`, { mode: 0o755 });
+      const pm2Home = join(root, "v8-pm2-home"); // no pm2.pid: no daemon
+      mkdirSync(pm2Home, { recursive: true });
+      const before = stateBytes(state);
+      const r = spawnSync(
+        process.execPath,
+        [join(process.cwd(), "scripts/bootstrap-github-release.ts"), "--recover", "--execute"],
+        {
+          env: {
+            PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+            HOME: root,
+            RAVI_STATE_DIR: state,
+            PM2_HOME: pm2Home,
+          },
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("não consegui confirmar");
+      expect(r.stderr).toContain("Nada foi mudado");
+      expect(existsSync(calls)).toBe(false); // PM2 was never called
+      expect(stateBytes(state)).toEqual(before); // journal and state byte for byte
     });
   }
 

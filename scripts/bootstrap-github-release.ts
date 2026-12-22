@@ -148,6 +148,17 @@ function legacyPreview(stateDir: string, tx: NonNullable<ReturnType<typeof recov
   return lines.join("\n");
 }
 
+/** Nothing could be confirmed because PM2 could not be read (or its daemon is not running): nothing was decided. */
+function unconfirmedMessage(pathRepair: boolean, why: string): string {
+  return (
+    (pathRepair
+      ? 'ravi: a migração parou só na troca do "ravi" do PATH, e não consegui confirmar se a versão nova está no ar '
+      : "ravi: não consegui confirmar o que está rodando ") +
+    `(${why}). Nada foi mudado. Restabeleça o PM2 (rode "pm2 ping" e confira "pm2 jlist") e repita a prévia: ` +
+    "bun ravi-bootstrap.js --recover"
+  );
+}
+
 function recoveryRunnerProbe(state: string): RunnerProbe {
   const servers = recoveryBroker(process.env, state);
   return async ({ pid }) => {
@@ -233,11 +244,7 @@ if (import.meta.main) {
               pm2Read = `não consegui ler o PM2 (${(cause as Error).message})`;
             }
           if (pm2Read) {
-            console.error(
-              `ravi: a migração parou só na troca do "ravi" do PATH, e não consegui confirmar se a versão nova está no ar ` +
-                `(${pm2Read}). Nada foi mudado. Restabeleça o PM2 (rode "pm2 ping" e confira "pm2 jlist") e repita a prévia: ` +
-                "bun ravi-bootstrap.js --recover",
-            );
+            console.error(unconfirmedMessage(true, pm2Read));
             console.log(JSON.stringify({ action: "unconfirmed", pair: repair.pair, phase: repair.phase, dryRun: true }));
             process.exit(3);
           }
@@ -266,6 +273,12 @@ if (import.meta.main) {
           "ravi: esta aprovação não corresponde à atualização interrompida de agora (a aprovação muda a cada " +
             `transação). Nada foi mudado. Veja o que será descartado com: bun ravi-bootstrap.js --recover`,
         );
+        process.exit(1);
+      }
+      // V8: like the preview, the execution never reads PM2 (a `pm2 jlist` could start an empty daemon) when this user's
+      // PM2 daemon is not running: nothing is read, decided, locked or written.
+      if (!pm2DaemonAlive(process.env.PM2_HOME || join(homedir(), ".pm2"))) {
+        console.error(unconfirmedMessage(Boolean(pathRepairPending(stateDir)), "o PM2 deste usuário não está no ar"));
         process.exit(1);
       }
       const lock = acquireUpdateSupervisorLock(store.stateDir);
