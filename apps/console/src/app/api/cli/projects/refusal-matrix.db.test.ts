@@ -505,7 +505,8 @@ describeDb("what a caller learns through the CLI routes (real routes, real datab
         }
       }
     }
-  });
+    // Every route, five personas and three states against the real database: well past Bun's 5 s default on a busy runner.
+  }, 60_000);
 
   test("a role that may not manage domains reads the same whatever the project and the site are", async () => {
     const persona = "member with write, no read, no domain management";
