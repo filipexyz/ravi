@@ -2,7 +2,6 @@ import { createHash, randomBytes } from "node:crypto";
 import { restartLedgerDelivered } from "./start-admission-inbox.js";
 import { isRestartHandoffTaken, wasRestartEpochConfirmed } from "./restart-handoff.js";
 import { logger } from "../utils/logger.js";
-import { configStore } from "../config-store.js";
 import { isScheduledProviderCapacityRetry } from "./provider-capacity-retry.js";
 import { RecoveryTargetChanged, isRetryableStartRefusal } from "./start-admission.js";
 import {
@@ -666,11 +665,12 @@ function credentialHold(
 const heldForAnotherAgent = new Set<string>();
 const HELD_FOR_ANOTHER_AGENT_LOG_CAP = 10_000;
 
-function sameAgent(key: string, prompt: RuntimeLaunchPrompt): boolean {
+function sameAgent(key: string, prompt: RuntimeLaunchPrompt, available?: (agentId: string) => boolean): boolean {
   const expected = prompt._workOriginal?.agentId;
   if (!expected) return true;
-  // A removed agent is never replaced by the session's default: the input waits for it (B24 of b3b94e5).
-  if (!configStore.getConfig().agents[expected]) return false;
+  // A removed agent is never replaced by the session's default: the input waits for it (B24 of b3b94e5). The
+  // dispatcher, which owns the agent configuration, says which agents exist.
+  if (available && !available(expected)) return false;
   // The agent the start will run as: the one the prompt names, else the session's (COR-N1 of b3b94e5).
   if (prompt._agentId) return prompt._agentId === expected;
   const row = getDb().query("SELECT agent_id FROM sessions WHERE session_key=?").get(key) as {
@@ -694,6 +694,8 @@ export function pausedRestartEpochsOwed(sessionKey: string): string[] {
 export interface ReleasedWaitExpiry {
   due(name: string, prompt: RuntimeLaunchPrompt, key: string): boolean;
   settle(name: string, prompt: RuntimeLaunchPrompt, key: string): boolean;
+  /** Whether the agent an input was accepted for still exists (B24 of b3b94e5). */
+  agentAvailable?(agentId: string): boolean;
 }
 
 export async function drainReleasedWork(
@@ -734,7 +736,7 @@ export async function drainReleasedWork(
     if (blockingPause(row.session_key, prompt)) continue;
     // An input held for an agent the session no longer runs waits without taking a slot of the page, so a full page
     // of them never hides another session's released input (COR-N2 of 80a90e0).
-    if (!sameAgent(row.session_key, prompt)) {
+    if (!sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))) {
       // A credential wait keeps its own deadline while it waits for its agent: once due it is settled here, never run
       // nor redirected to the session's current agent (N5 of b3b94e5).
       if (
@@ -785,7 +787,7 @@ export async function drainReleasedWork(
         if (sessionKeyForWork(name) !== row.session_key || blockingPause(row.session_key, prompt)) return false;
         // Another agent never takes an input accepted for the original one: it stays waiting, with no release (B24).
         // A due wait is claimed only to be settled, whatever agent the session runs (N5 of b3b94e5).
-        if (!expireOnly && !sameAgent(row.session_key, prompt)) return false;
+        if (!expireOnly && !sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))) return false;
         const changed =
           db
             .query(`UPDATE work_pause_inputs SET state='claimed'
@@ -821,7 +823,7 @@ export async function drainReleasedWork(
       }
       // Checked again after the claim (the claim's lane check runs inside it), then bound to the start's target: every
       // later start check refuses another agent too (B24, SEG-N1 of 80a90e0).
-      if (!sameAgent(row.session_key, prompt)) {
+      if (!sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))) {
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         return;
       }

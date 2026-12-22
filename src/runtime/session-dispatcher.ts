@@ -708,6 +708,11 @@ export class RuntimeSessionDispatcher {
     return atom;
   }
 
+  /** Whether an agent exists in the configuration; a released input never runs as the default in its place (B24). */
+  releasedAgentAvailable(agentId: string): boolean {
+    return Boolean(configStore.getConfig().agents[agentId]);
+  }
+
   /** Whether a released credential wait is past its deadline outside the grace (N5 of b3b94e5); read only. */
   releasedWaitDue(sessionName: string, prompt: RuntimeLaunchPrompt): boolean {
     return this.dueReleasedWait(sessionName, prompt) !== undefined;

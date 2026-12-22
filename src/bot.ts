@@ -124,6 +124,7 @@ export class RaviBot {
       releasedWaitExpiry: {
         due: (name, prompt) => this.sessionDispatcher.releasedWaitDue(name, prompt),
         settle: (name, prompt, key) => this.sessionDispatcher.settleReleasedWait(name, prompt, key),
+        agentAvailable: (agentId) => this.sessionDispatcher.releasedAgentAvailable(agentId),
       },
       // Preserve the exact admitted task envelope. Only the runtime copy carries transport metadata.
       handlePrompt: (sessionName, prompt, receipt, supplement, defer) =>

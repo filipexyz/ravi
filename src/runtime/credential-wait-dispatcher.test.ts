@@ -5259,6 +5259,7 @@ describe("recovery admission under contention", () => {
       releasedWaitExpiry: {
         due: (name, prompt) => dispatcher.releasedWaitDue(name, prompt),
         settle: (name, prompt, key) => dispatcher.settleReleasedWait(name, prompt, key),
+        agentAvailable: (agentId) => dispatcher.releasedAgentAvailable(agentId),
       },
       markConsumerReady: () => {},
       startCapacityRetryDelaysMs: [],
@@ -12597,7 +12598,14 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "debounce — capacity",
         "toHaveLength",
       ],
-      ["page-wrap", "work-pause", "return drainReleasedWork(run, lane);", "return;", "reaches release 101", "toEqual"],
+      [
+        "page-wrap",
+        "work-pause",
+        "return drainReleasedWork(run, lane, expiry);",
+        "return;",
+        "reaches release 101",
+        "toEqual",
+      ],
       ["page-busy", "work-pause", "if (lane?.busy(name)) continue;", "", "reaches release 101", "toEqual"],
       [
         "restart-order",
@@ -12755,7 +12763,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "b24-removed-select",
         "work-pause",
-        "  if (!configStore.getConfig().agents[expected]) return false;\n",
+        "  if (available && !available(expected)) return false;\n",
         "",
         "N5 a released credential wait held for another agent expires at its deadline — removed",
         "toEqual",
