@@ -37,12 +37,4 @@ export const TEST_EXCLUSIONS: Readonly<Record<string, TestExclusion>> = {
     reason:
       "Reads the operations spec of the Console through process.cwd(), and the open Console tree does not carry that spec, so it fails to load from the root and from apps/console. It runs where the spec exists; carrying the spec or resolving it from the test file lets CI run it.",
   },
-  "apps/console/src/server/console/bug-triage-tick.test.ts": {
-    reason:
-      "Imports a hosting configuration file that the open Console tree does not carry, so it fails to load wherever it runs. Carrying the file or testing the schedule without it lets CI run it.",
-  },
-  "apps/console/workers/mcp/src/entry-exports.test.ts": {
-    reason:
-      "Reads the Worker deployment configuration that the open Console tree does not carry, so it fails wherever it runs. Carrying the file or reading the bindings from the Worker source lets CI run it.",
-  },
 };
