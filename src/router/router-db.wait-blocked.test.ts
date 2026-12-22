@@ -15,7 +15,16 @@ function columns(): string[] {
 
 describe("slack_thread_wait_blocked (the blocked-wait episode of a thread)", () => {
   it("is created, empty, by opening the database, and opening it again keeps what it holds", () => {
-    expect(columns()).toEqual(["request_id", "turn_id", "wait_key", "notices", "notified_at", "updated_at"]);
+    expect(columns()).toEqual([
+      "request_id",
+      "turn_id",
+      "wait_key",
+      "notices",
+      "notified_at",
+      "pending_notice",
+      "pending_at",
+      "updated_at",
+    ]);
     const db = getDb();
     getOrCreateSession("wb-parent", "main", "/tmp/ravi", { name: "wb-parent" });
     getOrCreateSession("wb-parent:thread:1.1", "main", "/tmp/ravi", { name: "wb-child" });
@@ -41,6 +50,12 @@ describe("slack_thread_wait_blocked (the blocked-wait episode of a thread)", () 
     ).toEqual({
       notices: 2,
     });
+  });
+
+  it("refuses a pending reminder number below 1", () => {
+    expect(() =>
+      getDb().prepare("UPDATE slack_thread_wait_blocked SET pending_notice = 0 WHERE request_id = 'wb-thread'").run(),
+    ).toThrow();
   });
 
   it("refuses a negative count", () => {

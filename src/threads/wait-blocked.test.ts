@@ -4,6 +4,7 @@ import {
   describeThreadWaitBlocked,
   THREAD_WAIT_BLOCKED_FIRST_MS,
   THREAD_WAIT_BLOCKED_MAX_NOTICES,
+  THREAD_WAIT_BLOCKED_RESERVATION_LEASE_MS,
   type ThreadWaitBlockedInput,
   type ThreadWaitBlockedRecord,
 } from "./wait-blocked.js";
@@ -33,6 +34,8 @@ function record(overrides: Partial<ThreadWaitBlockedRecord> = {}): ThreadWaitBlo
     waitKey: "ci:filipexyz/ravi#1500",
     notices: 1,
     notifiedAt: NOW - 1,
+    pendingNotice: null,
+    pendingAt: null,
     updatedAt: NOW - 1,
     ...overrides,
   };
@@ -45,6 +48,7 @@ describe("decideThreadWaitBlocked", () => {
       waitKey: "ci:filipexyz/ravi#1500",
       turnId: "t-failed",
       notices: 1,
+      resume: false,
       blockedSince: NOW - 50 * H,
     });
   });
@@ -120,6 +124,35 @@ describe("decideThreadWaitBlocked", () => {
     ).toBe("none");
   });
 
+  it("a reservation nobody confirmed is held while its lease runs, then resumed with the same number at once", () => {
+    // The 4th reminder was reserved 48 h after the 3rd and its holder stopped before publishing.
+    const reserved = (age: number) =>
+      record({ notices: 3, notifiedAt: NOW - 48 * H, pendingNotice: 4, pendingAt: NOW - age });
+    expect(decideThreadWaitBlocked(input({ record: reserved(60_000) })).kind).toBe("none");
+    expect(
+      decideThreadWaitBlocked(input({ record: reserved(THREAD_WAIT_BLOCKED_RESERVATION_LEASE_MS) })),
+    ).toMatchObject({
+      kind: "inform",
+      notices: 4,
+      resume: true,
+    });
+    // Resumed even if the schedule would not make a new reminder due yet: it was due when it was reserved.
+    expect(
+      decideThreadWaitBlocked(
+        input({ record: record({ notices: 0, notifiedAt: null, pendingNotice: 1, pendingAt: NOW - 10 * 60_000 }) }),
+      ),
+    ).toMatchObject({ kind: "inform", notices: 1, resume: true });
+  });
+
+  it("a reservation of another turn or wait is not resumed: that episode starts over", () => {
+    const stale = record({ turnId: "t-older", notices: 2, pendingNotice: 3, pendingAt: NOW - H });
+    expect(decideThreadWaitBlocked(input({ record: stale }))).toMatchObject({
+      kind: "inform",
+      notices: 1,
+      resume: false,
+    });
+  });
+
   it("a new failed turn, or a different wait, is a new episode with its own count", () => {
     const told = record({ notices: THREAD_WAIT_BLOCKED_MAX_NOTICES, notifiedAt: NOW - 1_000 * H });
     expect(decideThreadWaitBlocked(input({ record: told })).kind).toBe("none");
@@ -160,6 +193,8 @@ describe("describeThreadWaitBlocked", () => {
     expect(text).toContain("aguardando CI (filipexyz/ravi#1500) há 4 dias");
     expect(text).toContain("o último turno da thread falhou há 2 dias");
     expect(text).toContain("Lembrete 2 de 4");
+    expect(text).toContain("esse turno não será retomado sozinho");
+    expect(text).toContain("recusa enquanto houver decisão aberta ou follow ativo");
     expect(text).toContain("ravi sessions trace main-t-1 --explain");
     expect(text).toContain('ravi sessions thread-send main-t-1 "<instrução>"');
     expect(text).toContain("close-thread --session main-t-1");

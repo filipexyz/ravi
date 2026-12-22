@@ -23,12 +23,19 @@ import {
  * It only tells. It never wakes the thread, never resumes or answers anything for the owner, never touches a
  * decision, a pause or a nudge: whether to retry is the parent's (the failed turn may have run part of its work).
  * Core, channel-free: the adapter supplies the subject and the one port that tells the parent.
+ *
+ * A reminder is reserved, published and then confirmed (22/12 review of #1525): the count the schedule reads
+ * advances only on confirmation, so a process that stops between the reservation and the publication leaves a
+ * pending reservation that the next tick resumes with the same delivery id, never a reminder counted and never
+ * told. Delivery is at least once and deduplicated by that id.
  */
 
 /** A failure is not told again before this long: the failed-turn notice already told the parent at the time. */
 export const THREAD_WAIT_BLOCKED_FIRST_MS = 6 * 3_600_000;
 /** Reminders per failed turn and wait. After the last one only a new turn or a different wait is told. */
 export const THREAD_WAIT_BLOCKED_MAX_NOTICES = 4;
+/** A reservation nobody confirmed or released for this long is resumed (its holder stopped). */
+export const THREAD_WAIT_BLOCKED_RESERVATION_LEASE_MS = 2 * 60_000;
 /** Event id prefix of the reminder. */
 export const THREAD_WAIT_BLOCKED_EVENT_PREFIX = "slack-thread-wait-blocked:";
 
@@ -37,9 +44,15 @@ export interface ThreadWaitBlockedRecord {
   requestId: string;
   turnId: string;
   waitKey: string;
-  /** Reminders told (or claimed) for this episode. */
+  /** Reminders confirmed as published for this episode. */
   notices: number;
+  /** When the last confirmed reminder was published. */
   notifiedAt: number | null;
+  /** The number of the reminder reserved and not yet confirmed, or null. */
+  pendingNotice: number | null;
+  /** When the reservation was made or last resumed. */
+  pendingAt: number | null;
+  /** The version of the row: every write moves it, and every later write is conditioned on it. */
   updatedAt: number;
 }
 
@@ -69,11 +82,21 @@ export interface ThreadWaitBlockedInput {
   reinformMs: number;
   maxNotices?: number;
   firstMs?: number;
+  leaseMs?: number;
 }
 
 export type ThreadWaitBlockedAction =
   | { kind: "none" }
-  | { kind: "inform"; waitKey: string; turnId: string; notices: number; blockedSince: number };
+  | {
+      kind: "inform";
+      waitKey: string;
+      turnId: string;
+      /** The number of the reminder to publish (confirmed count + 1, or the pending reservation's number). */
+      notices: number;
+      blockedSince: number;
+      /** Resuming a reservation whose holder stopped: same number, same delivery id. */
+      resume: boolean;
+    };
 
 const NONE: ThreadWaitBlockedAction = { kind: "none" };
 
@@ -87,18 +110,33 @@ export function decideThreadWaitBlocked(input: ThreadWaitBlockedInput): ThreadWa
   if (input.queuedPrompt || input.retained) return NONE;
   const waitKey = threadWaitKey(wait);
   const sameEpisode = record?.turnId === turn.turnId && record.waitKey === waitKey;
+  const failedAt = turn.completedAt;
   const told = sameEpisode ? record.notices : 0;
   if (told >= (input.maxNotices ?? THREAD_WAIT_BLOCKED_MAX_NOTICES)) return NONE;
+  // A reservation of this episode that nobody confirmed: another tick holds it, or its holder stopped. While its
+  // lease runs nothing is done; after it the same reminder (same number, same delivery id) is resumed at once,
+  // however late: it was already due when it was reserved.
+  if (sameEpisode && record.pendingNotice !== null) {
+    const leaseMs = input.leaseMs ?? THREAD_WAIT_BLOCKED_RESERVATION_LEASE_MS;
+    if (now - (record.pendingAt ?? 0) < leaseMs) return NONE;
+    return {
+      kind: "inform",
+      waitKey,
+      turnId: turn.turnId,
+      notices: record.pendingNotice,
+      blockedSince: failedAt,
+      resume: true,
+    };
+  }
   // The failure's age is the turn's own end, not when the reconciler first looked at it: a failure first seen
   // days late (an upgrade, a long outage) is already old. First reminder after the failure had time to be seen;
   // then the re-inform interval, doubling each time.
-  const failedAt = turn.completedAt;
   const dueAt =
     told === 0 || !sameEpisode
       ? failedAt + (input.firstMs ?? THREAD_WAIT_BLOCKED_FIRST_MS)
       : (record.notifiedAt ?? failedAt) + input.reinformMs * 2 ** (told - 1);
   if (now < dueAt) return NONE;
-  return { kind: "inform", waitKey, turnId: turn.turnId, notices: told + 1, blockedSince: failedAt };
+  return { kind: "inform", waitKey, turnId: turn.turnId, notices: told + 1, blockedSince: failedAt, resume: false };
 }
 
 interface BlockedRow {
@@ -107,6 +145,8 @@ interface BlockedRow {
   wait_key: string;
   notices: number;
   notified_at: number | null;
+  pending_notice: number | null;
+  pending_at: number | null;
   updated_at: number;
 }
 
@@ -121,49 +161,59 @@ export function getThreadWaitBlocked(requestId: string): ThreadWaitBlockedRecord
         waitKey: row.wait_key,
         notices: row.notices,
         notifiedAt: row.notified_at,
+        pendingNotice: row.pending_notice,
+        pendingAt: row.pending_at,
         updatedAt: row.updated_at,
       }
     : null;
 }
 
 /**
- * Claim one reminder. Compare-and-set against the record read: null when another tick or a restarted process
- * claimed first, so a reminder is claimed once however many reconcilers run. Returns the claim's `updatedAt`,
- * which the restore needs to undo only its own claim.
+ * Reserve one reminder (or resume a reservation whose holder stopped). Compare-and-set against the record read:
+ * null when another tick or a restarted process moved it first, so a reminder is reserved by one reconciler at a
+ * time. Returns the reservation's version: confirming, releasing or settling it is conditioned on that version,
+ * so a late holder can never undo or overwrite what another one wrote since (22/12 review of #1525, B2).
+ *
+ * The confirmed count is NOT moved here. A reservation of another episode replaces the row: the new episode starts
+ * with nothing confirmed.
  */
-export function claimThreadWaitBlocked(
+export function reserveThreadWaitBlocked(
   requestId: string,
   previous: ThreadWaitBlockedRecord | null,
   next: { turnId: string; waitKey: string; notices: number },
   now: number,
 ): number | null {
-  const updatedAt = Math.max(now, (previous?.updatedAt ?? 0) + 1);
-  const claimed = executeWrite(
+  const version = Math.max(now, (previous?.updatedAt ?? 0) + 1);
+  const sameEpisode = previous?.turnId === next.turnId && previous.waitKey === next.waitKey;
+  const reserved = executeWrite(
     getDb(),
     (db) => {
       if (!previous) {
         return (
           db
             .prepare(`
-        INSERT INTO slack_thread_wait_blocked (request_id, turn_id, wait_key, notices, notified_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING
+        INSERT INTO slack_thread_wait_blocked
+          (request_id, turn_id, wait_key, notices, notified_at, pending_notice, pending_at, updated_at)
+        VALUES (?, ?, ?, 0, NULL, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING
       `)
-            .run(requestId, next.turnId, next.waitKey, next.notices, now, updatedAt).changes > 0
+            .run(requestId, next.turnId, next.waitKey, next.notices, now, version).changes > 0
         );
       }
       return (
         db
           .prepare(`
         UPDATE slack_thread_wait_blocked
-        SET turn_id = ?, wait_key = ?, notices = ?, notified_at = ?, updated_at = ?
+        SET turn_id = ?, wait_key = ?, notices = ?, notified_at = ?, pending_notice = ?, pending_at = ?, updated_at = ?
         WHERE request_id = ? AND updated_at = ? AND turn_id = ? AND wait_key = ? AND notices = ?
       `)
           .run(
             next.turnId,
             next.waitKey,
+            sameEpisode ? previous.notices : 0,
+            sameEpisode ? previous.notifiedAt : null,
             next.notices,
             now,
-            updatedAt,
+            version,
             requestId,
             previous.updatedAt,
             previous.turnId,
@@ -172,45 +222,59 @@ export function claimThreadWaitBlocked(
           ).changes > 0
       );
     },
-    { label: "thread-wait-blocked-claim" },
+    { label: "thread-wait-blocked-reserve" },
   );
-  return claimed ? updatedAt : null;
+  return reserved ? version : null;
+}
+
+/** The reminder was published: it counts now, and the schedule goes on from this moment. False when the row moved. */
+export function confirmThreadWaitBlocked(requestId: string, version: number, now: number): boolean {
+  return executeWrite(
+    getDb(),
+    (db) =>
+      db
+        .prepare(`
+      UPDATE slack_thread_wait_blocked
+      SET notices = pending_notice, notified_at = ?, pending_notice = NULL, pending_at = NULL, updated_at = ?
+      WHERE request_id = ? AND updated_at = ? AND pending_notice IS NOT NULL
+    `)
+        .run(now, Math.max(now, version + 1), requestId, version).changes > 0,
+    { label: "thread-wait-blocked-confirm" },
+  );
 }
 
 /**
- * Undo a claim whose notice was not published, so the next tick tries again. Only the claim it made: a row another
- * tick wrote since (`updated_at` moved) is left as it is.
+ * The reminder could not be published: give the reservation back so the next tick tries again (same number, so the
+ * same delivery id). Only the reservation it made: a row another tick wrote since is left as it is.
  */
-export function restoreThreadWaitBlocked(
-  requestId: string,
-  previous: ThreadWaitBlockedRecord | null,
-  claimedAt: number,
-): void {
+export function releaseThreadWaitBlocked(requestId: string, version: number, now: number): void {
   executeWrite(
     getDb(),
-    (db) => {
-      if (!previous) {
-        db.prepare("DELETE FROM slack_thread_wait_blocked WHERE request_id = ? AND updated_at = ?").run(
-          requestId,
-          claimedAt,
-        );
-        return;
-      }
-      db.prepare(`
-        UPDATE slack_thread_wait_blocked
-        SET turn_id = ?, wait_key = ?, notices = ?, notified_at = ?, updated_at = ?
-        WHERE request_id = ? AND updated_at = ?
-      `).run(
-        previous.turnId,
-        previous.waitKey,
-        previous.notices,
-        previous.notifiedAt,
-        previous.updatedAt,
-        requestId,
-        claimedAt,
-      );
-    },
-    { label: "thread-wait-blocked-restore" },
+    (db) =>
+      db
+        .prepare(`
+      UPDATE slack_thread_wait_blocked
+      SET pending_notice = NULL, pending_at = NULL, updated_at = ?
+      WHERE request_id = ? AND updated_at = ?
+    `)
+        .run(Math.max(now, version + 1), requestId, version),
+    { label: "thread-wait-blocked-release" },
+  );
+}
+
+/** Nothing can ever be published for this episode (its authority is gone): close it so no tick tries again. */
+function settleThreadWaitBlocked(requestId: string, version: number, now: number): void {
+  executeWrite(
+    getDb(),
+    (db) =>
+      db
+        .prepare(`
+      UPDATE slack_thread_wait_blocked
+      SET notices = ?, pending_notice = NULL, pending_at = NULL, updated_at = ?
+      WHERE request_id = ? AND updated_at = ?
+    `)
+        .run(THREAD_WAIT_BLOCKED_MAX_NOTICES, Math.max(now, version + 1), requestId, version),
+    { label: "thread-wait-blocked-settle" },
   );
 }
 
@@ -230,7 +294,7 @@ export interface ThreadWaitBlockedPorts {
   /**
    * Tell the parent. `"unavailable"`: the notice can never be published for this turn (its authority is gone);
    * the episode is settled so the next tick does not try forever. A thrown error is a transient failure: the
-   * claim is undone and the next tick tries again with the same event id.
+   * reservation is released and the next tick tries again with the same event id.
    */
   informParent: (input: {
     stamp: string;
@@ -268,8 +332,8 @@ export async function reconcileThreadWaitBlocked(
     reinformMs: threadWaitReinformMs(),
   });
   if (action.kind === "none" || !wait) return;
-  const claimedAt = claimThreadWaitBlocked(subject.requestId, record, action, now);
-  if (claimedAt === null) return;
+  const version = reserveThreadWaitBlocked(subject.requestId, record, action, now);
+  if (version === null) return;
   const eventId = `${THREAD_WAIT_BLOCKED_EVENT_PREFIX}${subject.requestId}:${action.turnId}:${action.waitKey}:${action.notices}`;
   let outcome: "sent" | "unavailable";
   try {
@@ -288,29 +352,11 @@ export async function reconcileThreadWaitBlocked(
       notices: action.notices,
     });
   } catch (error) {
-    restoreThreadWaitBlocked(subject.requestId, record, claimedAt);
+    releaseThreadWaitBlocked(subject.requestId, version, now);
     throw error;
   }
-  // Nothing can be published for this turn: settle the episode (the claim stays at its last count and no
-  // later reminder is attempted until a new turn or a different wait starts another one).
-  if (outcome === "unavailable") settleThreadWaitBlocked(subject.requestId, action, now);
-}
-
-function settleThreadWaitBlocked(
-  requestId: string,
-  action: Extract<ThreadWaitBlockedAction, { kind: "inform" }>,
-  now: number,
-): void {
-  executeWrite(
-    getDb(),
-    (db) =>
-      db
-        .prepare(
-          "UPDATE slack_thread_wait_blocked SET notices = ?, updated_at = ? WHERE request_id = ? AND turn_id = ? AND wait_key = ?",
-        )
-        .run(THREAD_WAIT_BLOCKED_MAX_NOTICES, now + 1, requestId, action.turnId, action.waitKey),
-    { label: "thread-wait-blocked-settle" },
-  );
+  if (outcome === "unavailable") settleThreadWaitBlocked(subject.requestId, version, now);
+  else confirmThreadWaitBlocked(subject.requestId, version, now);
 }
 
 /** Quote a value for a copy-paste command line, leaving plain names as they are. */
@@ -337,10 +383,10 @@ export function describeThreadWaitBlocked(input: {
   const thread = shellArg(input.thread);
   return (
     `está aguardando ${what} há ${hours(input.now - wait.since)}, mas o último turno da thread falhou há ${hours(input.now - input.blockedSince)} ` +
-    `e nada a acordará sozinho: um aviso anterior sobre essa espera não significa que a thread esteja viva. ` +
+    `e esse turno não será retomado sozinho (só uma instrução, ou o evento de um follow de CI ativo, inicia outro): um aviso anterior sobre essa espera não significa que a thread esteja viva. ` +
     `Lembrete ${input.notices} de ${THREAD_WAIT_BLOCKED_MAX_NOTICES}${last ? " (último: depois só um turno novo ou outra espera é avisado)" : ""}. ` +
     `Causa: ravi sessions trace ${thread} --explain. ` +
     `Para seguir, mande uma instrução à thread (ravi sessions thread-send ${thread} "<instrução>"); o turno que falhou pode ter rodado parte do trabalho, então confira o estado antes de repetir. ` +
-    `Para desistir: ravi sessions close-thread --session ${thread} --return "<resultado>".`
+    `Para desistir: ravi sessions close-thread --session ${thread} --return "<resultado>" (recusa enquanto houver decisão aberta ou follow ativo: resolva antes).`
   );
 }

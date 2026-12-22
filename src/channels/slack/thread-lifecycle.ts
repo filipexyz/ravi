@@ -1439,9 +1439,13 @@ async function reconcileThreadBlockedWait(
 ): Promise<void> {
   if (!record.childSessionKey || !record.providerThreadId) return;
   if (isChildRunSurfaceRef(record.requestId)) return;
+  // The wait rule before this one may have awaited a PR read: the thread may have closed or been paused meanwhile.
+  // Read both again, here, before anything is reserved.
+  const current = getSlackThreadLifecycle(record.requestId);
+  if (!current || current.status !== "open" || threadWorkPaused(current)) return;
   const childSessionKey = record.childSessionKey;
   const providerThreadId = record.providerThreadId;
-  const turn = record.status === "open" ? getLatestSessionTurn(childSessionKey) : null;
+  const turn = getLatestSessionTurn(childSessionKey);
   const parent = () => {
     const found = getSession(record.parentSessionKey);
     if (!found) throw new Error(`Slack thread parent session not found: ${record.parentSessionKey}`);
@@ -1450,7 +1454,7 @@ async function reconcileThreadBlockedWait(
   await reconcileThreadWaitBlocked(
     {
       requestId: record.requestId,
-      open: record.status === "open",
+      open: true,
       childSessionKey,
       childSessionName: record.childSessionName,
       turn,

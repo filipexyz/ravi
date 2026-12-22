@@ -10,7 +10,12 @@ import { recordTerminalTurnTrace } from "../../session-trace/runtime-trace.js";
 import { recordSessionEvent, upsertSessionTurn } from "../../session-trace/session-trace-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
 import { dbCreateTrigger } from "../../triggers/triggers-db.js";
-import { claimThreadWaitBlocked, getThreadWaitBlocked, restoreThreadWaitBlocked } from "../../threads/wait-blocked.js";
+import {
+  confirmThreadWaitBlocked,
+  getThreadWaitBlocked,
+  releaseThreadWaitBlocked,
+  reserveThreadWaitBlocked,
+} from "../../threads/wait-blocked.js";
 import { getSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
 import { reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
 import { markThreadParentReturn } from "./thread-parent-return.js";
@@ -255,7 +260,8 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
       probeCiWait: mock(async () => GREEN),
     });
     expect(result.failures).toBeGreaterThan(0);
-    expect(getThreadWaitBlocked(requestId)).toBeNull();
+    // The reservation was given back: nothing confirmed, nothing pending.
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 0, pendingNotice: null });
     fail = false;
     await tick(T0 + 30_000);
     const ids = blockedCalls().map(([, , options]) => (options as { messageId: string }).messageId);
@@ -323,11 +329,11 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     expect(blockedCalls()).toHaveLength(0);
   });
 
-  it("a publish failure of the 2nd reminder restores the 1st reminder's record and retries the same delivery id", async () => {
+  it("a publish failure of the 2nd reminder keeps the 1st confirmed and retries the same delivery id", async () => {
     await incident(100);
     await tick(T0);
-    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 1 });
     const first = getThreadWaitBlocked(requestId)!;
+    expect(first).toMatchObject({ notices: 1, pendingNotice: null });
     let fail = true;
     publishPrompt.mockImplementation(async (_target: unknown, payload: unknown) => {
       const type = (payload as { _slackThreadLifecycle?: { eventType?: string } })._slackThreadLifecycle?.eventType;
@@ -340,28 +346,133 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
       probeCiWait: mock(async () => GREEN),
     });
     expect(result.failures).toBeGreaterThan(0);
-    // The record is the first reminder's again, not the claimed second one.
-    expect(getThreadWaitBlocked(requestId)).toEqual(first);
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({
+      notices: 1,
+      notifiedAt: first.notifiedAt,
+      pendingNotice: null,
+    });
     fail = false;
     publishPrompt.mockClear();
     await tick(T0 + 12 * H + 30_000);
     expect(blockedCalls()).toHaveLength(1);
     expect((blockedCalls()[0]![1] as { prompt: string }).prompt).toContain("Lembrete 2 de 4");
-    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 2 });
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 2, pendingNotice: null });
   });
 
-  it("two reconcilers that read the same record claim a reminder once, and a restore undoes only its own claim", () => {
-    const next = { turnId: "t-failed", waitKey: "ci:filipexyz/ravi#1500", notices: 1 };
-    const first = claimThreadWaitBlocked(requestId, null, next, T0);
-    const second = claimThreadWaitBlocked(requestId, null, next, T0);
-    expect(first).not.toBeNull();
-    expect(second).toBeNull();
-    const record = getThreadWaitBlocked(requestId)!;
-    // Another tick moved the row to the 2nd reminder; the first tick's late restore must not undo it.
-    expect(claimThreadWaitBlocked(requestId, record, { ...next, notices: 2 }, T0 + H)).not.toBeNull();
-    const moved = getThreadWaitBlocked(requestId)!;
-    restoreThreadWaitBlocked(requestId, null, first!);
-    expect(getThreadWaitBlocked(requestId)).toEqual(moved);
+  it("B1: a process that stops between reserving the 4th reminder and publishing it does not lose it", async () => {
+    await incident(100);
+    // Reminders 1 to 3 were confirmed; the 4th is due 48 h after the 3rd.
+    const turnId = "t-failed";
+    const waitKey = "ci:filipexyz/ravi#1500";
+    const seed = (notices: number, at: number) => {
+      const previous = getThreadWaitBlocked(requestId);
+      const version = reserveThreadWaitBlocked(requestId, previous, { turnId, waitKey, notices }, at)!;
+      expect(confirmThreadWaitBlocked(requestId, version, at)).toBe(true);
+    };
+    seed(1, T0);
+    seed(2, T0 + 12 * H);
+    seed(3, T0 + 36 * H);
+    const due = T0 + 36 * H + 48 * H;
+    // The tick reserves the 4th and the process dies before the transport is called: simulate with the reservation
+    // alone (the same write the tick makes), then a restart (database closed and reopened).
+    const crashed = reserveThreadWaitBlocked(
+      requestId,
+      getThreadWaitBlocked(requestId),
+      { turnId, waitKey, notices: 4 },
+      due,
+    );
+    expect(crashed).not.toBeNull();
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 3, pendingNotice: 4 });
+    closeRouterDb();
+    closeSessionStore();
+    publishPrompt.mockClear();
+    // Inside the lease another tick leaves it alone; after it the 4th is resumed once, with its own delivery id.
+    await tick(due + 30_000);
+    expect(blockedCalls()).toHaveLength(0);
+    await tick(due + 3 * 60_000);
+    expect(blockedCalls()).toHaveLength(1);
+    const [, payload, options] = blockedCalls()[0]!;
+    expect((options as { messageId: string }).messageId).toEndWith(":ci:filipexyz/ravi#1500:4");
+    expect((payload as { prompt: string }).prompt).toContain("Lembrete 4 de 4");
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 4, pendingNotice: null });
+    await tick(due + 10 * 60_000);
+    expect(blockedCalls()).toHaveLength(1);
+  });
+
+  it("B1: a first reminder that was reserved and never published is told as the 1st, not the 2nd", async () => {
+    await incident(100);
+    const turnId = "t-failed";
+    const waitKey = "ci:filipexyz/ravi#1500";
+    expect(reserveThreadWaitBlocked(requestId, null, { turnId, waitKey, notices: 1 }, T0 - 10 * 60_000)).not.toBeNull();
+    closeRouterDb();
+    closeSessionStore();
+    await tick(T0);
+    expect(blockedCalls()).toHaveLength(1);
+    expect((blockedCalls()[0]![1] as { prompt: string }).prompt).toContain("Lembrete 1 de 4");
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 1, pendingNotice: null });
+  });
+
+  it("B1: a reminder published whose confirmation was lost is resumed with the same delivery id", async () => {
+    await incident(100);
+    await tick(T0);
+    const firstId = (blockedCalls()[0]![2] as { messageId: string }).messageId;
+    // The publish went out, then the process stopped before confirming: the row is back to "reserved".
+    const row = getThreadWaitBlocked(requestId)!;
+    getDb()
+      .prepare(
+        "UPDATE slack_thread_wait_blocked SET notices = 0, notified_at = NULL, pending_notice = 1, pending_at = ?, updated_at = ? WHERE request_id = ?",
+      )
+      .run(T0, row.updatedAt + 1, requestId);
+    publishPrompt.mockClear();
+    await tick(T0 + 5 * 60_000);
+    expect(blockedCalls()).toHaveLength(1);
+    expect((blockedCalls()[0]![2] as { messageId: string }).messageId).toBe(firstId);
+  });
+
+  it("B2: a late failure of an older reservation never undoes what another reconciler wrote since", () => {
+    const ci = { turnId: "t-failed", waitKey: "ci:filipexyz/ravi#1500", notices: 1 };
+    const decision = { turnId: "t-failed", waitKey: "decision:dec-1", notices: 1 };
+    // A reserves the 1st reminder of the CI wait (no row before) and stalls on the transport.
+    const a = reserveThreadWaitBlocked(requestId, null, ci, T0)!;
+    expect(a).not.toBeNull();
+    // Two reconcilers that read the same row: only one reserves.
+    const seen = getThreadWaitBlocked(requestId);
+    const b = reserveThreadWaitBlocked(requestId, seen, decision, T0 + 1_000);
+    expect(b).not.toBeNull();
+    expect(reserveThreadWaitBlocked(requestId, seen, decision, T0 + 1_000)).toBeNull();
+    expect(confirmThreadWaitBlocked(requestId, b!, T0 + 2_000)).toBe(true);
+    const winner = getThreadWaitBlocked(requestId)!;
+    expect(winner).toMatchObject({ waitKey: "decision:dec-1", notices: 1, pendingNotice: null });
+    // A's late failure (release) and late confirmation are no-ops: the row is B's.
+    releaseThreadWaitBlocked(requestId, a, T0 + 60_000);
+    expect(confirmThreadWaitBlocked(requestId, a, T0 + 60_000)).toBe(false);
+    expect(getThreadWaitBlocked(requestId)).toEqual(winner);
+    // Same with a row that existed before A: A reserves the 2nd reminder, B moved the row on, A's release is a no-op.
+    const c = reserveThreadWaitBlocked(requestId, winner, { ...decision, notices: 2 }, T0 + 13 * H)!;
+    const seenByD = getThreadWaitBlocked(requestId)!;
+    expect(confirmThreadWaitBlocked(requestId, c, T0 + 13 * H + 1_000)).toBe(true);
+    const afterC = getThreadWaitBlocked(requestId)!;
+    expect(seenByD.pendingNotice).toBe(2);
+    releaseThreadWaitBlocked(requestId, c, T0 + 14 * H);
+    expect(getThreadWaitBlocked(requestId)).toEqual(afterC);
+  });
+
+  it("N2 (Codex): a pause that lands while the wait rule reads GitHub stops the reminder before it is reserved", async () => {
+    await incident(100);
+    const probe = mock(async () => {
+      applyWorkControl(parentKey, "owner", "stop", "!pause all");
+      return GREEN;
+    });
+    const result = await reconcileSlackThreadLifecycle({
+      publishPrompt,
+      publishEvent: mock(async () => {}),
+      now: () => T0,
+      probeCiWait: probe,
+    });
+    expect(result.failures).toBe(0);
+    expect(probe).toHaveBeenCalled();
+    expect(blockedCalls()).toHaveLength(0);
+    expect(getThreadWaitBlocked(requestId)).toBeNull();
   });
 
   it("a request held for a model credential is not told as an abandoned thread", async () => {
@@ -387,7 +498,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     // retry every tick.
     await tick(T0, GREEN, 2);
     expect(blockedCalls()).toHaveLength(0);
-    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 4 });
+    expect(getThreadWaitBlocked(requestId)).toMatchObject({ notices: 4, pendingNotice: null });
     const state = getSlackThreadLifecycle(requestId)!;
     expect(state.status).toBe("open");
   });
