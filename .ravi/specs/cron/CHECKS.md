@@ -1,5 +1,9 @@
 # Cron / CHECKS
 
+- In `src/runtime/session-trace.test.ts`, dispatch a missing explicit reply session with an attached default chat through the request builder and host. Require zero publications, a successful turn, dropped delivery and a retained one-shot. Control for silence, a valid named session and default routing. Check media without assistant text is registered and emitted before the terminal.
+- In `src/cron/runner-thread.test.ts`, use the real open-child check with a controlled clock, change the schedule during the run, then verify exactly one subsequent admission for every, cron and at. Race the schedule edit against admission and count sessions. Check the reply obligation at binding and in `src/channels/slack/automation-surface.test.ts` at publication.
+- In `src/cron/delivery.test.ts`, verify both orders of registration failure and concrete loss, queued refusal, multiple receipts, unmatched reasons and missing job ids. Check repeated delivery failures in `src/cron/failure-notification.test.ts`.
+
 - With a controlled clock in `src/cron/runner.test.ts`, count admissions and prompts across a database reopen and two due passes before reconciliation for both an interval with delete-after and an early manual one-shot. Cover late confirmation, drop, expiry, a stale due row, explicit manual retry and normal recurrence. Migration in `src/router/router.test.ts` must consume only the outstanding one-shot.
 - After a failed turn, `src/cron/delivery.test.ts` must reconcile queued sends, final refusals and expiration in both event orders without replacing the error or claiming a second notice. In `src/cli/commands/cron-commands.test.ts` inspect text for queued, delivered, silent and doubly failed runs.
 

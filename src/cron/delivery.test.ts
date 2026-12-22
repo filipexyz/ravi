@@ -59,7 +59,7 @@ it("requires every reply and never treats duplicate evidence as a second respons
   expect(dbGetCronJob(job.id)).toMatchObject({ lastStatus: "ok", lastDeliveryStatus: "delivered", lastDurationMs: 20 });
 });
 
-it.each(["silent", "empty_response", "duplicate_media", "library_request", "knowledge_curator"])(
+it.each(["silent", "silent_response", "empty_response", "duplicate_media", "library_request", "knowledge_curator"])(
   "skips %s without a false failure",
   async (reason) => {
     const { job, ref } = fixture();
@@ -71,15 +71,74 @@ it.each(["silent", "empty_response", "duplicate_media", "library_request", "know
   },
 );
 
-it("keeps the concrete drop when a different reply could not be registered", () => {
+it.each(["terminal-first", "drop-first"] as const)(
+  "retains a concrete drop alongside an unregistered response (%s)",
+  (order) => {
+    const { ref, job } = fixture();
+    const drop = () => recordCronDelivery(ref, "shared", "reply", { status: "dropped", reason: "missing_instance" });
+    if (order === "drop-first") drop();
+    expect(settleCronRun(ref.runId, "shared", { lastStatus: "ok" }, 150, "unconfirmed")?.status).toBe("error");
+    if (order === "terminal-first") expect(drop()).toBeNull();
+    expect(getCronRun(ref.runId)).toMatchObject({
+      status: "error",
+      turn_status: "ok",
+      delivery_status: "dropped",
+      delivery_reason: "missing_instance",
+      pending_emits: null,
+    });
+    expect(dbGetCronJob(job.id)?.lastDeliveryReason).toBe("missing_instance");
+    expect(pendingCronDeliveries()).toEqual([]);
+  },
+);
+
+it.each(["refused", "sent", "ambiguous"] as const)(
+  "checks queued evidence alongside an unconfirmed emission (%s)",
+  async (result) => {
+    const { claimChannelOutboundReceipt, recordChannelOutboundSent, releaseChannelOutboundReceiptClaimAsFinal } =
+      await import("../channels/outbound-receipts.js");
+    const { ref } = fixture();
+    recordCronDelivery(ref, "shared", "reply", { status: "queued" }, ["publication"]);
+    for (const idempotencyKey of result === "ambiguous" ? ["first", "second"] : ["first"]) {
+      const claim = {
+        idempotencyKey,
+        requestFingerprint: "hash",
+        owner: "sender",
+        jobId: "publication",
+        requestId: "request",
+        sessionName: "shared",
+        provider: "fixture",
+      };
+      claimChannelOutboundReceipt(claim);
+      if (result === "refused") releaseChannelOutboundReceiptClaimAsFinal({ ...claim, error: "fixture" });
+      else recordChannelOutboundSent({ ...claim, sentAt: Date.now() });
+    }
+    if (result === "ambiguous") {
+      expect(settleCronRun(ref.runId, "shared", { lastStatus: "ok" }, 150)?.status).toBe("pending");
+      expect(reconcileCronDelivery(ref.runId, 149)).toBeNull();
+      expect(reconcileCronDelivery(ref.runId, 150)?.status).toBe("error");
+    } else {
+      expect(settleCronRun(ref.runId, "shared", { lastStatus: "ok" }, 150, "unconfirmed")?.status).toBe("error");
+    }
+    expect(getCronRun(ref.runId)).toMatchObject({
+      delivery_status: result === "refused" ? "failed" : "unknown",
+      delivery_reason: result === "refused" ? "send_error" : "unconfirmed",
+      queued_jobs: null,
+    });
+  },
+);
+
+it.each([
+  [{ status: "failed", reason: "queue_error", retryable: true, jobId: "q" }, "queued", null],
+  [{ status: "queued" }, "unknown", "unconfirmed"],
+  [{ status: "dropped", reason: "untrusted detail" }, "dropped", "unconfirmed"],
+  [{ status: "failed", reason: "queue_error", retryable: false }, "failed", "queue_error"],
+  [{ status: "other" }, "unknown", "unconfirmed"],
+] as const)("classifies gateway observation %j", async (data, status, reason) => {
   const { ref } = fixture();
-  recordCronDelivery(ref, "shared", "reply", { status: "dropped", reason: "missing_instance" });
-  expect(settleCronRun(ref.runId, "shared", { lastStatus: "ok" }, 150, "unconfirmed")).toMatchObject({
-    status: "error",
-    turn_status: "ok",
-    delivery_status: "dropped",
-    delivery_reason: "missing_instance",
-  });
+  const tracker = trackCronDelivery(ref, "shared", "reply");
+  tracker.observe(data);
+  await tracker.finish();
+  expect(getCronRun(ref.runId)).toMatchObject({ delivery_status: status, delivery_reason: reason });
 });
 
 it("keeps an execution failure when the response is also lost", () => {

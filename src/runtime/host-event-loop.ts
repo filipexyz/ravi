@@ -1730,6 +1730,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       });
       return { kind: "suppressed" };
     }
+    // The main session can have an unrelated attached chat or a previous turn's target.
+    if (streaming.currentTurnAuthority?._cronReplyMissing) {
+      return { kind: streaming.agentMode === "sentinel" ? "suppressed" : "unresolved" };
+    }
     if (streaming.currentReplyTarget) {
       return { kind: "target", target: streaming.currentReplyTarget };
     }

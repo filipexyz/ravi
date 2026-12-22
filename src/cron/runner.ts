@@ -476,10 +476,12 @@ export class CronRunner {
     }
 
     const oneShot = job.deleteAfterRun || job.schedule.type === "at";
-    if (scheduled && oneShot && current.nextRunAt === undefined) return;
+    if (scheduled && oneShot && (current.nextRunAt === undefined || current.nextRunAt > startTime)) return;
     if (scheduled && job.sessionTarget === "thread" && (await this.threadRunStillOpen(job, startTime))) {
       // One run at a time: a slow run never piles up open children. A manual run still goes.
-      dbSetJobNextRun(job.id, oneShot ? undefined : this.calculateFollowupRun(job, startTime));
+      // A new one-shot scheduled during the open run has not been admitted. Defer it without
+      // spinning on an overdue timer or restoring a slot consumed concurrently by a manual run.
+      dbSetJobNextRun(job.id, job.nextRunAt, oneShot ? startTime + 60_000 : this.calculateFollowupRun(job, startTime));
       log.info("Thread run skipped; the previous run is still open", { jobId: job.id, jobName: job.name });
       return;
     }
@@ -927,6 +929,7 @@ export class CronRunner {
     const agentId = job.agentId ?? getDefaultAgentId();
 
     let sessionName: string;
+    let missingReply = false;
     let source: CronPromptSource | undefined;
 
     if (job.replySession) {
@@ -944,6 +947,7 @@ export class CronRunner {
       } else {
         // Fallback: derive source from old-style key and use main session
         source = deriveSourceFromSessionKey(job.replySession) ?? undefined;
+        missingReply = !source;
         sessionName = this.resolveMainSessionName(agentId);
       }
     } else {
@@ -968,6 +972,7 @@ export class CronRunner {
       _cronAuthority: authority,
       _cronRunId: runId,
       ...(job.replySession ? { _cronReplyExpected: true } : {}),
+      ...(missingReply ? { _cronReplyMissing: true } : {}),
     });
     return sessionName;
   }
@@ -1036,6 +1041,7 @@ export class CronRunner {
       _cronAuthority: authority,
       _cronRunId: runId,
       ...(job.replySession ? { _cronReplyExpected: true } : {}),
+      ...(job.replySession && !source ? { _cronReplyMissing: true } : {}),
     });
     return sessionName;
   }
@@ -1098,10 +1104,9 @@ export class CronRunner {
     // Named after the whole run id, never truncated: a run never takes the name, and so the
     // history, of an earlier run whose session was pruned.
     const childName = ensureUniqueName(`${slugify(agentId).slice(0, 24)}-run-${runId}`);
+    if (!this.trackAgentDispatch(job, childName, startTime, runId, scheduled)) return;
     const session = getOrCreateSession(childKey, agentId, agentCwd, { name: childName });
     if (!session.name) updateSessionName(session.sessionKey, childName);
-    // Admitted first: a failure from here on settles the run, which closes its child.
-    if (!this.trackAgentDispatch(job, childName, startTime, runId, scheduled)) return;
     openChildRun({
       id: runId,
       originKind: "cron",

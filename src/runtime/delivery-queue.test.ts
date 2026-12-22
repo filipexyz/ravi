@@ -866,6 +866,7 @@ describe("runtime delivery queue", () => {
       _jobId: "job",
       _cronRunId: "run-1",
       _cronReplyExpected: true,
+      _cronReplyMissing: true,
     });
     const second = createQueuedRuntimeUserMessage({
       prompt: "second",
@@ -880,6 +881,7 @@ describe("runtime delivery queue", () => {
       _jobId: "job",
       _cronRunId: "run-1",
       _cronReplyExpected: true,
+      _cronReplyMissing: true,
     });
   });
   describe("trigger fires that lend their owner's authority", () => {

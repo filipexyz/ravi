@@ -1,3 +1,4 @@
+import { readChannelOutboundEvidence } from "../channels/outbound-receipts.js";
 import { getDb } from "../router/router-db.js";
 import { dbGetCronJob, dbMarkJobDispatched, dbRecordJobOutcome, dbDeleteCronJob } from "./cron-db.js";
 import type { CronFailureJob } from "./failure-notification.js";
@@ -200,18 +201,23 @@ function finalizeRun(id: string, expireBefore?: number): CronRunRow | null {
   const run = getCronRun(id);
   if (!run?.turn_status) return null;
   if (run.pending_emits || run.queued_jobs) {
-    const lost = run.delivery_status && priority[run.delivery_status] >= priority.unknown;
-    const evidence = lost ? null : queuedOutcome(run);
+    // An unconfirmed publication fails the run immediately, but another registered
+    // emission may still supply a more specific reason. Never report the run twice.
+    const concrete = run.delivery_status === "failed" || run.delivery_status === "dropped";
+    const evidence = concrete ? null : queuedOutcome(run);
     const expired = expireBefore !== undefined && run.finished_at! <= expireBefore;
-    if (lost || evidence || expired) {
-      if (!lost) {
+    if (concrete || evidence || expired) {
+      if (
+        !concrete &&
+        (run.delivery_status !== "unknown" || evidence?.status === "failed" || evidence?.status === "dropped")
+      ) {
         run.delivery_status = evidence?.status ?? "unknown";
         run.delivery_reason = evidence ? (evidence.reason ?? null) : "unconfirmed";
       }
       db.query(
         `UPDATE cron_runs SET delivery_status = ?, delivery_reason = ?, pending_emits = NULL, queued_jobs = NULL WHERE id = ?`,
       ).run(run.delivery_status ?? null, run.delivery_reason ?? null, id);
-    } else if (run.turn_status === "ok") {
+    } else if (run.turn_status === "ok" && run.delivery_status !== "unknown") {
       return null;
     }
   }
@@ -243,7 +249,9 @@ function finalizeRun(id: string, expireBefore?: number): CronRunRow | null {
     !db.query("SELECT 1 FROM cron_runs WHERE job_id = ? AND status = 'pending' LIMIT 1").get(run.job_id)
   ) {
     const job = dbGetCronJob(run.job_id);
-    if (job && (job.deleteAfterRun || job.schedule.type === "at")) dbDeleteCronJob(job.id);
+    // An explicit schedule edit after admission belongs to a future run.
+    if (job && job.nextRunAt === undefined && (job.deleteAfterRun || job.schedule.type === "at"))
+      dbDeleteCronJob(job.id);
   }
   return getCronRun(id);
 }
@@ -261,18 +269,9 @@ export function pendingCronDeliveries(): string[] {
 /** Each gateway job belongs to an exact emission. A claim, or a transient send error, is not a receipt. */
 function queuedOutcome(run: CronRunRow): CronDeliveryOutcome | null {
   if (!run.queued_jobs) return null;
-  const lookup = getDb().query<{ state: string; refused: number }, [string, string]>(`
-    SELECT r.state,
-      -- Only a refusal that released this claim is terminal. A former owner
-      -- can leave a refusal beside another sender's live claim or sent receipt.
-      coalesce(r.state = 'claimed' AND r.last_error_phase = 'send'
-        AND r.last_error_at = f.failed_at AND r.claim_expires_at = f.failed_at, 0) AS refused
-    FROM channel_outbound_receipts r LEFT JOIN channel_outbound_final_failures f USING (idempotency_key)
-    WHERE r.job_id = ? AND r.session_name = ? LIMIT 2`);
   let pending = false;
   for (const jobId of JSON.parse(run.queued_jobs) as string[]) {
-    const evidence = lookup.all(jobId, run.session_name);
-    const receipt = evidence.length === 1 ? evidence[0] : undefined;
+    const receipt = readChannelOutboundEvidence(jobId, run.session_name);
     if (receipt?.refused) return { status: "failed", reason: "send_error" };
     if (receipt?.state === "suppressed") return { status: "dropped", reason: "suppressed" };
     if (!receipt || !["sent", "persisted", "complete"].includes(receipt.state)) pending = true;

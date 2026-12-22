@@ -476,7 +476,11 @@ describe("CronRunner agent job outcome tracking", () => {
     async (sessionTarget) => {
       const job = createAgentJob({ sessionTarget, replySession: "unresolved-fixture" });
       await new CronRunner().triggerJob(job.id);
-      expect(publishCalls.at(-1)?.payload._cronReplyExpected).toBe(true);
+      expect(publishCalls.at(-1)?.payload).toMatchObject({ _cronReplyExpected: true, _cronReplyMissing: true });
+      const legacy = createAgentJob({ sessionTarget, replySession: "agent:test-agent:whatsapp:main:dm:5511888888888" });
+      await new CronRunner().triggerJob(legacy.id);
+      expect(publishCalls.at(-1)?.payload.source).toMatchObject({ channel: "whatsapp" });
+      expect(publishCalls.at(-1)?.payload._cronReplyMissing).toBeUndefined();
     },
   );
 

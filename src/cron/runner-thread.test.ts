@@ -34,7 +34,7 @@ mock.module("../omni/session-stream.js", () => ({
 
 const { CronRunner, THREAD_RUN_STALE_MS } = await import("./runner.js");
 const { getDb } = await import("../router/router-db.js");
-const { dbCreateCronJob, dbGetCronJob } = await import("./cron-db.js");
+const { dbCreateCronJob, dbGetCronJob, dbUpdateCronJob } = await import("./cron-db.js");
 const { getCronRun } = await import("./run-db.js");
 const { closeChildRun, getChildRun, listChildRunsForOrigin, openChildRun, pruneClosedChildRuns } = await import(
   "../automation/child-runs.js"
@@ -427,6 +427,70 @@ describe("cron thread mode", () => {
     expect(listChildRunsForOrigin("cron", job.id)).toHaveLength(2);
   });
 
+  it.each(["every", "at", "cron"] as const)(
+    "defers a newly scheduled %s one-shot until the open child closes",
+    async (type) => {
+      createParent();
+      const runner = new CronRunner();
+      const start = Date.UTC(2026, 0, 1);
+      const clock = spyOn(Date, "now").mockReturnValue(start);
+      try {
+        const job = createThreadJob({ deleteAfterRun: true });
+        await runner.triggerJob(job.id);
+        const first = runDispatch(job.id);
+        expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
+        const schedule =
+          type === "every"
+            ? { type, every: 60_000 }
+            : type === "at"
+              ? { type, at: start + 60_000 }
+              : { type, cron: "* * * * *", timezone: "UTC" };
+        dbUpdateCronJob(job.id, { schedule });
+        runner["running"] = true;
+        clock.mockReturnValue(start + 60_000);
+        await runner["runDueJobs"]();
+        expect(listChildRunsForOrigin("cron", job.id)).toHaveLength(1);
+        expect(getCronRun(first.runId)?.turn_status).toBeNull();
+        expect(dbGetCronJob(job.id)?.nextRunAt).toBe(start + 120_000);
+        await endTurn(runner, job.id, "turn.complete");
+        expect(dbGetCronJob(job.id)?.nextRunAt).toBe(start + 120_000);
+        clock.mockReturnValue(start + 120_000);
+        await runner["runDueJobs"]();
+        expect(runDispatch(job.id).runId).not.toBe(first.runId);
+        expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
+        clock.mockReturnValue(start + 180_000);
+        await runner["runDueJobs"]();
+        expect(publishCalls.filter((c) => c.payload._jobId === job.id)).toHaveLength(2);
+        await endTurn(runner, job.id, "turn.complete");
+        expect(dbGetCronJob(job.id)).toBeNull();
+      } finally {
+        clock.mockRestore();
+        await runner.stop();
+      }
+    },
+  );
+
+  it("creates no private child session when a schedule edit wins the admission race", async () => {
+    createParent();
+    const runner = new CronRunner();
+    const job = createThreadJob({ deleteAfterRun: true });
+    const clock = spyOn(Date, "now").mockReturnValue(job.nextRunAt!);
+    const sessions = () => getDb().query("SELECT session_key FROM sessions ORDER BY session_key").all();
+    const before = sessions();
+    try {
+      // The runner yields at the open-child check after reading the due job.
+      const dispatch = runner["executeJob"](job, true);
+      dbUpdateCronJob(job.id, { schedule: { type: "every", every: 120_000 } });
+      await dispatch;
+      expect(sessions()).toEqual(before);
+      expect(listChildRunsForOrigin("cron", job.id)).toHaveLength(0);
+      expect(publishCalls).toHaveLength(0);
+      expect(dbGetCronJob(job.id)?.nextRunAt).toBe(job.nextRunAt! + 120_000);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("closes a run left open past the stale limit as failed, then runs again", async () => {
     createParent();
     const job = createThreadJob();
@@ -619,7 +683,13 @@ describe("cron thread mode", () => {
         `${PARENT_KEY}:thread:1.2`,
         "grupo-updates-t-12",
       );
-      expect(bound?.launch).toMatchObject({ _cron: true, _jobId: job.id, _cronRunId: run!.id });
+      expect(bound?.launch?.source).toBeUndefined();
+      expect(bound?.launch).toMatchObject({
+        _cronReplyExpected: true,
+        _cron: true,
+        _jobId: job.id,
+        _cronRunId: run!.id,
+      });
       const { expectCronDelivery, recordCronDelivery } = await import("./run-db.js");
       const ref = { jobId: job.id, runId: run!.id };
       expect(expectCronDelivery(ref, "another-session", "reply")).toBe(false);

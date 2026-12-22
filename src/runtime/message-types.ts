@@ -339,6 +339,8 @@ export interface PromptMessage {
   _cronRunId?: string;
   /** A reply session or visible surface was requested, even if no source could be derived. */
   _cronReplyExpected?: boolean;
+  /** Explicit destination failed to resolve. The execution session is never a substitute. */
+  _cronReplyMissing?: boolean;
   /** Ownership fixed by the runner before dispatch, never rebuilt from a live job. */
   _cronAuthority?: CronRunAuthority;
   /** Trigger runner prompt marker. */
