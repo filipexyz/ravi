@@ -31429,18 +31429,24 @@ public struct SessionsGoalReturn: Codable, Sendable {
 
 public struct SessionsHandoffAckOptions: Codable, Sendable {
   public var reason: String?
+  public var redundantWith: String?
 
-  public init(reason: String? = nil) {
+  public init(reason: String? = nil, redundantWith: String? = nil) {
     self.reason = reason
+    self.redundantWith = redundantWith
   }
 
   enum CodingKeys: String, CodingKey {
     case reason = "reason"
+    case redundantWith = "redundantWith"
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
     if let value = self.reason {
       body["reason"] = try RaviJSON.fromEncodable(value)
+    }
+    if let value = self.redundantWith {
+      body["redundantWith"] = try RaviJSON.fromEncodable(value)
     }
   }
 }
