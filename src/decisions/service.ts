@@ -982,10 +982,13 @@ const DECISION_ID_KEY = /^dec_[0-9a-f]{32}$/;
 export function resolveDecisionWaitRef(
   childSessionKey: string,
   ref: string | null | undefined,
-  origin: DecisionOrigin = resolveDecisionOrigin(undefined, childSessionKey),
+  knownOrigin?: DecisionOrigin,
 ): { key: string; decisionId: string | null } {
   const key = decisionKeyForWait(ref);
+  // A plain key needs nothing else: the origin is resolved only when the ref names a decision, so a report whose
+  // thread cannot record a decision keeps today's path (the wait opens with `decisionError`).
   if (!DECISION_ID_KEY.test(key)) return { key, decisionId: null };
+  const origin = knownOrigin ?? resolveDecisionOrigin(undefined, childSessionKey);
   const named = getDecision(key);
   if (named && named.origin.type === origin.type && named.origin.id === origin.id && named.status === "open") {
     const ownWait = getDb()
