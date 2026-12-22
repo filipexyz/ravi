@@ -3818,6 +3818,51 @@ describe("runtime session trace instrumentation", () => {
     });
   }
 
+  it("registers the exact cron reply before publication and never waits for deliberate silence", async () => {
+    const { dbCreateCronJob } = await import("../cron/cron-db.js");
+    const { admitCronRun, getCronRun } = await import("../cron/run-db.js");
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const job = dbCreateCronJob({
+      name: "fixture",
+      schedule: { type: "every", every: 60_000 },
+      message: "check",
+      agentId: AGENT_ID,
+    });
+    const target = attachSpeakingOutputChat();
+    const publications: unknown[] = [];
+    for (const [runId, text] of [
+      ["quiet", "@@SILENT@@"],
+      ["visible", "fixture result"],
+    ] as const) {
+      admitCronRun(runId, job, SESSION_NAME, Date.now());
+      const prompt = { _cron: true, _jobId: job.id, _cronRunId: runId };
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: target,
+        currentReplyTarget: target,
+        currentTurnProvenance: classifyTurnProvenance({ prompt }),
+      });
+      seedAdapterTrace(streaming, `turn-${runId}`);
+      natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+        if (!topic.endsWith(".response")) return;
+        const reply = data as import("./message-types.js").ResponseMessage;
+        publications.push({
+          ref: reply._cronDelivery,
+          registered: JSON.parse(getCronRun(runId)?.pending_emits ?? "[]").includes(reply._emitId),
+        });
+      });
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "assistant.message", text },
+          { type: "turn.complete", providerSessionId: "provider-after", usage: { inputTokens: 1, outputTokens: 1 } },
+        ]),
+      );
+    }
+    expect(getCronRun("quiet")?.delivery_status).toBeNull();
+    expect(publications).toEqual([{ ref: { jobId: job.id, runId: "visible" }, registered: true }]);
+  });
+
   it("keeps the turn-start reply target when subscriptions change mid-turn", async () => {
     const attachedSource = attachSpeakingOutputChat();
     const capturedTarget = resolveSessionOutputTarget({

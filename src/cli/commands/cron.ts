@@ -688,6 +688,11 @@ export class CronCommands {
             : "-";
 
         console.log(`  ${id}  ${name}  ${enabled}  ${schedule}  ${target}  ${nextRun}`);
+        if (job.lastDeliveryReason) {
+          console.log(
+            `            Turn ${job.lastTurnStatus ?? "pending"} · Delivery ${job.lastDeliveryStatus} (${job.lastDeliveryReason})`,
+          );
+        }
       }
 
       console.log(

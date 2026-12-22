@@ -69,6 +69,7 @@ import {
   reconcileChildRuns,
   releaseChildRunRuntime,
 } from "../automation/child-runs.js";
+import { reportCronOutcome } from "./delivery.js";
 import { notifyAutomationOff } from "./automation-notice.js";
 import {
   deliverCronFailureReports,
@@ -77,7 +78,6 @@ import {
   notifyUndeliveredRunReturn,
   prepareCronFailureReport,
   recordUnreadableCronFailure,
-  resolveCronFailureAlerts,
   type CronFailureJob,
   type CronFailureReport,
 } from "./failure-notification.js";
@@ -88,6 +88,8 @@ import {
   cronRunNotification,
   pendingCronFailureReports,
   pendingCronTerminals,
+  pendingCronDeliveries,
+  reconcileCronDelivery,
   markCronRunReported,
   rebindCronRunSession,
   isCronFailureReportPending,
@@ -530,6 +532,16 @@ export class CronRunner {
   }
 
   private async reconcileTurnOutcomes(): Promise<void> {
+    const before = Date.now() - 2 * 60 * 60_000;
+    for (const runId of pendingCronDeliveries()) {
+      if (!this.running) return;
+      try {
+        await reportCronOutcome(reconcileCronDelivery(runId, before));
+      } catch (error) {
+        log.error("Failed to reconcile missing cron delivery", { runId, error });
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
     for (const { finishedAt, ...outcome } of pendingCronTerminals()) {
       if (!this.running) return;
       try {
@@ -550,7 +562,11 @@ export class CronRunner {
       // bound (on whichever daemon made the thread). Anything else is not this run's turn.
       if (pending.session_name !== pendingChildRunSession(pending.id)) return;
       if (getChildRun(pending.id)?.childSessionName !== outcome.sessionName) return;
-      if (!rebindCronRunSession(pending.id, pending.session_name, outcome.sessionName)) return;
+      if (
+        !rebindCronRunSession(pending.id, pending.session_name, outcome.sessionName) &&
+        getCronRun(pending.id)?.session_name !== outcome.sessionName
+      )
+        return;
     }
     const state = buildCronTurnOutcomeState(outcome, { dispatchedAt: pending.admitted_at, now: finishedAt });
     const settled = settleCronRun(pending.id, outcome.sessionName, state, finishedAt);
@@ -562,19 +578,15 @@ export class CronRunner {
         error: error instanceof Error ? error.message : String(error),
       });
     });
-    if (state.lastStatus === "error") {
-      if (await notifyCronFailure(cronRunNotification(settled), state.lastError ?? "Agent turn failed"))
-        markCronRunReported(settled.id);
-    } else if (state.lastStatus === "ok") {
-      resolveCronFailureAlerts(settled.job_id, settled.admitted_at);
-    }
+    await reportCronOutcome(settled);
     await closing;
-    log[state.lastStatus === "ok" ? "info" : "warn"]("Job turn finished", {
+    log[settled.status === "error" ? "warn" : "info"]("Job turn finished", {
       jobId: settled.job_id,
       runId: settled.id,
       sessionName: outcome.sessionName,
       outcome: outcome.kind,
-      status: state.lastStatus,
+      status: settled.status,
+      delivery: settled.delivery_status,
       durationMs: state.lastDurationMs,
     });
   }

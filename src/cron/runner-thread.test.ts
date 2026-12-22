@@ -620,6 +620,10 @@ describe("cron thread mode", () => {
         "grupo-updates-t-12",
       );
       expect(bound?.launch).toMatchObject({ _cron: true, _jobId: job.id, _cronRunId: run!.id });
+      const { expectCronDelivery, recordCronDelivery } = await import("./run-db.js");
+      const ref = { jobId: job.id, runId: run!.id };
+      expect(expectCronDelivery(ref, "another-session", "reply")).toBe(false);
+      expect(expectCronDelivery(ref, "grupo-updates-t-12", "reply")).toBe(true);
       // The run is told it is seen: what it writes reaches the parent's chat.
       expect(String(bound?.launch?.prompt)).toContain("everyone in that chat sees what you write here");
 
@@ -638,8 +642,12 @@ describe("cron thread mode", () => {
         },
       });
 
-      expect(getCronRun(run!.id)?.status).toBe("ok");
+      expect(getCronRun(run!.id)).toMatchObject({ status: "pending", turn_status: "ok" });
       expect(getChildRun(run!.id)).toMatchObject({ status: "closed", returnState: "silent" });
+      expect(recordCronDelivery(ref, "grupo-updates-t-12", "reply", { status: "delivered" })?.status).toBe("ok");
+      expect(getCronRun(run!.id)?.status).toBe("ok");
+      expect(getChildRun(run!.id)?.status).toBe("closed");
+      expect(parentReturns()).toHaveLength(0);
       expect(closedSurfaces).toEqual([run!.id]);
     } finally {
       unregister();

@@ -236,7 +236,13 @@ export function buildCronShowOutput(
   }
   if (job.lastRunAt) {
     lines.push(fieldLine("Last run", new Date(job.lastRunAt).toLocaleString(), CRON_RUNTIME_META));
-    lines.push(fieldLine("Last status", job.lastStatus ?? "-", CRON_RUNTIME_META));
+    lines.push(
+      fieldLine("Last status", job.lastStatus ?? (job.lastDeliveryStatus ? "pending" : "-"), CRON_RUNTIME_META),
+    );
+    if (job.lastDeliveryStatus) {
+      lines.push(fieldLine("Turn", job.lastTurnStatus ?? "pending", CRON_RUNTIME_META));
+      lines.push(fieldLine("Delivery", job.lastDeliveryStatus, CRON_RUNTIME_META));
+    }
     if (job.lastDurationMs !== undefined) {
       lines.push(fieldLine("Last duration", `${job.lastDurationMs}ms`, CRON_RUNTIME_META));
     }

@@ -19,6 +19,7 @@ import { prepareSlackAutomaticTerminalManifest } from "../channels/slack/automat
 import { renderSlackBackendOutput } from "../channels/slack/driver.js";
 import { backfillProviderSessionId, getRecentHistory, saveMessage } from "../db.js";
 import { executeWrite } from "../db/write-retry.js";
+import { expectCronDelivery } from "../cron/run-db.js";
 import { getDb } from "../router/router-db.js";
 import { isCommentaryMetadata, isFinalAssistantMessage, type UtteranceClass } from "./utterance-class.js";
 import { HEARTBEAT_OK } from "../heartbeat/index.js";
@@ -3225,7 +3226,18 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       targetSource: resolvedSource,
       channelBackendOwnsText,
     });
+    const provenance = streaming.currentTurnProvenance;
+    const delivery =
+      resolvedTarget &&
+      (assistantReply || mediaParts.length > 0) &&
+      provenance?.origin === "cron" &&
+      provenance.cronRunId &&
+      provenance.automationId?.startsWith("cron:")
+        ? { runId: provenance.cronRunId, jobId: provenance.automationId.slice(5) }
+        : undefined;
+    const tracked = delivery && expectCronDelivery(delivery, sessionName, emitId);
     await nats.emit(`ravi.session.${sessionName}.response`, {
+      ...(tracked ? { _cronDelivery: delivery } : {}),
       traceTurnId,
       response: responseText,
       ...(content ? { content } : {}),
@@ -3812,6 +3824,16 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       }
 
       try {
+        // Media with no assistant text would otherwise be emitted after cron consumed the terminal.
+        if (
+          event.type === "turn.complete" &&
+          streaming.currentTurnProvenance?.cronRunId &&
+          !streaming.interrupted &&
+          pendingGeneratedMedia.length > 0
+        ) {
+          markCurrentTurnAttemptSafety({ materializedOutput: true });
+          await emitResponse("", event.metadata);
+        }
         // Cron consumes both this live event and its durable receipt. Wait for
         // the post-interruption queue decision before producing either one.
         if (event.type !== "turn.failed" && event.type !== "assistant.message" && !emitDirectCronInterruption) {

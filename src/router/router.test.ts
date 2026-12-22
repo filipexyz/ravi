@@ -313,6 +313,35 @@ describe("router context queries", () => {
     expect(() => insert("running")).toThrow();
   });
 
+  it("migrates an outstanding admission without replay or changing past successes", () => {
+    const db = getDb();
+    db.exec(`DROP INDEX idx_cron_awaiting_delivery;
+      ALTER TABLE cron_jobs DROP COLUMN last_run_id;
+      ALTER TABLE cron_runs DROP COLUMN turn_status;
+      ALTER TABLE cron_runs DROP COLUMN delivery_status;
+      ALTER TABLE cron_runs DROP COLUMN delivery_reason;
+      ALTER TABLE cron_runs DROP COLUMN pending_emits;
+      ALTER TABLE cron_runs DROP COLUMN queued_jobs;
+      INSERT INTO cron_jobs (id, name, schedule_type, schedule_every, payload_text, created_at, updated_at, last_run_at, last_status)
+        VALUES ('legacy', 'legacy', 'every', 60000, 'noop', 1, 1, 10, NULL), ('done', 'done', 'every', 60000, 'noop', 1, 1, 10, 'ok');
+      INSERT INTO cron_runs (id, job_id, session_name, admitted_at, notification_json, status)
+        VALUES ('earlier', 'legacy', 's', 10, '{}', 'pending'), ('later', 'legacy', 's', 10, '{}', 'pending'), ('past', 'done', 's', 10, '{}', 'ok')`);
+    closeRouterDb();
+    const migrated = getDb();
+    expect(migrated.query("SELECT last_run_id FROM cron_jobs WHERE id='legacy'").get()).toEqual({
+      last_run_id: "later",
+    });
+    expect(migrated.query("SELECT last_status, last_run_id FROM cron_jobs WHERE id='done'").get()).toEqual({
+      last_status: "ok",
+      last_run_id: null,
+    });
+    expect(migrated.query("SELECT status, turn_status, delivery_status FROM cron_runs WHERE id='past'").get()).toEqual({
+      status: "ok",
+      turn_status: null,
+      delivery_status: null,
+    });
+  });
+
   it("creates the durable cron run ledger on reopen without replaying legacy jobs and retains admitted owners after deletion", () => {
     const db = getDb();
     db.exec("DROP TABLE cron_runs");

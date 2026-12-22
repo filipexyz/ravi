@@ -471,6 +471,45 @@ describe("CronRunner agent job outcome tracking", () => {
     expect(publishCalls.at(-1)?.sessionName).toBe("ana-chat");
   });
 
+  it("isolates late delivery from the next admission and reports it once without replay", async () => {
+    const { expectCronDelivery, getCronRun } = await import("./run-db.js");
+    const { trackCronDelivery } = await import("./delivery.js");
+    const { closeRouterDb } = await import("../router/router-db.js");
+    const job = createAgentJob({ ownerPrincipal: "operator" });
+    operatorChat = OPERATOR_CHAT;
+    const runner = new CronRunner();
+    await runner.triggerJob(job.id);
+    const { sessionName, payload } = publishCalls[0]!;
+    const ref = { runId: String(payload._cronRunId), jobId: job.id };
+    expect(expectCronDelivery(ref, sessionName, "first")).toBe(true);
+    const complete = (index: number) =>
+      runner.handleRuntimeEvent(
+        runtimeEvent(sessionName, { type: "turn.complete", _turnProvenance: cronProvenance(job.id, index) }),
+      );
+    await complete(0);
+    await runner.triggerJob(job.id);
+    await complete(1);
+    closeRouterDb();
+    const failed = trackCronDelivery(ref, sessionName, "first");
+    failed.observe({ status: "failed", reason: "send_error", error: "private fixture" });
+    failed.observe({ status: "delivered" });
+    await failed.finish();
+    await failed.finish();
+    await complete(0);
+    expect(getCronRun(ref.runId)).toMatchObject({
+      status: "error",
+      turn_status: "ok",
+      delivery_status: "failed",
+      error: "Response delivery failed (send_error)",
+    });
+    expect(dbGetCronJob(job.id)?.lastStatus).toBe("ok");
+    expect(dbGetCronJob(job.id)?.lastDeliveryStatus).toBeUndefined();
+    expect(publishCalls).toHaveLength(2);
+    expect(directMessages).toHaveLength(1);
+    expect(directMessages[0]!.text).toContain("entrega");
+    expect(directMessages[0]!.text).not.toContain("private fixture");
+  });
+
   it("records ok only after the turn completes", async () => {
     const job = createAgentJob({ sessionTarget: "main" });
     const runner = new CronRunner();

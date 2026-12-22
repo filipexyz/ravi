@@ -56,6 +56,9 @@ interface CronJobRow {
 
   next_run_at: number | null;
   last_run_at: number | null;
+  turn_status?: JobStatus | null;
+  delivery_status?: CronJob["lastDeliveryStatus"] | null;
+  delivery_reason?: string | null;
   last_status: string | null;
   last_error: string | null;
   last_duration_ms: number | null;
@@ -68,6 +71,11 @@ interface CronJobRow {
 // ============================================================================
 // Row Mapping
 // ============================================================================
+
+const JOB_WITH_RUN = `SELECT j.*, r.turn_status,
+  CASE WHEN r.pending_emits IS NOT NULL AND r.delivery_status IN ('delivered', 'skipped') THEN 'pending'
+       ELSE r.delivery_status END AS delivery_status, r.delivery_reason
+  FROM cron_jobs j LEFT JOIN cron_runs r ON r.id = j.last_run_id AND r.job_id = j.id`;
 
 function rowToJob(row: CronJobRow): CronJob {
   const schedule: CronSchedule = {
@@ -105,6 +113,9 @@ function rowToJob(row: CronJobRow): CronJob {
   if (row.creator_chat) job.creatorChat = row.creator_chat;
   if (row.next_run_at !== null) job.nextRunAt = row.next_run_at;
   if (row.last_run_at !== null) job.lastRunAt = row.last_run_at;
+  if (row.turn_status) job.lastTurnStatus = row.turn_status;
+  if (row.delivery_status) job.lastDeliveryStatus = row.delivery_status;
+  if (row.delivery_reason) job.lastDeliveryReason = row.delivery_reason;
   if (row.last_status !== null) job.lastStatus = row.last_status as JobStatus;
   if (row.last_error !== null) job.lastError = row.last_error;
   if (row.last_duration_ms !== null) job.lastDurationMs = row.last_duration_ms;
@@ -178,7 +189,7 @@ export function dbCreateCronJob(input: CronJobInput): CronJob {
  */
 export function dbGetCronJob(id: string): CronJob | null {
   const db = getDb();
-  const stmt = db.prepare("SELECT * FROM cron_jobs WHERE id = ?");
+  const stmt = db.prepare(`${JOB_WITH_RUN} WHERE j.id = ?`);
   const row = stmt.get(id) as CronJobRow | undefined;
   return row ? rowToJob(row) : null;
 }
@@ -188,7 +199,7 @@ export function dbGetCronJob(id: string): CronJob | null {
  */
 export function dbListCronJobs(): CronJob[] {
   const db = getDb();
-  const stmt = db.prepare("SELECT * FROM cron_jobs ORDER BY created_at DESC");
+  const stmt = db.prepare(`${JOB_WITH_RUN} ORDER BY j.created_at DESC`);
   const rows = stmt.all() as CronJobRow[];
   return rows.map(rowToJob);
 }
@@ -402,6 +413,7 @@ export function dbUpdateJobState(id: string, state: JobStateUpdate): void {
 
   const stmt = db.prepare(`
     UPDATE cron_jobs SET
+      last_run_id = NULL,
       last_run_at = ?,
       last_status = ?,
       last_error = ?,
@@ -438,6 +450,7 @@ export function dbMarkJobDispatched(id: string, state: JobDispatchUpdate): void 
 
   db.prepare(`
     UPDATE cron_jobs SET
+      last_run_id = ?,
       last_run_at = ?,
       next_run_at = ?,
       last_status = NULL,
@@ -446,7 +459,7 @@ export function dbMarkJobDispatched(id: string, state: JobDispatchUpdate): void 
       last_exit_code = NULL,
       updated_at = ?
     WHERE id = ?
-  `).run(state.lastRunAt, state.nextRunAt ?? null, now, id);
+  `).run(state.runId ?? null, state.lastRunAt, state.nextRunAt ?? null, now, id);
 
   log.debug("Marked job dispatched", { id });
 }

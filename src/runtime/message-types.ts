@@ -511,6 +511,8 @@ export type ResponseContentPart =
 
 /** Response message structure */
 export interface ResponseMessage {
+  /** Exact cron admission that registered this response before publication. */
+  _cronDelivery?: import("../cron/run-db.js").CronDeliveryRef;
   /** Canonical session_turns.turn_id, never a provider-native turn id. */
   traceTurnId?: string;
   response?: string;

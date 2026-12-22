@@ -750,6 +750,31 @@ describe("CronCommands JSON list target resolution", () => {
     cronJob = cronJobs[0];
   });
 
+  it("shows a delivery drop separately from enablement and target resolution", async () => {
+    const outcome = {
+      lastStatus: "error",
+      lastTurnStatus: "ok",
+      lastDeliveryStatus: "dropped",
+      lastDeliveryReason: "missing_instance",
+    };
+    Object.assign(cronJobs[0], outcome);
+    const payload = await captureJson(async () => new CronCommands().list(true));
+    for (const rows of [payload.items, payload.jobs]) expect(rows).toContainEqual(expect.objectContaining(outcome));
+    const shown = await captureJson(async () => new CronCommands().show("cron-agent", true));
+    expect(shown.job).toMatchObject(outcome);
+    const lines: string[] = [];
+    const original = console.log;
+    try {
+      console.log = (...args: unknown[]) => {
+        lines.push(args.join(" "));
+      };
+      new CronCommands().list(false);
+    } finally {
+      console.log = original;
+    }
+    expect(lines.join("\n")).toMatch(/Agent Job.*\n +Turn ok · Delivery dropped \(missing_instance\)/);
+  });
+
   it("includes targetResolution on every item in JSON list", async () => {
     const payload = await captureJson(async () => new CronCommands().list(true));
 

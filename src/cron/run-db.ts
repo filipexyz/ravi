@@ -2,7 +2,7 @@ import { getDb } from "../router/router-db.js";
 import { dbGetCronJob, dbMarkJobDispatched, dbRecordJobOutcome, dbDeleteCronJob } from "./cron-db.js";
 import type { CronFailureJob } from "./failure-notification.js";
 import type { CronTurnTerminalKind } from "./turn-outcome.js";
-import type { CronJob, JobOutcomeUpdate } from "./types.js";
+import type { CronDeliveryStatus, CronJob, JobOutcomeUpdate, JobStatus } from "./types.js";
 
 export interface CronRunRow {
   id: string;
@@ -12,6 +12,12 @@ export interface CronRunRow {
   notification_json: string;
   status: "pending" | "ok" | "error";
   error: string | null;
+  finished_at?: number | null;
+  turn_status?: JobStatus | null;
+  delivery_status?: CronDeliveryStatus | null;
+  delivery_reason?: string | null;
+  pending_emits?: string | null;
+  queued_jobs?: string | null;
 }
 
 export function getCronRun(id: string): CronRunRow | null {
@@ -40,7 +46,7 @@ export function admitCronRun(
         .query(`INSERT INTO cron_runs (id, job_id, session_name, admitted_at, notification_json, status)
       VALUES (?, ?, ?, ?, ?, 'pending')`)
         .run(id, job.id, sessionName, admittedAt, JSON.stringify(notification));
-      dbMarkJobDispatched(job.id, { lastRunAt: admittedAt, nextRunAt });
+      dbMarkJobDispatched(job.id, { runId: id, lastRunAt: admittedAt, nextRunAt });
     })
     .immediate();
 }
@@ -57,32 +63,194 @@ export function rebindCronRunSession(id: string, fromSessionName: string, toSess
   );
 }
 
-/** Consume a specific run once; old results never overwrite a newer admission. */
+export interface CronDeliveryRef {
+  runId: string;
+  jobId: string;
+}
+
+export interface CronDeliveryOutcome {
+  status: Exclude<CronDeliveryStatus, "pending">;
+  reason?: string;
+}
+
+function pendingEmits(run: CronRunRow): string[] {
+  return JSON.parse(run.pending_emits ?? "[]");
+}
+
+/** Register before response publication. Only the bound child may replace a visible run's placeholder. */
+export function expectCronDelivery(ref: CronDeliveryRef, sessionName: string, emitId: string): boolean {
+  const db = getDb();
+  return db
+    .transaction(() => {
+      const run = getCronRun(ref.runId);
+      if (!emitId || !run || run.job_id !== ref.jobId || run.status !== "pending" || run.turn_status) return false;
+      if (run.session_name !== sessionName) {
+        if (
+          run.session_name !== `pending:${run.id}` ||
+          !db
+            .query(`SELECT 1 FROM automation_child_runs
+          WHERE id = ? AND origin_kind = 'cron' AND origin_id = ? AND child_session_name = ?`)
+            .get(run.id, ref.jobId, sessionName)
+        )
+          return false;
+        if (!rebindCronRunSession(run.id, run.session_name, sessionName)) return false;
+      }
+      const ids = pendingEmits(run);
+      if (!ids.includes(emitId)) ids.push(emitId);
+      db.query(
+        "UPDATE cron_runs SET pending_emits = ?, delivery_status = coalesce(delivery_status, 'pending') WHERE id = ?",
+      ).run(JSON.stringify(ids), run.id);
+      return true;
+    })
+    .immediate();
+}
+
+const priority = { pending: 0, skipped: 1, delivered: 2, queued: 3, unknown: 4, failed: 5, dropped: 5 };
+
+/** A successful part or a later reply cannot erase a lost one. */
+export function mergeDelivery(
+  current: CronDeliveryOutcome | undefined,
+  next: CronDeliveryOutcome,
+): CronDeliveryOutcome {
+  return current && priority[current.status] >= priority[next.status] ? current : next;
+}
+
+/** Consume exactly one registered response, whether it arrived before or after the turn terminal. */
+export function recordCronDelivery(
+  ref: CronDeliveryRef,
+  sessionName: string,
+  emitId: string,
+  result: CronDeliveryOutcome,
+  queuedJobs: string[] = [],
+): CronRunRow | null {
+  const db = getDb();
+  return db
+    .transaction(() => {
+      const run = getCronRun(ref.runId);
+      if (!run || run.job_id !== ref.jobId || run.session_name !== sessionName) return null;
+      const ids = pendingEmits(run);
+      if (!ids.includes(emitId)) return null;
+      const remaining = ids.filter((id) => id !== emitId);
+      const previous =
+        run.delivery_status && run.delivery_status !== "pending"
+          ? { status: run.delivery_status, reason: run.delivery_reason ?? undefined }
+          : undefined;
+      const outcome = mergeDelivery(previous, result);
+      const queued = [...JSON.parse(run.queued_jobs ?? "[]"), ...queuedJobs];
+      db.query(
+        "UPDATE cron_runs SET pending_emits = ?, queued_jobs = ?, delivery_status = ?, delivery_reason = ? WHERE id = ?",
+      ).run(
+        remaining.length ? JSON.stringify(remaining) : null,
+        queued.length ? JSON.stringify(queued) : null,
+        outcome.status,
+        outcome.reason ?? null,
+        run.id,
+      );
+      return run.status === "pending" && run.turn_status === "ok" ? finalizeRun(run.id) : null;
+    })
+    .immediate();
+}
+
+/** The turn closes its child once, even while a response is still in transit. */
 export function settleCronRun(
   id: string,
   sessionName: string,
   outcome: JobOutcomeUpdate,
   finishedAt = Date.now(),
 ): CronRunRow | null {
-  return getDb()
+  const db = getDb();
+  return db
     .transaction(() => {
-      const run = getCronRun(id);
-      if (!run || run.status !== "pending" || run.session_name !== sessionName) return null;
-      getDb()
-        .query("UPDATE cron_runs SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status = 'pending'")
-        .run(outcome.lastStatus, finishedAt, outcome.lastError ?? null, id);
-      const latest = getDb()
-        .query<CronRunRow, [string]>("SELECT * FROM cron_runs WHERE job_id = ? ORDER BY rowid DESC LIMIT 1")
-        .get(run.job_id)!;
-      if (latest.id === id) dbRecordJobOutcome(run.job_id, outcome);
-      const pending = getDb()
-        .query("SELECT 1 FROM cron_runs WHERE job_id = ? AND status = 'pending' LIMIT 1")
-        .get(run.job_id);
-      const job = dbGetCronJob(run.job_id);
-      if (!pending && latest.status === "ok" && job && (job.deleteAfterRun || job.schedule.type === "at"))
-        dbDeleteCronJob(job.id);
-      return getCronRun(id);
+      const changed = db
+        .query(`UPDATE cron_runs SET turn_status = ?, finished_at = ?, error = ?
+      WHERE id = ? AND session_name = ? AND status = 'pending' AND turn_status IS NULL`)
+        .run(outcome.lastStatus, finishedAt, outcome.lastError ?? null, id, sessionName).changes;
+      if (!changed) return null;
+      return finalizeRun(id) ?? getCronRun(id);
     })
+    .immediate();
+}
+
+/** Called inside the writer transaction that records either half of the outcome. */
+function finalizeRun(id: string, expireBefore?: number): CronRunRow | null {
+  const db = getDb();
+  const run = getCronRun(id);
+  if (!run || run.status !== "pending" || !run.turn_status) return null;
+  if (
+    run.turn_status === "ok" &&
+    (!run.delivery_status || priority[run.delivery_status] < priority.unknown) &&
+    (run.pending_emits || run.queued_jobs)
+  ) {
+    const evidence = queuedOutcome(run);
+    if (!evidence && (expireBefore === undefined || run.finished_at! > expireBefore)) return null;
+    run.delivery_status = evidence?.status ?? "unknown";
+    run.delivery_reason = evidence ? (evidence.reason ?? null) : "unconfirmed";
+    db.query(
+      `UPDATE cron_runs SET delivery_status = ?, delivery_reason = ?, pending_emits = NULL, queued_jobs = NULL WHERE id = ?`,
+    ).run(run.delivery_status, run.delivery_reason, id);
+  }
+  const lost = run.delivery_status && priority[run.delivery_status] >= priority.unknown;
+  const error =
+    run.turn_status === "error"
+      ? run.error
+      : lost
+        ? `Response delivery ${run.delivery_status} (${run.delivery_reason})`
+        : null;
+  const status = run.turn_status === "error" || lost ? "error" : "ok";
+  db.query("UPDATE cron_runs SET status = ?, error = ? WHERE id = ?").run(status, error, id);
+  // The dispatch pointer also clears on a later shell run or a failure before admission.
+  const latest = db
+    .query<CronRunRow, [string]>(`SELECT r.* FROM cron_jobs j JOIN cron_runs r
+    ON j.last_run_id = r.id AND r.job_id = j.id WHERE j.id = ?`)
+    .get(run.job_id);
+  if (latest?.id === id)
+    dbRecordJobOutcome(run.job_id, {
+      lastStatus: status,
+      lastError: error ?? undefined,
+      lastDurationMs: Math.max(0, run.finished_at! - run.admitted_at),
+    });
+  if (
+    latest?.status === "ok" &&
+    !db.query("SELECT 1 FROM cron_runs WHERE job_id = ? AND status = 'pending' LIMIT 1").get(run.job_id)
+  ) {
+    const job = dbGetCronJob(run.job_id);
+    if (job && (job.deleteAfterRun || job.schedule.type === "at")) dbDeleteCronJob(job.id);
+  }
+  return getCronRun(id);
+}
+
+/** Read only pending turns, using the partial index. Never send or requeue a publication. */
+export function pendingCronDeliveries(): string[] {
+  return getDb()
+    .query<{ id: string }, []>(
+      "SELECT id FROM cron_runs WHERE status = 'pending' AND turn_status = 'ok' ORDER BY finished_at",
+    )
+    .all()
+    .map((row) => row.id);
+}
+
+/** Each gateway job belongs to an exact emission. A claim, or a transient send error, is not a receipt. */
+function queuedOutcome(run: CronRunRow): CronDeliveryOutcome | null {
+  if (!run.queued_jobs) return null;
+  const lookup = getDb().query<{ state: string; refused: number }, [string, string]>(`
+    SELECT r.state, f.idempotency_key IS NOT NULL AS refused
+    FROM channel_outbound_receipts r LEFT JOIN channel_outbound_final_failures f USING (idempotency_key)
+    WHERE r.job_id = ? AND r.session_name = ? LIMIT 2`);
+  let pending = false;
+  for (const jobId of JSON.parse(run.queued_jobs) as string[]) {
+    const evidence = lookup.all(jobId, run.session_name);
+    const receipt = evidence.length === 1 ? evidence[0] : undefined;
+    if (receipt?.refused) return { status: "failed", reason: "send_error" };
+    if (receipt?.state === "suppressed") return { status: "dropped", reason: "suppressed" };
+    if (!receipt || !["sent", "persisted", "complete"].includes(receipt.state)) pending = true;
+  }
+  return pending || run.pending_emits ? null : { status: "delivered" };
+}
+
+/** Lost confirmations expire as unknown. The job's work may already have taken effect. */
+export function reconcileCronDelivery(id: string, before: number): CronRunRow | null {
+  return getDb()
+    .transaction(() => finalizeRun(id, before))
     .immediate();
 }
 
@@ -145,7 +313,7 @@ export function pendingCronTerminals(): PendingCronTerminal[] {
        AND a.turn_id = e.turn_id AND a.run_id = e.run_id
        AND a.session_key = e.session_key AND a.session_name = e.session_name
        AND a.completed_at = e.timestamp
-      WHERE c.status = 'pending' AND a.origin_kind = 'cron'
+      WHERE c.status = 'pending' AND c.turn_status IS NULL AND a.origin_kind = 'cron'
        AND c.id = json_extract(CASE WHEN json_valid(a.turn_provenance_json) THEN a.turn_provenance_json END, '$.cronRunId')
        AND 'cron:' || c.job_id = json_extract(CASE WHEN json_valid(a.turn_provenance_json) THEN a.turn_provenance_json END, '$.automationId')
        AND a.started_at >= c.admitted_at AND a.completed_at >= a.started_at
