@@ -102,6 +102,20 @@ export function getRuntimeBootObservation(): RuntimeBootObservation | null {
   return bootObservation;
 }
 
+/**
+ * N6 (review of PR #1516): whether this process runs from a managed GitHub release. Only then is the channel
+ * runner's readiness consumed (managedRuntimeMatchesTarget reads `runnerReady`/`readyAt` only for a target under
+ * `/distribution/releases/`), so only then does the runner keep its receipt fresh.
+ */
+export function runsFromManagedRelease(): boolean {
+  return managedReleaseBundle(bootObservation?.bundlePath);
+}
+
+/** The same predicate managed-runtime.ts applies to a target: a bundle inside `<state>/distribution/releases/`. */
+export function managedReleaseBundle(bundlePath: string | null | undefined): boolean {
+  return typeof bundlePath === "string" && bundlePath.includes("/distribution/releases/");
+}
+
 export function writeRuntimeBootReceipt(receipt: RuntimeBootReceipt, stateDir = getRaviStateDir()): void {
   const directory = join(stateDir, "runtime-processes");
   mkdirSync(directory, { recursive: true, mode: 0o700 });

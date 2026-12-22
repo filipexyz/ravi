@@ -32,6 +32,7 @@ import {
   CHANNEL_OUTBOUND_RECEIPT_PRUNE_INTERVAL_MS,
   ChannelRunner,
   pauseAfterRunnerStateRefusal,
+  RUNNER_RECORD_RETRIES,
   RUNNER_STATE_REFUSAL_PAUSE_MS,
   runChannelRunnerFromEnv,
   collectNativeRuntimeDeliveries,
@@ -1236,7 +1237,8 @@ describe("managed runner readiness receipt", () => {
    * Starts the runner entry point with every side effect captured: the runner's own start, the boot receipt, the readiness
    * refresh, the 1 s timer (captured, never scheduled) and the process signal handlers. Returns what the entry registered.
    */
-  async function bootRunner(options: { recorded: boolean; status: () => ReadyStatus }) {
+  async function bootRunner(options: { recorded: boolean; status: () => ReadyStatus; managed?: boolean }) {
+    const managed = spyOn(runtimeIdentity, "runsFromManagedRelease").mockImplementation(() => options.managed ?? true);
     const record = spyOn(runtimeIdentity, "recordManagedRuntimeBoot").mockImplementation(() => options.recorded);
     const refresh = spyOn(runtimeIdentity, "refreshRunnerReady").mockImplementation(() => {});
     const start = spyOn(ChannelRunner.prototype, "start").mockImplementation(async () => {});
@@ -1258,7 +1260,7 @@ describe("managed runner readiness receipt", () => {
       refresh,
       timers,
       restore() {
-        for (const spy of [record, refresh, start, status, interval, handlers]) spy.mockRestore();
+        for (const spy of [managed, record, refresh, start, status, interval, handlers]) spy.mockRestore();
       },
     };
   }
@@ -1296,6 +1298,36 @@ describe("managed runner readiness receipt", () => {
         ["ravi-channels", false],
         ["ravi-channels", true],
       ]);
+      expect(boot.refresh).not.toHaveBeenCalled();
+    } finally {
+      boot.restore();
+    }
+  });
+
+  it("N6: outside a managed release (legacy global install, source checkout) there is no poll and no rewrite", async () => {
+    const boot = await bootRunner({ recorded: true, status: () => readinessStatus({}), managed: false });
+    try {
+      expect(boot.record.mock.calls).toEqual([["ravi-channels", false]]);
+      expect(boot.timers).toHaveLength(0);
+      expect(boot.refresh).not.toHaveBeenCalled();
+    } finally {
+      boot.restore();
+    }
+  });
+
+  it("N7: a record that ALWAYS fails is retried with a growing gap, a bounded number of times, never once per poll", async () => {
+    const boot = await bootRunner({ recorded: false, status: () => readinessStatus({}) });
+    try {
+      // A growing gap: in the first 10 polls (10 s) at most 3 retries (at polls 1, 3 and 7), never one per poll.
+      for (let i = 0; i < 10; i += 1) boot.timers[0]?.poll();
+      expect(boot.record.mock.calls.length).toBeLessThanOrEqual(1 + 3);
+      for (let i = 0; i < 590; i += 1) boot.timers[0]?.poll();
+      // Each record runs `pm2 jlist`: the entry's one, then at most RUNNER_RECORD_RETRIES more over 10 minutes of polls.
+      expect(boot.record.mock.calls.length).toBeLessThanOrEqual(1 + RUNNER_RECORD_RETRIES);
+      expect(boot.record.mock.calls.length).toBeGreaterThan(1);
+      const before = boot.record.mock.calls.length;
+      for (let i = 0; i < 600; i += 1) boot.timers[0]?.poll();
+      expect(boot.record.mock.calls.length).toBe(before);
       expect(boot.refresh).not.toHaveBeenCalled();
     } finally {
       boot.restore();

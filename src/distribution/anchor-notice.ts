@@ -37,7 +37,13 @@ export function anchorNotice(
       ok: true,
       text:
         `ravi: Âncora de confiança: impressão digital ${fp.hex}; confira com a que você anotou ao gerar a chave.\n` +
-        `  ${fp.grouped}  (época ${fp.epoch}, ${file})`,
+        `  ${fp.grouped}  (época ${fp.epoch}, ${file})\n` +
+        // N1 (security review of PR #1516): R does not authenticate itself. R, the importer and the anchor came from
+        // the same release; the operator's checks are the attestation of R and of the importer, and this fingerprint
+        // against the one noted at key generation.
+        "  Este programa não prova a própria origem: ele, o importador (ravi-stage-from-dir.js) e a âncora vieram do " +
+        "mesmo release. Confira a atestação dos dois arquivos (gh attestation verify, como no runbook do release, " +
+        "seção 10) e esta impressão digital contra a anotada na geração da chave.",
     };
   } catch (cause) {
     return noticeFailed(

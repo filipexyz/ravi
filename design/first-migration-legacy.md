@@ -6,8 +6,14 @@ removed from this branch on 22/12; they remain in the lab's `candidate` branch (
 state here at acb7f59). Every guarantee below names the test that proves it (file › describe ›
 test). What this version does NOT guarantee is listed at the end.
 
-The operator runs ONE command from a release: `bun ravi-bootstrap.js --next --execute`.
-Recovery, when needed: `bun ravi-bootstrap.js --recover --execute`. R is that bootstrap.
+The operator runs ONE command from a release: `bun --no-env-file --config=/dev/null ravi-bootstrap.js --next
+--execute` (written `bun ravi-bootstrap.js …` below, for short). Recovery, when needed:
+`bun --no-env-file --config=/dev/null ravi-bootstrap.js --recover --execute`. R is that bootstrap.
+N1 (security review of PR #1516): R does NOT authenticate itself. R, the importer (`ravi-stage-from-dir.js`) and
+the anchor are downloaded from the same release. Before running them the operator checks the attestation of
+both files (`gh attestation verify`, the exact command in the release runbook, `design/release-ci-operator.md`
+§10) and the anchor's fingerprint against the one noted at key generation; both run with
+`bun --no-env-file --config=/dev/null`, so a `.env` or `bunfig.toml` of the current directory never applies.
 
 ## 1. Eligibility (narrow, decided 22/12): refused before ANY effect
 Only the form the lab rehearses migrates: Linux x64, a regular user, the Bun global package
@@ -195,6 +201,13 @@ touches `distribution/`. So:
 by a lab build: the bundle must carry `dist/bundle/lab-cuts`, which the lab build writes and only
 `pack-github-release.ts candidate-lab` accepts; the production pack refuses a tree that has it. A
 production artifact ignores a valid file; an unreadable file is no cut, with one log line.
+N9 (review of PR #1516): this hook stays in the production code: `src/update-test-cut.ts` (the points the
+supervisor calls in `managed-runtime-rebind.ts`, and `bootTestCut` at the daemon's entry, `src/cli/env.ts`). Its
+lock is the marker file `dist/bundle/lab-cuts` next to the bundle. The production pack (`pack-github-release.ts
+candidate`) refuses a tree that carries it, and `verifyTree` refuses any file a signed manifest does not list
+("unexpected package entry"), so the marker cannot be added to an installed release. A SOURCE checkout has no
+manifest: a build there with that file honors the cuts, `kill` included; only that checkout's own user can create
+it.
 
 ## What this version does NOT guarantee (hardening backlog)
 Each item is a known limit of the first release and a line in the hardening backlog:
@@ -251,7 +264,9 @@ Each item is a known limit of the first release and a line in the hardening back
    distributed, a discarded copy on another device, the resumed global copy, the approved broker connection,
    the reboot lists, an independent audit of every test write), V1–V5 of the security reviews.
 11. R and the trust anchor (the old N3): o R e a âncora são ativos do release no repositório; a confiança
-   inicial é a do repositório; o R imprime a impressão digital da âncora e o operador a confere com a que
+   inicial é a do repositório (N1: o R não se autentica; a conferência do primeiro contato é a atestação do R e do
+   importador, mais a impressão digital da âncora contra a anotação; ver o início deste documento); o R imprime
+   a impressão digital da âncora e o operador a confere com a que
    anotou na geração da chave (decisão do operador em 22/12: assinatura no CI com aprovação do Luís; o canal
    autenticado público fica no backlog). Implemented in `src/distribution/anchor-fingerprint.ts` (the
    fingerprint, shared with the signer and the key generator) and `src/distribution/anchor-notice.ts` (R's
