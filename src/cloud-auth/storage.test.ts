@@ -76,6 +76,19 @@ describe("cloud auth credential storage", () => {
     expect(isSameLoginLineage({ ...b, user: { id: "u2" } }, { ...a, user: { id: "u1" } })).toBe(false);
   });
 
+  it("a selection file that exists and cannot be read is told to the activation rule as a failed read, not as no selection", () => {
+    writeCloudCredentials(makeCredentials({ user: { id: "user_alice" } }));
+    writeFileSync(getActiveCloudAuthPointerPath(), "{broken", { mode: 0o600 });
+    const seen: Array<{ pointerActiveUserId: string | null; readFailed: boolean }> = [];
+    writeCloudCredentials(makeCredentials({ user: { id: "user_bob" } }), process.env, {
+      activateIf: (_active, context) => {
+        seen.push(context);
+        return false;
+      },
+    });
+    expect(seen).toEqual([{ pointerActiveUserId: null, readFailed: true }]);
+  });
+
   it("keeps multiple users and points whoami at the active user", () => {
     const alice = makeCredentials({
       user: { id: "user_alice", email: "alice@example.com" },

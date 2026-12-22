@@ -525,11 +525,30 @@ export interface LoggedOutLogin {
   /** Which login it is (`loginId`): every renewal of it carries the same one, another login saved next to it does not. */
   loginId?: string | undefined;
   /**
-   * Where the login comes from (`installationId`, `createdAt`). It never proves two logins are one: every login of a machine
-   * shares both. It only says a saved login MAY be a renewal of a login that has no `loginId` (saved before the field existed).
+   * What was saved when the logout began (see `snapshotSavedLogins`). A login saved before `loginId` existed has no name its
+   * renewal could carry, so a saved login with no name that is new or changed since then MAY be that renewal.
    */
-  installationId?: string | undefined;
-  createdAt?: string | undefined;
+  before?: SavedLoginsSnapshot | undefined;
+}
+
+/** The refresh token of every login saved in the slots a logout looks at (null: the slot could not be read). */
+export interface SavedLoginsSnapshot {
+  slots: Record<string, string | null>;
+}
+
+/** What is saved now, by slot, taken before a logout reads its login. A slot that cannot be read is recorded as unknown. */
+export function snapshotSavedLogins(env: NodeJS.ProcessEnv = process.env): SavedLoginsSnapshot {
+  const slots: Record<string, string | null> = {};
+  for (const id of slotsToLookAt(env, LEGACY_CLOUD_AUTH_USER_ID)) {
+    try {
+      slots[id] = readCloudCredentialsForUser(id, env)?.refreshToken ?? null;
+      if (slots[id] === null) delete slots[id];
+    } catch {
+      // no-cause: a slot that cannot be read is recorded as unknown, and an unknown slot is never taken for unchanged.
+      slots[id] = null;
+    }
+  }
+  return { slots };
 }
 
 /**
@@ -546,6 +565,12 @@ export interface LogoutRemoval {
    * proves the saved one is a renewal of it (a new login has its own `loginId`) or somebody else's, so it was not touched.
    */
   ambiguousKept: boolean;
+  /**
+   * Why it is incomplete: a kept login names nothing (no id, no e-mail); a kept login with no name is new or changed since the
+   * logout began and may be the renewal of a login saved before `loginId` existed; or a slot could not be read, so the logout
+   * cannot confirm that nothing of the login is left.
+   */
+  ambiguousReason: "names-nothing" | "may-be-renewal" | "unconfirmed" | null;
 }
 
 export function deleteCloudCredentialsOfLogout(
@@ -570,6 +595,7 @@ export function deleteCloudCredentialsOfLogout(
   return underStoreLock(env, "nothing was removed.", (lock) => {
     migrateLegacyCloudAuthStore(env, true);
     let removed = 0;
+    let unconfirmed = false;
     for (const id of slotsToLookAt(env, accountSlot)) {
       let saved: CloudCredentials | null = null;
       try {
@@ -582,6 +608,8 @@ export function deleteCloudCredentialsOfLogout(
           continue;
         }
         if (!accountId && id === LEGACY_CLOUD_AUTH_USER_ID) throw error;
+        // The login of an id-less account may have been renewed into any slot: one that cannot be read is not confirmed empty.
+        if (!accountId) unconfirmed = true;
         continue;
       }
       if (saved && isIt(saved)) {
@@ -595,6 +623,7 @@ export function deleteCloudCredentialsOfLogout(
         saved = readCloudCredentialsForUser(id, env);
       } catch {
         // no-cause: a slot that cannot be read is not shown to be this account's; the pass above removed what it could tell.
+        if (!accountId) unconfirmed = true;
         continue;
       }
       if (saved && isIt(saved)) {
@@ -608,28 +637,31 @@ export function deleteCloudCredentialsOfLogout(
     // Kept on purpose, and said: a login with no id and no e-mail saved next to one that has neither is not provably a renewal of
     // it (that would carry its `loginId`), so it is neither removed nor taken for removed.
     // The same for a login saved before `loginId` existed: its renewal (saved by another process while the logout ran, even one
-    // that learned the account id) carries no name either, so a saved login with no name and the same installation and
-    // `createdAt` may be that renewal. It is kept and said, never counted as removed.
-    let ambiguousKept = false;
+    // that learned the account id or changed the installation) carries no name either. A saved login with no name that is new
+    // or whose token changed since the logout began may be that renewal: it is kept and said, never counted as removed. A saved
+    // login with no name that did not change (another account saved before this version) is not a renewal: a renewal rotates
+    // the token. A slot that cannot be read at any point leaves the logout unable to confirm, and it says so.
+    let ambiguousReason: "names-nothing" | "may-be-renewal" | "unconfirmed" | null = unconfirmed ? "unconfirmed" : null;
     if (!accountId) {
       for (const id of slotsToLookAt(env, accountSlot)) {
         try {
           const saved = readCloudCredentialsForUser(id, env);
           if (!saved || isIt(saved)) continue;
           const namesNothing = email === null && !saved.user?.id?.trim() && !saved.user?.email?.trim();
+          const known = login.before?.slots[id];
           const mayBeRenewal =
             login.loginId === undefined &&
             saved.loginId === undefined &&
-            login.installationId !== undefined &&
-            saved.installationId === login.installationId &&
-            saved.createdAt === login.createdAt;
-          if (namesNothing || mayBeRenewal) ambiguousKept = true;
+            (login.before === undefined || known === undefined || known === null || known !== saved.refreshToken);
+          if (namesNothing) ambiguousReason = "names-nothing";
+          else if (mayBeRenewal && ambiguousReason !== "names-nothing") ambiguousReason = "may-be-renewal";
         } catch {
-          // no-cause: a slot that cannot be read is not shown to be an ambiguous login; nothing is claimed about it.
+          // no-cause: a slot that cannot be read is not shown to be an ambiguous login; the logout says it cannot confirm.
+          if (ambiguousReason === null) ambiguousReason = "unconfirmed";
         }
       }
     }
-    return { removed, ambiguousKept };
+    return { removed, ambiguousKept: ambiguousReason !== null, ambiguousReason };
   });
 }
 
@@ -819,7 +851,14 @@ function readPointer(env: NodeJS.ProcessEnv): CloudAuthStorePointer | null {
  */
 function readPointerStrict(env: NodeJS.ProcessEnv): CloudAuthStorePointer | null {
   const path = getActiveCloudAuthPointerPath(env);
-  if (!existsSync(path)) return null;
+  try {
+    statSync(path);
+  } catch (error) {
+    // Only a file that is not there is "no selection"; a stat that fails for another reason is a selection that cannot be known.
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
   assertUserOnlyFileMode(path);
   const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
   const input =

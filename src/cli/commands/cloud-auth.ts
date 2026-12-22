@@ -25,7 +25,9 @@ import {
   readCloudCredentials,
   readSelectedCloudAuthUserIdStrict,
   readCloudCredentialsForUser,
+  type SavedLoginsSnapshot,
   shouldPersistHydratedIdentity,
+  snapshotSavedLogins,
   toSafeCloudAuthSession,
   writeCloudCredentials,
   type WriteCloudCredentialsOptions,
@@ -267,6 +269,16 @@ class SlotTakenByAnotherLogin extends Error {
 export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAuthCommandDeps = {}) {
   const read = deps.readCredentials ?? readCloudCredentials;
   const del = deps.deleteCredentials ?? deleteCloudCredentials;
+  // What is saved when the logout begins, taken before its login is read: a login saved before `loginId` existed has no name
+  // its renewal could carry, so the removal later tells a renewal (a saved login with no name that is new or changed since
+  // now) from another account saved before this version (unchanged). A snapshot that cannot be taken counts everything as new.
+  let savedBefore: SavedLoginsSnapshot | undefined;
+  try {
+    savedBefore = deps.deleteCredentials ? undefined : snapshotSavedLogins();
+  } catch {
+    // no-cause: without a snapshot the removal takes every saved login with no name as possibly new, and says so.
+    savedBefore = undefined;
+  }
   let credentials: CloudCredentials | null;
   try {
     credentials = read();
@@ -356,6 +368,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
   let revokeError: ReturnType<typeof toSafeCloudLogoutError> | null = null;
   let logoutCredentials = credentials;
   let localRemoval: "removed" | "none-found" | "incomplete" = "removed";
+  let incompleteReason: "names-nothing" | "may-be-renewal" | "unconfirmed" | null = null;
   try {
     await client.logout(
       { refreshToken: logoutCredentials.refreshToken, installationId: logoutCredentials.installationId },
@@ -403,10 +416,10 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
         userId: logoutCredentials.user?.id ?? credentials.user?.id,
         userEmail: logoutCredentials.user?.email ?? credentials.user?.email,
         loginId: logoutCredentials.loginId ?? credentials.loginId,
-        installationId: credentials.installationId,
-        createdAt: credentials.createdAt,
+        before: savedBefore,
       });
       localRemoval = outcome.ambiguousKept ? "incomplete" : outcome.removed > 0 ? "removed" : "none-found";
+      incompleteReason = outcome.ambiguousReason;
     } else {
       del();
     }
@@ -422,6 +435,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
     consoleUrl: credentials.consoleUrl,
     revoked,
     localRemoval,
+    ...(localRemoval === "incomplete" && incompleteReason ? { incompleteReason } : {}),
     ...(revokeError ? { revokeError } : {}),
   };
   printPayload(payload, options.json, () => {
@@ -430,7 +444,9 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       console.log(`No saved login of this account was left to remove for ${credentials.consoleUrl}`);
     else
       console.log(
-        "Local removal incomplete: another saved login with no name and no e-mail was kept (nothing proves it is the one logged out). Run `ravi logout` again if it is yours.",
+        incompleteReason === "unconfirmed"
+          ? "Local removal incomplete: a saved login could not be read, so the logout cannot confirm that nothing of this login is left. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours."
+          : "Local removal incomplete: a saved login that may be this one (renewed by another process, or saved with no name) was kept, and it was not logged out. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours.",
       );
     console.log(
       revoked ? "Console session: revoked" : `Console revoke did not complete: ${revokeError?.code ?? "UNKNOWN"}`,
