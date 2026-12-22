@@ -168,24 +168,25 @@ function breakableStoreLock(lockDir: string): { breakable: boolean; nonce: strin
  * Break the lock the observer looked at: moved aside atomically (so two breakers cannot both remove "the" lock), then
  * checked to be the same owner; if another holder had taken it in between, it is put back.
  */
-function breakStoreLock(lockDir: string, observedNonce: string | null): void {
+function breakStoreLock(lockDir: string, observedNonce: string | null): boolean {
   const aside = `${lockDir}.dead.${randomUUID()}`;
   try {
     renameSync(lockDir, aside);
   } catch {
-    // no-cause: somebody else broke or released it first; the next turn of the loop looks again.
-    return;
+    // no-cause: somebody else broke or released it first (or it cannot be moved): the caller looks again, within its deadline.
+    return false;
   }
   const moved = readLockOwner(aside);
   if ((moved?.nonce ?? null) !== observedNonce) {
     try {
       renameSync(aside, lockDir);
-      return;
+      return false;
     } catch {
       // no-cause: a new lock already stands in its place; the live holder we moved aside is gone for good, as a crash would.
     }
   }
   rmSync(aside, { recursive: true, force: true });
+  return true;
 }
 
 /**
@@ -213,32 +214,40 @@ export function acquireStoreWriteLock(env: NodeJS.ProcessEnv): StoreWriteLock | 
   const waitMs = Number(env[STORE_WRITE_LOCK_WAIT_ENV]) || STORE_WRITE_LOCK_WAIT_MS;
   const deadline = Date.now() + waitMs;
   for (;;) {
-    try {
-      mkdirSync(lockDir, { mode: STORE_DIR_MODE });
-    } catch (error) {
-      // Not "somebody holds it": the directory cannot be used here, so there is nothing to serialize against.
-      if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") return { release: () => {}, stillMine: () => true };
-      const inTheWay = breakableStoreLock(lockDir);
-      if (inTheWay.breakable) {
-        breakStoreLock(lockDir, inTheWay.nonce);
-        continue;
-      }
-      if (Date.now() >= deadline) return null;
-      sleepSync(15);
-      continue;
-    }
-    // The directory is ours. Without a readable owner it is nobody's lock (another process would break it as an orphan and
-    // this holder would go on without a fence): a lock whose owner cannot be written is not taken.
+    // The lock is made WITH its owner and put in place by one rename: a lock with no owner never exists, so a holder
+    // paused between "created" and "owner written" cannot end up writing its nonce into somebody else's lock, and an
+    // observer never takes a lock that is still being made for an orphan. A rename onto a directory that already has an
+    // owner fails; that is "somebody holds it".
     const nonce = randomUUID();
+    const staging = `${lockDir}.new.${nonce}`;
     try {
+      mkdirSync(staging, { mode: STORE_DIR_MODE });
       writeFileSync(
-        join(lockDir, STORE_WRITE_LOCK_OWNER),
+        join(staging, STORE_WRITE_LOCK_OWNER),
         JSON.stringify({ pid: process.pid, nonce, at: Date.now() } satisfies StoreLockOwner),
       );
     } catch {
-      // no-cause: the lock is given up and reported as not taken; the caller refuses the write and keeps its notice.
-      rmSync(lockDir, { recursive: true, force: true });
-      return null;
+      // no-cause: the lock cannot even be prepared here (the directory is unusable): nothing to serialize against; the
+      // write below reports its own failure.
+      rmSync(staging, { recursive: true, force: true });
+      return { release: () => {}, stillMine: () => true };
+    }
+    try {
+      renameSync(staging, lockDir);
+    } catch (error) {
+      rmSync(staging, { recursive: true, force: true });
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "EEXIST" && code !== "ENOTEMPTY" && code !== "EPERM" && code !== "EBUSY") {
+        // Not "somebody holds it": the directory cannot be used here, so there is nothing to serialize against.
+        return { release: () => {}, stillMine: () => true };
+      }
+      const inTheWay = breakableStoreLock(lockDir);
+      // A lock that is in the way and cannot be broken (or whose break did not go through) is waited for until the
+      // deadline: a failing break never turns the loop into a spin.
+      if (inTheWay.breakable && breakStoreLock(lockDir, inTheWay.nonce)) continue;
+      if (Date.now() >= deadline) return null;
+      sleepSync(15);
+      continue;
     }
     return {
       release: () => {

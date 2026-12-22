@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { serve, spawn, spawnSync } from "bun";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1158,6 +1167,28 @@ describe("one Console login refresh per machine", () => {
       leaveLock(null, 5_000);
       writeCloudCredentials(accountA(), shortWait(), restore);
       expect(existsSync(lockDir())).toBe(false);
+    });
+
+    test("B11: a lock never exists without its owner (made whole and put in place by one rename), and leaves nothing behind", () => {
+      const lock = acquireStoreWriteLock(process.env);
+      expect(lock).not.toBeNull();
+      const owner = JSON.parse(readFileSync(join(lockDir(), "owner"), "utf8")) as { pid: number; nonce: string };
+      expect(owner.pid).toBe(process.pid);
+      expect(typeof owner.nonce).toBe("string");
+      expect(lock?.stillMine()).toBe(true);
+      // A second taker finds an owned lock (not an empty directory it could replace) and waits for the deadline.
+      const wait = process.env[STORE_WRITE_LOCK_WAIT_ENV];
+      process.env[STORE_WRITE_LOCK_WAIT_ENV] = "100";
+      try {
+        expect(acquireStoreWriteLock(process.env)).toBeNull();
+      } finally {
+        if (wait === undefined) delete process.env[STORE_WRITE_LOCK_WAIT_ENV];
+        else process.env[STORE_WRITE_LOCK_WAIT_ENV] = wait;
+      }
+      lock?.release();
+      // No staging directory of either taker stays behind.
+      const leftovers = readdirSync(getCloudAuthDir()).filter((name) => name.startsWith("store-write.lock"));
+      expect(leftovers).toEqual([]);
     });
 
     test("N5: a holder that lost its lock to a break does not remove the lock of the one who took it", () => {

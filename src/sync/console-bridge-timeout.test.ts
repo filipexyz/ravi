@@ -38,6 +38,8 @@ interface FakeConsole {
   stored: Set<string>;
   /** Refuse every upload with 401 AUTH_EXPIRED (the access token expired), so the client has to renew the login. */
   expireUploads: boolean;
+  /** With `expireUploads`: the 401 sends its headers and the start of its body, then stalls past the client's deadline. */
+  slowExpiredBody: boolean;
   /** With `expireUploads`: only the upload requests from this number on (1 based) are refused; null = all. */
   refuseFrom: number | null;
   /** Upload requests seen so far (refused or not). */
@@ -56,6 +58,7 @@ function startFakeConsole(): FakeConsole {
     requests: [],
     stored: new Set(),
     expireUploads: false,
+    slowExpiredBody: false,
     refuseFrom: null,
     uploadCount: 0,
     refreshDelayMs: 0,
@@ -87,6 +90,18 @@ function startFakeConsole(): FakeConsole {
         (fake.refuseFrom === null || fake.uploadCount >= fake.refuseFrom)
       ) {
         fake.requests.push({ path, ids: [] });
+        if (fake.slowExpiredBody) {
+          return new Response(
+            new ReadableStream({
+              async start(controller) {
+                controller.enqueue(new TextEncoder().encode("{"));
+                await new Promise((resolve) => setTimeout(resolve, 600));
+                controller.close();
+              },
+            }),
+            { status: 401 },
+          );
+        }
         return Response.json({ error: { code: "AUTH_EXPIRED", message: "expired" } }, { status: 401 });
       }
       const body = (await request.json()) as {
@@ -473,6 +488,34 @@ describe("a Console timeout in the automatic outboxes", () => {
     expect(fake.refreshes).toBe(1);
 
     savedLogin = { access: "access-b", refresh: "refresh-b" };
+    letBackoffPass();
+    const delivered = await bridge().push();
+    expect(delivered).toMatchObject({ status: "uploaded", acked: 1 });
+    expect(fake.stored.has(event.eventId)).toBe(true);
+  });
+
+  it("B14: a 401 whose body does not come keeps the batch (failed with backoff, never dead) and it is delivered once the answer comes", async () => {
+    const event = enqueueSyncEvent({
+      domain: "crm",
+      eventType: "crm.test",
+      entityType: "item",
+      entityId: "slow-401",
+      idempotencyKey: "slow-401-1",
+      payload: { entity: "slow-401" },
+    })!;
+    fake.expireUploads = true;
+    fake.slowExpiredBody = true;
+
+    const first = await bridge().push();
+    expect(first).toMatchObject({ status: "failed", failed: 1 });
+    const kept = inspectSyncRecord(event.id)!.record as { status: string; attemptCount: number };
+    // Not `dead`, not a dead letter, and no renewal was started on a body nobody read.
+    expect(kept.status).toBe("failed");
+    expect(kept.attemptCount).toBe(1);
+    expect(fake.refreshes).toBe(0);
+
+    // The Console answers in full now: the expired access renews and the same batch goes through.
+    fake.slowExpiredBody = false;
     letBackoffPass();
     const delivered = await bridge().push();
     expect(delivered).toMatchObject({ status: "uploaded", acked: 1 });
