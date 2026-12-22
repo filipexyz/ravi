@@ -4,8 +4,11 @@ import { stripVTControlCharacters } from "node:util";
 import {
   CLOUD_AUTH_ERROR_CODES,
   CloudAuthError,
+  ConsoleRequestInterruptedError,
+  LocalLoginStoreError,
   isConnectorPolicyCode,
   isRetryableCloudAuthError,
+  isAwaitingLoginError,
 } from "../cloud-auth/errors.js";
 import {
   ContractError,
@@ -77,6 +80,8 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
   const turnLink = turnLinkErrorCopy(error);
   const turnRefusal = turnRefusalErrorCopy(error);
   const headline =
+    interruptedCopy(error) ??
+    localLoginStoreCopy(error)?.message ??
     turnRefusal?.message ??
     turnLink?.message ??
     connectorTurn?.message ??
@@ -99,9 +104,19 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
       ...cloudFailureDiagnostic(op, error, message, remoteRefusal),
       ...{
         retryable: isRetryableCloudAuthError(error),
+        // This process stopped waiting: a Ravi-side outcome, not a decision of the Console. `mayHaveRun` says whether
+        // the request was a change the Console may have applied; agents check the state before repeating one.
+        // A wait for a new login is not a temporary failure: it lasts until a new login, so it is not `transient`.
+        ...(error instanceof ConsoleRequestInterruptedError
+          ? { transient: !isAwaitingLoginError(error), mayHaveRun: error.mayHaveRun }
+          : {}),
         ...(error.status !== undefined ? { status: error.status } : {}),
         ...(issues ? { issues } : {}),
-        suggestedAction: (refusal && consoleRefusalNextStep(refusal)) ?? suggestedAction(error.code),
+        suggestedAction:
+          (refusal && consoleRefusalNextStep(refusal)) ??
+          (error instanceof ConsoleRequestInterruptedError
+            ? interruptedSuggestedAction(error)
+            : (localLoginStoreCopy(error)?.suggestedAction ?? suggestedAction(error.code))),
         ...(domainSetup ? { domainSetup } : {}),
         // The structured fact that the Console refused this (whatever reason it named): what a reader of the envelope
         // decides on, never a phrase in the message.
@@ -143,6 +158,19 @@ function cloudFailureDiagnostic(
       break;
     }
     seen.add(current);
+    const localSelection = localLoginStoreCopy(current);
+    if (localSelection) {
+      // Made here from a closed set of words: nothing of a response, a path or an id is in it.
+      messages.push(localSelection.message);
+      current = undefined;
+      break;
+    }
+    if (current instanceof ConsoleRequestInterruptedError) {
+      messages.push(interruptedCopy(current) ?? publicMessage(current.code, current.message));
+      messages.push(current.causeSummary);
+      current = undefined;
+      break;
+    }
     const local =
       turnRefusalErrorCopy(current)?.message ??
       turnLinkErrorCopy(current)?.message ??
@@ -170,10 +198,20 @@ function cloudFailureDiagnostic(
   return errorDiagnostic(messages.join("\nCaused by: "), {
     ...inheritedContext,
     operation: op,
-    provider: "console",
+    provider: error instanceof LocalLoginStoreError ? "local" : "console",
     code: error.code,
     ...(error.status !== undefined ? { status: error.status } : {}),
   });
+}
+
+/**
+ * The saved selection of the active login could not be read (a {@link LocalLoginStoreError}): the words and the next step
+ * of what failed on THIS machine. The class is the mark, so a Console response never gets them; the catalog's "Console service
+ * is unavailable" for the same code would blame the Console for a local failure and, for a selection that cannot be read,
+ * offer a repeat that never helps.
+ */
+function localLoginStoreCopy(error: CloudAuthError): { message: string; suggestedAction: string } | null {
+  return error instanceof LocalLoginStoreError ? { message: error.message, suggestedAction: error.nextStep } : null;
 }
 
 /**
@@ -236,6 +274,37 @@ function connectorTurnCopy(
   return { message, details, policy: error.exitCode === CONTRACT_EXIT_POLICY };
 }
 
+/**
+ * The words of an interruption this process made (the class is the mark: a Console body never builds one). They are made
+ * here from a method and a number, so they carry no provider text.
+ */
+function interruptedCopy(error: CloudAuthError): string | null {
+  return error instanceof ConsoleRequestInterruptedError
+    ? (sanitizePublicContractMessage(error.message) ?? null)
+    : null;
+}
+
+/** What a wait for a new login says to do. Fixed local words: the remote relay selects them, it never copies remote text. */
+export const LOGIN_RENEWAL_NEXT_STEP =
+  "the command did not run: the login renewal did not finish and the Console may have changed the saved login, so it is not sent again; the owner is told in the chat with a link to approve a new login (or run `ravi login` in a terminal), and what was queued for the Console is kept";
+
+function interruptedSuggestedAction(error: ConsoleRequestInterruptedError): string {
+  if (error.purpose === "login_refresh") return LOGIN_RENEWAL_NEXT_STEP;
+  if (error.code === "CONSOLE_REQUEST_CANCELLED") {
+    if (error.beforeSend)
+      return "the request was cancelled before it was sent, so that request changed nothing (earlier steps of the command, such as a host, an upload session or files, may have run): run the command again only if the cancel was not intended";
+    return error.mayHaveRun
+      ? "the request was cancelled after it was sent and the Console may have applied it: read the state first (for pages, `ravi pages published`) before repeating it"
+      : "the request was cancelled after it was sent; it only reads data: run the command again only if the cancel was not intended";
+  }
+  if (error.beforeSend)
+    return "the final publish request was not sent (earlier steps may have run, and the page was not changed): repeat the command, with more time if the caller allows it";
+  if (!error.mayHaveRun) return "the request only read data: repeat the command";
+  if (error.repeatable)
+    return "the Console may have applied it, but this request is safe to repeat: repeat the command";
+  return "do not repeat it blindly: the Console may have applied the change; read the state first (for pages, `ravi pages published`), and repeat only if it is not there";
+}
+
 function publicMessage(code: CloudAuthError["code"], sourceMessage: string): string {
   switch (code) {
     case "AUTH_REQUIRED":
@@ -262,6 +331,10 @@ function publicMessage(code: CloudAuthError["code"], sourceMessage: string): str
       return "Console request was rate limited.";
     case "SERVER_UNAVAILABLE":
       return "Console service is unavailable.";
+    case "CONSOLE_REQUEST_TIMEOUT":
+      return "This process stopped waiting for the Console; the Console may still have received and finished the request.";
+    case "CONSOLE_REQUEST_CANCELLED":
+      return "The request to the Console was cancelled before the Console answered; it may still have been received.";
     case "HOST_UNREACHABLE":
       return "Console is unreachable from this provider sandbox. The host CLI can reach Console.";
     case "CREDENTIALS_INVALID":
@@ -383,6 +456,9 @@ function suggestedAction(code: CloudAuthError["code"]): string {
       return "wait for the provider rate limit to reset, then retry";
     case "SERVER_UNAVAILABLE":
       return "retry when the provider is available";
+    case "CONSOLE_REQUEST_TIMEOUT":
+    case "CONSOLE_REQUEST_CANCELLED":
+      return "check the state in the Console before repeating a command that changes it; a read can be repeated; if the message names a login renewal, a new login is needed (the owner approves it in the chat, or run `ravi login` in a terminal)";
     case "HOST_UNREACHABLE":
       return "run the same `ravi pages` command on the host, or retry after the host CLI gateway socket is available";
     case "CLOUD_PUBLISH_NOT_IMPLEMENTED":
