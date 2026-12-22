@@ -21,6 +21,7 @@ describe("slack_thread_wait_blocked (the blocked-wait episode of a thread)", () 
       "wait_key",
       "notices",
       "notified_at",
+      "episode_at",
       "pending_notice",
       "pending_at",
       "updated_at",

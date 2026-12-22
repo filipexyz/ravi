@@ -17,6 +17,7 @@ import {
   reserveThreadWaitBlocked,
 } from "../../threads/wait-blocked.js";
 import { getSlackThreadLifecycle, registerInboundSlackThread } from "./thread-lifecycle-store.js";
+import type { readRetainedStartsForQueue } from "../../runtime/session-queue-read.js";
 import { reconcileSlackThreadLifecycle } from "./thread-lifecycle.js";
 import { markThreadParentReturn } from "./thread-parent-return.js";
 import { getThreadTurnHealth } from "./thread-turn-health-store.js";
@@ -130,12 +131,19 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
     });
   }
 
+  let retainedStarts: ReturnType<typeof readRetainedStartsForQueue> = {
+    items: [],
+    truncated: false,
+    coverage: { status: "ok", error: null },
+  };
+
   async function tick(at: number, state: PrCiState | null = GREEN, expectFailures = 0) {
     const result = await reconcileSlackThreadLifecycle({
       publishPrompt,
       publishEvent: mock(async () => {}),
       now: () => at,
       probeCiWait: mock(async () => state),
+      readRetainedStarts: () => retainedStarts,
     });
     expect(result.failures).toBe(expectFailures);
   }
@@ -258,6 +266,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
       publishEvent: mock(async () => {}),
       now: () => T0,
       probeCiWait: mock(async () => GREEN),
+      readRetainedStarts: () => retainedStarts,
     });
     expect(result.failures).toBeGreaterThan(0);
     // The reservation was given back: nothing confirmed, nothing pending.
@@ -344,6 +353,7 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
       publishEvent: mock(async () => {}),
       now: () => T0 + 12 * H,
       probeCiWait: mock(async () => GREEN),
+      readRetainedStarts: () => retainedStarts,
     });
     expect(result.failures).toBeGreaterThan(0);
     expect(getThreadWaitBlocked(requestId)).toMatchObject({
@@ -468,11 +478,65 @@ describe("a wait whose thread's latest turn failed (through the gateway reconcil
       publishEvent: mock(async () => {}),
       now: () => T0,
       probeCiWait: probe,
+      readRetainedStarts: () => retainedStarts,
     });
     expect(result.failures).toBe(0);
     expect(probe).toHaveBeenCalled();
     expect(blockedCalls()).toHaveLength(0);
     expect(getThreadWaitBlocked(requestId)).toBeNull();
+  });
+
+  it("a saved start request, however old, keeps the reminder away; an unread or partial list does too (CodeRabbit)", async () => {
+    await incident(100);
+    const saved = (eligibility: "eligible" | "claimed" | "closing") => ({
+      itemId: "item-1",
+      sessionName: childName,
+      sessionKey: childKey,
+      refusedAt: T0 - 20 * 60_000,
+      lane: "background" as const,
+      eligibility,
+    });
+    for (const eligibility of ["eligible", "claimed"] as const) {
+      retainedStarts = { items: [saved(eligibility)], truncated: false, coverage: { status: "ok", error: null } };
+      await tick(T0);
+      expect(blockedCalls()).toHaveLength(0);
+    }
+    retainedStarts = { items: [], truncated: false, coverage: { status: "unavailable", error: "inbox unreadable" } };
+    await tick(T0);
+    retainedStarts = { items: [], truncated: true, coverage: { status: "ok", error: null } };
+    await tick(T0);
+    expect(blockedCalls()).toHaveLength(0);
+    expect(getThreadWaitBlocked(requestId)).toBeNull();
+    // A request that is only going to be closed, and one of another session, do not hold it back.
+    retainedStarts = {
+      items: [saved("closing"), { ...saved("eligible"), sessionName: "other", sessionKey: "other-key" }],
+      truncated: false,
+      coverage: { status: "ok", error: null },
+    };
+    await tick(T0);
+    expect(blockedCalls()).toHaveLength(1);
+  });
+
+  it("an A, B, A flip of the wait is a new episode with its own delivery ids (CodeRabbit)", async () => {
+    await incident(100);
+    await tick(T0);
+    const first = (blockedCalls()[0]![2] as { messageId: string }).messageId;
+    const turnId = "t-failed";
+    // The wait moves to a decision and back to the CI follow: the row holds one wait, so the CI episode starts over.
+    const row = () => getThreadWaitBlocked(requestId)!;
+    const toDecision = reserveThreadWaitBlocked(
+      requestId,
+      row(),
+      { turnId, waitKey: "decision:d1", notices: 1 },
+      T0 + H,
+    )!;
+    confirmThreadWaitBlocked(requestId, toDecision, T0 + H);
+    publishPrompt.mockClear();
+    await tick(T0 + 2 * H);
+    expect(blockedCalls()).toHaveLength(1);
+    const again = (blockedCalls()[0]![2] as { messageId: string }).messageId;
+    expect(again).toContain(":ci:filipexyz/ravi#1500:1");
+    expect(again).not.toBe(first);
   });
 
   it("a request held for a model credential is not told as an abandoned thread", async () => {

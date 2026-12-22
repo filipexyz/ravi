@@ -9556,6 +9556,7 @@ export class SessionCommands {
     if (openThreads.length > 0) {
       const live = await requestSessionQueueLiveSnapshot();
       const now = Date.now();
+      const retainedForThreads = readRetainedStartsForQueue();
       const states = deriveQueueStatesForSessions(
         openThreads.map((thread) => ({
           sessionName: thread.childSessionName as string,
@@ -9569,8 +9570,22 @@ export class SessionCommands {
             : null,
         })),
         live,
-        readRetainedStartsForQueue(),
+        retainedForThreads,
       );
+      // Retained requests that could not be read (or not read whole) are unknown, never "none": a thread whose
+      // failed turn may still be resumed by one of them must not read as idle.
+      const retainedIncomplete = retainedForThreads.coverage.status !== "ok" || retainedForThreads.truncated;
+      if (retainedIncomplete) {
+        for (const [name, state] of states) {
+          // Running is known; an activity already unknown keeps its own reason (the host did not answer).
+          if (state.activity !== "idle") continue;
+          states.set(name, {
+            ...state,
+            activity: "unknown",
+            activityUnknownReason: "os pedidos retidos não puderam ser lidos por inteiro",
+          });
+        }
+      }
       queueByRequest = new Map(
         openThreads.flatMap((thread) => {
           const state = states.get(thread.childSessionName as string);

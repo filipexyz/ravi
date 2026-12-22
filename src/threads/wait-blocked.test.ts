@@ -34,6 +34,7 @@ function record(overrides: Partial<ThreadWaitBlockedRecord> = {}): ThreadWaitBlo
     waitKey: "ci:filipexyz/ravi#1500",
     notices: 1,
     notifiedAt: NOW - 1,
+    episodeAt: NOW - 100 * H,
     pendingNotice: null,
     pendingAt: null,
     updatedAt: NOW - 1,

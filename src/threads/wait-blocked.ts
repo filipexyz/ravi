@@ -48,6 +48,11 @@ export interface ThreadWaitBlockedRecord {
   notices: number;
   /** When the last confirmed reminder was published. */
   notifiedAt: number | null;
+  /**
+   * When this episode began (its first reservation). The delivery id carries it, so a wait that goes A, B, A again
+   * is a new episode with its own delivery ids and never reuses an id the transport may still hold as a duplicate.
+   */
+  episodeAt: number;
   /** The number of the reminder reserved and not yet confirmed, or null. */
   pendingNotice: number | null;
   /** When the reservation was made or last resumed. */
@@ -145,6 +150,7 @@ interface BlockedRow {
   wait_key: string;
   notices: number;
   notified_at: number | null;
+  episode_at: number;
   pending_notice: number | null;
   pending_at: number | null;
   updated_at: number;
@@ -161,6 +167,7 @@ export function getThreadWaitBlocked(requestId: string): ThreadWaitBlockedRecord
         waitKey: row.wait_key,
         notices: row.notices,
         notifiedAt: row.notified_at,
+        episodeAt: row.episode_at,
         pendingNotice: row.pending_notice,
         pendingAt: row.pending_at,
         updatedAt: row.updated_at,
@@ -193,17 +200,18 @@ export function reserveThreadWaitBlocked(
           db
             .prepare(`
         INSERT INTO slack_thread_wait_blocked
-          (request_id, turn_id, wait_key, notices, notified_at, pending_notice, pending_at, updated_at)
-        VALUES (?, ?, ?, 0, NULL, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING
+          (request_id, turn_id, wait_key, notices, notified_at, episode_at, pending_notice, pending_at, updated_at)
+        VALUES (?, ?, ?, 0, NULL, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING
       `)
-            .run(requestId, next.turnId, next.waitKey, next.notices, now, version).changes > 0
+            .run(requestId, next.turnId, next.waitKey, now, next.notices, now, version).changes > 0
         );
       }
       return (
         db
           .prepare(`
         UPDATE slack_thread_wait_blocked
-        SET turn_id = ?, wait_key = ?, notices = ?, notified_at = ?, pending_notice = ?, pending_at = ?, updated_at = ?
+        SET turn_id = ?, wait_key = ?, notices = ?, notified_at = ?, episode_at = ?, pending_notice = ?, pending_at = ?,
+            updated_at = ?
         WHERE request_id = ? AND updated_at = ? AND turn_id = ? AND wait_key = ? AND notices = ?
       `)
           .run(
@@ -211,6 +219,7 @@ export function reserveThreadWaitBlocked(
             next.waitKey,
             sameEpisode ? previous.notices : 0,
             sameEpisode ? previous.notifiedAt : null,
+            sameEpisode ? previous.episodeAt : now,
             next.notices,
             now,
             version,
@@ -287,6 +296,12 @@ export interface ThreadWaitBlockedSubject {
   health: ThreadWaitBlockedHealth | null;
   queuedPrompt: boolean;
   retained: boolean;
+  /**
+   * Whether a request for this thread is still saved or being started, read only when a reminder is due (it lists
+   * the runtime's retained requests): "none", "present", or "unknown" when that read was not complete. Anything but
+   * "none" sends nothing now and reads again on the next tick: a failed read is never taken as "none".
+   */
+  retainedWork?: () => "none" | "present" | "unknown";
 }
 
 export interface ThreadWaitBlockedPorts {
@@ -332,9 +347,12 @@ export async function reconcileThreadWaitBlocked(
     reinformMs: threadWaitReinformMs(),
   });
   if (action.kind === "none" || !wait) return;
+  if (subject.retainedWork && subject.retainedWork() !== "none") return;
   const version = reserveThreadWaitBlocked(subject.requestId, record, action, now);
   if (version === null) return;
-  const eventId = `${THREAD_WAIT_BLOCKED_EVENT_PREFIX}${subject.requestId}:${action.turnId}:${action.waitKey}:${action.notices}`;
+  const held = getThreadWaitBlocked(subject.requestId);
+  if (!held || held.updatedAt !== version) return;
+  const eventId = `${THREAD_WAIT_BLOCKED_EVENT_PREFIX}${subject.requestId}:${action.turnId}:${held.episodeAt}:${action.waitKey}:${action.notices}`;
   let outcome: "sent" | "unavailable";
   try {
     outcome = await ports.informParent({

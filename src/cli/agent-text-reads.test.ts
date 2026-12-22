@@ -1882,13 +1882,23 @@ describe("sessions threads: a wait whose thread's latest turn failed", () => {
       { activity: "idle", state: "idle", requests: { saved: { eligible: 1, eligibleSince: since } } },
       { activity: "idle", state: "idle", requests: { behindOwnTurn: { count: 1, since } } },
       { activity: "running", state: "running", requests: {} },
-      { activity: "unknown", state: "unknown", requests: {} },
     ]) {
       const text = render("sessions threads", thread({ queue }));
       expect(text).not.toContain("BLOQUEADA");
-      expect(text).toContain("há trabalho na fila ou retido (veja [fila])");
-      expect(text).toContain("antes de reenviar");
+      expect(text).toContain("há turno rodando ou trabalho na fila ou retido (veja [fila])");
+      expect(text).toContain("ravi sessions trace main-t-11 --explain antes de reenviar");
     }
+  });
+
+  it("an unknown queue activity is its own message: it claims neither queued work nor an empty queue (CodeRabbit)", () => {
+    const text = render(
+      "sessions threads",
+      thread({ queue: { activity: "unknown", state: "unknown", activityUnknownReason: "x", requests: {} } }),
+    );
+    expect(text).not.toContain("BLOQUEADA");
+    expect(text).not.toContain("trabalho na fila ou retido");
+    expect(text).toContain("a atividade da fila é desconhecida");
+    expect(text).toContain("ravi sessions trace main-t-11 --explain antes de reenviar");
   });
 
   it("states only the fact when the queue record is missing", () => {

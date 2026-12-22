@@ -2275,6 +2275,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
       wait_key TEXT NOT NULL,
       notices INTEGER NOT NULL DEFAULT 0 CHECK(notices >= 0),
       notified_at INTEGER,
+      episode_at INTEGER NOT NULL DEFAULT 0,
       pending_notice INTEGER CHECK(pending_notice IS NULL OR pending_notice >= 1),
       pending_at INTEGER,
       updated_at INTEGER NOT NULL

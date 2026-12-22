@@ -290,6 +290,8 @@ export interface SlackThreadLifecycleDependencies {
    * Absent: the CI wait is rechecked by the thread as before.
    */
   probeCiWait?: (ref: string) => Promise<PrCiState | null>;
+  /** The runtime's saved start requests, for the blocked-wait reminder (tests inject it; default: the real read). */
+  readRetainedStarts?: () => ReturnType<typeof readRetainedStartsForQueue>;
   readReviewQueueLive?: () => Promise<SessionQueueLiveResult>;
 }
 
@@ -1462,6 +1464,19 @@ async function reconcileThreadBlockedWait(
       queuedPrompt: threadHasQueuedPrompt(childSessionKey, turn?.startedAt ?? null, now),
       // A request held for a model credential is resumed by the runtime when it returns: not abandoned.
       retained: turn !== null && !!heldQuotaNotice(childSessionKey, turn.turnId, now),
+      retainedWork: () => {
+        // The runtime's saved requests outlive the 15 min the queued-prompt check looks back (a capacity-refused
+        // request stays resumable for hours). An incomplete read is "unknown", never "none".
+        const saved = (dependencies.readRetainedStarts ?? readRetainedStartsForQueue)();
+        if (saved.coverage.status !== "ok" || saved.truncated) return "unknown";
+        return saved.items.some(
+          (item) =>
+            item.eligibility !== "closing" &&
+            (item.sessionName === record.childSessionName || item.sessionKey === childSessionKey),
+        )
+          ? "present"
+          : "none";
+      },
     },
     {
       now,
