@@ -68,6 +68,7 @@ References: [npm trusted publishers](https://docs.npmjs.com/trusted-publishers/)
 
 - [Bun](https://bun.sh) (CI uses 1.3.11). Use Bun for every package operation: `bun install`, `bun add`, `bun remove`.
 - git.
+- For the supervised test scripts, POSIX and Python 3.9+ with descriptor-based `shutil.rmtree` (standard library only).
 - For isolated foreground development: a dedicated development machine/container and a separate NATS server with JetStream. Installed services use PM2, as described in [Install Ravi](https://docs.ravi.bot/start/install).
 - Optional: a Swift toolchain for `bun run test:swift-sdk`, which CI also runs.
 
@@ -137,13 +138,15 @@ This also applies to authors. Even one inherited turn marker, including an empty
 
 ```bash
 bun run test          # the suite CI runs
-bun test <path>       # one focused file or directory
+python3 scripts/supervise-tests.py bun test <path>  # one focused file or directory
 make quality          # lint + typecheck, no auto-fix (make lint, make typecheck)
 bun run lint:fix      # apply Biome fixes in src/
 ```
 
 - `bun run test` runs a curated list of suites and then checks generated code against the live command registry: the TypeScript SDK, `docs/openapi.json`, `openapi.json`, and the Swift and Dart SDKs. A plain `bun test` with no path runs every test file, which is not what CI runs: CI runs only the files its commands select, and a test file that no command selects fails `src/ci/test-discovery.test.ts`.
 - Other entry points: `bun run test:cli-commands`, `bun run test:sdk`, `bun run test:agent-contract`, `bun run test:swift-sdk` (needs Swift), and `bun run test:live` (sets `RAVI_LIVE_TESTS=1` and calls real providers).
+- Package test scripts and direct Bun tests in CI run each invocation under `python3 scripts/supervise-tests.py bun test ...`. Use that form for focused checks too. The supervisor creates a private temporary directory, forwards interruption to the test process group, allows two seconds before escalation, waits for exit and removes its own directory. It keeps the caller's state selection and streams. A replaced directory, an uncertain group or a group still present after two more seconds is reported and left alone. Test helpers must stay in the group or be stopped and joined by their owners before exit. Keep evidence outside the disposable directory.
+- A bare `bun test` has no such supervisor. Neither a killed supervisor nor an unsupervised process can guarantee cleanup after SIGKILL. No later run scavenges abandoned state. The trusted review sandbox and the two retained-evidence runners keep their own lifecycle.
 - Tests that touch Ravi's SQLite state must isolate it with `createIsolatedRaviState()` and `cleanupIsolatedRaviState()` from `src/test/ravi-state.ts`, which point `RAVI_STATE_DIR` at a temporary directory.
 - A launcher-level `RAVI_STATE_DIR` must survive fixture cleanup: later tests may open storage after the fixture closes. Run source checks with an explicit temporary state directory; on a production host also block production SQLite opens before imports. An environment override alone is not a storage access guard. `src/test/ravi-state.test.ts` covers restoration of the outer sandbox.
 - Run the session-dispatcher regression with `bun test --timeout 20000 --preload ./src/test/isolated-runtime-preload.ts src/runtime/session-dispatcher.test.ts`. This dedicated test process creates the outer sandbox, blocks SQLite opens under the operator's `~/.ravi` (including path aliases), and fails even when a recovery path catches the blocked-open exception. `test:runtime-host` uses this command; the preload is not a runtime storage policy.

@@ -153,6 +153,18 @@ describe("reading CI commands", () => {
     ]);
   });
 
+  it("keeps supervised filters visible and rejects unsupported commands", () => {
+    const read = (command: string) =>
+      collectCiInvocations(
+        {},
+        workflowOf([{ name: "Supervised", run: `python3 scripts/supervise-tests.py ${command}` }]),
+        files,
+      );
+    expect(filtersOf(read("bun --no-env-file test --timeout 500 src/a/"))).toEqual([["src/a/"]]);
+    expect(() => read("bun test --cwd elsewhere src/a/")).toThrow("unknown bun test flag");
+    expect(() => read("bun run other")).toThrow("invalid supervised test command");
+  });
+
   it("unrolls a for loop over a glob and drops loops that run no bun", () => {
     const scripts = {
       "test:cmds": 'for f in src/cmds/*.test.ts; do bun test --timeout 20000 "$f" || exit 1; done && bun test src/b/',

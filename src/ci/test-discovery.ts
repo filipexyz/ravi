@@ -383,6 +383,15 @@ function describe(words: readonly Word[]): string {
 function analyzeCommand(allWords: Word[], context: Context): Invocation[] {
   let start = 0;
   while (start < allWords.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(allWords[start]!.text)) start++;
+  // This supervisor forwards exactly one bun test command, including its flags and filters.
+  if (allWords[start]?.text === "python3" && allWords[start + 1]?.text === "scripts/supervise-tests.py") {
+    start += 2;
+    const command = allWords.slice(start);
+    const testIndex = command[1]?.text === "--no-env-file" ? 2 : 1;
+    if (command[0]?.text !== "bun" || command[testIndex]?.text !== "test") {
+      throw new Error(`${context.origin}: invalid supervised test command: ${describe(allWords)}`);
+    }
+  }
   const words = allWords.slice(start);
   const head = words[0]?.text;
   if (head === undefined) return [];

@@ -27,7 +27,10 @@ bun --no-env-file test src/cli/commands/tasks-profiles.test.ts
 bun --no-env-file test src/nats-target.test.ts
 # Shard 4
 bun --no-env-file test src/test/state-isolation.test.ts
-bun test src/db/schema-owner.test.ts src/router/state-boundary.test.ts src/test/ravi-state.test.ts
+# Child status, cancellation, timeout, concurrency, descendant lifetime, aliases and replacement.
+python3 scripts/check-test-supervisor.py
+# The real fixture probe writes its marker before SIGKILL and leaves the enclosing directory empty.
+python3 scripts/supervise-tests.py bun test src/db/schema-owner.test.ts src/router/state-boundary.test.ts src/test/ravi-state.test.ts
 bun test src/channels/outbound-publish-outbox.test.ts src/channels/slack/automatic-output-circuit.test.ts
 bun test src/cloud-agents/chat-routing.test.ts
 bun test src/channels/runner-state-boundary.test.ts

@@ -131,7 +131,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: |
           bun node_modules/typescript/bin/tsc --noEmit --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --types bun-types scripts/error-cause-scan.ts scripts/error-cause-scan.test.ts
-          bun test scripts/error-cause-scan.test.ts
+          python3 scripts/supervise-tests.py bun test scripts/error-cause-scan.test.ts
           bun scripts/error-cause-scan.ts
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}
@@ -181,7 +181,7 @@ jobs:
       - name: Test shutdown failure propagation
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: >-
-          bun --no-env-file test --preload ./src/test/isolated-runtime-preload.ts
+          python3 scripts/supervise-tests.py bun --no-env-file test --preload ./src/test/isolated-runtime-preload.ts
           src/runtime/shutdown.test.ts src/db/close-all.test.ts src/knowledge/runners.test.ts
           src/gateway-drain.test.ts src/adapters/session-adapter-bus.test.ts
           src/leader/shutdown.test.ts src/cli/host-cli-gateway.test.ts
@@ -190,7 +190,7 @@ jobs:
 
       - name: Test state ownership
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
-        run: bun test src/router/state-boundary.test.ts src/db/schema-owner.test.ts src/db/schema-lock.test.ts src/db/journal-mode-retry.test.ts src/cli/commands/daemon-schema-cutover.test.ts src/test/ravi-state.test.ts
+        run: python3 scripts/supervise-tests.py bun test src/router/state-boundary.test.ts src/db/schema-owner.test.ts src/db/schema-lock.test.ts src/db/journal-mode-retry.test.ts src/cli/commands/daemon-schema-cutover.test.ts src/test/ravi-state.test.ts
 
       - name: Test direct interruption with retained memory state
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
@@ -435,8 +435,8 @@ jobs:
         run: |
           command -v pm2
           command -v openssl
-          bun test --timeout 30000 src/daemon-stdin.test.ts src/cli/operator-runtime.test.ts src/utils/account-home.test.ts
-          bun test --timeout 30000 src/pm2-env-allowlist.test.ts
+          python3 scripts/supervise-tests.py bun test --timeout 30000 src/daemon-stdin.test.ts src/cli/operator-runtime.test.ts src/utils/account-home.test.ts
+          python3 scripts/supervise-tests.py bun test --timeout 30000 src/pm2-env-allowlist.test.ts
 
   retained-preload:
     name: Retained preload guard contracts
