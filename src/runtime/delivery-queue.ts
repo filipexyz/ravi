@@ -1,5 +1,10 @@
 import { transferBootstrapNotes } from "./start-admission-inbox.js";
-import { claimRestartHandoffs, isRestartHandoffTaken, releaseRestartHandoffs } from "./restart-handoff.js";
+import {
+  claimRestartHandoffs,
+  isRestartHandoffHeldBy,
+  isRestartHandoffTaken,
+  releaseRestartHandoffs,
+} from "./restart-handoff.js";
 import { getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
@@ -339,18 +344,24 @@ export function prepareRuntimeInterruptSuccessor(
   // Until the provider emitted any event for that turn nothing proves it does: a message sent right before
   // another one was lost when the second interrupted the first. Carry the unacknowledged input forward
   // ahead of the successor, as long as it is the same compatible channel stream.
-  const unacknowledgedActive =
-    session.currentTurnProviderAcknowledged === true || !compatibilityKey
-      ? []
-      : session.pendingMessages.filter(
-          (message) =>
-            message.pendingId !== undefined &&
-            activePendingIds.has(message.pendingId) &&
-            !message.retainedSupplement &&
-            !message.boundNotes &&
-            // Handing a message to the provider stamps its delivery id; that does not make it a different stream.
-            channelSteeringCompatibilityKey({ ...message, clientMessageId: undefined }) === compatibilityKey,
-        );
+  // A restored input is also unacknowledged until the provider took it in the sense of the ledger (an event that
+  // proves consumption): any other event, like the start signal of the session, marks the turn acknowledged for
+  // this decision but leaves the input without a receipt, and an input dropped from the successor then is in no
+  // snapshot the next stop saves.
+  const stillOwedToRestart = (message: RuntimeUserMessage) =>
+    restartInputIds(message).some((id) => isRestartHandoffHeldBy(session.sessionKey, id, session));
+  const unacknowledgedActive = !compatibilityKey
+    ? []
+    : session.pendingMessages.filter(
+        (message) =>
+          message.pendingId !== undefined &&
+          activePendingIds.has(message.pendingId) &&
+          (session.currentTurnProviderAcknowledged !== true || stillOwedToRestart(message)) &&
+          !message.retainedSupplement &&
+          !message.boundNotes &&
+          // Handing a message to the provider stamps its delivery id; that does not make it a different stream.
+          channelSteeringCompatibilityKey({ ...message, clientMessageId: undefined }) === compatibilityKey,
+      );
   const activeCount = session.pendingMessages.filter(
     (message) => message.pendingId !== undefined && activePendingIds.has(message.pendingId),
   ).length;

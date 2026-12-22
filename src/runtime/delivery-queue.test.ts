@@ -17,6 +17,7 @@ import {
   withoutTriggerAuthority,
 } from "./delivery-queue.js";
 import {
+  getReplayablePendingRuntimeMessages,
   resolveRuntimeToolEffectFence,
   shutdownRuntimeStreamingSession,
   stashCurrentTurnRuntimeMessages,
@@ -24,6 +25,7 @@ import {
 } from "./host-session.js";
 import type { RuntimeHostStreamingSession, RuntimeUserMessage } from "./host-session.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
+import { runtimeEventAcknowledgesTurn } from "./restart-notice.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import type { RuntimeSessionHandle } from "./types.js";
 import { PROVIDER_CAPACITY_EXHAUSTED_MESSAGE, PROVIDER_CAPACITY_EXHAUSTED_REASON } from "./provider-capacity-retry.js";
@@ -3356,6 +3358,79 @@ describe("runtime delivery queue", () => {
           finish(session);
           const out = (await generator.next()).value?.message.content ?? "";
           for (const part of ["A text", "B text", "C text"]) expect(out.split(part).length - 1).toBe(1);
+          session.done = true;
+        } finally {
+          await cleanupIsolatedRaviState(t.state);
+        }
+      },
+    );
+
+    it.each([
+      { order: "part then group" as const, taken: false },
+      { order: "group then part" as const, taken: false },
+      { order: "part then group" as const, taken: true },
+      { order: "group then part" as const, taken: true },
+    ])(
+      "B8 (review 428d1f3): $order restored, only a start signal from the provider ($taken: took the turn) before C interrupts and the process stops again",
+      async ({ order, taken }) => {
+        const t = await fixture();
+        try {
+          const { appendUniqueRuntimeMessages } = await import("./session-dispatcher.js");
+          const a = createQueuedRuntimeUserMessage(channelPrompt("A text", "turn-b8a"));
+          const b = createQueuedRuntimeUserMessage(channelPrompt("B text", "turn-b8b"));
+          const c = createQueuedRuntimeUserMessage(channelPrompt("C text", "turn-b8c"));
+          const scratch = makeStreamingSession({ pendingMessages: [copy(a)] });
+          const first = createRuntimeMessageGenerator({
+            sessionName: "dev",
+            session: scratch,
+            stashedMessages: new Map(),
+          });
+          await first.next();
+          scratch.currentTurnProviderAcknowledged = false;
+          scratch.pushMessage = null;
+          scratch.pendingMessages.push(copy(b));
+          expect(prepareRuntimeInterruptSuccessor("dev", scratch)).not.toBeNull();
+          const group = copy(scratch.pendingMessages.find((message) => message.foldedFrom?.length)!);
+          scratch.done = true;
+          const stamp = (message: RuntimeUserMessage): RuntimeUserMessage => ({
+            ...message,
+            restartEpoch: "e1",
+            foldedFrom: message.foldedFrom?.map((part) => ({ ...part, restartEpoch: "e1" })),
+          });
+          const copies = order === "part then group" ? [stamp(copy(a)), stamp(group)] : [stamp(group), stamp(copy(a))];
+          const queue = appendUniqueRuntimeMessages([], copies);
+          const session = makeStreamingSession({ pendingMessages: queue });
+          for (const message of [a, b]) t.handoff.registerRestartHandoff(session.sessionKey, message.pendingId!, "e1");
+          const generator = createRuntimeMessageGenerator({
+            sessionName: "dev",
+            session,
+            stashedMessages: new Map(),
+          });
+          await generator.next();
+          // The provider emitted its start signal (no text, item, tool or terminal): the host takes the turn as
+          // acknowledged, but the ledger does not yet hold a receipt for the restored input.
+          expect(runtimeEventAcknowledgesTurn("provider.raw")).toBe(false);
+          expect(runtimeEventAcknowledgesTurn("turn.started")).toBe(false);
+          session.currentTurnProviderAcknowledged = true;
+          if (taken) t.handoff.acknowledgeRestartHandoffs(session);
+          session.pushMessage = null;
+          session.pendingMessages.push(c);
+          expect(prepareRuntimeInterruptSuccessor("dev", session)).not.toBeNull();
+          session.currentTurnSuperseded = true;
+          // The process stops now, during the interruption: what is kept for the next start is what the stash saves.
+          const snapshot = getReplayablePendingRuntimeMessages(session);
+          const saved = snapshot.flatMap((message) => (message.foldedFrom ?? [message]).map((part) => part.pendingId));
+          expect(saved).toContain(c.pendingId);
+          if (taken) {
+            expect(saved).not.toContain(a.pendingId);
+            expect(saved).not.toContain(b.pendingId);
+          } else {
+            // Neither restored input may be left out of the snapshot: neither has a receipt.
+            expect(saved).toContain(a.pendingId);
+            expect(saved).toContain(b.pendingId);
+            const text = snapshot.map((message) => message.message.content).join("|");
+            for (const part of ["A text", "B text", "C text"]) expect(text.split(part).length - 1).toBe(1);
+          }
           session.done = true;
         } finally {
           await cleanupIsolatedRaviState(t.state);

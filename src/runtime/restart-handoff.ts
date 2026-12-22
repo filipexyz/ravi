@@ -70,6 +70,13 @@ export function isRestartHandoffTaken(sessionKey: string, pendingId: string | un
   return copy.restartEpoch ? entry.settledEpochs.has(copy.restartEpoch) : entry.settledEpochs.size > 0;
 }
 
+/** True while this turn holds the input without the provider having taken it: the handoff claimed it and no event
+ * that proves consumption has settled it. A start signal does not settle it. */
+export function isRestartHandoffHeldBy(sessionKey: string, pendingId: string | undefined, turn: object): boolean {
+  const entry = pendingId ? pending.get(sessionKey)?.get(pendingId) : undefined;
+  return entry?.claim === turn;
+}
+
 /** The turn holds these inputs from the handoff until the provider's first event. */
 export function claimRestartHandoffs(
   sessionKey: string,
