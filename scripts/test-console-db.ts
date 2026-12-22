@@ -5,7 +5,8 @@
  * any skipped test: a suite whose gate it missed cannot pass silently.
  *
  * Fails closed: no DATABASE_URL, a database that is not on this machine, a missing suite file, a non-zero exit of
- * `bun test`, a failed or skipped test, a suite that did not report, or the platform-operator suite
+ * `bun test`, a failed, skipped or `todo` test, a suite that did not report or has nothing passing, a file in the report
+ * that is not one of the suites found, or the platform-operator suite
  * (apps/console/src/server/console/operators.db.test.ts) with fewer than its five cases passing.
  */
 import { spawnSync } from "bun";
@@ -13,6 +14,8 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { junitProblems, parseJunit } from "./console-junit.js";
 
 const repo = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), ".."));
 const app = join(repo, "apps/console");
@@ -56,42 +59,31 @@ for (const gate of gates) env[gate] = databaseUrl;
 
 const out = mkdtempSync(join(tmpdir(), "console-db-tests-"));
 const junit = join(out, "junit.xml");
+const problems: string[] = [];
+let summary = "";
 try {
   const child = spawnSync(
     [process.execPath, "test", "--no-env-file", "--reporter=junit", `--reporter-outfile=${junit}`, ...suites.map((suite) => `./${suite.slice("apps/console/".length)}`)],
     { cwd: app, stdout: "inherit", stderr: "inherit", env },
   );
-  if (!existsSync(junit)) fail(`bun test wrote no report (exit ${child.exitCode})`);
-  const report = readFileSync(junit, "utf8");
-  const perSuite = new Map<string, { passed: number; failed: number; skipped: number }>();
-  // Every <testcase> names its file, whatever describe block it sits in.
-  for (const match of report.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)) {
-    const file = match[1]!.match(/\bfile="([^"]+)"/)?.[1];
-    if (!file) continue;
-    const key = `apps/console/${file.replace(/^\.\//, "")}`;
-    const entry = perSuite.get(key) ?? { passed: 0, failed: 0, skipped: 0 };
-    const body = match[2] ?? "";
-    if (/<failure\b|<error\b/.test(body)) entry.failed++;
-    else if (/<skipped\b/.test(body)) entry.skipped++;
-    else entry.passed++;
-    perSuite.set(key, entry);
-  }
-  const problems: string[] = [];
   if (child.exitCode !== 0) problems.push(`bun test exited with ${child.exitCode}`);
-  for (const suite of suites) {
-    const entry = perSuite.get(suite);
-    if (!entry) problems.push(`${suite} did not report`);
-    else if (entry.failed > 0) problems.push(`${suite}: ${entry.failed} failed`);
-    else if (entry.skipped > 0) problems.push(`${suite}: ${entry.skipped} skipped (a gate is not set)`);
-    else if (entry.passed === 0) problems.push(`${suite}: no test ran`);
+  if (!existsSync(junit)) {
+    problems.push("bun test wrote no report");
+  } else {
+    const cases = parseJunit(readFileSync(junit, "utf8"));
+    // No skip is expected: a skipped database test means its gate was not set.
+    problems.push(...junitProblems(cases, suites, []));
+    const passedIn = (file: string) => cases.filter((entry) => entry.file === file && entry.status === "passed").length;
+    if (passedIn(OPERATOR_SUITE) < OPERATOR_MIN_PASSED) {
+      problems.push(`${OPERATOR_SUITE}: ${passedIn(OPERATOR_SUITE)} passed, expected at least ${OPERATOR_MIN_PASSED}`);
+    }
+    const total = cases.filter((entry) => entry.status === "passed").length;
+    summary = `test-console-db: ${suites.length} suites, ${total} tests passed, ${gates.size} gates set, none skipped`;
   }
-  const operator = perSuite.get(OPERATOR_SUITE);
-  if (!operator || operator.passed < OPERATOR_MIN_PASSED) {
-    problems.push(`${OPERATOR_SUITE}: ${operator?.passed ?? 0} passed, expected at least ${OPERATOR_MIN_PASSED}`);
-  }
-  if (problems.length > 0) fail(problems.join("; "));
-  const total = [...perSuite.values()].reduce((sum, entry) => sum + entry.passed, 0);
-  console.log(`test-console-db: ${suites.length} suites, ${total} tests passed, ${gates.size} gates set, none skipped`);
+} catch (error) {
+  problems.push(`could not read the report: ${error instanceof Error ? error.message : String(error)}`);
 } finally {
   rmSync(out, { recursive: true, force: true });
 }
+if (problems.length > 0) fail(problems.join("; "));
+console.log(summary);
