@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 4c3b64a4a..620c64352 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -810,7 +810,7 @@ export class RuntimeSessionDispatcher {
+         (runtime.sessionKey === wake.originSessionKey &&
+           (!wake.originAgentId || runtime.agentId === wake.originAgentId)))
+     ) {
+-      if (admitting && wake.originRestartEpoch)
++      if (false && admitting && wake.originRestartEpoch)
+         try {
+           markRestartTaskReportDelivered({ sessionKey: wake.originSessionKey, restartEpoch: wake.originRestartEpoch });
+         } catch (error) {

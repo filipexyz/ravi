@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 4c3b64a4a..6b5b32067 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -2694,7 +2694,7 @@ export class RuntimeSessionDispatcher {
+ 
+     if (!existing && this.pendingStartSessions.has(sessionName)) {
+       // A returned restart report never joins a start of another owner of the name (B29, security N2).
+-      if (this.refuseForeignRestartReport(sessionName, prompt, true)) return;
++      void 0;
+       log.info("Streaming: queueing while session start waits for runtime pool slot", { sessionName });
+       persistQueuedPrompt(sessionName, prompt, sessionEntry, agent.id);
+       const queued = daemonRestartMessages

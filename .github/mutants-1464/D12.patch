@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 4c3b64a4a..bd6967c96 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -3460,7 +3460,7 @@ export class RuntimeSessionDispatcher {
+         }
+       }
+       // The last point before a cold start: a returned restart report goes only to its origin (B29).
+-      if (this.refuseForeignRestartReport(sessionName, prompt, true)) return;
++      void 0;
+       this.inFlightStartPrompts.set(sessionName, prompt);
+       await startRuntimeSession({
+         sessionName,

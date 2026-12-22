@@ -1,0 +1,13 @@
+diff --git a/src/runtime/daemon-restart-resume.ts b/src/runtime/daemon-restart-resume.ts
+index 99110b824..6148ef14f 100644
+--- a/src/runtime/daemon-restart-resume.ts
++++ b/src/runtime/daemon-restart-resume.ts
+@@ -815,7 +815,7 @@ async function deliverRestartEventOnce(
+           .flatMap((m) => [...epochsOf(m), ...(m.restartEpoch ? [m.restartEpoch] : [])]),
+       );
+       try {
+-        reopenRestartReports({
++        void reopenRestartReports; ({
+           sessionKey,
+           restartEpochs: expired.flatMap(epochsOf).filter((epoch) => !stillOwed.has(epoch)),
+           currentEpoch: restartEpoch,

@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 4c3b64a4a..c4d25e91e 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -4949,7 +4949,7 @@ export class RuntimeSessionDispatcher {
+     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
+     if (prompt._daemonRestartResume) this.assertRestartRuntime(sessionName, prompt);
+     // The last point before a returned restart report joins the live queue: the name may have moved (B29).
+-    if (this.refuseForeignRestartReport(sessionName, prompt, true, existing)) return;
++    if (this.refuseForeignRestartReport(sessionName, prompt, true)) return;
+     log.info("Streaming: pushing message to existing session", { sessionName, reason: "live_session_queue" });
+     if (sessionEntry) {
+       updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
