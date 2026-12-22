@@ -276,6 +276,11 @@ export interface PromptMessage {
     clientMessageId?: string;
     state: import("./provider-capacity-retry.js").ProviderCapacityRetryState;
   };
+  /**
+   * Only the local pause ledger sets it, never read from a transport body: the agent the paused input was accepted
+   * for and when it first queued. Release keeps both: another agent never runs it and its deadline never restarts.
+   */
+  _workOriginal?: { agentId?: string; queuedAt?: number };
   /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
   _bridgeTurnId?: string;
   prompt: string;

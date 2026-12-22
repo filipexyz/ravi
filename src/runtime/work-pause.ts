@@ -402,7 +402,13 @@ function storeInput(
   key: string,
   prompt: RuntimeLaunchPrompt,
   pauseId: string | null,
-  opts: { receipt?: string; attempted?: boolean; admitted?: boolean; originalCreatedAt?: number },
+  opts: {
+    receipt?: string;
+    attempted?: boolean;
+    admitted?: boolean;
+    originalCreatedAt?: number;
+    original?: { agentId?: string; queuedAt?: number };
+  },
 ): void {
   const origin = prompt._turnOrigin;
   const notice =
@@ -428,13 +434,24 @@ function storeInput(
       )) ||
     (origin?.producer === "session-relay" && ["answer", "inform"].includes(origin.action)) ||
     (origin?.producer === "channel" && origin.action === "session.return");
+  // The agent the input was accepted for and its first queue time travel with it, across repeated pauses (B24, B25).
+  const original = {
+    agentId:
+      prompt._workOriginal?.agentId ??
+      opts.original?.agentId ??
+      (getDb().query("SELECT agent_id FROM sessions WHERE session_key=?").get(key) as { agent_id?: string } | null)
+        ?.agent_id,
+    queuedAt: prompt._workOriginal?.queuedAt ?? opts.original?.queuedAt ?? Date.now(),
+  };
   // The original receipt remains durable for redelivery. A later fresh hold after release gets its own row.
-  const payload = JSON.stringify({ ...prompt, _workReceipt: undefined });
+  const payload = JSON.stringify({ ...prompt, _workReceipt: undefined, _workOriginal: original });
+  // The receipt identifies the input itself: its recorded queue time never makes a repeated hold a second row.
+  const identity = JSON.stringify({ ...prompt, _workReceipt: undefined, _workOriginal: undefined });
   const receipt =
     prompt._workReceipt ??
     (opts.receipt && opts.receipt.startsWith("runtime-start:") ? opts.receipt : undefined) ??
     createHash("sha256")
-      .update(JSON.stringify([pauseId, key, opts.receipt, payload]))
+      .update(JSON.stringify([pauseId, key, opts.receipt, identity]))
       .digest("hex");
   getDb()
     .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at)
@@ -528,6 +545,7 @@ function storeTransferredAtom(
     attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
     receipt: atom.pendingId ?? fallback,
     originalCreatedAt,
+    original: { agentId: atom.restoredFor?.agentId, queuedAt: atom.queuedAt },
   });
 }
 
@@ -602,6 +620,16 @@ type HeldInput = {
   payload: string;
   admitted: number;
 };
+/** The session still runs the agent the paused input was accepted for (rows without a recorded agent: unchanged). */
+function sameAgent(key: string, prompt: RuntimeLaunchPrompt): boolean {
+  const expected = prompt._workOriginal?.agentId;
+  if (!expected) return true;
+  const row = getDb().query("SELECT agent_id FROM sessions WHERE session_key=?").get(key) as {
+    agent_id?: string;
+  } | null;
+  return row?.agent_id === expected;
+}
+
 export async function drainReleasedWork(
   run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string, createdAt: number) => Promise<void>,
   lane?: {
@@ -663,6 +691,8 @@ export async function drainReleasedWork(
           return false;
         }
         if (sessionKeyForWork(name) !== row.session_key || blockingPause(row.session_key, prompt)) return false;
+        // Another agent never takes an input accepted for the original one: it stays waiting, with no release (B24).
+        if (!sameAgent(row.session_key, prompt)) return false;
         const changed =
           db
             .query(`UPDATE work_pause_inputs SET state='claimed'
@@ -681,6 +711,11 @@ export async function drainReleasedWork(
       } catch (error) {
         if (error !== lostClaim) throw error;
         stopped = true;
+        return;
+      }
+      // Checked again right before the start: the agent may have changed while the claim waited for its lane.
+      if (!sameAgent(row.session_key, prompt)) {
+        db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         return;
       }
       // A crash or uncertain handoff stays claimed for inspection, never a blind retry.

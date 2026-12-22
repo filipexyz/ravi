@@ -147,7 +147,8 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
           replay: false,
         }
       : {}),
-    queuedAt: Date.now(),
+    // A paused input released later keeps the time it first queued (B25).
+    queuedAt: prompt._workOriginal?.queuedAt ?? Date.now(),
   };
 }
 

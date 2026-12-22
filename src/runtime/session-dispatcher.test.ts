@@ -53,7 +53,12 @@ import { enableAppHook } from "../apps/hooks/bindings.js";
 import { resolvePromptHookTarget } from "../apps/hooks/owner-command.js";
 import { mkdirSync as mkdirAppSync, writeFileSync as writeAppFileSync } from "node:fs";
 import { RuntimeHostSubscriptions } from "./host-subscriptions.js";
-import { stashPendingRuntimeMessages, takeOwnedStash, type RuntimeUserMessage } from "./host-session.js";
+import {
+  restartEpochsOwedBy,
+  stashPendingRuntimeMessages,
+  takeOwnedStash,
+  type RuntimeUserMessage,
+} from "./host-session.js";
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-alert.js";
 import type { PendingRuntimeSessionStart } from "./session-launcher.js";
@@ -4122,8 +4127,10 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         expect(resolveCrashRecoveryRestartResumeMode(snapshot?.metadata)).toBe("skip");
         return;
       }
-      // Each restoration stamps the epoch it was made for: that is the only thing that differs between two of them.
-      const unstamped = (messages: RuntimeUserMessage[]) => messages.map(({ restartEpoch: _epoch, ...rest }) => rest);
+      // Each restoration stamps the epoch it was made for, and keeps the earlier epochs it was restored for (B26.3):
+      // that is the only thing that differs between two of them.
+      const unstamped = (messages: RuntimeUserMessage[]) =>
+        messages.map(({ restartEpoch: _epoch, earlierRestartEpochs: _earlier, ...rest }) => rest);
       // The first restoration stamped E1, the saved copy still says E1, and the second restoration says E2.
       expect(restored!.messages.every((message) => message.restartEpoch === firstEpoch)).toBe(true);
       expect(persistedAgain.every((message) => message.restartEpoch === firstEpoch)).toBe(true);
@@ -4132,6 +4139,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       expect(snapshot?.metadata?.crashRecoveryTerminalStatus).toBeNull();
       const restoredAgain = prepare(secondEpoch);
       expect(restoredAgain!.messages.every((message) => message.restartEpoch === secondEpoch)).toBe(true);
+      expect(restoredAgain!.messages.every((message) => message.earlierRestartEpochs?.includes(firstEpoch))).toBe(true);
       expect(unstamped(restoredAgain!.messages)).toEqual(unstamped(restored!.messages));
       expect(restoredAgain?.messages.map((message) => message.providerCapacityRetry)).toEqual([schedule, schedule]);
       expect(restoredAgain?.prompt.prompt).toBe(restored!.prompt.prompt);
@@ -8797,11 +8805,16 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
   );
 
   // B26.1: the admission judges restored holds at its own instant, right before it confirms.
+  // B26.1 (Codex 8f29bbd): the first pull judges with the same grace. crossesDuringPreparation: confirmed at D-100,
+  // the provider prepares past D and pulls within five minutes of the confirmation: the hold runs. pastGrace: the
+  // first pull comes one millisecond after those five minutes: the hold is dropped before any turn.
   it.each([
     "expiredBeforeConfirm",
     "expiresAfterConfirm",
     "expiredBeforeConfirmWithOrdinary",
     "validWithOrdinary",
+    "crossesDuringPreparation",
+    "pastGrace",
   ] as const)("B26 judges a restored hold at the effective cold admission, not at preparation (%s)", async (mode) => {
     await withTaskSession("ravi-cred-confirm-", async ({ sessionName }) => {
       const sessionKey = `agent:main:test:${sessionName}`;
@@ -8858,6 +8871,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         payload._daemonRestartResume.reservationOwner = "main";
         let launched: Array<string | undefined> = [];
         launch.mockImplementation(async (options) => {
+          if (mode === "crossesDuringPreparation" || mode === "pastGrace") {
+            clock = mode === "pastGrace" ? deadline - 100 + CREDENTIAL_ADMISSION_GRACE_MS + 1 : deadline + 100;
+            setSystemTime(new Date(clock));
+            // The first pull runs the same prune the transfer does.
+            options.beforeStashPull?.();
+          }
           launched = (options.stashedMessages.get(sessionName) ?? []).map((m) => m.pendingId);
         });
         const dispatcher = createDispatcher(10, 0, crashRecoveryStub, { now: () => clock });
@@ -8886,8 +8905,11 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           // restart cannot stay behind while that restart's turn runs the other input.
           expect(launch).toHaveBeenCalledTimes(1);
           expect(launched).toEqual([held.pendingId, ordinary.pendingId]);
+        } else if (mode === "pastGrace") {
+          expect(launch).toHaveBeenCalledTimes(1);
+          expect(launched).toEqual([]);
         } else {
-          // Confirmed short of the deadline: its own start keeps it.
+          // Confirmed short of the deadline: its own start keeps it, also through a preparation that crosses it.
           expect(launch).toHaveBeenCalledTimes(1);
           expect(launched).toEqual([held.pendingId]);
         }
@@ -9536,6 +9558,153 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           await new Promise((resolve) => setTimeout(resolve, 10));
           expect(wakes).toHaveLength(1);
         }
+      });
+    },
+  );
+
+  // B26.3 (Codex 8f29bbd): an ordinary after-task input restored by E1 and again by E2, then held and expired, still
+  // gives back E1's task report; with a sibling that still owes E1, nothing of E1 goes back.
+  // B26.1 (Codex 8f29bbd): a transfer prune that drops the only input a restart restored, after its grace, gives
+  // that restart's task report back once, separately from the person's expiry notice; a kept input that still owes
+  // the epoch keeps the report.
+  it.each(["alone", "survivorOwes"] as const)(
+    "B26.1 gives a restart's task report back when the transfer prune leaves it nothing to run (%s)",
+    async (mode) => {
+      await withTaskSession("ravi-transfer-prune-", async ({ sessionName }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId: "lost-1", restartEpoch: "E1", reason: "reported_by_restart_turn" },
+        });
+        const now = Date.now();
+        const wakes: Array<{ taskIds: unknown }> = [];
+        const notices: string[] = [];
+        const emit = spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+          if (topic.endsWith(".response") && typeof data._emitId === "string") notices.push(data._emitId);
+        });
+        const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+          now: () => now,
+          publishBackgroundWake: async (_name, data) => {
+            wakes.push({ taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+          },
+        });
+        try {
+          const held = {
+            ...createQueuedRuntimeUserMessage({
+              prompt: "held",
+              source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+            }),
+            credentialHeld: true as const,
+            queuedAt: now - RETAINED_REQUEST_TTL_MS - CREDENTIAL_ADMISSION_GRACE_MS - 2,
+            credentialAdmittedAt: now - CREDENTIAL_ADMISSION_GRACE_MS - 1,
+            restoredRestartEpoch: "E1",
+            restoredFor: { sessionKey, agentId: "main" },
+          };
+          const survivor = {
+            ...createQueuedRuntimeUserMessage({ prompt: "survivor" }),
+            restartEpoch: "E1",
+            restoredFor: { sessionKey, agentId: "main" },
+          };
+          dispatcher.stashedMessages.set(sessionName, mode === "survivorOwes" ? [held, survivor] : [held]);
+          const live = createTaskBoundSession({ turnActive: true, sessionKey });
+          dispatcher.streamingSessions.set(sessionName, live);
+          const target = dispatcher as unknown as { transferToLive(n: string, l: unknown): number };
+          target.transferToLive(sessionName, live);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          // The person gets one expiry notice either way; the held input never reaches the live queue.
+          expect(live.pendingMessages.map((m) => m.pendingId)).not.toContain(held.pendingId);
+          expect(notices.filter((id) => id === "credential-expired:" + held.pendingId)).toHaveLength(1);
+          expect(wakes).toEqual(mode === "alone" ? [{ taskIds: ["lost-1"] }] : []);
+          // A second read gives nothing back again.
+          target.transferToLive(sessionName, live);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(wakes).toHaveLength(mode === "alone" ? 1 : 0);
+        } finally {
+          emit.mockRestore();
+          dispatcher.streamingSessions.clear();
+        }
+      });
+    },
+  );
+
+  it.each(["alone", "siblingOwesFirst"] as const)(
+    "B26.3 keeps the earlier restart an ordinary input was restored for when a later one restores it again (%s)",
+    async (mode) => {
+      await withTaskSession("ravi-ordinary-epochs-", async ({ sessionName }) => {
+        const taskId = createRunningTask(sessionName);
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const wakes: Array<{ taskIds: unknown }> = [];
+        const make = () =>
+          createDispatcher(10, 0, crashRecoveryStub, {
+            publishBackgroundWake: async (_name, data) => {
+              wakes.push({ taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+            },
+          });
+        let dispatcher = make();
+        await dispatcher.handlePromptImmediate(sessionName, {
+          prompt: "independent",
+          deliveryBarrier: "after_task",
+          deliveryBarrierSource: "explicit",
+          taskBarrierTaskId: "another-task",
+        });
+        for (const restartEpoch of ["first", "second"]) {
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test", stoppedAt: Date.now() });
+          if (restartEpoch === "first")
+            recordSessionEvent({
+              sessionKey,
+              sessionName,
+              agentId: "main",
+              eventType: "background_task.lost",
+              eventGroup: "session",
+              timestamp: Date.now(),
+              payloadJson: { taskId: "lost-1", restartEpoch: "first", reason: "reported_by_restart_turn" },
+            });
+          dispatcher = make();
+          await dispatcher.handlePromptImmediate(sessionName, {
+            ...buildDaemonRestartResumePrompt({
+              restartEpoch,
+              reason: "test",
+              sessionKey,
+              plannedUpdate: true,
+              mode: "pending_only",
+            }),
+            _agentId: "main",
+          });
+        }
+        const [deferred] = dispatcher.deferredAfterTaskStarts.get(sessionName) ?? [];
+        const restored = deferred?.restartMessages?.[0];
+        expect(restored?.restartEpoch).toBe("second");
+        expect(restartEpochsOwedBy(restored!)).toEqual(expect.arrayContaining(["first", "second"]));
+        // Held for a credential at E2's start, then past its deadline: the expiry gives back what each epoch owes.
+        const held = {
+          ...restored!,
+          credentialHeld: true as const,
+          restoredRestartEpoch: "second",
+          restoredFor: { sessionKey, agentId: "main" },
+        };
+        const sibling = {
+          ...createQueuedRuntimeUserMessage({ prompt: "sibling" }),
+          restartEpoch: "first",
+          restoredFor: { sessionKey, agentId: "main" },
+        };
+        dispatcher.stashedMessages.set(sessionName, mode === "siblingOwesFirst" ? [sibling] : []);
+        const target = dispatcher as unknown as {
+          releaseDroppedOrLeftEmpty(n: string, r: unknown, e: unknown[]): void;
+        };
+        target.releaseDroppedOrLeftEmpty(sessionName, undefined, [held]);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(wakes).toEqual(mode === "alone" ? [{ taskIds: ["lost-1"] }] : []);
+        // A second read of the same expiry gives nothing back again.
+        target.releaseDroppedOrLeftEmpty(sessionName, undefined, [held]);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(wakes).toHaveLength(mode === "alone" ? 1 : 0);
+        dbCompleteTask(taskId, { actor: "test", agentId: "main", sessionName, message: "done" });
       });
     },
   );

@@ -241,6 +241,7 @@ export class RuntimePromptSubscription {
               prompt = JSON.parse(raw) as RuntimeLaunchPrompt;
               delete prompt._workReceipt;
               delete prompt._workRetry;
+              delete prompt._workOriginal;
             } catch (err) {
               log.error("Failed to parse session prompt", {
                 error: err,

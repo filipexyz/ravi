@@ -136,6 +136,7 @@ import {
 } from "./restart-background-tasks.js";
 import { publishSessionPrompt } from "../omni/session-stream.js";
 import {
+  CREDENTIAL_ADMISSION_GRACE_MS,
   RETAINED_REQUEST_TTL_MS,
   credentialHoldExpired,
   notifyExpiredRetainedMessages,
@@ -419,7 +420,13 @@ class HeldTurnNotes {
   }
 }
 
-type ExpiryBatch = { name: string; expired: RuntimeUserMessage[]; notifiedChats?: Set<string> };
+type ExpiryBatch = {
+  name: string;
+  expired: RuntimeUserMessage[];
+  notifiedChats?: Set<string>;
+  /** The inputs the prune keeps; without it, the name's current stash and live queue. */
+  survivors?: RuntimeUserMessage[];
+};
 
 export class RuntimeSessionDispatcher {
   readonly streamingSessions = new Map<string, RuntimeHostStreamingSession>();
@@ -613,6 +620,13 @@ export class RuntimeSessionDispatcher {
     }
   }
 
+  /** The confirmation instant a held input's grace counts from; none for an authenticated review (B28). */
+  private graceBase(sessionName: string, message: RuntimeUserMessage): number | undefined {
+    if (message.credentialAdmittedAt === undefined) return undefined;
+    if (message.launchPrompt && this.reviewAttempt(sessionName, message.launchPrompt)) return undefined;
+    return message.credentialAdmittedAt;
+  }
+
   private readyForTransfer(
     name: string,
     messages: RuntimeUserMessage[],
@@ -623,7 +637,21 @@ export class RuntimeSessionDispatcher {
     // provider prepared its first pull. A pause belongs to the input owner.
     const pauses = new Map<string, boolean>();
     const expired = messages.filter((m) => {
-      if (m.credentialDeadline === undefined || m.credentialDeadline > now) return false;
+      // One deadline everywhere (B26.1): the one captured by the wait, else four hours from a held input's queue time.
+      const deadline =
+        m.credentialDeadline ??
+        (m.credentialHeld && m.queuedAt !== undefined ? m.queuedAt + RETAINED_REQUEST_TTL_MS : undefined);
+      if (deadline === undefined || deadline > now) return false;
+      // A restart admission confirmed before the deadline keeps its start's grace, at most five minutes from the
+      // confirmation, here as at the admission (B26.1). An authenticated review keeps its own deadline (B28).
+      const admitted = this.graceBase(name, m);
+      if (
+        admitted !== undefined &&
+        admitted < deadline &&
+        admitted <= now &&
+        now - admitted <= CREDENTIAL_ADMISSION_GRACE_MS
+      )
+        return false;
       const owner = m.launchPrompt?.[recoveryTarget] ?? m.restartTarget;
       const key = owner?.sessionKey ?? sessionKeyForWork(name);
       if (!pauses.has(key)) pauses.set(key, isWorkPaused(key));
@@ -631,8 +659,15 @@ export class RuntimeSessionDispatcher {
     });
     if (!expired.length) return messages;
     const removed = new Set(expired);
-    this.settleExpiry({ name, expired, notifiedChats: notifiedChats ?? new Set() });
-    return messages.filter((m) => !removed.has(m));
+    const kept = messages.filter((m) => !removed.has(m));
+    const live = this.streamingSessions.get(name);
+    this.settleExpiry({
+      name,
+      expired,
+      notifiedChats: notifiedChats ?? new Set(),
+      survivors: [...kept, ...(live && !live.done ? live.pendingMessages : [])],
+    });
+    return kept;
   }
 
   // An unavailable ledger must neither run expired work nor block its valid siblings.
@@ -672,10 +707,19 @@ export class RuntimeSessionDispatcher {
         return;
       }
     }
-    if (settled.length)
-      void this.notifyCredentialExpiry(name, settled, notifiedChats).catch((error) =>
-        log.warn("Could not report expired held input", { name, error }),
-      );
+    if (!settled.length) return;
+    void this.notifyCredentialExpiry(name, settled, notifiedChats).catch((error) =>
+      log.warn("Could not report expired held input", { name, error }),
+    );
+    // A transfer prune that leaves a restart with nothing to run gives its task report back, as every other prune
+    // does; an epoch still owed by a kept input, or whose turn the provider took, gives nothing (B26.1, Codex 8f29bbd).
+    const live = this.streamingSessions.get(name);
+    this.releaseRestartsLeftEmpty(name, settled, {
+      survivors: batch.survivors ?? [
+        ...(this.stashedMessages.get(name) ?? []).filter((m) => !settled.includes(m)),
+        ...(live && !live.done ? live.pendingMessages : []),
+      ],
+    });
   }
 
   private transferToLive(name: string, live: RuntimeHostStreamingSession, notifiedChats?: Set<string>): number {
@@ -918,12 +962,10 @@ export class RuntimeSessionDispatcher {
     const now = this.options.now?.() ?? Date.now();
     // A confirmed restart admission keeps its own start's grace (B26), but an
     // authenticated review keeps its own deadline: no grace applies to it (B28).
-    const judged = (message: RuntimeUserMessage) =>
-      message.credentialAdmittedAt !== undefined &&
-      message.launchPrompt &&
-      this.reviewAttempt(sessionName, message.launchPrompt)
-        ? { ...message, credentialAdmittedAt: undefined }
-        : message;
+    const judged = (message: RuntimeUserMessage) => ({
+      ...message,
+      credentialAdmittedAt: this.graceBase(sessionName, message),
+    });
     const expired = held.filter(
       (message) => credentialHoldExpired(judged(message), now) && matchesRestoredOwner(message, owner),
     );
@@ -3767,10 +3809,20 @@ export class RuntimeSessionDispatcher {
           return false;
         }
         for (const pendingId of ids) registerRestartHandoff(sessionKey, pendingId, restartEpoch);
+        // An earlier restart that already restored this ordinary input still owes its report: keep that epoch before
+        // the delivery epoch moves on, so a later hold or expiry gives it back too (B26.3, Codex 8f29bbd).
+        const keepEarlier = (m: RuntimeUserMessage) => {
+          if (m.restartEpoch && m.restartEpoch !== restartEpoch)
+            m.earlierRestartEpochs = [...new Set([...(m.earlierRestartEpochs ?? []), m.restartEpoch])];
+        };
+        keepEarlier(message);
         message.restartEpoch = restartEpoch;
         // Every input of a composed atom is restored for this epoch, the parts the same as the carrier: a part kept
         // under the epoch it was saved with would be owed, and judged, in an epoch that no longer applies.
-        for (const part of message.foldedFrom ?? []) part.restartEpoch = restartEpoch;
+        for (const part of message.foldedFrom ?? []) {
+          keepEarlier(part);
+          part.restartEpoch = restartEpoch;
+        }
         return true;
       }
       if (

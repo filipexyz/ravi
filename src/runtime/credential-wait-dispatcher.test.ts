@@ -114,7 +114,7 @@ import {
   prepareRuntimeInterruptSuccessor,
 } from "./delivery-queue.js";
 import { getRuntimeLiveState } from "./live-state.js";
-import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
+import { CREDENTIAL_ADMISSION_GRACE_MS, RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import type { RuntimeHostStreamingSession, RuntimeUserMessage } from "./host-session.js";
 import * as runtimeRequestBuilder from "./runtime-request-builder.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
@@ -8473,6 +8473,53 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  // B24/B25 (Codex 8f29bbd): an input held by a pause keeps the agent it was accepted for and the time it first
+  // queued. agentChanged: the session's agent changes during the pause; release runs nothing and keeps it waiting,
+  // twice; with the original agent back it runs once. agentStable: it runs once, with its original queue time.
+  for (const mode of ["agentChanged", "agentStable"] as const) {
+    it(`B24 a paused input runs only for the agent it was accepted for, with its first queue time — ${mode}`, async () => {
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const { send, sub } = liveIntake(dispatcher);
+      const seen: Array<{ text: string; queuedAt?: number }> = [];
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+        // The launcher queues the start's own prompt with the same function the real one uses.
+        const queued = createQueuedRuntimeUserMessage(options.prompt);
+        seen.push({ text: String(queued.message.content), queuedAt: queued.queuedAt });
+      });
+      const pauseId = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause").id;
+      try {
+        await send({ prompt: "paused-input", source: SOURCE });
+        const rows = () =>
+          getDb().query("SELECT state, payload FROM work_pause_inputs").all() as Array<{
+            state: string;
+            payload: string;
+          }>;
+        expect(rows().map((r) => r.state)).toEqual(["waiting"]);
+        const original = (JSON.parse(rows()[0]!.payload) as RuntimeLaunchPrompt)._workOriginal;
+        expect(original?.agentId).toBe("main");
+        expect(typeof original?.queuedAt).toBe("number");
+        if (mode === "agentChanged")
+          getDb().query("UPDATE sessions SET agent_id='other-agent' WHERE session_key=?").run(SESSION_KEY);
+        expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pauseId).resumed).toBeTrue();
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        if (mode === "agentChanged") {
+          // Another agent never runs it, however many times release is drained.
+          expect(seen).toEqual([]);
+          expect(rows().map((r) => r.state)).toEqual(["waiting"]);
+          getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(SESSION_KEY);
+          await sub["drainReleased"]();
+        }
+        expect(seen.map((m) => m.text)).toEqual([expect.stringContaining("paused-input")]);
+        expect(seen[0]?.queuedAt).toBe(original?.queuedAt);
+        expect(rows().map((r) => r.state)).toEqual(["accepted"]);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
   for (const phase of ["intake", "planning", "recreated"]) {
     for (const offset of [-1, 1]) {
       it(`B11 pause after publication — ${phase} — offset ${offset} ms`, async () => {
@@ -8520,9 +8567,12 @@ describe("recovery admission under contention", () => {
   }
 
   for (const path of ["planned", "deferred"]) {
-    for (const offset of [-1, 0, 1]) {
+    // B26.1 (Codex 8f29bbd, dec_4b0685a6): the admission is confirmed at D-1; the transfer at D+offset keeps the
+    // start's grace up to five minutes from that confirmation, the same as at the admission, and prunes after it.
+    for (const offset of [-1, 0, 1, CREDENTIAL_ADMISSION_GRACE_MS - 1, CREDENTIAL_ADMISSION_GRACE_MS]) {
       it(`live restore at planning deadline — ${path} — offset ${offset} ms`, async () => {
         const { wake, epoch, id, deadline } = await publishedHold("reuse", false, false, true);
+        const keeps = offset < CREDENTIAL_ADMISSION_GRACE_MS;
         let now = deadline - 1;
         const dispatcher = dispatcherForRecovery({ now: () => now, getConfigModel: () => "sonnet" });
         const live = {
@@ -8565,10 +8615,10 @@ describe("recovery admission under contention", () => {
           expect(plan).toHaveBeenCalledTimes(1);
           expect(cold).not.toHaveBeenCalled();
           expect(intake.msg.ack).toHaveBeenCalledTimes(1);
-          expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(offset < 0 ? [id] : []);
+          expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(keeps ? [id] : []);
           live.turnActive = false;
           dispatcher.wakeStreamingSessionIfDeliverable("moved");
-          if (offset < 0) {
+          if (keeps) {
             expect(restoredInputText((await waiting).value?.message.content)).toBe("held-original");
             live.onTurnComplete?.();
             // The generator only removes the yielded input when the consumer resumes it.
@@ -8579,7 +8629,7 @@ describe("recovery admission under contention", () => {
           expect(dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)?.metadata?.claimedHeldInputs).toEqual([id]);
           await intake.send(wake);
           expect(intake.msg.ack).toHaveBeenCalledTimes(2);
-          expect(responses.map((m) => m._emitId)).toEqual(offset < 0 ? [] : ["credential-expired:" + id]);
+          expect(responses.map((m) => m._emitId)).toEqual(keeps ? [] : ["credential-expired:" + id]);
           expect(live.pendingMessages).toHaveLength(0);
           live.done = true;
           live.pushMessage?.(null);
