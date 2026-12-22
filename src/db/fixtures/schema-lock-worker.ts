@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { spawn } from "bun";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireDaemonSchemaOwnership, markDaemonSchemaReady, ownedDaemonStores } from "../daemon-schema-owner.js";
 import { acquireSchemaFileLock, SchemaLockBusyError, withSchemaMigrationLock } from "../schema-lock.js";
@@ -56,6 +57,7 @@ if (mode === "hold" || mode === "try" || mode === "inherit") {
   mode === "state-schema-repair"
 ) {
   if (!resource) throw new Error("Missing database path");
+  signal("tmp", tmpdir());
   const { initializeStateSchema } = await import("../schema-owner.js");
   const db = new Database(resource);
   const rootCause = new Error("fixture migration root cause");
