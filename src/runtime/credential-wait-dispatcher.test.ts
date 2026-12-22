@@ -7263,6 +7263,48 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  it("REV-N1 fences the old fallback when its configured agent returns", async () => {
+    getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+    const { dispatcher, enter, close } = snapshotHost();
+    const restartEpoch = "returned";
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+    try {
+      await enter("main", "prepared", "prepared", { prompt: "prepared", deliveryBarrier: "after_response" });
+      const live = dispatcher.streamingSessions.get("main")!;
+      const config = configStore.getConfig();
+      const removed = { ...config.agents.main!, id: "removed" };
+      spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: { ...config.agents, removed } });
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+      expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+      expect(
+        getDb().query("SELECT json_extract(payload, '$.pendingId') AS id,state FROM work_pause_inputs").all(),
+      ).toEqual([{ id: live.pendingMessages[0]!.pendingId, state: "recorded" }]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("REV-N2 finishes unrelated snapshots before reporting a retention write failure", async () => {
+    const { dispatcher, enter, send, close } = snapshotHost();
+    const restartEpoch = "retention-failure";
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+    try {
+      await enter("main", "old", "sent");
+      await send("main", { ...steeringPrompt("waiting"), deliveryBarrier: "after_response" });
+      getOrCreateSession(SESSION_KEY, "other", stateDir!);
+      const healthy = getOrCreateSession("agent:main:healthy", "main", stateDir!, { name: "healthy" });
+      dispatcher.stashedMessages.set("healthy", [createQueuedRuntimeUserMessage({ prompt: "healthy" })]);
+      getDb().exec(`CREATE TEMP TRIGGER refuse_record BEFORE INSERT ON work_pause_inputs
+        BEGIN SELECT RAISE(ABORT,'refused record'); END`);
+      expect(() => dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" })).toThrow();
+      expect(dbGetDaemonRestartPendingMessages(restartEpoch, healthy.sessionKey)).toHaveLength(1);
+      expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+    } finally {
+      getDb().exec("DROP TRIGGER IF EXISTS refuse_record");
+      await close();
+    }
+  });
+
   for (const field of ["sessionCreatedAt", "sessionAgentId"] as const) {
     it(`REV-N1 skips an incomplete launch binding — ${field}`, async () => {
       const { dispatcher, enter, close } = snapshotHost();
@@ -7431,6 +7473,7 @@ describe("recovery admission under contention", () => {
       { ...bound("committed"), restartReceipt: { epoch: "before", key: SESSION_KEY, id: "spent", committed: true } },
       bound("last"),
     ];
+    expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [{ ...carrier, clientMessageId: "sent" }])).toBe(0);
     expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [carrier])).toBe(2);
     expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [carrier])).toBe(0);
     expect(
