@@ -337,6 +337,10 @@ export interface PromptMessage {
   _jobId?: string;
   /** Durable identity of this admitted cron execution, distinct from its job. */
   _cronRunId?: string;
+  /** A reply session or visible surface was requested, even if no source could be derived. */
+  _cronReplyExpected?: boolean;
+  /** Explicit destination failed to resolve. The execution session is never a substitute. */
+  _cronReplyMissing?: boolean;
   /** Ownership fixed by the runner before dispatch, never rebuilt from a live job. */
   _cronAuthority?: CronRunAuthority;
   /** Trigger runner prompt marker. */
@@ -511,6 +515,8 @@ export type ResponseContentPart =
 
 /** Response message structure */
 export interface ResponseMessage {
+  /** Exact cron admission that registered this response before publication. */
+  _cronDelivery?: import("../cron/run-db.js").CronDeliveryRef;
   /** Canonical session_turns.turn_id, never a provider-native turn id. */
   traceTurnId?: string;
   response?: string;

@@ -39,6 +39,7 @@ import { unlink } from "node:fs/promises";
 import { nats, flushNats as flushNatsConnection } from "./nats.js";
 import type { ResponseContentPart, ResponseMediaAttachment, ResponseMessage } from "./runtime/message-types.js";
 import { configStore } from "./config-store.js";
+import { trackCronDelivery } from "./cron/delivery.js";
 import { observeFailureNoticeDelivery } from "./runtime/failure-notice.js";
 import { recordDeliveryTrace, recordPresenceTrace, recordResponseEmittedTrace } from "./session-trace/channel-trace.js";
 import { listRecentSessionEventsByType } from "./session-trace/session-trace-db.js";
@@ -127,6 +128,7 @@ const RUNNING_TURN_SILENCE_STOP_MS = 5 * 60_000;
  */
 const NATIVE_STATUS_REFRESH_MS = 60_000;
 const SLACK_THREAD_RECONCILIATION_INTERVAL_MS = 30_000;
+type ObserveDelivery = (data: Record<string, unknown>) => void;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -1729,11 +1731,38 @@ export class Gateway {
    * handler supplies no durable publication/replay queue for media.
    */
   private async handleResponseEvent(sessionName: string, response: ResponseMessage): Promise<void> {
+    const tracker =
+      response._cronDelivery && response._emitId
+        ? trackCronDelivery(response._cronDelivery, sessionName, response._emitId)
+        : undefined;
+    if (!tracker) return this.deliverResponse(sessionName, response);
+    try {
+      await this.deliverResponse(sessionName, response, tracker.observe);
+    } catch (error) {
+      tracker.observe({ status: "unknown" });
+      throw error;
+    } finally {
+      try {
+        await tracker.finish();
+      } catch (error) {
+        this.workDrain.recordFailure("cron-delivery");
+        log.error("Failed to settle cron delivery", { sessionName, error });
+      }
+    }
+  }
+
+  private async deliverResponse(
+    sessionName: string,
+    response: ResponseMessage,
+    observe?: ObserveDelivery,
+  ): Promise<void> {
     this.recordResponseTrace(sessionName, response);
 
     const target = response.target;
-    const emitDelivery = (data: Record<string, unknown>, deliveryResponse: ResponseMessage = response) =>
-      this.emitDeliveryEvent(sessionName, deliveryResponse, data);
+    const emitDelivery = (data: Record<string, unknown>, deliveryResponse: ResponseMessage = response) => {
+      observe?.(data);
+      return this.emitDeliveryEvent(sessionName, deliveryResponse, data);
+    };
     if (!target) {
       await emitDelivery({ status: "dropped", reason: "missing_target" });
       return;
@@ -1834,6 +1863,7 @@ export class Gateway {
           index,
           originalMedia,
           ordinal,
+          observe,
         );
         if (cleanup) automaticMediaCleanup.push(cleanup);
       } else {
@@ -1845,6 +1875,7 @@ export class Gateway {
           index,
           deliverableParts.length,
           guarded,
+          observe,
         );
       }
     }
@@ -1904,6 +1935,7 @@ export class Gateway {
     partIndex: number,
     totalParts: number,
     knowledgeGuard?: GuardedSession | null,
+    observe?: ObserveDelivery,
   ): Promise<void> {
     // Knowledge egress guard, first: before the native queue and before TTS.
     const guarded = knowledgeGuard !== undefined ? knowledgeGuard : this.knowledgeGuardForSession(sessionName);
@@ -1912,6 +1944,7 @@ export class Gateway {
     const builtPart = this.buildTextPartResponse(response, text, partIndex, totalParts);
     const partResponse = text === unguardedText ? builtPart : { ...builtPart, response: text, error: undefined };
     const emitDelivery = (data: Record<string, unknown>) => {
+      observe?.(data);
       if (data.reason === "local_outbox_error" || (data.status === "failed" && data.reason === "queue_error")) {
         this.workDrain.recordFailure("response-native-outbox");
       } else if (data.status === "failed" && data.reason === "send_error") {
@@ -2070,6 +2103,7 @@ export class Gateway {
     partIndex: number,
     originalMedia: ResponseMediaAttachment = media,
     mediaIndex = 0,
+    observe?: ObserveDelivery,
   ): Promise<ResponseMediaAttachment | undefined> {
     /**
      * Adds normalized media metadata and the visible part index to observations,
@@ -2077,6 +2111,7 @@ export class Gateway {
      * of replacing it with the attachment's optional idempotency key.
      */
     const emitDelivery = (data: Record<string, unknown>) => {
+      observe?.(data);
       if (data.status === "failed" || data.status === "unknown") {
         this.workDrain.recordFailure("response-media-send");
       }

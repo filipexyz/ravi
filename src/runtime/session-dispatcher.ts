@@ -3830,6 +3830,7 @@ export class RuntimeSessionDispatcher {
     prompt: RuntimeLaunchPrompt,
     sessionKey: string,
   ): void {
+    if (prompt._cronReplyMissing) return;
     const credential = session.currentRuntimeContextKey;
     const target = pendingApprovalHoldNoticeTarget({
       credential,
