@@ -36,6 +36,8 @@ export type Invocation = {
   origin: string;
   /** The command as written, for messages. */
   command: string;
+  /** Set only for a direct Bun invocation, after parsing the optional supervisor prefix. */
+  supervised?: boolean;
   /** Positional `bun test` filters after the shell expanded globs. Empty selects every test file. */
   filters: string[];
   /** Files a dedicated runner script is known to run. Used instead of filters. */
@@ -383,6 +385,16 @@ function describe(words: readonly Word[]): string {
 function analyzeCommand(allWords: Word[], context: Context): Invocation[] {
   let start = 0;
   while (start < allWords.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(allWords[start]!.text)) start++;
+  // This supervisor forwards exactly one bun test command, including its flags and filters.
+  const supervised = allWords[start]?.text === "python3" && allWords[start + 1]?.text === "scripts/supervise-tests.py";
+  if (supervised) {
+    start += 2;
+    const command = allWords.slice(start);
+    const testIndex = command[1]?.text === "--no-env-file" ? 2 : 1;
+    if (command[0]?.text !== "bun" || command[testIndex]?.text !== "test") {
+      throw new Error(`${context.origin}: invalid supervised test command: ${describe(allWords)}`);
+    }
+  }
   const words = allWords.slice(start);
   const head = words[0]?.text;
   if (head === undefined) return [];
@@ -405,7 +417,7 @@ function analyzeCommand(allWords: Word[], context: Context): Invocation[] {
     throw new Error(`${context.origin}: unknown bun flag ${subcommand}: teach src/ci/test-discovery.ts about it`);
   }
   const tail = args.slice(index + 1);
-  if (subcommand === "test") return [testInvocation(tail, words, context)];
+  if (subcommand === "test") return [{ ...testInvocation(tail, allWords, context), supervised }];
   if (subcommand === "run") return runScript(tail, context);
   if (!BUN_BUILTINS.has(subcommand) && context.scripts[subcommand] !== undefined) {
     return runScript(args.slice(index), context);
