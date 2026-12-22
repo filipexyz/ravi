@@ -1,0 +1,13 @@
+diff --git a/src/runtime/restart-boot.ts b/src/runtime/restart-boot.ts
+index 87feb1c1d..3a03f90b3 100644
+--- a/src/runtime/restart-boot.ts
++++ b/src/runtime/restart-boot.ts
+@@ -385,7 +385,7 @@ export async function recoverDaemonRestart(input: {
+           restartEpoch: restartInfo.restartEpoch,
+           reason: restartInfo.reason,
+           bootStartedAt,
+-          retainedTasks: Array.from(withdrawn).flatMap(withdrawnTasks),
++          retainedTasks: [],
+           excludeSessionKeys: new Set(
+             [...wokenByRestart].filter(
+               (key) => ![...withdrawn].some((ack) => ack.sessionKey === key && withdrawnTasks(ack).length),

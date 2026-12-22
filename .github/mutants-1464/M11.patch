@@ -1,0 +1,13 @@
+diff --git a/src/managed-runtime-rebind.ts b/src/managed-runtime-rebind.ts
+index dd4a4fd89..35c6bb771 100644
+--- a/src/managed-runtime-rebind.ts
++++ b/src/managed-runtime-rebind.ts
+@@ -976,7 +976,7 @@ export async function rebindManagedRuntimeProcesses(
+         console.error("ravi update: could not verify daemon stop", error);
+         return false;
+       } finally {
+-        if (!stopped) await restoreIntake();
++
+       }
+     }
+   }

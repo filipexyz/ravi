@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 32ecb6f4a..89d2d363e 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -689,7 +689,7 @@ export class RuntimeSessionDispatcher {
+     const now = this.options.now?.() ?? Date.now();
+     // A judgment stored by an earlier restart never applies to this one.
+     const expired = saved.filter((message) =>
+-      credentialHoldExpired({ ...message, credentialAdmittedAt: undefined }, now),
++      false,
+     );
+     // A redelivered restart envelope reads the same rows again: report each atom once.
+     const fresh = expired.filter((message) => !message.pendingId || !this.expiredRestartHolds.has(message.pendingId));

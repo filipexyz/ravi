@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 32ecb6f4a..1636058e8 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -630,7 +630,7 @@ export class RuntimeSessionDispatcher {
+       if (
+         message.credentialHeld && message.queuedAt !== undefined
+           ? !credentialHoldExpired(
+-              reviews.has(message) ? { ...message, credentialAdmittedAt: undefined } : message,
++              message,
+               judgedNow,
+             )
+           : (message.queuedAt ?? input?.holdSince ?? Infinity) > cutoff

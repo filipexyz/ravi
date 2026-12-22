@@ -1,0 +1,13 @@
+diff --git a/src/runtime/session-dispatcher.ts b/src/runtime/session-dispatcher.ts
+index 32ecb6f4a..253cab33d 100644
+--- a/src/runtime/session-dispatcher.ts
++++ b/src/runtime/session-dispatcher.ts
+@@ -751,7 +751,7 @@ export class RuntimeSessionDispatcher {
+       // Every attempt rechecks that the name still belongs to the same key and agent (B29).
+       publish: async (name, payload, options) => {
+         const current = getUnexpiredSession(sessionKey);
+-        if (!current || current.name !== name || current.agentId !== ownerAgent)
++        if (!current)
+           throw Object.assign(new Error("Restart task report destination changed"), { mayHaveRun: false });
+         await base(name, payload, options);
+       },

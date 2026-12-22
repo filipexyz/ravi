@@ -1,0 +1,13 @@
+diff --git a/src/runtime/retained-request-expiry.ts b/src/runtime/retained-request-expiry.ts
+index 708ed5315..b0a9d8580 100644
+--- a/src/runtime/retained-request-expiry.ts
++++ b/src/runtime/retained-request-expiry.ts
+@@ -92,7 +92,7 @@ export function credentialHoldExpired(
+     typeof admitted === "number" &&
+     Number.isFinite(admitted) &&
+     admitted <= now &&
+-    now - admitted <= CREDENTIAL_ADMISSION_GRACE_MS
++    now - admitted <= CREDENTIAL_ADMISSION_GRACE_MS * 2
+       ? admitted
+       : now;
+   return message.queuedAt <= reference - RETAINED_REQUEST_TTL_MS;
