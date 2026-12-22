@@ -13,6 +13,7 @@ import {
   getCloudAuthDir,
   getCloudAuthUsersDir,
   getCloudCredentialsPath,
+  isSameLoginLineage,
   listCloudAuthUserIds,
   persistMeIntoCredentials,
   readActiveCloudAuthUserId,
@@ -53,6 +54,24 @@ describe("cloud auth credential storage", () => {
     expect(readActiveCloudAuthUserId()).toBe("user_alice");
     expect(readCloudCredentials()).toEqual(credentials);
     expect(existsSync(getCloudCredentialsPath())).toBe(false);
+  });
+
+  it("keeps the name of a login on disk and tells a renewal from another login of the same machine by it, never by installation or date", () => {
+    const a = makeCredentials({ user: { email: "a@example.com" }, loginId: "login-a" });
+    // The same installation and the same `createdAt` (a new login copies both from the login saved next to it), another login.
+    const b = { ...a, refreshToken: "refresh-b", accessToken: "access-b", loginId: "login-b" };
+    const renewalOfA = { ...a, refreshToken: "refresh-a-2", accessToken: "access-a-2" };
+    writeCloudCredentials(a);
+    expect(readCloudCredentials()?.loginId).toBe("login-a");
+    expect(isSameLoginLineage(renewalOfA, a)).toBe(true);
+    expect(isSameLoginLineage(b, a)).toBe(false);
+    // A login with no name (saved before names existed) is told by token or account id only.
+    const { loginId: _none, ...unnamed } = { ...a, refreshToken: "refresh-c", accessToken: "access-c" };
+    expect(isSameLoginLineage(unnamed, a)).toBe(false);
+    expect(isSameLoginLineage({ ...a }, a)).toBe(true);
+    expect(isSameLoginLineage({ ...unnamed, refreshToken: a.refreshToken }, a)).toBe(true);
+    expect(isSameLoginLineage({ ...b, user: { id: "u1" } }, { ...a, user: { id: "u1" } })).toBe(true);
+    expect(isSameLoginLineage({ ...b, user: { id: "u2" } }, { ...a, user: { id: "u1" } })).toBe(false);
   });
 
   it("keeps multiple users and points whoami at the active user", () => {

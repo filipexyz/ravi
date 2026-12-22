@@ -1,19 +1,21 @@
 import { afterEach, describe, expect, it, mock } from "bun:test";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { serve } from "bun";
+import { serve, spawn } from "bun";
 import { ConsoleApiClient } from "../../cloud-auth/client.js";
 import { readCloudLoginLost } from "../../cloud-auth/login-lost.js";
 import {
   acquireStoreWriteLock,
   deleteCloudCredentialsIfHolding,
   getCloudAuthDir,
+  getCloudAuthUsersDir,
   readCloudCredentials,
   readCloudCredentialsForUser,
   STORE_WRITE_LOCK_WAIT_ENV,
   writeCloudCredentials,
 } from "../../cloud-auth/storage.js";
 import { CloudAuthError } from "../../cloud-auth/errors.js";
+import { getCloudUserCredentialsPath } from "../../cloud-auth/secret-backends.js";
 import type { CloudCredentials, CredentialExchangeInput } from "../../cloud-auth/types.js";
 import { closeConsoleScopeStore, getConsoleScopeDefault } from "../../console-scope/store.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../../test/ravi-state.js";
@@ -679,6 +681,8 @@ describe("cloud auth root command handlers", () => {
             accessToken,
             refreshToken,
             user: null,
+            // Every renewal of a login carries the `loginId` the Console login minted for it.
+            loginId: "login-of-the-anonymous-one",
           });
           const session = { currentAccess: "access-1", revoked: false };
           writeCloudCredentials(anonymous("refresh-1", "access-1"));
@@ -1051,6 +1055,406 @@ describe("cloud auth root command handlers", () => {
     expect(payload.revokeError.message).toBeUndefined();
     expect(JSON.stringify(payload)).not.toContain(providerMessage);
   });
+});
+
+/**
+ * N28 (security re-read of `890f06b`): the logout must tell "the login I am logging out" from "another login saved next to
+ * it" with logins made by the REAL login flow (`runLogin` against a simulated Console), never with hand-written dates. The
+ * simulated Console follows the contract read in `ravi-console` `src/server/cli/auth.ts` (origin/main `dcea7c1b`): the
+ * exchange answers the session's tokens, the user when it resolved one and the machine's `localInstallation` (the SAME for
+ * every login of one machine); a refresh rotates the session (the old access token stops being its current one); a logout is
+ * authenticated by the session's CURRENT access token (otherwise AUTH_EXPIRED, nothing revoked) and revokes the session.
+ */
+describe("N28: the logout is about one login, with logins made by the real login flow", () => {
+  type SimSession = {
+    id: string;
+    user: Record<string, unknown> | null;
+    access: string;
+    refresh: string;
+    revoked: boolean;
+  };
+  class SimConsole {
+    sessions: SimSession[] = [];
+    nextUser: Record<string, unknown> | null = null;
+    /** Every logout request the Console received: which session its access token belongs to and whether it was accepted. */
+    logouts: Array<{ sessionId: string | null; accepted: boolean }> = [];
+    onRefresh: (() => Promise<void>) | null = null;
+    onLogout: (() => Promise<void>) | null = null;
+    owner = new Map<string, string>();
+    private seq = 0;
+    base = "https://console.example";
+    private cached: ConsoleApiClient | null = null;
+    get client(): ConsoleApiClient {
+      this.cached ??= new ConsoleApiClient({
+        consoleUrl: this.base,
+        fetch: (url, init) => this.handle(String(url), init),
+      });
+      return this.cached;
+    }
+
+    /** The same Console over HTTP on this machine, for a command run as a separate process. */
+    listen(): ReturnType<typeof serve> {
+      const server = serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: async (request) =>
+          this.handle(request.url, { method: request.method, body: await request.text(), headers: request.headers }),
+      });
+      this.base = `http://127.0.0.1:${server.port}`;
+      this.cached = null;
+      return server;
+    }
+
+    private tokens(session: SimSession): Response {
+      return loginJson({
+        accessToken: session.access,
+        refreshToken: session.refresh,
+        accessTokenExpiresAt: "2099-01-01T00:00:00.000Z",
+        scopes: ["artifacts:publish"],
+        ...(session.user ? { user: session.user } : {}),
+        organization: { id: "org_123", name: "Acme" },
+        localInstallation: { id: "ins_machine" },
+      });
+    }
+
+    private async handle(url: string, init?: RequestInit): Promise<Response> {
+      const path = new URL(url).pathname;
+      const body =
+        typeof init?.body === "string" && init.body.startsWith("{")
+          ? (JSON.parse(init.body) as Record<string, string>)
+          : {};
+      if (path === "/api/cli/auth/config")
+        return loginJson({
+          configured: true,
+          clientId: "ravi-cli",
+          mode: "console_device",
+          endpoints: { deviceAuthorization: `${this.base}/api/cli/auth/device`, token: null },
+        });
+      if (path === "/api/cli/auth/device") return loginDeviceResponse();
+      if (path === "/api/cli/me") return loginErrorResponse("PAYLOAD_INVALID", 400);
+      if (path === "/api/cli/auth/exchange") {
+        const n = ++this.seq;
+        const session: SimSession = {
+          id: `session-${n}`,
+          user: this.nextUser,
+          access: `access-${n}`,
+          refresh: `refresh-${n}`,
+          revoked: false,
+        };
+        this.sessions.push(session);
+        this.owner.set(session.access, session.id);
+        this.owner.set(session.refresh, session.id);
+        return this.tokens(session);
+      }
+      if (path === "/api/cli/auth/refresh") {
+        const hook = this.onRefresh;
+        this.onRefresh = null;
+        await hook?.();
+        const session = this.sessions.find(
+          (candidate) => candidate.refresh === body.refreshToken && !candidate.revoked,
+        );
+        if (!session) return loginErrorResponse("AUTH_REQUIRED", 401);
+        const n = ++this.seq;
+        session.access = `access-${n}`;
+        session.refresh = `refresh-${n}`;
+        this.owner.set(session.access, session.id);
+        this.owner.set(session.refresh, session.id);
+        return this.tokens(session);
+      }
+      if (path === "/api/cli/auth/logout") {
+        const hook = this.onLogout;
+        this.onLogout = null;
+        await hook?.();
+        const header = new Headers(init?.headers).get("authorization") ?? "";
+        const access = header.replace(/^Bearer /, "");
+        const session = this.sessions.find((candidate) => candidate.access === access && !candidate.revoked);
+        this.logouts.push({ sessionId: this.owner.get(access) ?? null, accepted: Boolean(session) });
+        if (!session) return loginErrorResponse("AUTH_EXPIRED", 401);
+        session.revoked = true;
+        return loginJson({ ok: true });
+      }
+      return loginErrorResponse("SERVER_UNAVAILABLE", 503);
+    }
+
+    /** A login made by the real command, as a person does it: A, then B, each by its own device grant. */
+    async login(user: Record<string, unknown> | null): Promise<CloudCredentials> {
+      this.nextUser = user;
+      await captureConsole(() =>
+        runLogin(
+          { console: this.base, json: true, open: false, poll: true, intervalSeconds: "5", timeoutSeconds: "300" },
+          {
+            client: this.client,
+            listProjects: async () => ({ success: true, consoleUrl: this.base, total: 0, projects: [], items: [] }),
+            sleep: async () => {},
+            random: () => 0,
+          },
+        ),
+      );
+      const saved = readCloudCredentials();
+      if (!saved) throw new Error("the login was not saved");
+      return saved;
+    }
+
+    /** The Console moves the session on (another process renewed it): the access token a CLI holds is no longer the current one. */
+    expire(refresh: string): void {
+      const session = this.sessions.find((candidate) => candidate.refresh === refresh);
+      if (!session) throw new Error("no such session");
+      const n = ++this.seq;
+      session.access = `access-${n}`;
+      this.owner.set(session.access, session.id);
+    }
+
+    sessionOf(credentials: CloudCredentials): SimSession {
+      // A session is told by any token it ever issued (a renewal rotates them).
+      const id = this.owner.get(credentials.refreshToken);
+      const session = this.sessions.find((candidate) => candidate.id === id);
+      if (!session) throw new Error("no such session");
+      return session;
+    }
+  }
+
+  const withFileBackend = async (prefix: string, run: () => Promise<void>): Promise<void> => {
+    stateDir = await createIsolatedRaviState(prefix);
+    const previous = process.env.RAVI_CLOUD_AUTH_BACKEND;
+    const previousExit = process.exitCode ?? 0;
+    process.exitCode = 0;
+    process.env.RAVI_CLOUD_AUTH_BACKEND = "file";
+    try {
+      await run();
+    } finally {
+      process.exitCode = previousExit;
+      if (previous === undefined) delete process.env.RAVI_CLOUD_AUTH_BACKEND;
+      else process.env.RAVI_CLOUD_AUTH_BACKEND = previous;
+    }
+  };
+  type LogoutResult = { success: boolean; loggedOut: boolean; revoked?: boolean; localRemoval?: string };
+  const logout = async (sim: SimConsole): Promise<LogoutResult> =>
+    (await captureConsole(() => runLogout({ json: true }, { client: sim.client }))).result;
+  /** B is saved, selected, never revoked, and no logout request carried its session. */
+  const expectUntouched = (sim: SimConsole, b: CloudCredentials, active: () => CloudCredentials | null) => {
+    expect(active()?.refreshToken).toBe(b.refreshToken);
+    expect(active()?.loginId).toBe(b.loginId);
+    expect(sim.sessionOf(b).revoked).toBe(false);
+    expect(sim.logouts.some((entry) => entry.sessionId === sim.sessionOf(b).id)).toBe(false);
+  };
+
+  it("a new login of the machine does not share the identity of the login it is saved next to", async () => {
+    await withFileBackend("ravi-logout-n28-ids-", async () => {
+      const sim = new SimConsole();
+      const a = await sim.login({ email: "a@example.test" });
+      const b = await sim.login({ email: "b@example.test" });
+      // The Console gives both the one installation of the machine; each login still has its own name.
+      expect(b.installationId).toBe(a.installationId);
+      expect(b.loginId).toBeTruthy();
+      expect(b.loginId).not.toBe(a.loginId);
+    });
+  });
+
+  // A has no account id (the Console answered no user; me failed) and B arrives from another `ravi login` while A's logout is running.
+  for (const arrives of [
+    "while the logout request is out (the logout is accepted)",
+    "while A's renewal is in flight (the logout was expired)",
+  ] as const) {
+    const expired = arrives.startsWith("while A's renewal");
+    for (const bIs of ["another e-mail, no id", "no e-mail, no id", "named (has an id)"] as const) {
+      it(`${bIs === "another e-mail, no id" ? "R2 (CDX-N7 reopened): " : ""}A has no id; B (${bIs}) logs in ${arrives}: B stays saved and selected, is never revoked, and the logout never carries it`, async () => {
+        await withFileBackend("ravi-logout-n28-noid-", async () => {
+          const sim = new SimConsole();
+          const a = await sim.login(null);
+          expect(a.user?.id).toBeUndefined();
+          let b: CloudCredentials | null = null;
+          const bUser =
+            bIs === "another e-mail, no id"
+              ? { email: "b@example.test" }
+              : bIs === "named (has an id)"
+                ? { id: "user-b", email: "b@example.test" }
+                : null;
+          const logsInB = async () => {
+            b = await sim.login(bUser);
+          };
+          if (expired) {
+            sim.expire(a.refreshToken);
+            sim.onRefresh = logsInB;
+          } else {
+            sim.onLogout = logsInB;
+          }
+          const result = await logout(sim);
+          expect(b).not.toBeNull();
+          expectUntouched(sim, b as unknown as CloudCredentials, readCloudCredentials);
+          // A's own session ended (the renewal was sent with A's, never B's).
+          expect(sim.sessionOf(a).revoked).toBe(true);
+          expect(result.revoked).toBe(true);
+          // Not "removed" by luck: with nothing proving B is A's renewal and B naming nothing, the command says so.
+          if (bIs === "no e-mail, no id") {
+            expect(result).toMatchObject({ localRemoval: "incomplete", loggedOut: false, success: false });
+            expect(process.exitCode).toBe(1);
+          } else {
+            expect(result.localRemoval).not.toBe("incomplete");
+            expect(process.exitCode).not.toBe(1);
+          }
+        });
+      });
+    }
+  }
+
+  it("A has an id and B (no id, no e-mail) logs in while A's logout is out: A is removed, B stays saved and selected, never revoked", async () => {
+    await withFileBackend("ravi-logout-n28-named-", async () => {
+      const sim = new SimConsole();
+      const a = await sim.login({ id: "user-a", email: "a@example.test" });
+      let b: CloudCredentials | null = null;
+      sim.onLogout = async () => {
+        b = await sim.login(null);
+      };
+      const result = await logout(sim);
+      expect(result).toMatchObject({ revoked: true, localRemoval: "removed", loggedOut: true });
+      expect(readCloudCredentialsForUser("user-a")).toBeNull();
+      expect(sim.sessionOf(a).revoked).toBe(true);
+      expectUntouched(sim, b as unknown as CloudCredentials, readCloudCredentials);
+    });
+  });
+
+  for (const expired of [false, true]) {
+    it(`a renewal of A that nothing but its login name ties to A (no id, no e-mail) is removed with it (${expired ? "the logout was expired" : "the logout is accepted"})`, async () => {
+      await withFileBackend("ravi-logout-n28-renewal-", async () => {
+        const sim = new SimConsole();
+        const a = await sim.login(null);
+        // Another process renews A through the real renewal path while the logout request is out and saves the renewal.
+        sim.onLogout = async () => {
+          const renewed = await sim.client.refresh(
+            { refreshToken: a.refreshToken, installationId: a.installationId },
+            a,
+          );
+          expect(renewed.loginId).toBe(a.loginId);
+          writeCloudCredentials(renewed);
+        };
+        if (expired) sim.expire(a.refreshToken);
+        const result = await logout(sim);
+        expect(result).toMatchObject({ localRemoval: "removed", loggedOut: true, success: true });
+        expect(readCloudCredentials()).toBeNull();
+        expect(sim.sessionOf(a).revoked).toBe(true);
+        expect(process.exitCode).not.toBe(1);
+      });
+    });
+  }
+
+  for (const expired of [false, true]) {
+    it(`R1 (sequential, no race): B (has an id) is saved, then A (no id) logs in and is the active login; logging A out removes A and keeps B saved, never revoked (${expired ? "the logout was expired" : "the logout is accepted"})`, async () => {
+      await withFileBackend("ravi-logout-n28-r1-", async () => {
+        const sim = new SimConsole();
+        const b = await sim.login({ id: "user-b", email: "b@example.test" });
+        const a = await sim.login(null);
+        // The login of A did not take B's installation and date as its own identity.
+        expect(a.loginId).not.toBe(b.loginId);
+        expect(readCloudCredentials()?.refreshToken).toBe(a.refreshToken);
+        if (expired) sim.expire(a.refreshToken);
+        const result = await logout(sim);
+        expect(result).toMatchObject({ revoked: true, loggedOut: true, success: true });
+        expect(sim.sessionOf(a).revoked).toBe(true);
+        expect(sim.sessionOf(b).revoked).toBe(false);
+        expect(sim.logouts.some((entry) => entry.sessionId === sim.sessionOf(b).id)).toBe(false);
+        expect(readCloudCredentialsForUser("user-b")?.refreshToken).toBe(b.refreshToken);
+        // A was the selection; with A gone the selection is B, never nothing.
+        expect(readCloudCredentials()?.refreshToken).toBe(b.refreshToken);
+      });
+    });
+  }
+
+  for (const expired of [true]) {
+    it("CDX-B19 (file store), real login flow: two logins with no id share the legacy slot; B takes it while A's renewal is in flight and the slot cannot be read when the renewal is checked: nothing is written over B, no session of B is revoked, and B is whole and selected once the slot reads again", async () => {
+      await withFileBackend("ravi-logout-b19-file-", async () => {
+        const sim = new SimConsole();
+        const a = await sim.login(null);
+        const slotFile = getCloudUserCredentialsPath(getCloudAuthUsersDir(), "_legacy");
+        let b: CloudCredentials | null = null;
+        if (expired) sim.expire(a.refreshToken);
+        sim.onRefresh = async () => {
+          // `ravi login` of another login with no id takes the legacy slot; from now on the file cannot be read.
+          b = await sim.login(null);
+          chmodSync(slotFile, 0o000);
+        };
+        let outcome: unknown;
+        try {
+          outcome = await logout(sim);
+        } catch (error) {
+          // The command may stop with an error when the slot cannot be read: what matters is what was left on disk.
+          outcome = error;
+        } finally {
+          chmodSync(slotFile, 0o600);
+        }
+        expect(outcome).toBeDefined();
+        const saved = b as unknown as CloudCredentials;
+        expect(readCloudCredentials()?.refreshToken).toBe(saved.refreshToken);
+        expect(readCloudCredentials()?.loginId).toBe(saved.loginId);
+        expect(sim.sessionOf(saved).revoked).toBe(false);
+        expect(sim.logouts.some((entry) => entry.sessionId === sim.sessionOf(saved).id)).toBe(false);
+        expect(sim.logouts.every((entry) => entry.sessionId === sim.sessionOf(a).id || entry.sessionId === null)).toBe(
+          true,
+        );
+      });
+    });
+  }
+
+  it("N29: an incomplete local removal is a failure the exit code shows; a complete one is not", async () => {
+    await withFileBackend("ravi-logout-n29-", async () => {
+      const sim = new SimConsole();
+      await sim.login(null);
+      sim.onLogout = async () => {
+        await sim.login(null);
+      };
+      process.exitCode = 0;
+      const incomplete = await logout(sim);
+      expect(incomplete).toMatchObject({ success: false, loggedOut: false, localRemoval: "incomplete" });
+      expect(process.exitCode).toBe(1);
+      process.exitCode = 0;
+      const second = new SimConsole();
+      await second.login({ id: "user-c", email: "c@example.test" });
+      await logout(second);
+      expect(process.exitCode).toBe(0);
+    });
+  });
+
+  it("N29, through the real `ravi logout` process: exit 1 and the JSON says the removal is incomplete; exit 0 when it is complete", async () => {
+    await withFileBackend("ravi-logout-n29-cli-", async () => {
+      const sim = new SimConsole();
+      const server = sim.listen();
+      try {
+        const runCli = async (): Promise<{ code: number; json: Record<string, unknown> }> => {
+          const env: Record<string, string> = {};
+          for (const [key, value] of Object.entries(process.env)) {
+            if (value !== undefined && !key.startsWith("RAVI_")) env[key] = value;
+          }
+          env.RAVI_STATE_DIR = stateDir as string;
+          env.RAVI_CLOUD_AUTH_BACKEND = "file";
+          env.RAVI_SUPPRESS_AUDIT_EVENTS = "1";
+          env.HOME = join(stateDir as string, "home");
+          mkdirSync(env.HOME, { recursive: true });
+          const child = spawn(["bun", join(import.meta.dir, "..", "index.ts"), "logout", "--json"], {
+            env,
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+          return { code, json: JSON.parse(out.slice(out.indexOf("{"))) as Record<string, unknown> };
+        };
+        // A: no id, no e-mail. B (the same) logs in while A's logout request is out: nothing proves B is A's renewal.
+        await sim.login(null);
+        sim.onLogout = async () => {
+          await sim.login(null);
+        };
+        const incomplete = await runCli();
+        expect(incomplete.code).toBe(1);
+        expect(incomplete.json).toMatchObject({ success: false, loggedOut: false, localRemoval: "incomplete" });
+        // A complete removal exits 0.
+        sim.onLogout = null;
+        await sim.login({ id: "user-d", email: "d@example.test" });
+        const complete = await runCli();
+        expect(complete.code).toBe(0);
+        expect(complete.json).toMatchObject({ success: true, loggedOut: true, localRemoval: "removed" });
+      } finally {
+        server.stop(true);
+      }
+    });
+  }, 120000);
 });
 
 describe("cloud auth login polling", () => {

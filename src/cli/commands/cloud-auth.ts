@@ -23,6 +23,7 @@ import {
   isSameLoginLineage,
   persistMeIntoCredentials,
   readCloudCredentials,
+  readActiveCloudAuthUserId,
   readCloudCredentialsForUser,
   shouldPersistHydratedIdentity,
   toSafeCloudAuthSession,
@@ -316,8 +317,22 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
           // login with no id took the single legacy slot meanwhile) and that login is never overwritten by a logout.
           validate: () => {
             writeOptions?.validate?.();
-            const holder = readCloudCredentialsForUser(renewed.user?.id?.trim() || LEGACY_CLOUD_AUTH_USER_ID, env);
-            if (holder && !isSameLoginLineage(holder, loggedOut)) throw new SlotTakenByAnotherLogin();
+            const slot = renewed.user?.id?.trim() || LEGACY_CLOUD_AUTH_USER_ID;
+            const holder = readCloudCredentialsForUser(slot, env);
+            if (holder) {
+              if (!isSameLoginLineage(holder, loggedOut)) throw new SlotTakenByAnotherLogin();
+              return;
+            }
+            // A slot that reads as nothing is empty or refused (a cancelled prompt, a refused lookup of the secret store). When
+            // the selection names it, a login lives there that this command cannot confirm is its own: it is never written over.
+            let selected: string | null;
+            try {
+              selected = readActiveCloudAuthUserId(env);
+            } catch {
+              // no-cause: a selection that cannot be read leaves the occupant unconfirmed, and nothing is written over it.
+              throw new SlotTakenByAnotherLogin();
+            }
+            if (selected === slot) throw new SlotTakenByAnotherLogin();
           },
           activateIf: (active, context) => {
             if (writeOptions?.activateIf && !writeOptions.activateIf(active, context)) return false;
@@ -384,8 +399,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
         refreshTokens: [credentials.refreshToken, logoutCredentials.refreshToken],
         userId: logoutCredentials.user?.id ?? credentials.user?.id,
         userEmail: logoutCredentials.user?.email ?? credentials.user?.email,
-        installationId: credentials.installationId,
-        createdAt: credentials.createdAt,
+        loginId: logoutCredentials.loginId ?? credentials.loginId,
       });
       localRemoval = outcome.ambiguousKept ? "incomplete" : outcome.removed > 0 ? "removed" : "none-found";
     } else {
@@ -395,8 +409,10 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
 
   // Two separate facts: the Console session (`revoked`) and the saved login of this machine (`localRemoval`). A login kept because
   // nothing proves it is the one logged out is said, never counted as removed.
+  // A removal that is not complete is not a success: a script that reads only the exit code must not take a login still saved
+  // for a logout that worked (the text and `localRemoval` say which login was kept).
   const payload = {
-    success: true,
+    success: localRemoval !== "incomplete",
     loggedOut: localRemoval !== "incomplete",
     consoleUrl: credentials.consoleUrl,
     revoked,
@@ -415,6 +431,7 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       revoked ? "Console session: revoked" : `Console revoke did not complete: ${revokeError?.code ?? "UNKNOWN"}`,
     );
   });
+  if (localRemoval === "incomplete") process.exitCode = 1;
   return payload;
 }
 

@@ -502,15 +502,17 @@ function slotsToLookAt(env: NodeJS.ProcessEnv, account: string): string[] {
 
 /**
  * Whether a saved login is the very login a logout is about: the same account id when both name one, otherwise the same
- * lineage (a renewal keeps the installation and the `createdAt` of the login it renews; a new `ravi login`, even by the
- * same person, starts a new one). A login that names no account id is therefore never taken for another person's login that
- * happens to be saved next to it.
+ * `loginId` (every renewal of a login carries the one it renews; a new `ravi login`, even by the same person on the same
+ * machine, mints another), or the same refresh or access token (it is the same login, byte for byte). Nothing else proves it:
+ * not the installation (every login of a machine has the same one) and not `createdAt` (a new login copies the one of the
+ * login it is saved next to). A login that names no account id is therefore never taken for another login saved next to it.
  */
 export function isSameLoginLineage(saved: CloudCredentials, ours: CloudCredentials): boolean {
+  if (saved.refreshToken === ours.refreshToken || saved.accessToken === ours.accessToken) return true;
   const savedId = saved.user?.id?.trim() || null;
   const ourId = ours.user?.id?.trim() || null;
   if (savedId && ourId) return savedId === ourId;
-  return saved.installationId === ours.installationId && saved.createdAt === ours.createdAt;
+  return Boolean(saved.loginId) && saved.loginId === ours.loginId;
 }
 
 /** What a logout removes: the login it read, the one a renewal made of it, and any saved login of the same account. */
@@ -520,9 +522,8 @@ export interface LoggedOutLogin {
   userId?: string | null | undefined;
   /** The e-mail of the login: a saved login with the same e-mail and no account id is the same person's. */
   userEmail?: string | null | undefined;
-  /** Where the login comes from (`installationId` and `createdAt`): a renewal of it carries the same, another login does not. */
-  installationId?: string | undefined;
-  createdAt?: string | undefined;
+  /** Which login it is (`loginId`): every renewal of it carries the same one, another login saved next to it does not. */
+  loginId?: string | undefined;
 }
 
 /**
@@ -536,7 +537,7 @@ export interface LogoutRemoval {
   removed: number;
   /**
    * A saved login that names no account id and no e-mail was kept: the logged-out login names neither either, and nothing
-   * proves the saved one is a renewal of it (a new login has its own `createdAt`) or somebody else's, so it was not touched.
+   * proves the saved one is a renewal of it (a new login has its own `loginId`) or somebody else's, so it was not touched.
    */
   ambiguousKept: boolean;
 }
@@ -553,15 +554,10 @@ export function deleteCloudCredentialsOfLogout(
     if (tokens.has(saved.refreshToken)) return true;
     const savedId = saved.user?.id?.trim() ? sanitizeUserId(saved.user.id.trim()) : null;
     if (accountId) return savedId === accountId;
-    // The login names no account id: a saved login is it when it is a renewal of it (same installation and `createdAt`, even
-    // if the renewal learned the id) or, with no id, carries the same e-mail. Another person's login (another e-mail, or a new
-    // login of someone with none) is never removed by this logout.
-    const sameLineage =
-      login.installationId !== undefined &&
-      login.createdAt !== undefined &&
-      saved.installationId === login.installationId &&
-      saved.createdAt === login.createdAt;
-    if (sameLineage) return true;
+    // The login names no account id: a saved login is it when it is a renewal of it (the same `loginId`, even if the renewal
+    // learned the id) or, with no id, carries the same e-mail. Another login (another e-mail, or a new login with none) is
+    // never removed by this logout: the installation and `createdAt` prove nothing, a new login of the machine copies both.
+    if (login.loginId !== undefined && saved.loginId === login.loginId) return true;
     const savedEmail = saved.user?.email?.trim().toLowerCase() || null;
     return savedId === null && email !== null && savedEmail === email;
   };
@@ -604,7 +600,7 @@ export function deleteCloudCredentialsOfLogout(
       }
     }
     // Kept on purpose, and said: a login with no id and no e-mail saved next to one that has neither is not provably a renewal of
-    // it (that would carry its `installationId` and `createdAt`), so it is neither removed nor taken for removed.
+    // it (that would carry its `loginId`), so it is neither removed nor taken for removed.
     let ambiguousKept = false;
     if (!accountId && email === null) {
       for (const id of slotsToLookAt(env, accountSlot)) {
@@ -857,6 +853,7 @@ function normalizeStoredCredentials(value: unknown): CloudCredentials {
     organization: objectOrNull(input.organization),
     createdAt: asString(input.createdAt) ?? new Date().toISOString(),
     updatedAt: asString(input.updatedAt) ?? new Date().toISOString(),
+    ...(asString(input.loginId) ? { loginId: asString(input.loginId) as string } : {}),
   };
 }
 

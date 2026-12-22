@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { inspectExecutionPlane } from "../isolation/execution-plane.js";
 import { projectPublicIssues } from "../cli/redaction.js";
 import { fetchWithTimeout } from "../utils/paths.js";
@@ -680,6 +681,8 @@ export function credentialsFromConsoleResponse(
       null,
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
+    // A renewal is the login it renews; a login the Console just accepted is a new one and never copies another's name.
+    ...(previous ? (previous.loginId ? { loginId: previous.loginId } : {}) : { loginId: randomUUID() }),
   };
 }
 

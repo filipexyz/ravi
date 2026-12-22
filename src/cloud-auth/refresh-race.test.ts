@@ -34,6 +34,7 @@ import {
   deleteCloudCredentials,
   deleteCloudCredentialsIfHolding,
   getCloudAuthDir,
+  readActiveCloudAuthUserId,
   readCloudCredentials,
   readCloudCredentialsForUser,
   STORE_WRITE_LOCK_WAIT_ENV,
@@ -2252,6 +2253,56 @@ esac
           expect(existsSync(join(shimDir, "store", "user-a"))).toBe(false);
           expect(existsSync(join(shimDir, "store", "user-b"))).toBe(true);
           expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+        });
+      }
+
+      for (const revoke of ["succeeds", "fails"] as const) {
+        test(`CDX-B19 (the command, secret store): two logins with no id share one slot; B takes it while A's renewal is in flight and the lookup of that slot is refused when the renewal is checked, the revocation ${revoke}: the renewal is never written over B, B stays in the store and stays active`, async () => {
+          const nameless = (refreshToken: string, minute: number, loginId: string): CloudCredentials =>
+            ({ ...versioned(refreshToken, minute), user: undefined, loginId }) as CloudCredentials;
+          const accountA = nameless("refresh-a", 1, "login-a");
+          const accountB = nameless("refresh-b", 2, "login-b");
+          writeCloudCredentials(accountA);
+          let logouts = 0;
+          const sentWith: string[] = [];
+          const failFind = join(shimDir, "failfind");
+          const client = {
+            logout: async (input: { refreshToken: string }) => {
+              logouts += 1;
+              sentWith.push(input.refreshToken);
+              if (logouts === 1) {
+                // `ravi login` of another login with no id takes the one legacy slot, and from now on the store refuses to look it up.
+                writeCloudCredentials(accountB);
+                writeFileSync(failFind, "_legacy");
+                throw new CloudAuthError("AUTH_EXPIRED", "expired");
+              }
+              rmSync(failFind, { force: true });
+              if (revoke === "fails")
+                throw new CloudAuthError("SERVER_UNAVAILABLE", "console down", { retryable: true });
+              return { success: true };
+            },
+            refresh: async () => ({
+              ...accountA,
+              accessToken: "access-a2",
+              refreshToken: "refresh-a2",
+              updatedAt: new Date(Date.UTC(2026, 11, 22, 0, 3, 0)).toISOString(),
+            }),
+          } as unknown as ConsoleApiClient;
+          try {
+            await runLogout({ json: true }, { client });
+          } finally {
+            rmSync(failFind, { force: true });
+          }
+          const stored = readFileSync(join(shimDir, "store", "_legacy"), "utf8");
+          expect(stored).toContain("refresh-b");
+          expect(stored).not.toContain("refresh-a2");
+          // The lookup works again: B is whole, selected, and no logout request carried B's session.
+          expect(readCloudCredentials()?.refreshToken).toBe("refresh-b");
+          expect(readActiveCloudAuthUserId()).toBe("_legacy");
+          expect(sentWith.length).toBeGreaterThan(0);
+          expect(sentWith).not.toContain("refresh-b");
+          // The second request is A's own (the renewal kept in the process), never B's.
+          expect(sentWith[sentWith.length - 1]).toBe("refresh-a2");
         });
       }
 
