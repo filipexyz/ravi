@@ -2223,6 +2223,7 @@ describe("ravi update --rollback", () => {
       process.env[env] = invocation.env[env];
       expect(await maybeRunManagedRuntimeRebindFromEnv(() => false, undefined, overrides)).toBe(true);
       expect(rolledBack).toEqual([manifest!.id]);
+      expect(existsSync(join(stateDir, "restart-reason.txt"))).toBe(false);
       // Released at the end: the next supervisor gets it.
       acquireUpdateSupervisorLock(stateDir).release();
     } finally {

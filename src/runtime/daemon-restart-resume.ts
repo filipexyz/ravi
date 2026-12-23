@@ -1,13 +1,24 @@
 import { createHash } from "node:crypto";
-import type { DaemonRestartDeliveryKind, DaemonRestartSessionSnapshotRecord } from "../router/router-db.js";
-import { reconcilePausedSnapshot } from "./work-pause.js";
-import { dbGetDaemonRestartPendingMessages } from "../router/router-db.js";
+import { hasOpenTurnApprovalForSession } from "../approval/store.js";
+import { restartEpochsOwedBy, restoredRestartEpochs, type RuntimeUserMessage } from "./host-session.js";
+import { restartEpochTakenByProvider } from "./start-admission-inbox.js";
+import {
+  dbDeferUpdateQueue,
+  dbObserveUpdateApproval,
+  RESTART_RESUME_WINDOW_MS,
+  dbGetDaemonRestartPendingMessages,
+  type DaemonRestartDeliveryKind,
+  type DaemonRestartSessionSnapshotRecord,
+} from "../router/router-db.js";
+import { pausedRestartEpochsOwed, reconcilePausedSnapshot, releasedRestartEpochsInFlight } from "./work-pause.js";
+import { credentialHoldExpired } from "./retained-request-expiry.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import type { MessageTarget, RuntimeLaunchPrompt } from "./message-types.js";
 import { resolveRuntimeTurnOrigin } from "./turn-origin.js";
 import type { RestartAttemptVerdict } from "./restart-turn-recovery.js";
 import type { RuntimeProviderId } from "./types.js";
+import { reopenRestartReports } from "./restart-background-tasks.js";
 
 const log = logger.child("daemon");
 
@@ -206,6 +217,9 @@ export function resolveCrashRecoveryRestartResumeDecision(input: {
 }
 
 interface DaemonRestartResumePromptInput {
+  excludePendingIds?: string[];
+  updateCohortIds?: string[];
+  plannedUpdate?: boolean;
   restartEpoch: string;
   reason: string;
   sessionKey: string;
@@ -237,17 +251,32 @@ export function buildDaemonRestartResumePrompt(
     prompt: pendingOnly
       ? `[System] Daemon reiniciou (${input.reason}). Processe somente as mensagens pendentes duráveis anexadas; não continue o turn interrompido.`
       : input.mode === "verify_continue"
-        ? buildVerifyContinueText(input.reason, input.evidence ?? [])
+        ? input.plannedUpdate
+          ? updateReconciliationText()
+          : buildVerifyContinueText(input.reason, input.evidence ?? [])
         : `[System] Daemon reiniciou (${input.reason}). Continue de onde parou.`,
     deliveryBarrier: "after_response",
     deliveryBarrierSource: "default",
     _daemonRestartResume: {
       restartEpoch: input.restartEpoch,
       sessionKey: input.sessionKey,
+      ...(input.excludePendingIds?.length ? { excludePendingIds: input.excludePendingIds } : {}),
       ...(pendingOnly ? { pendingOnly: true } : {}),
+      ...(pendingOnly && input.plannedUpdate ? { updateCohortIds: input.updateCohortIds ?? [] } : {}),
+      ...(input.plannedUpdate && input.mode === "verify_continue" ? { updateContinuation: true } : {}),
       ...(runtimeProvider ? { runtimeProvider: runtimeProvider as RuntimeProviderId } : {}),
     },
   };
+}
+
+function updateReconciliationText(): string {
+  return [
+    "[System] O update interrompeu um turno autorizado. Confira o último estado durável da sessão, das tarefas, das threads filhas, dos jobs e dos acompanhamentos de CI e release.",
+    "Verifique na origem o resultado de cada efeito incerto antes de agir. Se não puder confirmar que falta, não repita.",
+    "Respeite cancelamentos, pausas, aprovações, decisões humanas e esperas externas. Preserve os acompanhamentos existentes.",
+    "Continue uma única vez só o próximo passo comprovadamente pendente e já autorizado, sem pedir retomada.",
+    "Se já terminou, foi entregue, está em andamento ou depende de evento externo, fique em silêncio.",
+  ].join(" ");
 }
 
 function buildVerifyContinueText(reason: string, evidence: string[]): string {
@@ -344,6 +373,8 @@ function describeUnsafeSnapshotEvidence(metadata?: Record<string, unknown>): str
 }
 
 export interface DaemonRestartSessionEventInput {
+  updateHeld?: boolean;
+  plannedUpdate?: boolean;
   restartEpoch: string;
   reason: string;
   sessionName: string;
@@ -369,7 +400,12 @@ export interface DaemonRestartSessionEventDeps {
     separateNoticeAttemptId?: string;
     pendingNoticeAttemptId?: string;
   }): unknown;
-  publish(sessionName: string, payload: DaemonRestartPrompt, options?: { messageId: string }): Promise<void>;
+  publish(
+    sessionName: string,
+    payload: DaemonRestartPrompt,
+    decisionReason: CrashRecoveryRestartResumeDecision["reason"],
+    options?: { messageId: string; separateNotice?: boolean },
+  ): Promise<void>;
   isTerminalTaskSession(sessionName: string, snapshot?: DaemonRestartSessionSnapshotRecord): boolean;
   resolveSource(snapshot?: DaemonRestartSessionSnapshotRecord): MessageTarget | undefined;
   /**
@@ -377,7 +413,15 @@ export interface DaemonRestartSessionEventDeps {
    * Without it, an unsafe snapshot keeps the notice-only path. The delivery
    * ledger reserves the session receipt for any independent queued work.
    */
+  updateSessionMatches?(snapshot: DaemonRestartSessionSnapshotRecord): boolean;
+  bindUpdateCohort?(snapshot: DaemonRestartSessionSnapshotRecord): string | undefined;
   judgeInterruptedAttempt?(input: { attemptId: string }): RestartAttemptVerdict;
+  /** Clock for the credential-hold judgment carried on the envelope. */
+  now?(): number;
+  /** Tell each origin chat that its held request expired. Never wakes the session. */
+  notifyExpiredHolds?(sessionName: string, expired: RuntimeUserMessage[]): void;
+  /** The restarts the inputs this process already holds in memory for the session still owe (stash, live queue). */
+  liveRestartEpochsOwed?(sessionKey: string): string[];
 }
 
 export const DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY = "crashRecoveryAttemptId";
@@ -421,6 +465,133 @@ function snapshotInterruptedAttemptId(snapshot?: DaemonRestartSessionSnapshotRec
   return cleanString(metadata[DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY]);
 }
 
+function isRuntimeUserMessage(value: unknown): value is RuntimeUserMessage {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<RuntimeUserMessage>;
+  return (
+    candidate.type === "user" &&
+    candidate.message !== undefined &&
+    typeof candidate.message === "object" &&
+    (candidate.message as { role?: unknown; content?: unknown }).role === "user" &&
+    typeof (candidate.message as { content?: unknown }).content === "string"
+  );
+}
+
+/** The planner and dispatcher must agree on whether there is work to deliver. */
+export function readRestartPendingMessages(
+  epoch: string,
+  key: string,
+  excludeIds: string[] = [],
+): RuntimeUserMessage[] {
+  const excluded = new Set(excludeIds);
+  return dbGetDaemonRestartPendingMessages(epoch, key)
+    .filter(isRuntimeUserMessage)
+    .filter((message) => !message.pendingId || !excluded.has(message.pendingId));
+}
+
+/** Never synthesize work from recency, the fallback caller or a completed turn. */
+function eligibleUpdateSnapshot(input: DaemonRestartSessionEventInput, deps: DaemonRestartSessionEventDeps) {
+  const snapshot = input.snapshot;
+  if (
+    !snapshot?.nonIdle ||
+    input.snapshotEligible === false ||
+    snapshot.restartEpoch !== input.restartEpoch ||
+    snapshot.sessionKey !== input.sessionKey ||
+    snapshot.sessionName !== input.sessionName ||
+    !deps.updateSessionMatches?.(snapshot)
+  )
+    return;
+  return snapshot;
+}
+
+function planUpdateSnapshot(
+  input: DaemonRestartSessionEventInput,
+  deps: DaemonRestartSessionEventDeps,
+): {
+  decision: CrashRecoveryRestartResumeDecision;
+  authority?: RestartTurnAuthorityFields;
+  excludePendingIds?: string[];
+  updateCohortIds?: string[];
+} | null {
+  const snapshot = eligibleUpdateSnapshot(input, deps);
+  if (!snapshot) return null;
+  const meta = snapshot.metadata;
+  const pending =
+    snapshot.pendingMessageCount > 0 ? readRestartPendingMessages(snapshot.restartEpoch, snapshot.sessionKey) : [];
+  const pendingOnly = { mode: "pending_only", publish: true, reason: "pending_only" } as const;
+  // A deferred successor never becomes permission to revisit the held turn.
+  const excluded = meta?.approvalDeferredExcludeIds;
+  if (Array.isArray(excluded)) {
+    if (snapshot.stoppedAt < Date.now() - RESTART_RESUME_WINDOW_MS || !excluded.every((id) => typeof id === "string"))
+      return null;
+    return pending.some((m) => !m.pendingId || !excluded.includes(m.pendingId))
+      ? { decision: pendingOnly, excludePendingIds: excluded }
+      : null;
+  }
+  // Terminal, capacity-retry and not-yet-started snapshots already contain
+  // only independent envelopes. The dispatcher must not append 'continue'.
+  if (
+    meta?.turnActive !== true ||
+    meta.crashRecoveryTerminalStatus ||
+    (meta.crashRecoveryRestartResumeMode === "pending_only" &&
+      !snapshotInterruptedAttemptId(snapshot) &&
+      !meta.updateAttemptId)
+  ) {
+    return pending.length ? { decision: pendingOnly } : null;
+  }
+  const safety = asRecord(meta.crashRecoveryReplaySafety);
+  const currentIds = Array.isArray(meta.currentTurnPendingIds)
+    ? meta.currentTurnPendingIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
+  const held = input.updateHeld || meta.updateHold || meta.pendingAbort || meta.currentTurnSuperseded;
+  const attemptId =
+    cleanString(meta.updateAttemptId) ??
+    snapshotInterruptedAttemptId(snapshot) ??
+    (safety?.durableBinding === "active" && safety.replayable === true ? deps.bindUpdateCohort?.(snapshot) : undefined);
+  if (!held && pending.length && safety?.durableBinding === "none" && safety.replayable === true && !attemptId) {
+    return { decision: pendingOnly };
+  }
+  const verdict = !held && attemptId ? deps.judgeInterruptedAttempt?.({ attemptId }) : undefined;
+  if (verdict?.kind === "resume") {
+    // Only the host's replay-safe original cohort may be delivered as-is.
+    // Otherwise send a new reconciliation turn and keep the original out.
+    if (
+      pending.length &&
+      safety?.replayable === true &&
+      verdict.attempt.metadata?.toolEffectFence === "host_write_ahead" &&
+      !verdict.attempt.startedTool &&
+      !verdict.attempt.materializedOutput &&
+      !verdict.attempt.metadata?.inputMutated
+    ) {
+      return { decision: pendingOnly, updateCohortIds: currentIds };
+    }
+    return {
+      decision: { mode: "verify_continue", publish: true, reason: "verify_continue" },
+      authority: verdict.authority,
+      excludePendingIds: currentIds,
+    };
+  }
+  if (
+    (safety?.replayable === false || currentIds.length > 0) &&
+    pending.some((message) => !message.pendingId || !currentIds.includes(message.pendingId))
+  ) {
+    return { decision: pendingOnly, excludePendingIds: currentIds };
+  }
+  if (held && pending.length && !currentIds.length) {
+    log.warn("Retaining ambiguous update input without physical turn IDs", {
+      sessionKey: snapshot.sessionKey,
+      restartEpoch: snapshot.restartEpoch,
+    });
+  }
+  if (!held && !attemptId && pending.length && safety?.durableBinding === "active" && safety.replayable === true) {
+    return { decision: { mode: "skip", publish: false, reason: "authority_unreadable" } };
+  }
+  if (verdict?.kind === "notice" && verdict.fenceReason !== "resume_loop") {
+    return { decision: { mode: "skip", publish: false, reason: verdict.fenceReason } };
+  }
+  return null;
+}
+
 function restartPublicationId(kind: "loop-notice" | "pending", epoch: string, sessionKey: string, attemptId: string) {
   const digest = createHash("sha256")
     .update(JSON.stringify([epoch, sessionKey, attemptId]))
@@ -429,11 +600,28 @@ function restartPublicationId(kind: "loop-notice" | "pending", epoch: string, se
 }
 
 export type DaemonRestartSessionEventOutcome =
+  | { status: "skipped_update" }
   | { status: "already_delivered" }
   | { status: "skipped_terminal_task" }
   | { status: "paused" }
+  /** Every queued input was a credential hold past its deadline: nothing to deliver. */
+  | { status: "skipped_expired" }
   | {
-      status: "delivered" | "failed" | "partial";
+      status: "delivered" | "receipt_pending";
+      deliveryKind: DaemonRestartDeliveryKind;
+      decision: CrashRecoveryRestartResumeDecision;
+    }
+  | {
+      /** Only one of a loop notice and its queued successor was published. */
+      status: "partial";
+      /** Set when the queue publication itself failed after the notice. */
+      mayHaveRun?: boolean;
+      deliveryKind: DaemonRestartDeliveryKind;
+      decision: CrashRecoveryRestartResumeDecision;
+    }
+  | {
+      status: "failed";
+      mayHaveRun: boolean;
       deliveryKind: DaemonRestartDeliveryKind;
       decision: CrashRecoveryRestartResumeDecision;
     };
@@ -477,6 +665,7 @@ async function deliverRestartEventOnce(
   // A successor can already have started. Preserve the original notice verdict
   // without judging the superseded attempt again or authorizing another resume.
   const retryNotice =
+    !input.plannedUpdate &&
     queueDelivered &&
     input.snapshotEligible !== false &&
     snapshot?.restartEpoch === restartEpoch &&
@@ -524,8 +713,48 @@ async function deliverRestartEventOnce(
   let authority: RestartTurnAuthorityFields | undefined;
   let loopNoticeAttemptId: string | undefined;
   const interruptedAttemptId =
-    decision.reason === "unsafe_snapshot" || decision.reason === "pending_only" ? attemptId : undefined;
-  if (retryNotice) {
+    !input.plannedUpdate && (decision.reason === "unsafe_snapshot" || decision.reason === "pending_only")
+      ? attemptId
+      : undefined;
+  let excludePendingIds: string[] | undefined;
+  let updateCohortIds: string[] | undefined;
+  if (input.plannedUpdate) {
+    const plan = planUpdateSnapshot(input, deps);
+    // Even a successor with its own authority reclaims the same runtime
+    // context slot. Keep it in SQLite until the original caller is settled.
+    if (hasOpenTurnApprovalForSession(sessionKey, Date.now())) {
+      if (eligibleUpdateSnapshot(input, deps)) dbObserveUpdateApproval(restartEpoch, sessionKey);
+      // The approval can open after judgment. Recompute with the hold in
+      // force so even a previously replayable cohort stays excluded.
+      const held = planUpdateSnapshot({ ...input, updateHeld: true }, deps);
+      if (held?.decision.mode === "pending_only")
+        dbDeferUpdateQueue(restartEpoch, sessionKey, held.excludePendingIds ?? []);
+      log.info("Skipping planned update delivery", {
+        ...logContext,
+        reason: "approval_pending",
+        queueDeferred: held?.decision.mode === "pending_only",
+      });
+      return { status: "skipped_update" };
+    }
+    if (!plan) {
+      const meta = snapshot?.metadata;
+      const reason = !eligibleUpdateSnapshot(input, deps)
+        ? "ineligible_snapshot"
+        : input.updateHeld || meta?.updateHold || meta?.pendingAbort || meta?.currentTurnSuperseded
+          ? "held"
+          : meta?.crashRecoveryTerminalStatus
+            ? "terminal"
+            : meta?.turnActive !== true
+              ? "idle"
+              : "no_eligible_input";
+      log.info("Skipping planned update delivery", { ...logContext, reason });
+      return { status: "skipped_update" };
+    }
+    decision = plan.decision;
+    authority = plan.authority;
+    excludePendingIds = plan.excludePendingIds;
+    updateCohortIds = plan.updateCohortIds;
+  } else if (retryNotice) {
     decision = { mode: "skip", publish: false, reason: "resume_loop" };
     loopNoticeAttemptId = attemptId;
   } else if (interruptedAttemptId && deps.judgeInterruptedAttempt) {
@@ -561,6 +790,54 @@ async function deliverRestartEventOnce(
   } else if (decision.mode !== "verify_continue" && snapshotAuthority.ok) {
     authority = snapshotAuthority.authority;
   }
+  // B26: the boot drops credential holds already past their deadline before it
+  // publishes. A hold that expires later is dropped by the dispatcher, which then
+  // gives the restart's task report back to the native wake.
+  const holdsJudgedAt = deps.now?.() ?? Date.now();
+  let queueOnlyExpired = false;
+  if (decision.publish && (snapshot?.pendingMessageCount ?? 0) > 0) {
+    const queued = readRestartPendingMessages(restartEpoch, sessionKey, excludePendingIds);
+    const expired = queued.filter((message) =>
+      credentialHoldExpired({ ...message, credentialAdmittedAt: undefined }, holdsJudgedAt),
+    );
+    if (expired.length) {
+      excludePendingIds = [
+        ...(excludePendingIds ?? []),
+        ...expired.flatMap((message) => (message.pendingId ? [message.pendingId] : [])),
+      ];
+      queueOnlyExpired = decision.mode === "pending_only" && expired.length === queued.length;
+      deps.notifyExpiredHolds?.(sessionName, expired);
+      // Earlier restarts that restored these holds took the report through their receipts; with the holds gone,
+      // those reports go back to this boot's native recovery, unless another queued input still owes them (B26.3).
+      // A surviving input owes the epochs it was restored for, held or ordinary, and so does each folded part of a
+      // composed atom: the same rule the dispatcher applies when a hold expires later (COR-N2).
+      // An input of the session's current generation still waiting in the pause owes its restarts too: their reports stay
+      // with the epochs until it runs or expires, as in the dispatcher (CDX-B26.3 of 18eddae).
+      // The reads below are inside the try: a read that fails gives nothing back, and the report stays with its epoch
+      // (COR-N3 of 6f17a10).
+      try {
+        const stillOwed = new Set([
+          ...queued.filter((m) => !expired.includes(m)).flatMap(restartEpochsOwedBy),
+          ...pausedRestartEpochsOwed(sessionKey),
+          // A released input already back in this process's memory (it waits for a credential again, or runs) owes
+          // them too, though it is neither in the snapshot nor waiting in the pause (CDX-B26.3 of 0f649a8, order A).
+          ...(deps.liveRestartEpochsOwed?.(sessionKey) ?? []),
+          // A released input between the pause and memory still owes its restarts (N1 of 91e182e).
+          ...releasedRestartEpochsInFlight(sessionKey),
+        ]);
+        reopenRestartReports({
+          sessionKey,
+          // An epoch whose turn the provider already ran delivered its report: it never reopens (B26.3).
+          restartEpochs: expired
+            .flatMap(restoredRestartEpochs)
+            .filter((epoch) => !stillOwed.has(epoch) && !restartEpochTakenByProvider(sessionKey, epoch)),
+          currentEpoch: restartEpoch,
+        });
+      } catch (error) {
+        log.error("Could not give an expired hold's earlier restart report back", { ...logContext, error });
+      }
+    }
+  }
   const runtimeProvider = snapshot?.runtimeProvider as RuntimeProviderId | undefined;
   const source = deps.resolveSource(snapshot);
   let noticePending = false;
@@ -578,7 +855,10 @@ async function deliverRestartEventOnce(
     const messageId = restartPublicationId("loop-notice", restartEpoch, sessionKey, loopNoticeAttemptId);
     const noticeContext = { ...logContext, loopNoticeAttemptId };
     try {
-      await deps.publish(sessionName, withRestartTurnAuthority(notice, authority, source), { messageId });
+      await deps.publish(sessionName, withRestartTurnAuthority(notice, authority, source), "resume_loop", {
+        messageId,
+        separateNotice: true,
+      });
       noticeDelivered = true;
     } catch (error) {
       noticePending = true;
@@ -601,6 +881,11 @@ async function deliverRestartEventOnce(
     }
     if (retryNotice) return { status: noticeDelivered ? "delivered" : "partial", deliveryKind: "notice", decision };
   }
+  if (queueOnlyExpired) {
+    // Nothing deliverable: no resume, no receipt, so lost tasks keep their own wake.
+    log.info("Restart queue held only expired credential holds; not waking the session", logContext);
+    return { status: "skipped_expired" };
+  }
   let deliveryKind: DaemonRestartDeliveryKind;
   let payload: DaemonRestartPrompt;
   if (decision.publish) {
@@ -610,6 +895,9 @@ async function deliverRestartEventOnce(
       reason: input.reason,
       sessionKey,
       mode: decision.mode,
+      plannedUpdate: input.plannedUpdate,
+      excludePendingIds,
+      updateCohortIds,
       runtimeProvider,
       evidence,
       taskBarrierTaskId: cleanString(snapshot?.metadata?.currentTaskBarrierTaskId),
@@ -643,15 +931,17 @@ async function deliverRestartEventOnce(
     // After an ambiguous ACK the stream can already contain the queue.
     // A successor starting may change the verdict before the second pass.
     if (interruptedAttemptId && decision.mode === "pending_only") {
-      await deps.publish(sessionName, payload, {
+      await deps.publish(sessionName, payload, decision.reason, {
         messageId: restartPublicationId("pending", restartEpoch, sessionKey, interruptedAttemptId),
       });
     } else {
-      await deps.publish(sessionName, payload);
+      await deps.publish(sessionName, payload, decision.reason);
     }
   } catch (error) {
     log.error("Failed to publish restart event; leaving it unrecorded", { ...eventContext, error });
-    return { status: noticeDelivered ? "partial" : "failed", deliveryKind, decision };
+    const mayHaveRun = (error as { mayHaveRun?: boolean } | null)?.mayHaveRun !== false;
+    if (noticeDelivered) return { status: "partial", deliveryKind, decision, mayHaveRun };
+    return { status: "failed", deliveryKind, decision, mayHaveRun };
   }
 
   try {
@@ -665,6 +955,7 @@ async function deliverRestartEventOnce(
     });
   } catch (error) {
     log.error("Restart event published but its delivery record failed", { ...eventContext, error });
+    return { status: "receipt_pending", deliveryKind, decision };
   }
   log.info(deliveryKind === "resume" ? "Restart resume event published" : "Restart notice published", eventContext);
   return { status: noticePending ? "partial" : "delivered", deliveryKind, decision };

@@ -2986,6 +2986,30 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     CREATE INDEX IF NOT EXISTS idx_daemon_restart_snapshots_epoch_active
       ON daemon_restart_session_snapshots(restart_epoch, non_idle, stopped_at, last_activity_at);
 
+    -- A snapshot can outlive the boot that observed a leased turn. Keep
+    -- its physical attempt binding even after the ACK journal is drained.
+    CREATE TABLE IF NOT EXISTS daemon_restart_orphan_publications (
+      attempt_id TEXT PRIMARY KEY REFERENCES runtime_turn_attempts(attempt_id) ON DELETE CASCADE,
+      restart_epoch TEXT NOT NULL REFERENCES daemon_restart_epochs(restart_epoch) ON DELETE CASCADE,
+      session_key TEXT NOT NULL,
+      outcome TEXT NOT NULL DEFAULT 'pending' CHECK(outcome IN ('pending','confirmed','withdrawn')),
+      UNIQUE(restart_epoch, session_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS daemon_restart_pending_acks (
+      restart_epoch TEXT NOT NULL,
+      session_key TEXT NOT NULL,
+      session_name TEXT NOT NULL,
+      agent_id TEXT,
+      boot_started_at INTEGER,
+      delivery_kind TEXT NOT NULL,
+      decision_reason TEXT NOT NULL,
+      acknowledged_at INTEGER NOT NULL,
+      orphan INTEGER NOT NULL,
+      PRIMARY KEY (restart_epoch, session_key),
+      FOREIGN KEY(restart_epoch) REFERENCES daemon_restart_epochs(restart_epoch) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS daemon_restart_resume_deliveries (
       restart_epoch TEXT NOT NULL,
       session_key TEXT NOT NULL,
@@ -3969,6 +3993,8 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     "CREATE INDEX IF NOT EXISTS idx_runtime_failure_notices_delivery ON runtime_failure_notices(COALESCE(coalesced_into, emit_id))",
   );
   migrateDecisions(db);
+  ensureColumn(db, "daemon_restart_pending_acks", "awaiting_notice_since", "INTEGER");
+  ensureColumn(db, "daemon_restart_pending_acks", "notice_withdrawn", "INTEGER NOT NULL DEFAULT 0");
   // Additive and nullable: the PR fingerprint a wait notice told the parent, and when that PR was last read,
   // so a wait already told is told again when its PR changes (conflict, new head) instead of never.
   ensureColumn(db, "slack_thread_wait_watch", "informed_state", "TEXT");
@@ -7872,13 +7898,15 @@ export function dbRecordDaemonRestartSessionSnapshot(
   );
 }
 
+export const RESTART_RESUME_WINDOW_MS = 60 * 60 * 1000;
+
 export function dbListEligibleDaemonRestartSessionSnapshots(input: {
   restartEpoch: string;
   now?: number;
   windowMs?: number;
 }): DaemonRestartSessionSnapshotRecord[] {
   const now = input.now ?? Date.now();
-  const windowMs = input.windowMs ?? 60 * 60 * 1000;
+  const windowMs = input.windowMs ?? RESTART_RESUME_WINDOW_MS;
   const cutoff = now - windowMs;
   const rows = getDb()
     .prepare(
@@ -7917,6 +7945,59 @@ export function dbGetDaemonRestartSessionSnapshot(
     .prepare("SELECT * FROM daemon_restart_session_snapshots WHERE restart_epoch = ? AND session_key = ?")
     .get(restartEpoch, sessionKey) as DaemonRestartSessionSnapshotRow | undefined;
   return row ? rowToDaemonRestartSessionSnapshot(row) : null;
+}
+
+/** Keep ownership with the original snapshot across additional process
+ * changes. Only an already selected pending-only queue can be delayed. */
+export function dbDeferUpdateQueue(restartEpoch: string, sessionKey: string, excluded: string[]): void {
+  executeWrite(getDb(), (db) => {
+    db.prepare(`UPDATE daemon_restart_session_snapshots
+      SET metadata_json=json_set(COALESCE(metadata_json,'{}'), '$.approvalDeferredExcludeIds',json(?))
+      WHERE restart_epoch=? AND session_key=? AND pending_message_count>0`).run(
+      JSON.stringify(excluded),
+      restartEpoch,
+      sessionKey,
+    );
+  });
+}
+
+/** Protection follows the turn slot across a rename. This never authorizes
+ * delivery, which still requires the original snapshot name and lifetime. */
+export function dbUpdateApprovalObservations(): Map<string, number> {
+  const rows = getDb()
+    .query(`SELECT holds.session_key, MAX(holds.observed) AS observed FROM (
+ SELECT session_key,agent_id,coalesce(json_extract(metadata_json,'$.approvalObservedAt'),stopped_at) AS observed
+ FROM daemon_restart_session_snapshots WHERE json_type(metadata_json,'$.approvalObservedAt')='integer'
+ OR json_type(metadata_json,'$.approvalDeferredExcludeIds')='array'
+ UNION ALL
+ SELECT session_key,agent_id,json_extract(metadata_json,'$.approvalObservedAt') AS observed
+ FROM runtime_turn_attempts WHERE status='running' AND json_type(metadata_json,'$.approvalObservedAt')='integer'
+ ) holds JOIN sessions live ON live.session_key=holds.session_key AND live.agent_id=holds.agent_id
+ GROUP BY holds.session_key`)
+    .all() as { session_key: string; observed: number }[];
+  return new Map(rows.map((r) => [r.session_key, r.observed]));
+}
+
+export function dbObserveUpdateApproval(restartEpoch: string, sessionKey: string): void {
+  executeWrite(getDb(), (db) => {
+    db.prepare(`UPDATE daemon_restart_session_snapshots SET metadata_json=json_set(COALESCE(metadata_json,'{}'),'$.approvalObservedAt',?)
+ WHERE restart_epoch=? AND session_key=? AND non_idle=1`).run(Date.now(), restartEpoch, sessionKey);
+  });
+}
+
+export function dbListDeferredUpdateQueues(now = Date.now()): DaemonRestartSessionSnapshotRecord[] {
+  const rows = getDb()
+    .query(`SELECT s.* FROM daemon_restart_session_snapshots s
+    JOIN sessions live ON live.session_key=s.session_key AND live.name=s.session_name AND live.agent_id=s.agent_id
+    WHERE s.pending_message_count>0 AND s.non_idle=1 AND s.stopped_at>=?
+      AND (live.ephemeral=0 OR live.expires_at IS NULL OR live.expires_at>?)
+      AND json_type(s.metadata_json,'$.approvalDeferredExcludeIds')='array'
+      AND json_extract(s.metadata_json,'$.approvalDeferredWithdrawn') IS NOT 1
+      AND NOT EXISTS (SELECT 1 FROM daemon_restart_resume_deliveries d
+        WHERE d.restart_epoch=s.restart_epoch AND d.session_key=s.session_key)
+    ORDER BY s.stopped_at`)
+    .all(now - RESTART_RESUME_WINDOW_MS, now) as DaemonRestartSessionSnapshotRow[];
+  return rows.map(rowToDaemonRestartSessionSnapshot);
 }
 
 export function dbGetDaemonRestartPendingMessages(restartEpoch: string, sessionKey: string): unknown[] {
@@ -7991,8 +8072,292 @@ export function dbGetDaemonRestartResumeDelivery(
   };
 }
 
-/** Record only what was actually published to the session for this restart epoch. */
-export function dbMarkDaemonRestartResumeDelivered(input: {
+/** A broker ACK grants no replay authority. Retain its original cutoff
+ * if the receipt and task events cannot commit before another boot. */
+export interface PendingRestartAck {
+  restartEpoch: string;
+  sessionKey: string;
+  sessionName: string;
+  agentId: string | null;
+  bootStartedAt: number | null;
+  deliveryKind: DaemonRestartDeliveryKind;
+  decisionReason: string;
+  deliveredAt: number;
+  orphan: boolean;
+  /** Non-null between reservation and proof of acceptance. deliveredAt is zero until then. */
+  awaitingConfirmationSince?: number | null;
+  publicationWithdrawn?: number;
+  /** In memory only: a loop notice that failed beside this queue receipt. */
+  pendingNoticeAttemptId?: string;
+}
+
+export function dbHasRestartOrphanPublication(attemptId: string): boolean {
+  return !!getDb().query("SELECT 1 FROM daemon_restart_orphan_publications WHERE attempt_id=?").get(attemptId);
+}
+
+interface SettledRestartPublication {
+  attemptId: string;
+  restartEpoch: string;
+  outcome: "confirmed" | "withdrawn";
+}
+
+/** Recheck ownership under the write lock. The callback writes only local ledger projections. */
+export function dbSettleRestartOrphanPublications(
+  now: number,
+  predecessorEpoch: string | undefined,
+  settle: (publication: SettledRestartPublication) => void,
+  onFailure: (error: unknown, attemptId: string) => void,
+): void {
+  const db = getDb();
+  const eligible = `SELECT p.attempt_id AS attemptId, p.restart_epoch AS restartEpoch, p.outcome
+    FROM daemon_restart_orphan_publications p
+    JOIN runtime_turn_attempts a ON a.attempt_id=p.attempt_id AND a.session_key=p.session_key
+    JOIN runtime_boot_epochs b ON b.boot_epoch=a.boot_epoch
+    WHERE p.outcome IN ('confirmed','withdrawn') AND b.status='abandoned'
+    AND a.status='running' AND a.recovery_claim_id IS NULL AND a.lease_expires_at<=? AND (? IS NULL OR b.boot_epoch=?)`;
+  const epoch = predecessorEpoch ?? null;
+  const rows = db.query(eligible).all(now, epoch, epoch) as SettledRestartPublication[];
+  for (const { attemptId, restartEpoch, outcome } of rows) {
+    try {
+      executeWrite(
+        db,
+        () => {
+          if (
+            db
+              .query(eligible + " AND p.attempt_id=? AND p.restart_epoch=? AND p.outcome=?")
+              .get(now, epoch, epoch, attemptId, restartEpoch, outcome)
+          ) {
+            settle({ attemptId, restartEpoch, outcome });
+          }
+        },
+        { label: "restart_orphan_settlement" },
+      );
+    } catch (error) {
+      onFailure(error, attemptId);
+    }
+  }
+}
+
+export function dbSavePendingRestartAck(ack: PendingRestartAck, leasedAttemptId?: string): void {
+  executeWrite(
+    getDb(),
+    (db) => {
+      if (ack.awaitingConfirmationSince != null) {
+        if (
+          ack.deliveryKind === "notice" &&
+          db
+            .prepare(`SELECT 1 FROM daemon_restart_pending_acks a
+            WHERE a.session_key=? AND a.agent_id=? AND a.notice_withdrawn=0 AND
+              (a.orphan=1 OR EXISTS(SELECT 1 FROM daemon_restart_orphan_publications p
+                WHERE p.session_key=a.session_key AND p.restart_epoch=a.restart_epoch AND p.outcome='pending'))`)
+            .get(ack.sessionKey, ack.agentId)
+        )
+          throw new Error("Earlier restart publication still owns this notice");
+        if (ack.orphan && !insertRestartReceipt(db, { ...ack, decisionReason: "orphan_reserved" }))
+          throw new Error("Orphan already reserved");
+      }
+      const inserted = db
+        .prepare(`INSERT INTO daemon_restart_pending_acks
+      (restart_epoch,session_key,session_name,agent_id,boot_started_at,delivery_kind,decision_reason,acknowledged_at,orphan,awaiting_notice_since)
+      VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(restart_epoch, session_key) DO NOTHING`)
+        .run(
+          ack.restartEpoch,
+          ack.sessionKey,
+          ack.sessionName,
+          ack.agentId,
+          ack.bootStartedAt,
+          ack.deliveryKind,
+          ack.decisionReason,
+          ack.deliveredAt,
+          Number(ack.orphan),
+          ack.awaitingConfirmationSince ?? null,
+        );
+      if (!inserted.changes && ack.awaitingConfirmationSince != null)
+        throw new Error("Restart publication already reserved");
+      if (leasedAttemptId) {
+        const bound = db
+          .prepare(`INSERT INTO daemon_restart_orphan_publications(attempt_id,restart_epoch,session_key)
+          SELECT attempt_id,?,session_key FROM runtime_turn_attempts
+          WHERE attempt_id=? AND session_key=? AND agent_id=? AND status='running' AND recovery_claim_id IS NULL
+          AND EXISTS (SELECT 1 FROM runtime_boot_epochs b WHERE b.boot_epoch=runtime_turn_attempts.boot_epoch AND b.status='active')`)
+          .run(ack.restartEpoch, leasedAttemptId, ack.sessionKey, ack.agentId);
+        if (!bound.changes) {
+          // A hold settled without sending, or the caller completed its own
+          // turn while we waited. Neither can publish a competing orphan.
+          const resolved = db
+            .prepare(`SELECT 1 FROM runtime_turn_attempts a
+            LEFT JOIN runtime_recovery_candidates c ON c.claim_id=a.recovery_claim_id
+              AND c.recovery_run_id=a.recovery_run_id AND c.attempt_id=a.attempt_id
+            WHERE a.attempt_id=? AND a.session_key=? AND a.agent_id=?
+              AND ((a.recovery_status='ignore_stale' AND a.recovery_reason='update_held'
+                AND c.action_status='applied' AND c.action='none' AND c.reason_code='update_held')
+                OR (a.status='complete' AND a.recovery_claim_id IS NULL AND (?='notice' OR ?='pending_only')))
+              AND NOT EXISTS (SELECT 1 FROM daemon_restart_orphan_publications p WHERE p.attempt_id=a.attempt_id)`)
+            .get(leasedAttemptId, ack.sessionKey, ack.agentId, ack.deliveryKind, ack.decisionReason);
+          if (!resolved) throw new Error("Leased restart attempt changed before publication");
+        }
+      }
+    },
+    { label: "restart_pending_ack" },
+  );
+}
+
+export function dbListPendingRestartAcks(): PendingRestartAck[] {
+  const rows = getDb()
+    .query(`SELECT restart_epoch AS restartEpoch,session_key AS sessionKey,session_name AS sessionName,
+    agent_id AS agentId,boot_started_at AS bootStartedAt,delivery_kind AS deliveryKind,decision_reason AS decisionReason,
+    acknowledged_at AS deliveredAt,orphan,awaiting_notice_since AS awaitingConfirmationSince,notice_withdrawn AS publicationWithdrawn FROM daemon_restart_pending_acks ORDER BY rowid`)
+    .all() as (Omit<PendingRestartAck, "orphan"> & { orphan: number })[];
+  return rows.map((row) => ({ ...row, orphan: row.orphan === 1 }));
+}
+
+/** The dispatcher can see the envelope before the publisher sees an ACK, or in another boot.
+ * Both witnesses compete with withdrawal of the same reservation. Never recreate a retired one. */
+export function dbConfirmRestartPublication(
+  epoch: string,
+  key: string,
+  kind: DaemonRestartDeliveryKind,
+  // `accepted`: the dispatcher already admitted this publication into a task queue inside the
+  // window. Release later keeps the owner checks but does not reapply the snapshot deadline.
+  admission?: { sessionName: string; agentId: string; accepted?: boolean },
+): boolean {
+  return executeWrite(
+    getDb(),
+    (db) => {
+      if (
+        admission &&
+        !db
+          .prepare(`SELECT 1 FROM sessions s
+        WHERE s.session_key=? AND s.name=? AND s.agent_id=?
+        AND (s.ephemeral=0 OR s.expires_at IS NULL OR s.expires_at>?)
+        AND NOT EXISTS (SELECT 1 FROM daemon_restart_pending_acks a
+          WHERE a.restart_epoch=? AND a.session_key=s.session_key
+          AND (a.agent_id IS NOT s.agent_id OR a.session_name IS NOT s.name))`)
+          .get(key, admission.sessionName, admission.agentId, Date.now(), epoch)
+      )
+        return false;
+      if (
+        admission &&
+        !admission.accepted &&
+        kind === "resume" &&
+        db
+          .prepare(`SELECT 1 FROM daemon_restart_session_snapshots
+        WHERE restart_epoch=? AND session_key=? AND stopped_at<?
+        AND json_type(metadata_json,'$.approvalDeferredExcludeIds')='array'`)
+          .get(epoch, key, Date.now() - RESTART_RESUME_WINDOW_MS)
+      )
+        return false;
+      if (
+        db
+          .prepare(`UPDATE daemon_restart_pending_acks SET awaiting_notice_since=NULL,acknowledged_at=?
+      WHERE restart_epoch=? AND session_key=? AND delivery_kind=? AND awaiting_notice_since IS NOT NULL AND notice_withdrawn=0`)
+          .run(Date.now(), epoch, key, kind).changes
+      )
+        return true;
+      if (
+        db
+          .prepare(
+            `SELECT 1 FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=? AND delivery_kind=? AND notice_withdrawn=0`,
+          )
+          .get(epoch, key, kind)
+      )
+        return true;
+      const receipt = dbGetDaemonRestartResumeDelivery(epoch, key);
+      return receipt?.deliveryKind === kind && !receipt.decisionReason?.startsWith("orphan_");
+    },
+    { label: "restart_publication_confirm" },
+  );
+}
+
+/** Withdrawal and dispatcher admission are mutually exclusive. A timer alone proves nothing. */
+export function dbReconcileRestartPublication(
+  ack: PendingRestartAck,
+  action: "poll" | "refuse" | "expire",
+): number | "waiting" | "withdrawn" {
+  return executeWrite(
+    getDb(),
+    (db) => {
+      if (
+        action !== "poll" &&
+        db
+          .prepare(
+            `UPDATE daemon_restart_pending_acks SET notice_withdrawn=1 WHERE restart_epoch=? AND session_key=? AND awaiting_notice_since IS NOT NULL`,
+          )
+          .run(ack.restartEpoch, ack.sessionKey).changes
+      ) {
+        db.prepare(
+          action === "refuse"
+            ? "DELETE FROM daemon_restart_orphan_publications WHERE restart_epoch=? AND session_key=? AND outcome='pending'"
+            : "UPDATE daemon_restart_orphan_publications SET outcome='withdrawn' WHERE restart_epoch=? AND session_key=? AND outcome='pending'",
+        ).run(ack.restartEpoch, ack.sessionKey);
+        if (
+          ack.orphan &&
+          !finishOrphan(
+            db,
+            ack.restartEpoch,
+            ack.sessionKey,
+            action === "refuse" ? "orphan_unsent" : "orphan_unknown",
+            Date.now(),
+          )
+        )
+          throw new Error("Orphan withdrawal lost reservation");
+        if (action === "refuse") {
+          db.prepare(
+            "DELETE FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=? AND notice_withdrawn=1",
+          ).run(ack.restartEpoch, ack.sessionKey);
+        }
+        // Expiry permanently retires the automatic retry, including after a
+        // backwards clock adjustment. Keep the original messages and exclusions.
+        if (action === "expire" && ack.deliveryKind === "resume") {
+          db.prepare(`UPDATE daemon_restart_session_snapshots
+            SET metadata_json=json_set(metadata_json,'$.approvalDeferredWithdrawn',1)
+            WHERE restart_epoch=? AND session_key=? AND json_type(metadata_json,'$.approvalDeferredExcludeIds')='array'`).run(
+            ack.restartEpoch,
+            ack.sessionKey,
+          );
+        }
+        return "withdrawn";
+      }
+      const row = db
+        .prepare(
+          `SELECT acknowledged_at AS at, awaiting_notice_since AS waiting FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=?`,
+        )
+        .get(ack.restartEpoch, ack.sessionKey) as { at: number; waiting: number | null } | null;
+      if (!row) throw new Error("Restart publication reservation missing");
+      return row.waiting == null ? row.at : "waiting";
+    },
+    { label: "restart_publication_reconcile" },
+  );
+}
+
+export function dbFinishWithdrawnPublication(ack: PendingRestartAck): void {
+  executeWrite(
+    getDb(),
+    (db) => {
+      db.prepare(
+        "DELETE FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=? AND notice_withdrawn=1",
+      ).run(ack.restartEpoch, ack.sessionKey);
+    },
+    { label: "restart_notice_withdrawn" },
+  );
+}
+
+function finishOrphan(db: Database, epoch: string, key: string, reason: string, at: number) {
+  return (
+    db
+      .prepare(`UPDATE daemon_restart_resume_deliveries SET decision_reason=?,delivered_at=?
+    WHERE restart_epoch=? AND session_key=? AND decision_reason='orphan_reserved'`)
+      .run(reason, at, epoch, key).changes > 0
+  );
+}
+
+export function dbFinishOrphanReservation(epoch: string, key: string, reason: "orphan_unknown" | "orphan_unsent") {
+  return executeWrite(getDb(), (db) => finishOrphan(db, epoch, key, reason, Date.now()), {
+    label: "daemon_restart_orphan_result",
+  });
+}
+
+type RestartReceipt = {
   restartEpoch: string;
   sessionKey: string;
   sessionName?: string | null;
@@ -8001,62 +8366,86 @@ export function dbMarkDaemonRestartResumeDelivered(input: {
   separateNoticeAttemptId?: string;
   pendingNoticeAttemptId?: string;
   deliveredAt?: number;
-}): boolean {
+};
+
+function insertRestartReceipt(db: Database, input: RestartReceipt) {
   const deliveredAt = input.deliveredAt ?? Date.now();
   // Keep the session delivery slot free until its pending queue is published.
   if (input.separateNoticeAttemptId) {
     const attemptId = input.separateNoticeAttemptId;
-    return executeWrite(
-      getDb(),
-      (database) =>
-        database
-          .prepare(`
+    return (
+      db
+        .prepare(`
       UPDATE daemon_restart_session_snapshots
          SET metadata_json = json_set(json_remove(metadata_json, '$.loopNoticePendingFor'), '$.loopNoticeDeliveredFor', ?), updated_at = ?
        WHERE restart_epoch = ? AND session_key = ?
          AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
          AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
     `)
-          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId).changes > 0,
-      { label: "daemon_restart_loop_notice_delivered" },
+        .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId).changes > 0
     );
   }
+  const inserted =
+    db
+      .prepare(`INSERT INTO daemon_restart_resume_deliveries
+    (restart_epoch,session_key,session_name,delivery_kind,decision_reason,delivered_at)
+    VALUES (?,?,?,?,?,?) ON CONFLICT(restart_epoch,session_key) DO NOTHING`)
+      .run(
+        input.restartEpoch,
+        input.sessionKey,
+        input.sessionName ?? null,
+        input.deliveryKind,
+        input.decisionReason ?? null,
+        deliveredAt,
+      ).changes > 0;
+  // Commit the outstanding notice and the successful queue receipt together.
+  const attemptId = input.pendingNoticeAttemptId;
+  if (inserted && attemptId && input.deliveryKind === "resume" && input.decisionReason === "pending_only") {
+    db.prepare(`
+      UPDATE daemon_restart_session_snapshots
+         SET metadata_json = json_set(metadata_json, '$.loopNoticePendingFor', ?), updated_at = ?
+       WHERE restart_epoch = ? AND session_key = ?
+         AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
+         AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
+    `).run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId);
+  }
+  return inserted;
+}
+
+export function dbMarkDaemonRestartResumeDelivered(input: RestartReceipt, onConfirmed?: () => void): boolean {
   return executeWrite(
     getDb(),
-    (database) => {
-      const result = database
-        .prepare(
-          `
-          INSERT OR IGNORE INTO daemon_restart_resume_deliveries (
-            restart_epoch, session_key, session_name, delivery_kind, decision_reason, delivered_at
-          )
-          VALUES (?, ?, ?, ?, ?, ?)
-        `,
-        )
-        .run(
-          input.restartEpoch,
-          input.sessionKey,
-          input.sessionName ?? null,
-          input.deliveryKind,
-          input.decisionReason ?? null,
-          deliveredAt,
-        );
-      // Commit the outstanding notice and the successful queue receipt together.
-      const attemptId = input.pendingNoticeAttemptId;
-      if (result.changes && attemptId && input.deliveryKind === "resume" && input.decisionReason === "pending_only") {
-        database
-          .prepare(`
-          UPDATE daemon_restart_session_snapshots
-             SET metadata_json = json_set(metadata_json, '$.loopNoticePendingFor', ?), updated_at = ?
-           WHERE restart_epoch = ? AND session_key = ?
-             AND json_extract(metadata_json, '$.crashRecoveryAttemptId') = ?
-             AND json_extract(metadata_json, '$.loopNoticeDeliveredFor') IS NOT ?
-        `)
-          .run(attemptId, deliveredAt, input.restartEpoch, input.sessionKey, attemptId, attemptId);
-      }
-      return result.changes > 0;
+    (db) => {
+      const inserted = insertRestartReceipt(db, input);
+      if (inserted && !input.separateNoticeAttemptId) onConfirmed?.();
+      return inserted;
     },
     { label: "daemon_restart_resume_delivered" },
+  );
+}
+
+export function dbCommitRestartAck(ack: PendingRestartAck, reportTasks: () => void): void {
+  if (ack.awaitingConfirmationSince != null) throw new Error("Unconfirmed restart publication");
+  executeWrite(
+    getDb(),
+    (db) => {
+      const changed = ack.orphan
+        ? finishOrphan(db, ack.restartEpoch, ack.sessionKey, ack.decisionReason, ack.deliveredAt)
+        : insertRestartReceipt(db, ack);
+      if (changed) reportTasks();
+      else {
+        const prior = dbGetDaemonRestartResumeDelivery(ack.restartEpoch, ack.sessionKey);
+        if (!prior || prior.decisionReason !== ack.decisionReason || prior.deliveryKind !== ack.deliveryKind)
+          throw new Error("Restart ACK conflicts with its delivery reservation");
+      }
+      db.prepare(`UPDATE daemon_restart_orphan_publications SET outcome='confirmed'
+        WHERE restart_epoch=? AND session_key=? AND outcome='pending'`).run(ack.restartEpoch, ack.sessionKey);
+      db.prepare("DELETE FROM daemon_restart_pending_acks WHERE restart_epoch=? AND session_key=?").run(
+        ack.restartEpoch,
+        ack.sessionKey,
+      );
+    },
+    { label: "restart_commit_ack" },
   );
 }
 

@@ -2026,9 +2026,13 @@ describe("runtime delivery queue", () => {
     const currentTurnStash = new Map();
 
     stashPendingRuntimeMessages("dev", session, pendingStash);
-    expect(pendingStash.get("dev")).toEqual([steering]);
+    expect(pendingStash.get("dev")).toEqual([
+      { ...steering, restoredFor: { sessionKey: session.sessionKey, agentId: session.agentId } },
+    ]);
     expect(stashCurrentTurnRuntimeMessages("dev", session, currentTurnStash)).toBe(1);
-    expect(currentTurnStash.get("dev")).toEqual([steering]);
+    expect(currentTurnStash.get("dev")).toEqual([
+      { ...steering, restoredFor: { sessionKey: session.sessionKey, agentId: session.agentId } },
+    ]);
   });
 
   it("does not replay a provider-native current turn before its asynchronous tool event can arrive", () => {
@@ -2048,7 +2052,9 @@ describe("runtime delivery queue", () => {
     const stash = new Map<string, RuntimeUserMessage[]>();
 
     expect(stashPendingRuntimeMessages("dev", session, stash, { crashRecovery })).toBe(1);
-    expect(stash.get("dev")).toEqual([successor]);
+    expect(stash.get("dev")).toEqual([
+      { ...successor, restoredFor: { sessionKey: session.sessionKey, agentId: session.agentId } },
+    ]);
 
     const reconciliationStash = new Map<string, RuntimeUserMessage[]>();
     expect(
@@ -2081,14 +2087,18 @@ describe("runtime delivery queue", () => {
     const beforeDrain = new Map<string, RuntimeUserMessage[]>();
 
     expect(stashPendingRuntimeMessages("dev", session, beforeDrain)).toBe(1);
-    expect(beforeDrain.get("dev")).toEqual([successor]);
+    expect(beforeDrain.get("dev")).toEqual([
+      { ...successor, restoredFor: { sessionKey: session.sessionKey, agentId: session.agentId } },
+    ]);
 
     session.pendingMessages = [successor];
     session.currentTurnPendingIds = undefined;
     const afterDrain = new Map<string, RuntimeUserMessage[]>();
 
     expect(stashPendingRuntimeMessages("dev", session, afterDrain)).toBe(1);
-    expect(afterDrain.get("dev")).toEqual([successor]);
+    expect(afterDrain.get("dev")).toEqual([
+      { ...successor, restoredFor: { sessionKey: session.sessionKey, agentId: session.agentId } },
+    ]);
   });
 
   it("settles the restart receipt of every atom folded into one steering turn", async () => {

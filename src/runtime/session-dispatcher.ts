@@ -1,3 +1,5 @@
+import { getUnexpiredSession } from "../router/sessions.js";
+import { matchesRestoredOwner, restoredRestartEpochs, restartEpochsOwedBy } from "./host-session.js";
 import { completeRuntimeCredentialAttempt } from "./credential-store.js";
 import { logRef } from "../channels/log-ref.js";
 import { resolveRetainedStartTarget } from "./start-admission-resume.js";
@@ -25,6 +27,7 @@ import {
   holdBootstrapNote,
   restartInputReceipt,
   restartLedgerDelivered,
+  restartEpochTakenByProvider,
   isBootstrap,
   isHeldNoteAvailable,
   retainedBootstrap,
@@ -53,7 +56,6 @@ import {
   restartInputIds,
   restartInputKeys,
   selectRestartSnapshotMessages,
-  turnHasOpenApprovalRequest,
 } from "./delivery-queue.js";
 import {
   scheduleWorkSuccessors,
@@ -65,6 +67,8 @@ import {
   stashedAttempted,
   sessionKeyForWork,
   isWorkPaused,
+  pausedRestartEpochsOwed,
+  releasedRestartEpochsInFlight,
 } from "./work-pause.js";
 import { terminalizePendingChannelMessages } from "./pending-channel-turns.js";
 import { saveMessage } from "../db.js";
@@ -77,6 +81,7 @@ import {
 } from "../delivery-barriers.js";
 import { createHash, randomUUID } from "node:crypto";
 import { nats } from "../nats.js";
+import { restartDestinationMatches } from "./session-resolver.js";
 import { getSession, getSessionByName, type SessionEntry } from "../router/index.js";
 import { withOperatorPrivateReader } from "../knowledge/turn/audience.js";
 import { withKnowledgePreamble } from "../knowledge/turn/preamble.js";
@@ -87,10 +92,11 @@ import {
   withAppPromptHooks,
 } from "../apps/hooks/prompt-preamble.js";
 import {
+  RESTART_RESUME_WINDOW_MS,
+  dbConfirmRestartPublication,
   dbTryClaimRestartHeldInput,
   dbRestartHeldInputClaimed,
   getDb,
-  dbGetDaemonRestartPendingMessages,
   dbGetDaemonRestartSessionSnapshot,
   dbGetSetting,
   dbRecordDaemonRestartSessionSnapshot,
@@ -126,7 +132,18 @@ import {
 import { tryEnterReviewAttempt } from "../handoffs/review-attempt.js";
 import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { getReviewEndEvent } from "../session-trace/session-trace-db.js";
-import { RETAINED_REQUEST_TTL_MS, notifyRetainedRequestExpired } from "./retained-request-expiry.js";
+import {
+  buildRestartLostBackgroundTasksPrompt,
+  returnRestartTaskReport,
+  takeRestartTaskReport,
+} from "./restart-background-tasks.js";
+import { publishSessionPrompt } from "../omni/session-stream.js";
+import {
+  CREDENTIAL_ADMISSION_GRACE_MS,
+  RETAINED_REQUEST_TTL_MS,
+  credentialHoldExpired,
+  notifyExpiredRetainedMessages,
+} from "./retained-request-expiry.js";
 import {
   claimedRestartPendingIds,
   hasRuntimeTurnAttemptInputMutation,
@@ -140,12 +157,14 @@ import {
   runtimeTurnActorKey,
   hasDeliverableRuntimeMessages,
   prepareRuntimeInterruptSuccessor,
+  turnHasOpenApprovalRequest,
   pendingApprovalHoldNotice,
   pendingApprovalHoldNoticeTarget,
   isCurrentBootstrapInput,
   shouldInterruptRuntimeForIncoming,
   type RuntimeInterruptSuccessorPreparation,
   wakeRuntimeSessionIfDeliverable,
+  markRestartReportWakesAdmitted,
 } from "./delivery-queue.js";
 import { resolveSessionOutputTargetPreserving } from "./session-output-target.js";
 import { triggerAuthorityLendsOwner, triggerOwnSessionAdmitsPrompt } from "../triggers/authority.js";
@@ -153,6 +172,7 @@ import { normalizePromptTaskBarrierTaskId } from "./host-env.js";
 import {
   CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY,
   captureRestartTurnAuthority,
+  readRestartPendingMessages,
   DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY,
   RESTART_TURN_AUTHORITY_METADATA_KEY,
   resolveCrashRecoveryRestartResumeMode,
@@ -322,6 +342,8 @@ export interface RuntimeSessionDispatcherOptions {
   reclaimIntervalMs?: number;
   /** Durable wake used to report background work lost on eviction. Injectable for tests. */
   publishBackgroundWake?: BackgroundWakePublisher;
+  /** Retry schedule of a durable wake. Tests only; production uses the default. */
+  backgroundWakeRetryDelaysMs?: readonly number[];
 }
 
 export interface RuntimeAbortProvenance {
@@ -359,6 +381,16 @@ function promptRunsOnlyItsOwnText(prompt: RuntimeLaunchPrompt): boolean {
   return triggerAuthorityLendsOwner(prompt._triggerAuthority) || prompt._observationNotice !== undefined;
 }
 
+function currentQueueOwner(name: string) {
+  const entry = getSessionByName(name) ?? getSession(name);
+  if (!entry || (entry.name ?? entry.sessionKey) !== name) return null;
+  return getUnexpiredSession(entry.sessionKey);
+}
+function queueOwnerKey(name: string) {
+  const owner = currentQueueOwner(name);
+  return owner ? JSON.stringify([owner.sessionKey, owner.agentId]) : undefined;
+}
+
 type StartTarget = NonNullable<RuntimeLaunchPrompt[typeof recoveryTarget]>;
 type HeldNote = string | RuntimeLaunchPrompt;
 
@@ -391,16 +423,35 @@ class HeldTurnNotes {
   }
 }
 
-type ExpiryBatch = { name: string; expired: RuntimeUserMessage[]; notifiedChats?: Set<string> };
+type ExpiryBatch = {
+  name: string;
+  expired: RuntimeUserMessage[];
+  notifiedChats?: Set<string>;
+  /** The inputs the prune keeps; without it, the name's current stash and live queue. */
+  survivors?: RuntimeUserMessage[];
+  /** The session the expired inputs belong to, when they carry no owner of their own. */
+  sessionKey?: string;
+};
 
 export class RuntimeSessionDispatcher {
   readonly streamingSessions = new Map<string, RuntimeHostStreamingSession>();
   readonly debounceStates = new Map<string, DebounceState>();
+  private readonly restartQueues = new WeakMap<
+    NonNullable<RuntimeLaunchPrompt["_daemonRestartResume"]>,
+    RuntimeUserMessage[]
+  >();
+  private readonly blockedAfterTask = new Set<string>();
+  /** Restart envelopes whose admission was refused (withdrawn or reassigned) before launch. */
+  private readonly refusedRestarts = new WeakSet<NonNullable<RuntimeLaunchPrompt["_daemonRestartResume"]>>();
+  /** Restarts already admitted into an after-task queue; release does not reapply the snapshot deadline. */
+  private readonly acceptedRestarts = new WeakSet<NonNullable<RuntimeLaunchPrompt["_daemonRestartResume"]>>();
   readonly deferredAfterTaskStarts = new Map<string, DeferredAfterTaskStart[]>();
   private readonly releasingTaskStarts = new Set<string>();
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
   readonly startReservations = new Set<string>();
   readonly stashedMessages = new Map<string, RuntimeUserMessage[]>();
+  /** Pending IDs of restored credential holds already reported as expired in this process. */
+  private readonly expiredRestartHolds = new Set<string>();
   // Only a retry after a launch error is bound to the original leader.
   private readonly capacityBlockedRestarts = new Map<string, RuntimeUserMessage | undefined>();
   private readonly retriedRestartInputs = new WeakSet<RuntimeUserMessage>();
@@ -429,13 +480,18 @@ export class RuntimeSessionDispatcher {
 
   constructor(private readonly options: RuntimeSessionDispatcherOptions) {
     this.credentialWaiter = new RuntimeCredentialWaiter({
+      ownerKey: queueOwnerKey,
       transferToBusySession: (name, notifiedChats) => {
         const live = this.streamingSessions.get(name);
         if (live && !live.done && !live.starting && !isWorkPaused(live.sessionKey))
           this.transferToLive(name, live, notifiedChats);
       },
       reconcileTargets: (name) => this.reconcileCredentialHolds(name),
-      hasHeldMessages: (sessionName) => (this.stashedMessages.get(sessionName)?.length ?? 0) > 0,
+      // Only the current owner's held messages count; another owner's stay for that owner.
+      hasHeldMessages: (sessionName) => {
+        const owner = currentQueueOwner(sessionName);
+        return this.stashedMessages.get(sessionName)?.some((message) => matchesRestoredOwner(message, owner)) ?? false;
+      },
       isSessionBusy: (sessionName) => {
         const live = this.streamingSessions.get(sessionName);
         return (
@@ -472,9 +528,14 @@ export class RuntimeSessionDispatcher {
           throw error;
         }
       },
+      // Nothing expired: no promise, so the waiter's last prune loop ends (#1503). Otherwise tell the people, then
+      // give back the report of every restart the expired holds were restored for (B26).
       expireHeldMessages: (sessionName, input, notifiedChats) => {
         const expired = this.pruneHeldMessages(sessionName, input);
-        if (expired.length) return this.notifyCredentialExpiry(sessionName, expired, notifiedChats);
+        if (!expired.length) return;
+        return this.notifyCredentialExpiry(sessionName, expired, notifiedChats).then(() =>
+          this.releaseRestartsLeftEmpty(sessionName, expired),
+        );
       },
       ...(options.runtimeCredentialRecheckMs !== undefined ? { recheckMs: options.runtimeCredentialRecheckMs } : {}),
       ...(options.now ? { now: options.now } : {}),
@@ -564,6 +625,56 @@ export class RuntimeSessionDispatcher {
     }
   }
 
+  /**
+   * The restarts still owed by the inputs this process holds in memory for a session: its stash, its live queue and
+   * its starts deferred behind a task. A boot that drops an expired hold keeps an earlier restart's report while one
+   * of them still owes it, as it does for the snapshot queue and the pause (CDX-B26.3 of 0f649a8, order A).
+   */
+  restartEpochsOwedInMemory(sessionKey: string): string[] {
+    const name = getSession(sessionKey)?.name ?? sessionKey;
+    const live = this.streamingSessions.get(name);
+    const queued = [...(this.stashedMessages.get(name) ?? []), ...(live && !live.done ? live.pendingMessages : [])];
+    return [
+      ...queued.filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey).flatMap(restartEpochsOwedBy),
+      ...this.deferredRestartEpochsOwed(sessionKey),
+    ];
+  }
+
+  /**
+   * The restarts owed by the starts this process deferred behind a task for a session. A restart resume keeps its
+   * restored inputs; a released input from the pause is kept only as its prompt, whose record lists the restarts it owes
+   * and whose release bound it to one session and generation (CDX-B26.3 of 91e182e). The boot and the dispatcher's
+   * give-back read the same list. The inputs being judged never owe their own restarts: a deferred start being settled
+   * by the queue has left it before its give-back, a judged restored input is skipped by its delivery ID, and a wait
+   * judged by its own start's first pull is skipped by its wait's ID.
+   */
+  private deferredRestartEpochsOwed(sessionKey: string, judged: readonly RuntimeUserMessage[] = []): string[] {
+    const name = getSession(sessionKey)?.name ?? sessionKey;
+    const generation = getSession(sessionKey)?.createdAt;
+    const judgedIds = new Set(judged.flatMap(restartInputIds));
+    return (this.deferredAfterTaskStarts.get(name) ?? []).flatMap((start) => {
+      if (start.restartMessages)
+        return start.restartMessages
+          .filter((m) => !restartInputIds(m).some((id) => judgedIds.has(id)))
+          .filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey)
+          .flatMap(restartEpochsOwedBy);
+      const target = start.prompt[recoveryTarget];
+      if (target?.sessionKey !== sessionKey || target.createdAt !== generation) return [];
+      // The wait being given back may still be this start's own prompt: the start's first pull judges it inside the
+      // start, before the queue lets the start go (B1 / CDX-B26.3 of 24b49b2). It is skipped by its wait's own ID.
+      const held = start.prompt._workOriginal;
+      if (held?.pendingId && judgedIds.has(held.pendingId)) return [];
+      return held?.restartEpochs ?? [];
+    });
+  }
+
+  /** The confirmation instant a held input's grace counts from; none for an authenticated review (B28). */
+  private graceBase(sessionName: string, message: RuntimeUserMessage): number | undefined {
+    if (message.credentialAdmittedAt === undefined) return undefined;
+    if (message.launchPrompt && this.reviewAttempt(sessionName, message.launchPrompt)) return undefined;
+    return message.credentialAdmittedAt;
+  }
+
   private readyForTransfer(
     name: string,
     messages: RuntimeUserMessage[],
@@ -574,16 +685,125 @@ export class RuntimeSessionDispatcher {
     // provider prepared its first pull. A pause belongs to the input owner.
     const pauses = new Map<string, boolean>();
     const expired = messages.filter((m) => {
-      if (m.credentialDeadline === undefined || m.credentialDeadline > now) return false;
+      // One deadline everywhere (B26.1): the one captured by the wait, else four hours from a held input's queue time.
+      const deadline =
+        m.credentialDeadline ??
+        (m.credentialHeld && m.queuedAt !== undefined ? m.queuedAt + RETAINED_REQUEST_TTL_MS : undefined);
+      if (deadline === undefined || deadline > now) return false;
+      // A restart admission confirmed before the deadline keeps its start's grace, at most five minutes from the
+      // confirmation, here as at the admission (B26.1). An authenticated review keeps its own deadline (B28).
+      const admitted = this.graceBase(name, m);
+      if (
+        admitted !== undefined &&
+        admitted < deadline &&
+        admitted <= now &&
+        now - admitted <= CREDENTIAL_ADMISSION_GRACE_MS
+      )
+        return false;
       const owner = m.launchPrompt?.[recoveryTarget] ?? m.restartTarget;
       const key = owner?.sessionKey ?? sessionKeyForWork(name);
       if (!pauses.has(key)) pauses.set(key, isWorkPaused(key));
       return !pauses.get(key);
     });
     if (!expired.length) return messages;
+    // A released wait dropped at the first pull is settled as its release would settle it: the notice carries the
+    // wait's own ID (N3 of c4f0ee1) and the restarts it owes go back for the session it was accepted for (B1 of
+    // c4f0ee1, as settleReleasedWait).
+    for (const m of expired) {
+      const held = m.launchPrompt?._workOriginal;
+      if (!held) continue;
+      if (held.pendingId) m.pendingId = held.pendingId;
+      // The session it was accepted for is the one the release bound it to, never the name's current owner, also when
+      // the record names no agent (N1 of cddd9ab, as settleReleasedWait).
+      const accepted = m.launchPrompt?.[recoveryTarget]?.sessionKey;
+      if (!accepted) continue;
+      if (!m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId ?? "" };
+    }
     const removed = new Set(expired);
-    this.settleExpiry({ name, expired, notifiedChats: notifiedChats ?? new Set() });
-    return messages.filter((m) => !removed.has(m));
+    const kept = messages.filter((m) => !removed.has(m));
+    const live = this.streamingSessions.get(name);
+    // The live restore paths prune the restart messages they rebuilt, not the stash: a stashed sibling that still owes
+    // the same restart keeps its report too (COR-N6 of 80a90e0).
+    const given = new Set(messages);
+    const stashed = (this.stashedMessages.get(name) ?? []).filter((m) => !given.has(m));
+    this.settleExpiry({
+      name,
+      expired,
+      notifiedChats: notifiedChats ?? new Set(),
+      // An expired input is never its own survivor, also when the list judged is the live queue itself.
+      survivors: [
+        ...kept,
+        ...stashed,
+        ...(live && !live.done ? live.pendingMessages : []).filter((m) => !removed.has(m)),
+      ],
+    });
+    return kept;
+  }
+
+  /**
+   * The pause holds a credential wait without expiring it; its release judges it by the same rule as any other start
+   * (credential-fallback): past its deadline, unless its start was confirmed before the deadline and is within the
+   * grace, it is settled with one notice and never runs. `true` when settled.
+   */
+  private expireReleasedCredentialWait(sessionName: string, prompt: RuntimeLaunchPrompt): boolean {
+    return this.settleReleasedWait(sessionName, prompt, prompt[recoveryTarget]?.sessionKey);
+  }
+
+  /** The released wait as the atom the expiry settles, when its deadline has passed outside the grace; read only. */
+  private dueReleasedWait(sessionName: string, prompt: RuntimeLaunchPrompt): RuntimeUserMessage | undefined {
+    const held = prompt._workOriginal;
+    const deadline = held?.credentialDeadline;
+    if (deadline === undefined) return undefined;
+    const now = this.options.now?.() ?? Date.now();
+    if (now < deadline) return undefined;
+    const atom = createQueuedRuntimeUserMessage(prompt);
+    // The same grace as the admission: a start confirmed before the deadline, at most five minutes ago, and never for
+    // an authenticated review (B28; COR-N2 of b3b94e5).
+    if (held!.credentialAdmittedAt !== undefined) atom.credentialAdmittedAt = held!.credentialAdmittedAt;
+    const admitted = this.graceBase(sessionName, atom);
+    if (
+      admitted !== undefined &&
+      admitted < deadline &&
+      admitted <= now &&
+      now - admitted <= CREDENTIAL_ADMISSION_GRACE_MS
+    )
+      return undefined;
+    return atom;
+  }
+
+  /** Whether an agent exists in the configuration; a released input never runs as the default in its place (B24). */
+  releasedAgentAvailable(agentId: string): boolean {
+    return Boolean(configStore.getConfig().agents[agentId]);
+  }
+
+  /** Whether a released credential wait is past its deadline outside the grace (N5 of b3b94e5); read only. */
+  releasedWaitDue(sessionName: string, prompt: RuntimeLaunchPrompt): boolean {
+    return this.dueReleasedWait(sessionName, prompt) !== undefined;
+  }
+
+  /**
+   * Settles a due released wait: consumed with one notice to its origin and its owed restarts given back for the
+   * session it was accepted for, never run, whatever agent the session now runs (B25; N5 of b3b94e5). `true` when
+   * settled.
+   */
+  settleReleasedWait(sessionName: string, prompt: RuntimeLaunchPrompt, acceptedKey?: string): boolean {
+    const atom = this.dueReleasedWait(sessionName, prompt);
+    if (!atom) return false;
+    const held = prompt._workOriginal!;
+    if (held.pendingId) atom.pendingId = held.pendingId;
+    // The restarts it owes are given back for the session it was accepted for, never for a new owner of the name, even
+    // when the record names no agent (COR-N3 of b3b94e5).
+    const sessionKey = acceptedKey ?? sessionKeyForWork(sessionName);
+    if (held.agentId) atom.restoredFor = { sessionKey, agentId: held.agentId };
+    // Another paused input of the session that owes the same restart keeps its report: the decision itself reads the
+    // pause (releaseRestartsLeftEmpty).
+    const live = this.streamingSessions.get(sessionName);
+    const survivors = [
+      ...(this.stashedMessages.get(sessionName) ?? []),
+      ...(live && !live.done ? live.pendingMessages : []),
+    ];
+    this.settleExpiry({ name: sessionName, expired: [atom], notifiedChats: new Set(), sessionKey, survivors });
+    return true;
   }
 
   // An unavailable ledger must neither run expired work nor block its valid siblings.
@@ -623,10 +843,20 @@ export class RuntimeSessionDispatcher {
         return;
       }
     }
-    if (settled.length)
-      void this.notifyCredentialExpiry(name, settled, notifiedChats).catch((error) =>
-        log.warn("Could not report expired held input", { name, error }),
-      );
+    if (!settled.length) return;
+    void this.notifyCredentialExpiry(name, settled, notifiedChats).catch((error) =>
+      log.warn("Could not report expired held input", { name, error }),
+    );
+    // A transfer prune that leaves a restart with nothing to run gives its task report back, as every other prune
+    // does; an epoch still owed by a kept input, or whose turn the provider took, gives nothing (B26.1, Codex 8f29bbd).
+    const live = this.streamingSessions.get(name);
+    this.releaseRestartsLeftEmpty(name, settled, {
+      sessionKey: batch.sessionKey,
+      survivors: batch.survivors ?? [
+        ...(this.stashedMessages.get(name) ?? []).filter((m) => !settled.includes(m)),
+        ...(live && !live.done ? live.pendingMessages : []),
+      ],
+    });
   }
 
   private transferToLive(name: string, live: RuntimeHostStreamingSession, notifiedChats?: Set<string>): number {
@@ -635,16 +865,22 @@ export class RuntimeSessionDispatcher {
     if (!queue?.length) return 0;
     const current = queue.some((m) => m.launchPrompt?.[recoveryTarget]) ? getSession(live.sessionKey) : undefined;
     const owned = queue.filter((m) => {
+      // An input restored for another owner of the name (restoredFor) stays for that owner.
+      if (!matchesRestoredOwner(m, live)) return false;
       const target = m.launchPrompt?.[recoveryTarget];
       return (
         !target ||
         (target.sessionKey === live.sessionKey &&
           target.createdAt === current?.createdAt &&
-          (current.name ?? current.sessionKey) === name)
+          (current.name ?? current.sessionKey) === name &&
+          // A released paused input is never taken by a runtime of another agent (B24).
+          (!target.agentId || target.agentId === live.agentId))
       );
     });
     if (!owned.length) return 0;
     appendUniqueRuntimeMessages(live.pendingMessages, owned);
+    // The origin's own runtime took a returned restart report: its claim counts as delivered (security N2).
+    markRestartReportWakesAdmitted(name, live, owned);
     const taken = new Set(owned);
     const remaining = queue.filter((m) => !taken.has(m));
     if (remaining.length) this.stashedMessages.set(name, remaining);
@@ -819,9 +1055,24 @@ export class RuntimeSessionDispatcher {
     const credentialHold = input || credentialResume || this.credentialWaiter.has(sessionName);
     const reviews = new Set(Array.from(attempts.values(), ({ message }) => message));
     const expired: RuntimeUserMessage[] = [];
+    // Expire only the current owner's held messages; another owner's stay for that owner.
+    const owner = currentQueueOwner(sessionName);
+    const judgedNow = cutoff + RETAINED_REQUEST_TTL_MS;
+    // An authenticated review keeps its own deadline: no restart grace applies to it (B28): see `reviews` above.
     for (const message of held) {
       if (!credentialHold && !reviews.has(message)) continue;
-      if (paused || removed.has(message) || (message.queuedAt ?? input?.holdSince ?? Infinity) > cutoff) continue;
+      if (paused || removed.has(message) || !matchesRestoredOwner(message, owner)) continue;
+      // A credential hold expires by the clock at its original deadline, never later.
+      // A held atom without its queued time (legacy) still expires by the wait's start (N4).
+      if (
+        message.credentialHeld && message.queuedAt !== undefined
+          ? !credentialHoldExpired(
+              reviews.has(message) ? { ...message, credentialAdmittedAt: undefined } : message,
+              judgedNow,
+            )
+          : (message.queuedAt ?? input?.holdSince ?? Infinity) > cutoff
+      )
+        continue;
       removed.add(message);
       expired.push(message);
     }
@@ -835,6 +1086,262 @@ export class RuntimeSessionDispatcher {
     return expired;
   }
 
+  /**
+   * A credential hold can outlive its wait: the name moves to another owner, the
+   * wait is cancelled, and the name later returns to the same owner. Any later
+   * admission enforces the original deadline of the current owner's held atoms
+   * before they reach a turn, by the clock and never later than four hours after
+   * the request queued. Other stashed input keeps its own rules.
+   */
+  private expireCredentialHoldsAtAdmission(sessionName: string): RuntimeUserMessage[] {
+    if (isWorkPaused(sessionKeyForWork(sessionName))) return [];
+    const held = this.stashedMessages.get(sessionName);
+    if (!held?.length) return [];
+    const owner = currentQueueOwner(sessionName);
+    const now = this.options.now?.() ?? Date.now();
+    // A confirmed restart admission keeps its own start's grace (B26), but an
+    // authenticated review keeps its own deadline: no grace applies to it (B28).
+    const judged = (message: RuntimeUserMessage) => ({
+      ...message,
+      credentialAdmittedAt: this.graceBase(sessionName, message),
+    });
+    const expired = held.filter(
+      (message) => credentialHoldExpired(judged(message), now) && matchesRestoredOwner(message, owner),
+    );
+    if (!expired.length) return [];
+    const kept = held.filter((message) => !expired.includes(message));
+    if (kept.length) this.stashedMessages.set(sessionName, kept);
+    else this.stashedMessages.delete(sessionName);
+    return expired;
+  }
+
+  /** Restored atoms whose credential wait ran past its deadline; `fresh` ones were not reported yet in this process. */
+  private takeExpiredRestartHolds(
+    sessionName: string,
+    saved: RuntimeUserMessage[],
+  ): { expired: RuntimeUserMessage[]; fresh: RuntimeUserMessage[] } {
+    if (!saved.length || isWorkPaused(sessionKeyForWork(sessionName))) return { expired: [], fresh: [] };
+    const now = this.options.now?.() ?? Date.now();
+    // A judgment stored by an earlier restart never applies to this one.
+    const expired = saved.filter((message) =>
+      credentialHoldExpired({ ...message, credentialAdmittedAt: undefined }, now),
+    );
+    // A redelivered restart envelope reads the same rows again: report each atom once.
+    const fresh = expired.filter((message) => !message.pendingId || !this.expiredRestartHolds.has(message.pendingId));
+    for (const message of fresh) if (message.pendingId) this.expiredRestartHolds.add(message.pendingId);
+    return { expired, fresh };
+  }
+
+  /**
+   * Every input a restart turn carried expired before it could start. The receipt
+   * already took the session's lost-task report, so give it back to the native
+   * wake, once per restart epoch and session key (B26).
+   */
+  private releaseDroppedRestart(
+    sessionName: string,
+    restart: { restartEpoch: string; sessionKey?: string; agentId?: string } | undefined,
+    judged: readonly RuntimeUserMessage[] = [],
+  ) {
+    const sessionKey = restart?.sessionKey ?? getSessionByName(sessionName)?.sessionKey;
+    if (!restart || !sessionKey) return;
+    // The provider took an input of this restart: its turn ran and delivered the report (B26.3).
+    if (restartEpochTakenByProvider(sessionKey, restart.restartEpoch)) return;
+    // Another input of the session's current generation still waiting in the pause owes this restart: its report stays
+    // until that input runs or expires. Every give-back of the dispatcher passes here: a dropped wait's restarts after
+    // its release, first pull, transfer or credential timer, and the epoch of an emptied resume envelope (N2 of cddd9ab;
+    // CDX-B26.3 of 6f17a10; N1 of 18eddae, Sonnet). The boot applies the same rule (daemon-restart-resume).
+    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;
+    // So does an input deferred behind a task of the session, as at the boot (CDX-B26.3 of 91e182e).
+    if (this.deferredRestartEpochsOwed(sessionKey, judged).includes(restart.restartEpoch)) return;
+    // And so does a released input this process is still handing over from the pause, as at the boot (N1 of 76d6111).
+    if (
+      releasedRestartEpochsInFlight(sessionKey, new Set(judged.flatMap(restartInputIds))).includes(restart.restartEpoch)
+    )
+      return;
+    // Checked here, right before the claim: an earlier await may have let the name
+    // move to another owner. Only the current, unexpired owner of the same key and
+    // agent gets the report back; otherwise nothing is claimed (security N1).
+    const owner = getUnexpiredSession(sessionKey);
+    if (!owner || owner.name !== sessionName || !owner.agentId) {
+      log.warn("Not giving an expired restart's task report to a session that changed owner", { sessionName });
+      return;
+    }
+    // An input restored for one agent, expired while the session runs another, leaves that agent's report unclaimed:
+    // claiming it for the current agent would record an empty release and lose it. A removed agent is not woken
+    // either: its wake would run as the default agent (N5, B24 of b3b94e5).
+    if ((restart.agentId && owner.agentId !== restart.agentId) || !configStore.getConfig().agents[owner.agentId]) {
+      log.warn("Not giving an expired restart's task report to another agent", { sessionName });
+      return;
+    }
+    let tasks: ReturnType<typeof takeRestartTaskReport>;
+    try {
+      tasks = takeRestartTaskReport({
+        sessionKey,
+        sessionName,
+        agentId: owner.agentId,
+        restartEpoch: restart.restartEpoch,
+        at: this.options.now?.() ?? Date.now(),
+      });
+    } catch (error) {
+      log.error("Could not give an expired restart's task report back to the native wake", { sessionName, error });
+      return;
+    }
+    if (!tasks.length) return;
+    const taskIds = tasks.map((task) => task.taskId);
+    log.warn("Restart turn expired before starting; waking the session for its lost tasks", { sessionName, taskIds });
+    // A publication that may have reached the stream keeps the claim: its stable
+    // ID must not run twice. Only refusals proven before any send give the report
+    // back, so a redelivery or the next boot's native recovery wakes it (N2).
+    let uncertain = false;
+    const base = this.options.publishBackgroundWake ?? publishSessionPrompt;
+    const ownerAgent = owner.agentId;
+    void deliverBackgroundWake({
+      sessionName,
+      prompt: buildRestartLostBackgroundTasksPrompt({ tasks, reason: "o pedido retomado venceu antes de rodar" }),
+      meta: {
+        kind: "native_task_lost",
+        taskIds,
+        originSessionKey: sessionKey,
+        originAgentId: ownerAgent,
+        originRestartEpoch: restart.restartEpoch,
+      },
+      // Every attempt rechecks that the name still belongs to the same key and agent (B29).
+      publish: async (name, payload, options) => {
+        const current = getUnexpiredSession(sessionKey);
+        if (!current || current.name !== name || current.agentId !== ownerAgent)
+          throw Object.assign(new Error("Restart task report destination changed"), { mayHaveRun: false });
+        await base(name, payload, options);
+      },
+      ...(this.options.backgroundWakeRetryDelaysMs ? { retryDelaysMs: this.options.backgroundWakeRetryDelaysMs } : {}),
+      onAttemptFailed: ({ error, attempt, willRetry }) => {
+        if ((error as { mayHaveRun?: unknown } | null)?.mayHaveRun !== false) uncertain = true;
+        log.error("Could not wake the session for tasks of an expired restart", {
+          sessionName,
+          taskIds,
+          attempt,
+          willRetry,
+          uncertain,
+          error,
+        });
+      },
+    }).then((delivery) => {
+      if (delivery.delivered || uncertain) return;
+      try {
+        if (!returnRestartTaskReport({ sessionKey, restartEpoch: restart.restartEpoch, taskIds }))
+          log.warn("No matching restart claim to give back", { sessionName, taskIds });
+      } catch (error) {
+        log.error("Could not give an undelivered restart task report back", { sessionName, taskIds, error });
+      }
+    });
+  }
+
+  /** A restart turn whose last restored hold just expired in a wait gives its report back (B26). */
+  /**
+   * A returned restart report names its session key and agent. If the name now
+   * belongs to another owner, refuse it and give the report back to that key's
+   * native recovery, never to the new owner (B29).
+   */
+  /** This only checks: the claim is marked delivered once the wake is actually in the origin's queue
+   * (`markRestartReportWakesAdmitted`), so a failure before that leaves the report returnable (security N1, B29). */
+  private refuseForeignRestartReport(
+    sessionName: string,
+    prompt: RuntimeLaunchPrompt,
+    /** The runtime that would take the wake: it must be the origin's too, not only the registry entry (B29). */
+    runtime?: { sessionKey: string; agentId?: string },
+  ): boolean {
+    const wake = prompt._backgroundTask;
+    if (!wake?.originSessionKey) return false;
+    // The origin must still be the unexpired owner of this name: a rename, a reused name or an expiry since the
+    // report was returned sends it back to the origin's native recovery (B29).
+    const owner = getSessionByName(sessionName);
+    const origin = getUnexpiredSession(wake.originSessionKey);
+    if (
+      owner &&
+      origin &&
+      origin.name === sessionName &&
+      owner.sessionKey === wake.originSessionKey &&
+      (!wake.originAgentId || owner.agentId === wake.originAgentId) &&
+      (!runtime ||
+        (runtime.sessionKey === wake.originSessionKey &&
+          (!wake.originAgentId || runtime.agentId === wake.originAgentId)))
+    )
+      return false;
+    log.warn("Refusing a restart task report for a session that changed owner", { sessionName });
+    if (wake.originRestartEpoch)
+      try {
+        // The origin and task IDs come from the wake: only a matching persisted claim is undone.
+        if (
+          !returnRestartTaskReport({
+            sessionKey: wake.originSessionKey,
+            restartEpoch: wake.originRestartEpoch,
+            taskIds: wake.taskIds,
+          })
+        )
+          log.warn("No matching restart claim to give back for a refused report", { sessionName });
+      } catch (error) {
+        log.error("Could not give a refused restart task report back", { sessionName, error });
+      }
+    return true;
+  }
+
+  /**
+   * Expired holds left no input: give back the report of every restart they were restored for, the current one and
+   * the earlier ones kept on each hold (B26.3). An epoch some surviving input still carries (held or ordinary) keeps
+   * its report. `survivors` defaults to this name's stash.
+   */
+  private releaseRestartsLeftEmpty(
+    sessionName: string,
+    expired: RuntimeUserMessage[],
+    options: { sessionKey?: string; skip?: string[]; survivors?: RuntimeUserMessage[] } = {},
+  ): void {
+    const epochsOf = restoredRestartEpochs;
+    // A restart is owed per session and epoch: a survivor restored for another session with the same epoch does not
+    // keep this session's report. A survivor with no owner of its own still counts for every session (Codex N2 80a90e0).
+    const anyKey = "\u0000any";
+    const pair = (key: string, epoch: string) => key + "\u0000" + epoch;
+    const left = new Set(
+      (options.survivors ?? this.stashedMessages.get(sessionName) ?? []).flatMap((m) =>
+        restartEpochsOwedBy(m).map((epoch) => pair(m.restoredFor?.sessionKey ?? anyKey, epoch)),
+      ),
+    );
+    const done = new Set<string>();
+    for (const message of expired) {
+      const sessionKey = message.restoredFor?.sessionKey ?? options.sessionKey;
+      if (!sessionKey) continue;
+      for (const epoch of epochsOf(message)) {
+        if (left.has(pair(sessionKey, epoch)) || left.has(pair(anyKey, epoch)) || done.has(pair(sessionKey, epoch)))
+          continue;
+        if ((options.skip ?? []).includes(epoch)) continue;
+        done.add(pair(sessionKey, epoch));
+        this.releaseDroppedRestart(
+          sessionName,
+          {
+            restartEpoch: epoch,
+            sessionKey,
+            ...(message.restoredFor?.agentId ? { agentId: message.restoredFor.agentId } : {}),
+          },
+          expired,
+        );
+      }
+    }
+  }
+
+  /** A prune that leaves no input: give back the restart's report (when there is an envelope) and the report of every
+   * earlier restart the expired holds were restored for (B26.3). */
+  private releaseDroppedOrLeftEmpty(
+    sessionName: string,
+    restart: { restartEpoch: string; sessionKey?: string } | undefined,
+    expired: RuntimeUserMessage[],
+    survivors?: RuntimeUserMessage[],
+  ): void {
+    if (restart) this.releaseDroppedRestart(sessionName, restart, expired);
+    this.releaseRestartsLeftEmpty(sessionName, expired, {
+      sessionKey: restart?.sessionKey,
+      skip: restart ? [restart.restartEpoch] : [],
+      survivors,
+    });
+  }
+
   private async notifyCredentialExpiry(
     sessionName: string,
     expired: RuntimeUserMessage[],
@@ -844,25 +1351,13 @@ export class RuntimeSessionDispatcher {
       sessionName,
       expired: expired.length,
     });
-    for (const message of expired) {
-      const prompt = message.launchPrompt ?? { prompt: message.message.content };
-      const chatKey = prompt.source
-        ? JSON.stringify([
-            prompt.source.channel,
-            prompt.source.accountId,
-            prompt.source.chatId,
-            prompt.source.threadId ?? "",
-          ])
-        : undefined;
-      const { notified } = await notifyRetainedRequestExpired((topic, payload) => nats.emit(topic, payload), {
-        sessionName,
-        prompt,
-        receipt: message.pendingId ?? `credwait-${randomUUID().slice(0, 8)}`,
-        cause: "credential",
-        suppressNotice: chatKey !== undefined && notifiedChats.has(chatKey),
-      });
-      if (notified && chatKey) notifiedChats.add(chatKey);
-    }
+    await notifyExpiredRetainedMessages(
+      (topic, payload) => nats.emit(topic, payload),
+      sessionName,
+      expired,
+      () => `credwait-${randomUUID().slice(0, 8)}`,
+      notifiedChats,
+    );
   }
 
   private captureCredentialDeadlines(): void {
@@ -1016,6 +1511,23 @@ export class RuntimeSessionDispatcher {
       // A restart launch envelope describes the stash, it is not an extra
       // queued input. The original atoms below keep their own IDs and callers.
       if (prompt._resumeStashedMessages && this.stashedMessages.get(sessionName)?.length) return;
+      const meta = prompt._daemonRestartResume;
+      if (meta) {
+        if (!restartDestinationMatches(sessionName, prompt)) return;
+        const restored = this.restartQueues.get(meta);
+        if (restored) {
+          const snapshot = getAccumulator(sessionName, {
+            activity: "queued",
+            nonIdle: true,
+            metadata: { [source]: true },
+          });
+          appendRestartPendingMessages(snapshot, restored.map(cloneRuntimeUserMessage));
+          return;
+        }
+      }
+      // A restart launch envelope describes the stash, it is not an extra
+      // queued input. The original atoms below keep their own IDs and callers.
+      if (prompt._resumeStashedMessages && this.stashedMessages.get(sessionName)?.length) return;
       const queued = createQueuedRuntimeUserMessage(prompt);
       queued.queuedAt = prompt.context?.timestamp ?? queued.queuedAt;
       const snapshot = queuedOwner(sessionName, queued, source);
@@ -1041,7 +1553,9 @@ export class RuntimeSessionDispatcher {
           : getCrashRecoveryReplayablePendingRuntimeMessages(session, this.options.crashRecovery));
       const pendingMessages = (
         scheduledCapacityMessages ? snapshotBase : selectRestartSnapshotMessages(session, snapshotBase)
-      ).map(cloneRuntimeUserMessage);
+      )
+        .filter((m) => matchesRestoredOwner(m, session))
+        .map(cloneRuntimeUserMessage);
       const liveOwner = getSession(session.sessionKey);
       if (liveOwner && (liveOwner.name ?? liveOwner.sessionKey) !== sessionName) {
         // A stale handle cannot lend its continuation or authority to the new
@@ -1058,6 +1572,10 @@ export class RuntimeSessionDispatcher {
         }
         continue;
       }
+      // Capture only the handle's own binding, after the rename branch above (a renamed session keeps its bound
+      // inputs there). A recycled name cannot authorize a snapshot of another key's source, turn or queued input.
+      const owner = currentQueueOwner(sessionName);
+      if (!owner || owner.sessionKey !== session.sessionKey || owner.agentId !== session.agentId) continue;
       const durableReplaySafety = getRuntimeTurnReplaySafety(session, this.options.crashRecovery);
       // A provider-terminal physical turn has already been consumed even when
       // it produced no external output or tool side effect. Explicit retry
@@ -1103,6 +1621,17 @@ export class RuntimeSessionDispatcher {
           compacting: session.compacting,
           toolRunning: session.toolRunning,
           pendingAbort: session.pendingAbort,
+          updateHold: Boolean(
+            session.internalAbortReason ||
+              session.abortController.signal.aborted ||
+              session.pendingAbort ||
+              session.currentTurnSuperseded ||
+              (session.turnActive && turnHasOpenApprovalRequest(sessionName, session, true)),
+          ),
+          updateAttemptId:
+            session.turnActive && !terminalTurnConsumed && !hasScheduledCapacityRetry
+              ? (session.currentCrashRecoveryAttemptId ?? null)
+              : null,
           pendingWake: session.pendingWake,
           currentSource: session.currentSource ? cloneRuntimeMessageTarget(session.currentSource) : null,
           currentToolName: session.currentToolName ?? null,
@@ -1133,10 +1662,24 @@ export class RuntimeSessionDispatcher {
     const stashedByOwner = new Map<RestartSnapshotAccumulator, RuntimeUserMessage[]>();
     for (const [sessionName, messages] of this.stashedMessages) {
       // stopPoolReclaimer has already cancelled the waiters on normal shutdown.
-      // Partition the actual atoms, independently of timer ownership.
+      // Partition the actual atoms, independently of timer ownership. An atom restored for another owner of the
+      // name (restoredFor) is never the current owner's: it is kept under its own session's current name while that
+      // session is unexpired with the same agent, and dropped otherwise.
+      const owner = currentQueueOwner(sessionName);
       for (const message of messages) {
-        const snapshot = queuedOwner(sessionName, message, "stashed");
+        let named = sessionName;
+        if (!matchesRestoredOwner(message, owner)) {
+          const target = message.restoredFor!;
+          const origin = getUnexpiredSession(target.sessionKey);
+          if (!origin || origin.agentId !== target.agentId) continue;
+          named = origin.name ?? origin.sessionKey;
+        }
+        const snapshot = queuedOwner(named, message, "stashed");
         if (!snapshot) continue;
+        // The origin's name must still resolve to the origin itself, never to another session.
+        if (named !== sessionName && snapshot.sessionKey !== message.restoredFor?.sessionKey) continue;
+        if (named !== sessionName && !snapshot.metadata.live)
+          snapshot.metadata[CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY] = "pending_only";
         const owned = stashedByOwner.get(snapshot) ?? [];
         owned.push(message);
         stashedByOwner.set(snapshot, owned);
@@ -1193,7 +1736,10 @@ export class RuntimeSessionDispatcher {
         nonIdle: snapshot.nonIdle,
         lastActivityAt: snapshot.lastActivityAt,
         stoppedAt: snapshot.stoppedAt,
-        pendingMessages: snapshot.pendingMessages.map((message) => {
+        pendingMessages: snapshot.pendingMessages.map((stashed) => {
+          // A start confirmation belongs to the start that confirmed it: the next restart's admission confirms again,
+          // so neither the atom nor the pause record it carries keeps the earlier one (B25 of cddd9ab, Codex).
+          const message = withoutStartConfirmation(stashed);
           const target = message.launchPrompt?.[recoveryTarget];
           if (target) message.restartTarget = target;
           const binding = message.launchPrompt?.[bootstrapBinding];
@@ -1256,6 +1802,7 @@ export class RuntimeSessionDispatcher {
       this.debounceStates.clear();
     }
 
+    this.blockedAfterTask.clear();
     if (this.deferredAfterTaskStarts.size > 0) {
       log.info("Clearing deferred after-task starts", { count: this.deferredAfterTaskStarts.size });
       this.deferredAfterTaskStarts.clear();
@@ -1603,17 +2150,13 @@ export class RuntimeSessionDispatcher {
 
   async startDeferredAfterTaskSessionIfDeliverable(sessionName: string): Promise<void> {
     const queued = this.deferredAfterTaskStarts.get(sessionName);
-    if (!queued || queued.length === 0) {
-      return;
-    }
+    if (!queued?.length || this.releasingTaskStarts.has(sessionName)) return;
     const first = queued[0];
     if (!first) {
       this.deferredAfterTaskStarts.delete(sessionName);
       return;
     }
-    if (dbHasActiveTaskForSession(sessionName, first.prompt.taskBarrierTaskId)) {
-      return;
-    }
+    if (dbHasActiveTaskForSession(sessionName, first.prompt.taskBarrierTaskId)) return;
 
     if (!this.streamingSessions.has(sessionName) && !this.canAcceptRuntimePrompt(sessionName)) {
       const snapshot = this.getRuntimeSessionPoolSnapshot();
@@ -1637,53 +2180,129 @@ export class RuntimeSessionDispatcher {
         .catch((error) => {
           log.warn("Failed to emit deferred start backpressure event", { sessionName, error });
         });
+      this.blockedAfterTask.add(sessionName);
       return;
     }
 
-    if (this.releasingTaskStarts.has(sessionName)) return;
     this.releasingTaskStarts.add(sessionName);
+    this.blockedAfterTask.delete(sessionName);
     try {
-      // Keep the unaccepted suffix visible to snapshots and redelivery. New
-      // arrivals, including work blocked by a new task, wait for their release.
-      let launch = !this.streamingSessions.has(sessionName);
+      // A task event acknowledges no work. Transfer one item at a time and
+      // leave the untransferred suffix visible to snapshots, shutdown and
+      // redelivery. New arrivals, including work blocked by a new task, wait
+      // for their release.
       for (const start of [...queued]) {
-        if (this.deferredAfterTaskStarts.get(sessionName) !== queued) return;
+        if (this.deferredAfterTaskStarts.get(sessionName) !== queued || queued[0] !== start) return;
         if (start !== first && dbHasActiveTaskForSession(sessionName, start.prompt.taskBarrierTaskId)) return;
+        const live = this.streamingSessions.get(sessionName);
+        if (
+          this.pendingStartSessions.has(sessionName) ||
+          this.startingSessions.has(sessionName) ||
+          this.startReservations.has(sessionName) ||
+          live?.starting ||
+          ((!live || live.done) && !this.canAcceptRuntimePrompt(sessionName))
+        ) {
+          this.blockedAfterTask.add(sessionName);
+          return;
+        }
         let { prompt, restartMessages } = start;
+        if (prompt._daemonRestartResume && !restartDestinationMatches(sessionName, prompt)) {
+          // A new owner cannot inherit an accepted restart.
+          queued.shift();
+          continue;
+        }
         if (restartMessages) {
           restartMessages = restartMessages.filter(isCurrentBootstrapInput);
+          // The task may have outlived a held request's deadline: it never starts, live or cold.
+          const releaseNow = this.options.now?.() ?? Date.now();
+          const expiredHolds = isWorkPaused(sessionKeyForWork(sessionName))
+            ? []
+            : restartMessages.filter((message) => credentialHoldExpired(message, releaseNow));
+          if (expiredHolds.length) {
+            restartMessages = restartMessages.filter((message) => !expiredHolds.includes(message));
+            const fresh = expiredHolds.filter((m) => !m.pendingId || !this.expiredRestartHolds.has(m.pendingId));
+            for (const message of fresh) if (message.pendingId) this.expiredRestartHolds.add(message.pendingId);
+            if (fresh.length)
+              void this.notifyCredentialExpiry(sessionName, fresh).catch((error) =>
+                log.error("Failed to notify an expired credential hold after a task", { sessionName, error }),
+              );
+          }
           for (const message of restartMessages) message.refreshBoundNotes?.(message);
           // An archived tail must not veto the remaining inputs.
           const refreshed = buildStashedRestartPrompt(restartMessages);
           if (!refreshed) {
             queued.shift();
+            if (expiredHolds.length)
+              this.releaseDroppedOrLeftEmpty(sessionName, prompt._daemonRestartResume, expiredHolds);
             continue;
           }
           prompt = {
             ...refreshed,
+            _agentId: prompt._agentId ?? refreshed._agentId,
             _daemonRestartResume: prompt._daemonRestartResume,
             _modelBrokerTurnId: prompt._modelBrokerTurnId,
           };
         }
-        if (
-          launch &&
-          !restartMessages &&
-          !this.pendingStartSessions.has(sessionName) &&
-          !this.startingSessions.has(sessionName)
-        ) {
-          await this.startStreamingSession(sessionName, prompt);
-        } else {
+        // A released credential wait whose deadline passed while the task ran (or while this start was prepared) is
+        // settled here, the queue that owns it: never started, its origin told once, its owed restarts given back, and
+        // the next deferred input goes on (B25 of 52cfd84, Codex). An active pause still holds it.
+        // The start being settled leaves the queue first, on every path that settles it: it never owes its own restarts
+        // at its give-back (B1 of 76d6111). It goes back to the head of the queue unless it was settled, also when the
+        // settling throws (N2 of 76d6111).
+        const settleDue = () => {
+          if (restartMessages || isWorkPaused(sessionKeyForWork(sessionName))) return false;
+          queued.shift();
+          let settled = false;
+          try {
+            settled = this.settleReleasedWait(sessionName, prompt, prompt[recoveryTarget]?.sessionKey);
+          } finally {
+            if (!settled) queued.unshift(start);
+          }
+          return settled;
+        };
+        if (settleDue()) continue;
+        try {
+          if (!restartMessages && (!live || live.done)) await this.startStreamingSession(sessionName, prompt);
           // Share live routing and the cold start's pre-admission rollback.
-          await this.handlePromptImmediate(sessionName, prompt, undefined, restartMessages);
+          else await this.handlePromptImmediate(sessionName, prompt, undefined, restartMessages);
+        } catch (error) {
+          if (
+            error instanceof RecoveryTargetChanged &&
+            this.deferredAfterTaskStarts.get(sessionName) === queued &&
+            queued[0] === start &&
+            settleDue()
+          )
+            continue;
+          if (
+            error instanceof RuntimeStartCapacityError ||
+            this.pendingStartSessions.has(sessionName) ||
+            this.startingSessions.has(sessionName) ||
+            this.startReservations.has(sessionName)
+          ) {
+            this.blockedAfterTask.add(sessionName);
+            return;
+          }
+          throw error;
         }
+        if (this.deferredAfterTaskStarts.get(sessionName) !== queued || queued[0] !== start) return;
         queued.shift();
-        launch = false;
       }
     } finally {
       if (!queued.length && this.deferredAfterTaskStarts.get(sessionName) === queued) {
         this.deferredAfterTaskStarts.delete(sessionName);
       }
       this.releasingTaskStarts.delete(sessionName);
+    }
+  }
+
+  private retryBlockedAfterTask(): void {
+    for (const name of [...this.blockedAfterTask]) {
+      if (this.pendingStartSessions.has(name) || this.startingSessions.has(name) || this.startReservations.has(name))
+        continue;
+      this.blockedAfterTask.delete(name);
+      void this.startDeferredAfterTaskSessionIfDeliverable(name).catch((error) => {
+        log.error("Failed to release accepted task queue", { sessionName: name, error });
+      });
     }
   }
 
@@ -1716,6 +2335,17 @@ export class RuntimeSessionDispatcher {
     // or debounce sees it (spec permissions/owner-claim). Everything else goes on untouched.
     if (this.takeOwnerClaim(sessionName, prompt)) return;
     if (holdPausedInput(sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
+    // A credential wait released from a pause past its deadline never runs: the release consumes it, the person gets
+    // the expiry notice once and an emptied restart gives its report back (B25, Codex 80a90e0).
+    if (this.expireReleasedCredentialWait(sessionName, prompt)) return;
+    // From here on every start check judges it again by the same rule: a release that crosses the deadline while it is
+    // admitted, planned, reserved or prepared refuses before any delivery and the next release settles it (B25 of
+    // b3b94e5).
+    const releasedTarget = prompt[recoveryTarget];
+    if (releasedTarget && prompt._workOriginal?.credentialDeadline !== undefined && !releasedTarget.expired) {
+      const released = prompt;
+      releasedTarget.expired = () => this.releasedWaitDue(sessionName, released);
+    }
     const routerConfig = configStore.getConfig();
     const sessionEntry = getSessionByName(sessionName);
     assertThreadAttentionSession(prompt, sessionEntry);
@@ -1747,6 +2377,7 @@ export class RuntimeSessionDispatcher {
       return;
     }
     const agentId = prompt._agentId ?? sessionEntry?.agentId ?? routerConfig.defaultAgent;
+    if (prompt._daemonRestartResume && !routerConfig.agents[agentId]) throw new Error("Restart agent unavailable");
     const agent =
       routerConfig.agents[agentId] ??
       (prompt._decisionDeliveryId ||
@@ -1793,6 +2424,9 @@ export class RuntimeSessionDispatcher {
       !prompt[retainedSupplement] &&
       !prompt[bootstrapBinding] &&
       !isThreadAttentionPrompt(prompt) &&
+      // A returned restart report goes straight to the admission that checks its origin: a timer keyed only by the
+      // name would carry it to whoever owns the name when it fires or when the daemon stops (B29).
+      !prompt._backgroundTask?.originSessionKey &&
       !isThreadWaitBlockedEventPrompt(prompt) &&
       defer &&
       debounceMs &&
@@ -2045,6 +2679,7 @@ export class RuntimeSessionDispatcher {
     deferredRestartMessages?: RuntimeUserMessage[],
   ): Promise<void> {
     assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
+    if (this.refuseForeignRestartReport(sessionName, prompt)) return;
     if (holdPausedInput(sessionKeyOverride ?? sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
     if (!prompt._resumeStashedMessages) {
       this.runtimeRecoveryRestartAttempts.delete(sessionName);
@@ -2066,27 +2701,39 @@ export class RuntimeSessionDispatcher {
       return;
     let daemonRestartMessages: RuntimeUserMessage[] | undefined;
     if (prompt._daemonRestartResume) {
+      if (!restartDestinationMatches(sessionName, prompt, sessionEntry)) return;
       const preparedRestart = deferredRestartMessages
         ? { prompt, messages: deferredRestartMessages }
         : this.prepareDaemonRestartResumePrompt(sessionName, prompt, sessionEntry);
-      if (!preparedRestart) return;
+      if (!preparedRestart) {
+        log.warn("Skipping restart event without eligible work or a live notice reservation", {
+          sessionName,
+          restartEpoch: prompt._daemonRestartResume.restartEpoch,
+        });
+        return;
+      }
       prompt = preparedRestart.prompt;
       daemonRestartMessages = preparedRestart.messages;
+      // A cold start hands these exact atoms to the launcher. A live session
+      // keeps ownership with the transport until one of its enqueue paths
+      // appends them, so an ACK retry cannot enqueue them twice.
+      if (!existing || existing.done) this.restartQueues.set(prompt._daemonRestartResume!, daemonRestartMessages);
     }
     // Keep ownership with the transport until admission. Both live enqueue
     // paths append the actual atoms when waking the adapter. A replacement
     // start takes them here, after planning, just like a cold start.
     const startWithStagedInputs = async (retainReleasedSlot: boolean) => {
       const coldInputs = daemonRestartMessages;
+      // Cold inputs are staged in the stash with their owner binding. Only the
+      // matching owner can take them (matchesRestoredOwner), so a reused name never
+      // inherits them.
       if (!coldInputs) return this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
       const previousLength = this.stashedMessages.get(sessionName)?.length ?? 0;
       const queued = appendUniqueRuntimeMessagesToStash(sessionName, coldInputs, this.stashedMessages);
       const staged = new Set(queued.slice(previousLength));
-      try {
-        await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
-      } catch (error) {
-        // A pre-admission throw can also come from the launcher after a
-        // successful reservation. Never undo a handoff, a hold, or other work.
+      // A pre-admission throw can also come from the launcher after a
+      // successful reservation. Never undo a handoff, a hold, or other work.
+      const unstage = () => {
         const live = this.streamingSessions.get(sessionName);
         if (
           staged.size &&
@@ -2099,8 +2746,17 @@ export class RuntimeSessionDispatcher {
           if (remaining?.length) this.stashedMessages.set(sessionName, remaining);
           else this.stashedMessages.delete(sessionName);
         }
+      };
+      const restart = prompt._daemonRestartResume;
+      if (restart) this.refusedRestarts.delete(restart);
+      try {
+        await this.startStreamingSession(sessionName, prompt, { retainReleasedSlot });
+      } catch (error) {
+        unstage();
         throw error;
       }
+      // A withdrawn or reassigned restart leaves its atoms with the transport.
+      if (restart && this.refusedRestarts.has(restart)) unstage();
     };
     if (!prompt._resumeStashedMessages) {
       const input =
@@ -2132,6 +2788,7 @@ export class RuntimeSessionDispatcher {
       this.dropQueuedObserverPendingStarts();
     }
     const agentId = prompt._agentId ?? sessionEntry?.agentId ?? routerConfig.defaultAgent;
+    if (prompt._daemonRestartResume && !routerConfig.agents[agentId]) throw new Error("Restart agent unavailable");
     const agent =
       routerConfig.agents[agentId] ??
       (prompt._decisionDeliveryId ||
@@ -2210,6 +2867,7 @@ export class RuntimeSessionDispatcher {
         assertThreadAttentionSession(prompt, sessionEntry);
         this.assertThreadAttentionRuntime(sessionName, prompt);
       }
+      if (prompt._daemonRestartResume) this.assertRestartRuntime(sessionName, prompt);
       requestedProvider = resolveSelectedProvider();
     };
     const shouldDeferSavedProviderChange = (live: RuntimeHostStreamingSession): boolean => {
@@ -2324,6 +2982,17 @@ export class RuntimeSessionDispatcher {
     refreshProviderSelection();
     prompt[bootstrapBinding]?.validate?.();
     existing = this.streamingSessions.get(sessionName);
+    if (
+      prompt._daemonRestartResume &&
+      existing &&
+      !existing.done &&
+      daemonRestartMessages &&
+      this.restartQueues.has(prompt._daemonRestartResume)
+    ) {
+      if (!this.confirmRestart(sessionName, prompt)) return;
+      appendUniqueRuntimeMessages(existing.pendingMessages, daemonRestartMessages);
+      this.restartQueues.delete(prompt._daemonRestartResume);
+    }
     let retainReleasedSlot = statelessRetired;
 
     if (existing && !existing.done) {
@@ -2769,6 +3438,10 @@ export class RuntimeSessionDispatcher {
     }
 
     if (!existing && this.pendingStartSessions.has(sessionName)) {
+      // A returned restart report never joins a start of another owner of the name (B29, security N2). The start
+      // under way may still be another owner's: the claim is marked delivered only when the origin's runtime takes
+      // the wake from the stash (security N2, c60927a).
+      if (this.refuseForeignRestartReport(sessionName, prompt)) return;
       log.info("Streaming: queueing while session start waits for runtime pool slot", { sessionName });
       persistQueuedPrompt(sessionName, prompt, sessionEntry, agent.id);
       const queued = daemonRestartMessages
@@ -2822,6 +3495,7 @@ export class RuntimeSessionDispatcher {
     }
 
     if (!existing && this.startingSessions.has(sessionName)) {
+      if (this.refuseForeignRestartReport(sessionName, prompt)) return;
       log.info("Streaming: queueing during cold start", { sessionName });
       persistQueuedPrompt(sessionName, prompt, sessionEntry, agent.id);
       const queued = daemonRestartMessages
@@ -2864,7 +3538,17 @@ export class RuntimeSessionDispatcher {
       getRuntimePromptDeliveryBarrier(prompt) === "after_task" &&
       dbHasActiveTaskForSession(sessionName, prompt.taskBarrierTaskId)
     ) {
+      // This queue owns the original atoms and identity until the barrier clears.
+      if (prompt._daemonRestartResume) {
+        if (!this.confirmRestart(sessionName, prompt)) return;
+        this.acceptedRestarts.add(prompt._daemonRestartResume);
+      }
       const queued = this.deferredAfterTaskStarts.get(sessionName) ?? [];
+      // A task deferral is a new wait: its release judges every held input by the clock.
+      for (const message of daemonRestartMessages ?? []) delete message.credentialAdmittedAt;
+      // A released wait deferred alone is judged the same way: its earlier start confirmation gives no grace after the
+      // task (B25 of 52cfd84, Codex).
+      if (prompt._workOriginal?.credentialDeadline !== undefined) delete prompt._workOriginal.credentialAdmittedAt;
       queued.push({ prompt, restartMessages: daemonRestartMessages });
       this.deferredAfterTaskStarts.set(sessionName, queued);
       log.info("Streaming: deferring cold start until task release", {
@@ -2891,7 +3575,9 @@ export class RuntimeSessionDispatcher {
     }
 
     const deferred = this.deferredBootstraps.get(sessionName);
-    prompt = this.consumeDeferredBootstrap(sessionName, prompt);
+    // The restart envelope only selects a queue. Its atoms already carry their
+    // own instructions. Leave deferred bootstrap for the next interactive turn.
+    if (!prompt._daemonRestartResume) prompt = this.consumeDeferredBootstrap(sessionName, prompt);
     if (!this.deferredBootstraps.has(sessionName)) consumedBootstrap = deferred;
     recordRuntimeTraceEvent({
       sessionKey: sessionEntry?.sessionKey ?? sessionName,
@@ -2925,6 +3611,42 @@ export class RuntimeSessionDispatcher {
       safeEmit: this.options.safeEmit,
       details: { agentId },
     });
+  }
+
+  private assertRestartRuntime(sessionName: string, prompt: RuntimeLaunchPrompt): void {
+    const meta = prompt._daemonRestartResume;
+    if (!meta) return;
+    if (!restartDestinationMatches(sessionName, prompt))
+      throw new Error("Restart destination changed during admission");
+    const live = this.streamingSessions.get(sessionName);
+    if (live && !live.done) {
+      if (
+        live.sessionKey !== meta.sessionKey ||
+        live.agentId !== (meta.destinationAgentId ?? meta.reservationOwner ?? prompt._agentId)
+      )
+        throw new Error("Reserved restart destination is still occupied by another runtime");
+    } else if (
+      this.pendingStartSessions.has(sessionName) ||
+      this.startingSessions.has(sessionName) ||
+      this.startReservations.has(sessionName)
+    ) {
+      throw new Error("Restart runtime identity is unavailable before admission");
+    }
+  }
+
+  private confirmRestart(sessionName: string, prompt: RuntimeLaunchPrompt): boolean {
+    const meta = prompt._daemonRestartResume;
+    return (
+      !meta?.reservationOwner ||
+      Boolean(
+        meta.sessionKey &&
+          dbConfirmRestartPublication(meta.restartEpoch, meta.sessionKey, meta.noticeOnly ? "notice" : "resume", {
+            sessionName,
+            agentId: meta.reservationOwner,
+            accepted: this.acceptedRestarts.has(meta),
+          }),
+      )
+    );
   }
 
   private bindBootstrapInput(name: string, prompt: RuntimeLaunchPrompt, input: BootstrapInput): RuntimeLaunchPrompt {
@@ -2995,9 +3717,92 @@ export class RuntimeSessionDispatcher {
     }
 
     const sessionKey = restartResume.sessionKey ?? sessionEntry?.sessionKey ?? sessionName;
+    if (restartResume.destinationAgentId || restartResume.reservationOwner || prompt._agentId) {
+      if (!restartDestinationMatches(sessionName, prompt, sessionEntry)) return null;
+      this.assertRestartRuntime(sessionName, prompt);
+    }
+    const admitted = this.restartQueues.get(restartResume);
+    if (admitted) return { prompt, messages: admitted };
+    // First admission of a stored queue: a delivery that waited in transport past the
+    // one-hour window (inclusive, from the original stop) does not wake the session or
+    // take a receipt. An already admitted queue (above) keeps its admission.
+    if (!restartResume.noticeOnly) {
+      const stopped = dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.stoppedAt;
+      if (stopped !== undefined && (this.options.now?.() ?? Date.now()) - stopped > RESTART_RESUME_WINDOW_MS) {
+        log.warn("Restart queue arrived after its window; keeping it stored", {
+          sessionName,
+          restartEpoch: restartResume.restartEpoch,
+        });
+        return null;
+      }
+    }
     const saved = restartResume.noticeOnly
       ? []
-      : normalizePersistedRuntimeMessages(dbGetDaemonRestartPendingMessages(restartResume.restartEpoch, sessionKey));
+      : readRestartPendingMessages(restartResume.restartEpoch, sessionKey, restartResume.excludePendingIds).map(
+          (message) => cloneRuntimeUserMessage(message),
+        );
+    const destination = restartResume.destinationAgentId ?? restartResume.reservationOwner ?? prompt._agentId;
+    if (saved.some((message) => !matchesRestoredOwner(message, sessionEntry))) return null;
+    // A credential hold keeps its own deadline from when the request queued,
+    // not from the snapshot stop. Apply it on every restore, live or cold (B25).
+    // An input the per-input ledger records as taken by the provider in this epoch
+    // ran before the restart: it never expires, is never noticed and keeps the turn's
+    // task report. Only the provider's confirmation writes that receipt (#1508); a
+    // handoff the provider never confirmed is judged by the clock like any other hold.
+    // A composed input counts only when every input it carries was taken. The
+    // candidates filter below skips the delivered input.
+    const providerTook = (message: RuntimeUserMessage) => {
+      const ids = restartInputIds(message);
+      return (
+        ids.length > 0 &&
+        ids.every((pendingId) =>
+          restartLedgerDelivered({ sessionKey, restartEpoch: restartResume.restartEpoch, pendingId }),
+        )
+      );
+    };
+    // A hold #1503's ledger already claimed (its expiry was settled and noticed) is not judged or noticed again.
+    const claimedHolds = (() => {
+      const ids = dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.metadata
+        ?.claimedHeldInputs;
+      return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : []);
+    })();
+    const holds = this.takeExpiredRestartHolds(
+      sessionName,
+      saved.filter((message) => !providerTook(message) && !(message.pendingId && claimedHolds.has(message.pendingId))),
+    );
+    // Any later drop of a restored hold can find its restart turn. The confirmation
+    // instant is stamped only once the admission is confirmed (B26).
+    for (const message of saved) {
+      delete message.credentialAdmittedAt;
+      if (message.credentialHeld) {
+        // A hold restored again keeps the epochs whose receipts already took a report: when it expires, each of
+        // them gives its report back, not only the latest (B26.3).
+        const prior = message.restoredRestartEpoch;
+        if (prior && prior !== restartResume.restartEpoch)
+          message.earlierRestartEpochs = [...new Set([...(message.earlierRestartEpochs ?? []), prior])];
+        message.restoredRestartEpoch = restartResume.restartEpoch;
+      }
+    }
+    if (holds.expired.length) {
+      saved.splice(0, saved.length, ...saved.filter((message) => !holds.expired.includes(message)));
+      if (holds.fresh.length)
+        void this.notifyCredentialExpiry(sessionName, holds.fresh).catch((error) =>
+          log.error("Failed to notify an expired credential hold on restart", { sessionName, error }),
+        );
+      // Nothing left for a pending-only resume: its task report goes back to the native wake (B26).
+      if (!saved.length && restartResume.pendingOnly)
+        this.releaseDroppedOrLeftEmpty(
+          sessionName,
+          { restartEpoch: restartResume.restartEpoch, sessionKey },
+          holds.expired,
+          saved,
+        );
+    }
+    const priorCohort = new Set(restartResume.updateCohortIds);
+    for (const message of saved) {
+      if (message.pendingId && priorCohort.has(message.pendingId))
+        message.updateCohortEpoch = restartResume.restartEpoch;
+    }
     // Admission can change between two deliveries of the same restart wake.
     // A clean shutdown has a snapshot. An abrupt one needs the recovery
     // claim for this exact session and epoch, even if its ACK is still pending.
@@ -3222,10 +4027,20 @@ export class RuntimeSessionDispatcher {
           return false;
         }
         for (const pendingId of ids) registerRestartHandoff(sessionKey, pendingId, restartEpoch);
+        // An earlier restart that already restored this ordinary input still owes its report: keep that epoch before
+        // the delivery epoch moves on, so a later hold or expiry gives it back too (B26.3, Codex 8f29bbd).
+        const keepEarlier = (m: RuntimeUserMessage) => {
+          if (m.restartEpoch && m.restartEpoch !== restartEpoch)
+            m.earlierRestartEpochs = [...new Set([...(m.earlierRestartEpochs ?? []), m.restartEpoch])];
+        };
+        keepEarlier(message);
         message.restartEpoch = restartEpoch;
         // Every input of a composed atom is restored for this epoch, the parts the same as the carrier: a part kept
         // under the epoch it was saved with would be owed, and judged, in an epoch that no longer applies.
-        for (const part of message.foldedFrom ?? []) part.restartEpoch = restartEpoch;
+        for (const part of message.foldedFrom ?? []) {
+          keepEarlier(part);
+          part.restartEpoch = restartEpoch;
+        }
         return true;
       }
       if (
@@ -3296,11 +4111,19 @@ export class RuntimeSessionDispatcher {
     // nonce and with its app fences neutralized (spec apps/hooks): no restored text passes for an app block.
     const agentId = prompt._agentId ?? sessionEntry?.agentId ?? configStore.getConfig().defaultAgent;
     const combined = agentId && appPromptHooksOn(agentId) ? fenceRestoredMessages(restored) : restored;
+    if (destination) for (const message of combined) message.restoredFor = { sessionKey, agentId: destination };
     const restartPrompt = buildStashedRestartPrompt(combined);
     if (!restartPrompt) {
       return null;
     }
 
+    const liveNow = this.streamingSessions.get(sessionName);
+    if (liveNow && !liveNow.done) {
+      if (!this.confirmRestart(sessionName, prompt)) return null;
+      // Confirmed into a live runtime: the queue takes the input now, and the turn ran.
+      const admittedAt = this.options.now?.() ?? Date.now();
+      for (const message of combined) if (message.credentialHeld) message.credentialAdmittedAt = admittedAt;
+    }
     log.info("Prepared daemon restart resume with persisted pending messages", {
       sessionName,
       sessionKey,
@@ -3311,7 +4134,12 @@ export class RuntimeSessionDispatcher {
     return {
       prompt: {
         ...restartPrompt,
-        _daemonRestartResume: restartResume,
+        _agentId:
+          restartResume.destinationAgentId ??
+          restartResume.reservationOwner ??
+          prompt._agentId ??
+          restartPrompt._agentId,
+        _daemonRestartResume: { ...restartResume },
       },
       messages: combined.map(cloneRuntimeUserMessage),
     };
@@ -3352,6 +4180,9 @@ export class RuntimeSessionDispatcher {
       onRuntimeRegistered?: () => void;
     } = {},
   ): Promise<void> {
+    const restart = prompt._daemonRestartResume;
+    const stashOwner = prompt._resumeStashedMessages && !restart ? queueOwnerKey(sessionName) : undefined;
+    if (restart) this.assertRestartRuntime(sessionName, prompt);
     this.pendingStartSessions.add(sessionName);
     let reserved = false;
     const expired: RuntimeUserMessage[] = [];
@@ -3362,11 +4193,38 @@ export class RuntimeSessionDispatcher {
       if (!reserved) {
         return;
       }
+      if (stashOwner && stashOwner !== queueOwnerKey(sessionName)) return;
+      // reserveRuntimeSessionStart acquired the slot. Withdrawal or a new
+      // owner during the await must return it through the same finally.
+      if (restart && !restartDestinationMatches(sessionName, prompt)) return void this.refusedRestarts.add(restart);
       assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
       this.reconcileBeforeArrival(sessionName);
       this.capacityBlockedRestarts.delete(sessionName);
       const key = sessionKeyForWork(sessionName);
       if (this.holdPausedRecovery(sessionName, prompt, key) || holdPausedInput(key, prompt, { admitted: true })) return;
+      if (restart) {
+        const live = this.streamingSessions.get(sessionName);
+        if (live && !live.done) throw new Error("Restart destination already has a runtime");
+        // Judge the restored holds at this effective admission, before confirming it (B26).
+        // Every input this restart restored counts, held or not: an ordinary input restored next to an expired hold
+        // keeps the turn (B26.1). A held input carries `restoredRestartEpoch`, an ordinary one `restartEpoch`.
+        const restoredHere = (m: RuntimeUserMessage) =>
+          m.restoredRestartEpoch === restart.restartEpoch || m.restartEpoch === restart.restartEpoch;
+        const ownRestored = () =>
+          (this.stashedMessages.get(sessionName) ?? []).filter(
+            (m) => restoredHere(m) || (m.foldedFrom ?? []).some(restoredHere),
+          );
+        const hadRestored = ownRestored().length > 0;
+        for (const message of ownRestored()) delete message.credentialAdmittedAt;
+        expired.push(...this.expireCredentialHoldsAtAdmission(sessionName));
+        if (hadRestored && !ownRestored().length && restart.pendingOnly) {
+          this.releaseDroppedOrLeftEmpty(sessionName, restart, expired);
+          return;
+        }
+        if (!this.confirmRestart(sessionName, prompt)) return void this.refusedRestarts.add(restart);
+        const admittedAt = this.options.now?.() ?? Date.now();
+        for (const message of ownRestored()) if (message.credentialHeld) message.credentialAdmittedAt = admittedAt;
+      }
       prompt[bootstrapBinding]?.validate?.();
       this.pendingStartSessions.delete(sessionName);
       this.startingSessions.add(sessionName);
@@ -3419,7 +4277,7 @@ export class RuntimeSessionDispatcher {
         if (!remaining.length) this.credentialWaiter.cancel(sessionName);
         // The PR read can expire or retire the leader. Its retry cannot
         // launch a successor or arm a credential wait on its behalf.
-        if (options.retryLeader && remaining[0] !== options.retryLeader) return;
+        if (options.retryLeader && this.firstOwnedStashed(sessionName) !== options.retryLeader) return;
         if (!ready && remaining.length) {
           if (!redelivery && !prompt._resumeStashedMessages) {
             persistQueuedPrompt(sessionName, prompt, getSessionByName(sessionName), prompt._agentId);
@@ -3456,13 +4314,38 @@ export class RuntimeSessionDispatcher {
           return;
         }
         if (redelivery || (prompt._resumeStashedMessages && stash !== remaining)) {
-          const restart = buildStashedRestartPrompt(remaining);
-          if (!restart) return;
-          prompt = restart;
+          // Rebuild the envelope from the current owner's atoms only, as every other
+          // stash rebuild does. Another owner's atoms stay held for that owner.
+          const owner = currentQueueOwner(sessionName);
+          const rebuilt = buildStashedRestartPrompt(remaining.filter((m) => matchesRestoredOwner(m, owner)));
+          if (!rebuilt) {
+            if (expired.length) this.releaseDroppedOrLeftEmpty(sessionName, restart, expired);
+            return;
+          }
+          // A restart replay keeps its admitted destination and restart contract.
+          prompt = restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
         }
       }
-      if (options.retryLeader && this.stashedMessages.get(sessionName)?.[0] !== options.retryLeader) return;
+      if (options.retryLeader && this.firstOwnedStashed(sessionName) !== options.retryLeader) return;
       assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
+      const staleHolds = this.expireCredentialHoldsAtAdmission(sessionName);
+      if (staleHolds.length) {
+        expired.push(...staleHolds);
+        if (prompt._resumeStashedMessages) {
+          // The resumed envelope may name expired atoms: rebuild it from what the owner still holds.
+          const owner = currentQueueOwner(sessionName);
+          const rebuilt = buildStashedRestartPrompt(
+            (this.stashedMessages.get(sessionName) ?? []).filter((m) => matchesRestoredOwner(m, owner)),
+          );
+          if (!rebuilt) {
+            this.releaseDroppedOrLeftEmpty(sessionName, restart, expired);
+            return;
+          }
+          prompt = restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
+        }
+      }
+      // The last point before a cold start: a returned restart report goes only to its origin (B29).
+      if (this.refuseForeignRestartReport(sessionName, prompt)) return;
       this.inFlightStartPrompts.set(sessionName, prompt);
       await startRuntimeSession({
         sessionName,
@@ -3472,10 +4355,17 @@ export class RuntimeSessionDispatcher {
         streamingSessions: this.streamingSessions,
         stashedMessages: this.stashedMessages,
         beforeStashPull: () => this.expireBeforeTransfer(sessionName),
+        judgeFirstPull: (messages) => this.readyForTransfer(sessionName, messages),
         holdPausedRecovery: (key) => this.holdPausedRecovery(sessionName, prompt, key),
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
-        onRuntimeRegistered: options.onRuntimeRegistered,
+        onRuntimeRegistered: () => {
+          // The runtime is registered with the start's inputs in its queue: a returned report it carries is
+          // admitted by its origin only now, not at the check before the launch (security N1, B29).
+          const registered = this.streamingSessions.get(sessionName);
+          if (registered) markRestartReportWakesAdmitted(sessionName, registered, registered.pendingMessages);
+          options.onRuntimeRegistered?.();
+        },
         deferAbandonment: (id, reason) => this.pendingAbandonments.set(id, reason),
         drainPendingStarts: (failedTransfer) => {
           if (failedTransfer) this.failedSuccessorTransfers.add(failedTransfer);
@@ -3502,6 +4392,7 @@ export class RuntimeSessionDispatcher {
       if (reserved) {
         this.releaseRuntimeSessionStartReservation(sessionName);
       }
+      this.retryBlockedAfterTask();
       if (expired.length) await this.notifyCredentialExpiry(sessionName, expired);
     }
   }
@@ -3925,10 +4816,13 @@ export class RuntimeSessionDispatcher {
       cutToolName?: string;
     } = {},
   ): Promise<void> {
-    const stashed = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);
-    if (stashed) this.stashedMessages.set(sessionName, stashed);
+    const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);
+    if (current) this.stashedMessages.set(sessionName, current);
+    const owner = currentQueueOwner(sessionName);
+    const stashed = current?.filter((message) => matchesRestoredOwner(message, owner));
     if (!stashed || stashed.length === 0) {
-      this.stashedMessages.delete(sessionName);
+      // Another owner's held atoms stay where they are.
+      if (!current?.length) this.stashedMessages.delete(sessionName);
       return;
     }
 
@@ -4100,7 +4994,15 @@ export class RuntimeSessionDispatcher {
 
       // Rebuild from the freshest stash: a prompt may have queued while we
       // slept, and the restart must not replay the stale pre-backoff prompt.
-      const refreshedStash = this.stashedMessages.get(sessionName) ?? [];
+      // The name may have a new owner by now: the previous owner's inputs already moved to its own name
+      // (reconcileTransportStash), so the start takes only the current owner's inputs, never another's.
+      const currentOwner = currentQueueOwner(sessionName);
+      if (owner && !currentOwner) return;
+      // A name that had no session when the restart began has no previous owner to protect: its unstamped inputs
+      // were accepted for the name itself, and the first session to own it takes them. An input stamped for any
+      // other owner never starts here (COR-N3).
+      const refreshedStash =
+        this.stashedMessages.get(sessionName)?.filter((m) => matchesRestoredOwner(m, currentOwner)) ?? [];
       const refreshedPrompt = refreshedStash.length > 0 ? buildStashedRestartPrompt(refreshedStash) : null;
       if (!refreshedPrompt) {
         return;
@@ -4177,7 +5079,14 @@ export class RuntimeSessionDispatcher {
       });
       next.resolve();
     }
+    this.retryBlockedAfterTask();
     this.drainBlockedRestarts();
+  }
+
+  /** The first stashed input the name's current owner can take: the leader of its capacity retry (SEG-N1, COR-N1). */
+  private firstOwnedStashed(name: string): RuntimeUserMessage | undefined {
+    const owner = currentQueueOwner(name);
+    return this.stashedMessages.get(name)?.find((m) => isCurrentBootstrapInput(m) && matchesRestoredOwner(m, owner));
   }
 
   private drainBlockedRestarts(): void {
@@ -4194,13 +5103,17 @@ export class RuntimeSessionDispatcher {
         continue;
       if (isWorkPaused(sessionKeyForWork(name))) continue;
       const stash = this.stashedMessages.get(name)!.filter(isCurrentBootstrapInput);
-      const prompt = buildStashedRestartPrompt(stash);
+      // The start's envelope comes only from the current owner's inputs; another owner's stay in the stash (SEG-N1).
+      const owner = currentQueueOwner(name);
+      const owned = stash.filter((m) => matchesRestoredOwner(m, owner));
+      const prompt = buildStashedRestartPrompt(owned);
       if (!prompt) {
         this.capacityBlockedRestarts.delete(name);
-        this.stashedMessages.delete(name);
+        if (stash.length) this.stashedMessages.set(name, stash);
+        else this.stashedMessages.delete(name);
         continue;
       }
-      if (retryLeader && stash[0] !== retryLeader) {
+      if (retryLeader && owned[0] !== retryLeader) {
         this.capacityBlockedRestarts.delete(name);
         this.stashedMessages.set(name, stash);
         continue;
@@ -4224,12 +5137,13 @@ export class RuntimeSessionDispatcher {
       }).catch((error) => {
         // Registration is an irreversible boundary even if the handle has already left.
         // Only retry the same unclaimed input once, on a later release or sweep.
-        const first = stash[0];
+        // The retry belongs to the current owner's first input, the same one the drain compares (COR-N1 of 80a90e0).
+        const first = owned[0];
         const retry = Boolean(
           first &&
             !registered &&
             !this.retriedRestartInputs.has(first) &&
-            this.stashedMessages.get(name)?.[0] === first &&
+            this.firstOwnedStashed(name) === first &&
             !this.streamingSessions.has(name) &&
             !this.credentialWaiter.has(name) &&
             !this.pendingStartSessions.has(name) &&
@@ -5080,6 +5994,9 @@ export class RuntimeSessionDispatcher {
     const { sessionEntry, agentId, daemonRestartMessages } = options;
     assertRecoveryTarget(prompt, sessionName, existing.sessionKey);
     this.assertThreadAttentionRuntime(sessionName, prompt, existing);
+    if (prompt._daemonRestartResume) this.assertRestartRuntime(sessionName, prompt);
+    // The last point before a returned restart report joins the live queue: the name may have moved (B29).
+    if (this.refuseForeignRestartReport(sessionName, prompt, existing)) return;
     log.info("Streaming: pushing message to existing session", { sessionName, reason: "live_session_queue" });
     if (sessionEntry) {
       updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
@@ -5108,6 +6025,8 @@ export class RuntimeSessionDispatcher {
       : [createQueuedRuntimeUserMessage(prompt)];
     if (!queuedMessages.length) return;
     appendUniqueRuntimeMessages(existing.pendingMessages, queuedMessages);
+    // Now in the origin's live queue: a returned report's claim can no longer be given back (security N1, B29).
+    markRestartReportWakesAdmitted(sessionName, existing, queuedMessages);
     updateRuntimeLiveState(sessionName, {
       activity: "thinking",
       summary: existing.turnActive ? `queued ${existing.pendingMessages.length}` : "prompt queued",
@@ -5675,7 +6594,10 @@ export function stashPromptForStartingSession(
   stashedMessages: Map<string, RuntimeUserMessage[]>,
 ): RuntimeUserMessage[] {
   const queued = stashedMessages.get(sessionName) ?? [];
-  queued.push(createQueuedRuntimeUserMessage(prompt));
+  const message = createQueuedRuntimeUserMessage(prompt);
+  const owner = currentQueueOwner(sessionName);
+  if (owner) message.restoredFor = { sessionKey: owner.sessionKey, agentId: owner.agentId };
+  queued.push(message);
   stashedMessages.set(sessionName, queued);
   return queued;
 }
@@ -5933,6 +6855,15 @@ function inferTaskIdFromDedicatedTaskSessionName(sessionName: string): string | 
   return taskId.startsWith("task-") ? taskId : null;
 }
 
+/** The atom without any start confirmation, on itself or on the pause record its prompt carries; symbols kept. */
+function withoutStartConfirmation(message: RuntimeUserMessage): RuntimeUserMessage {
+  const { credentialAdmittedAt: _admitted, ...rest } = message;
+  const record = rest.launchPrompt?._workOriginal;
+  if (record?.credentialAdmittedAt === undefined) return rest;
+  const { credentialAdmittedAt: _recorded, credentialAdmittedIn: _process, ...kept } = record;
+  return { ...rest, launchPrompt: { ...rest.launchPrompt!, _workOriginal: kept } };
+}
+
 function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessage {
   const cloned = JSON.parse(JSON.stringify(message)) as RuntimeUserMessage;
   // JSON isolates mutable transport data but omits host-only callbacks and symbols.
@@ -6033,7 +6964,7 @@ function cancelYieldedRuntimeWork(
 ): void {
   const cancelled: RuntimeUserMessage[] = [];
   const keep = (message: RuntimeUserMessage) => {
-    if (message.yieldedRequest === undefined) return true;
+    if (!matchesRestoredOwner(message, session) || message.yieldedRequest === undefined) return true;
     cancelled.push(message);
     return false;
   };
@@ -6063,22 +6994,6 @@ function appendRestartPendingMessages(snapshot: RestartSnapshotAccumulator, mess
   if (messages.length > 0) {
     snapshot.nonIdle = true;
   }
-}
-
-function normalizePersistedRuntimeMessages(messages: unknown[]): RuntimeUserMessage[] {
-  return messages.filter(isRuntimeUserMessage).map((message) => cloneRuntimeUserMessage(message));
-}
-
-function isRuntimeUserMessage(value: unknown): value is RuntimeUserMessage {
-  if (!value || typeof value !== "object") return false;
-  const candidate = value as Partial<RuntimeUserMessage>;
-  return (
-    candidate.type === "user" &&
-    candidate.message !== undefined &&
-    typeof candidate.message === "object" &&
-    (candidate.message as { role?: unknown; content?: unknown }).role === "user" &&
-    typeof (candidate.message as { content?: unknown }).content === "string"
-  );
 }
 
 /** Tool that an explicit abort cancels mid-flight, for logs, traces, and runtime events. */

@@ -17,7 +17,7 @@
  */
 
 import { getDb } from "../router/router-db.js";
-import { getSession } from "../router/sessions.js";
+import { getSession, getUnexpiredSession } from "../router/sessions.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 import { logger } from "../utils/logger.js";
 import {
@@ -49,7 +49,7 @@ export interface LostBackgroundTaskOutcome {
 
 export interface LostBackgroundTaskDeps {
   /** Open tasks whose start is in `[since, before)`. */
-  listOpenTasks(input: { since: number; before: number }): OpenBackgroundTask[];
+  listOpenTasks(input: { since: number; before: number; sessionKey?: string }): OpenBackgroundTask[];
   /** The live session name for a key; null when the session is gone or owned by another agent. */
   resolveSessionName(task: OpenBackgroundTask): string | null;
   publish: BackgroundWakePublisher;
@@ -87,22 +87,55 @@ export async function recoverLostBackgroundTasks(
     /** When the current boot started: tasks started after it belong to this boot. */
     bootStartedAt: number;
     windowMs?: number;
+    retainedTasks?: OpenBackgroundTask[];
     excludeSessionKeys?: ReadonlySet<string>;
+    deferredSessionKeys?: ReadonlySet<string>;
+    onlySessionKeys?: ReadonlySet<string>;
+    hasPendingAck?: (sessionKey: string) => boolean;
+    holdForApproval?: (sessionKey: string) => boolean;
   },
   deps: LostBackgroundTaskDeps,
 ): Promise<LostBackgroundTaskOutcome> {
   const outcome: LostBackgroundTaskOutcome = { woken: [], skipped: [] };
   const windowMs = input.windowMs ?? DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS;
   const tasks = deps.listOpenTasks({ since: input.bootStartedAt - windowMs, before: input.bootStartedAt });
+  // A task may have aged out of this boot's query while waiting for an earlier
+  // notice. Only include starts eligible at the original cutoff, once per ID.
+  for (const held of input.retainedTasks ?? []) {
+    if (
+      held.startedAt < input.bootStartedAt &&
+      !tasks.some((t) => t.sessionKey === held.sessionKey && t.taskId === held.taskId)
+    )
+      tasks.push(held);
+  }
   const bySession = new Map<string, OpenBackgroundTask[]>();
   for (const task of tasks) {
     const list = bySession.get(task.sessionKey) ?? [];
     list.push(task);
     bySession.set(task.sessionKey, list);
   }
-  for (const [sessionKey, sessionTasks] of bySession) {
+  for (const [sessionKey, candidates] of bySession) {
+    // A deferred lease is not a delivery. Leave the durable start open
+    // until the final outcome determines who reports it.
+    if (input.onlySessionKeys && !input.onlySessionKeys.has(sessionKey)) continue;
+    // A restart turn of this epoch already emptied before its receipt (every input expired, B26.2): neither its
+    // delivery nor its transaction will report these tasks, so they wake natively here.
+    const emptied = restartTurnDecision(sessionKey, input.restartEpoch) === "emptied";
+    if (!emptied && input.deferredSessionKeys?.has(sessionKey)) continue;
+    // A previous owner may have left a task under the same key.
+    const sessionTasks = candidates.filter((task) => deps.resolveSessionName(task) !== null);
+    if (!sessionTasks.length) {
+      outcome.skipped.push({ sessionKey, reason: "session_missing" });
+      continue;
+    }
     const sessionName = deps.resolveSessionName(sessionTasks[0]);
-    if (input.excludeSessionKeys?.has(sessionKey)) {
+    // An earlier boot owns the report through its original cutoff. Re-read
+    // the remaining starts after repair, even if this boot sent a notice.
+    if (input.hasPendingAck?.(sessionKey)) {
+      outcome.skipped.push({ sessionKey, reason: "ack_pending" });
+      continue;
+    }
+    if (!emptied && input.excludeSessionKeys?.has(sessionKey)) {
       // The restart's own turn reports these tasks. Record them as lost anyway,
       // so a second restart within the window does not wake the session again.
       deps.markReported({
@@ -113,6 +146,10 @@ export async function recoverLostBackgroundTasks(
         reason: "reported_by_restart_turn",
       });
       outcome.skipped.push({ sessionKey, reason: "woken_by_restart" });
+      continue;
+    }
+    if (input.holdForApproval?.(sessionKey)) {
+      outcome.skipped.push({ sessionKey, reason: "approval_pending" });
       continue;
     }
     if (!sessionName) {
@@ -144,12 +181,37 @@ export async function recoverLostBackgroundTasks(
   return outcome;
 }
 
+/** Run inside the same transaction as the transport receipt. Later starts
+ * belong to this boot, even if the next recovery uses the same session. */
+export function reportRestartTasks(
+  deps: LostBackgroundTaskDeps,
+  bootStartedAt: number,
+  sessionKey: string,
+  agentId: string | null,
+  restartEpoch: string,
+  journalName: string,
+  retained: ReadonlySet<string>,
+) {
+  // Historical attribution survives pruning. A different live owner never
+  // inherits a previous owner's report or its authority to wake.
+  const owner = getSession(sessionKey);
+  if (!agentId || (owner && owner.agentId !== agentId)) return;
+  // The turn already lost every input before this receipt: the tasks stay open for native recovery (B26).
+  if (restartTurnDecision(sessionKey, restartEpoch) === "emptied") return;
+  const sessionName = owner?.name ?? journalName;
+  const tasks = deps
+    .listOpenTasks({ since: bootStartedAt - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS, before: bootStartedAt, sessionKey })
+    .filter((task) => task.agentId === agentId && !retained.has(task.taskId));
+  if (tasks.length)
+    deps.markReported({ tasks, sessionName, restartEpoch, at: deps.now(), reason: "reported_by_restart_turn" });
+}
+
 /** The production store: `session_events` and the sessions table. */
 export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublisher): LostBackgroundTaskDeps {
   return {
     now: Date.now,
     publish,
-    listOpenTasks({ since, before }) {
+    listOpenTasks({ since, before, sessionKey }) {
       const rows = getDb()
         .prepare(`
           SELECT s.session_key, s.session_name, s.agent_id, s.timestamp,
@@ -158,6 +220,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
           FROM session_events s
           WHERE s.event_type = 'background_task.started'
             AND s.timestamp >= ? AND s.timestamp < ?
+            ${sessionKey ? "AND s.session_key=?" : ""}
             AND json_extract(s.payload_json, '$.taskId') IS NOT NULL
             AND NOT EXISTS (
               SELECT 1 FROM session_events e
@@ -167,7 +230,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
             )
           ORDER BY s.timestamp ASC, s.id ASC
         `)
-        .all(since, before) as Array<{
+        .all(since, before, ...(sessionKey ? [sessionKey] : [])) as Array<{
         session_key: string;
         session_name: string | null;
         agent_id: string | null;
@@ -185,7 +248,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
       }));
     },
     resolveSessionName(task) {
-      const session = getSession(task.sessionKey);
+      const session = getUnexpiredSession(task.sessionKey);
       if (!session?.name) return null;
       if (task.agentId && session.agentId && session.agentId !== task.agentId) return null;
       return session.name;
@@ -205,4 +268,197 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
       }
     },
   };
+}
+
+/** Durable record that a restart turn lost every input, per epoch and session key (B26). */
+export const RESTART_TASK_REPORT_RELEASED_EVENT = "background_task.restart_report_released";
+
+function restartTurnDecision(sessionKey: string, restartEpoch: string): "emptied" | undefined {
+  const row = getDb()
+    .prepare(
+      `SELECT 1 FROM session_events WHERE session_key = ? AND event_type = ?
+         AND json_extract(payload_json, '$.restartEpoch') = ? LIMIT 1`,
+    )
+    .get(sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, restartEpoch);
+  return row ? "emptied" : undefined;
+}
+
+/**
+ * A restart turn that will never run, because every input it carried expired,
+ * gives back the task report its receipt took. The decision is durable per
+ * restart epoch and session key, even when the receipt comes later: a later
+ * receipt then leaves the tasks open for native recovery. Returns the tasks to
+ * wake, once; nothing when the turn already ran or was already decided.
+ */
+export function takeRestartTaskReport(input: {
+  sessionKey: string;
+  sessionName: string;
+  /** Only this agent's report: a different owner never inherits another's wake. */
+  agentId: string;
+  restartEpoch: string;
+  at: number;
+}): OpenBackgroundTask[] {
+  const db = getDb();
+  return db.transaction(() => {
+    if (restartTurnDecision(input.sessionKey, input.restartEpoch)) return [];
+    const rows = db
+      .prepare(
+        `SELECT l.agent_id, json_extract(l.payload_json, '$.taskId') AS task_id,
+                json_extract(l.payload_json, '$.description') AS description, l.timestamp
+           FROM session_events l
+          WHERE l.session_key = ? AND l.event_type = ? AND l.agent_id = ?
+            AND json_extract(l.payload_json, '$.restartEpoch') = ?
+            AND json_extract(l.payload_json, '$.reason') = 'reported_by_restart_turn'
+          ORDER BY l.id ASC`,
+      )
+      .all(input.sessionKey, BACKGROUND_TASK_LOST_EVENT, input.agentId, input.restartEpoch) as Array<{
+      agent_id: string | null;
+      task_id: string;
+      description: string | null;
+      timestamp: number;
+    }>;
+    const tasks = rows.map((row) => ({
+      sessionKey: input.sessionKey,
+      sessionName: input.sessionName,
+      agentId: row.agent_id,
+      taskId: row.task_id,
+      description: row.description,
+      startedAt: row.timestamp,
+    }));
+    recordSessionEvent({
+      sessionKey: input.sessionKey,
+      sessionName: input.sessionName,
+      agentId: input.agentId,
+      eventType: RESTART_TASK_REPORT_RELEASED_EVENT,
+      eventGroup: "session",
+      status: "released",
+      timestamp: input.at,
+      payloadJson: { restartEpoch: input.restartEpoch, taskIds: tasks.map((task) => task.taskId) },
+    });
+    return tasks;
+  })();
+}
+
+/**
+ * Undo a claim whose wake was refused on every attempt before any send: drop the
+ * release marker and the restart turn's report of these tasks, so the next boot's
+ * native recovery (or a redelivered envelope) wakes the session for them.
+ */
+export function returnRestartTaskReport(input: {
+  sessionKey: string;
+  restartEpoch: string;
+  taskIds: string[];
+}): boolean {
+  const db = getDb();
+  return db.transaction(() => {
+    // Only a claim this key actually made for this epoch, with exactly these tasks, is undone. The task IDs and
+    // the origin come from the wake, so they must match the persisted release marker before anything is deleted.
+    const markers = db
+      .prepare(
+        `SELECT json_extract(payload_json, '$.taskIds') AS task_ids FROM session_events
+          WHERE session_key = ? AND event_type = ? AND status = 'released'
+            AND json_extract(payload_json, '$.restartEpoch') = ?`,
+      )
+      .all(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch) as Array<{
+      task_ids: string | null;
+    }>;
+    const wanted = [...new Set(input.taskIds)].sort();
+    const claimed = markers.some((marker) => {
+      let ids: unknown;
+      try {
+        ids = JSON.parse(marker.task_ids ?? "null");
+      } catch {
+        // no-cause: An unreadable release marker proves no claim of these tasks, so nothing is undone.
+        return false;
+      }
+      if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return false;
+      const own = [...new Set(ids as string[])].sort();
+      return own.length === wanted.length && own.every((id, index) => id === wanted[index]);
+    });
+    if (!claimed) return false;
+    db.prepare(
+      `DELETE FROM session_events WHERE session_key = ? AND event_type = ?
+         AND json_extract(payload_json, '$.restartEpoch') = ?`,
+    ).run(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch);
+    const remove = db.prepare(
+      `DELETE FROM session_events WHERE session_key = ? AND event_type = ?
+         AND json_extract(payload_json, '$.restartEpoch') = ?
+         AND json_extract(payload_json, '$.reason') = 'reported_by_restart_turn'
+         AND json_extract(payload_json, '$.taskId') = ?`,
+    );
+    for (const taskId of input.taskIds)
+      remove.run(input.sessionKey, BACKGROUND_TASK_LOST_EVENT, input.restartEpoch, taskId);
+    return true;
+  })();
+}
+
+/**
+ * A boot dropped a restored credential hold past its deadline. Earlier restart epochs that restored it took the
+ * session's lost-task report through their receipts; with the hold gone nothing will run for them, so their report
+ * goes back to the native recovery of this boot (B26.3). An epoch already decided (a release marker) is left alone,
+ * and the current epoch's own receipt never attributed these tasks.
+ */
+export function reopenRestartReports(input: {
+  sessionKey: string;
+  restartEpochs: string[];
+  currentEpoch: string;
+}): number {
+  const db = getDb();
+  return db.transaction(() => {
+    let reopened = 0;
+    for (const restartEpoch of new Set(input.restartEpochs)) {
+      if (restartEpoch === input.currentEpoch || restartTurnDecision(input.sessionKey, restartEpoch)) continue;
+      reopened += db
+        .prepare(
+          `DELETE FROM session_events WHERE session_key = ? AND event_type = ?
+             AND json_extract(payload_json, '$.restartEpoch') = ?
+             AND json_extract(payload_json, '$.reason') = 'reported_by_restart_turn'`,
+        )
+        .run(input.sessionKey, BACKGROUND_TASK_LOST_EVENT, restartEpoch).changes;
+    }
+    return reopened;
+  })();
+}
+
+/**
+ * The wake that carried a claimed report was delivered: the claim stays as the epoch's decision, but can no longer
+ * be given back. A later copy of the same wake (a forged one, or a redelivery after a rename) then undoes nothing
+ * (security N1).
+ */
+export function markRestartTaskReportDelivered(input: {
+  sessionKey: string;
+  restartEpoch: string;
+  taskIds: string[];
+}): boolean {
+  // Only the claim of exactly these tasks is marked, with the same rule as `returnRestartTaskReport`: a wake that
+  // names other tasks (or none) leaves the claim returnable (security N1, c60927a).
+  const db = getDb();
+  return db.transaction(() => {
+    const markers = db
+      .prepare(
+        `SELECT id, json_extract(payload_json, '$.taskIds') AS task_ids FROM session_events
+          WHERE session_key = ? AND event_type = ? AND status = 'released'
+            AND json_extract(payload_json, '$.restartEpoch') = ?`,
+      )
+      .all(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch) as Array<{
+      id: number;
+      task_ids: string | null;
+    }>;
+    const wanted = [...new Set(input.taskIds)].sort();
+    const match = markers.find((marker) => {
+      let ids: unknown;
+      try {
+        ids = JSON.parse(marker.task_ids ?? "null");
+      } catch {
+        // no-cause: An unreadable release marker is not the claim of these tasks, so it stays as it is.
+        return false;
+      }
+      if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return false;
+      const own = [...new Set(ids as string[])].sort();
+      return own.length === wanted.length && own.every((id, index) => id === wanted[index]);
+    });
+    if (!match) return false;
+    db.prepare(`UPDATE session_events SET status = 'delivered' WHERE id = ?`).run(match.id);
+    return true;
+  })();
 }
