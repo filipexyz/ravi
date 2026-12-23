@@ -41,6 +41,8 @@ import { admitThreadAttention } from "../channels/slack/thread-attention-admissi
 import { admitThreadWaitBlocked } from "../threads/wait-blocked-admission.js";
 import {
   PendingRestartTransfer,
+  restartTransferRefused,
+  restartTransferScope,
   completeWorkStop,
   drainReleasedWork,
   type ReleasedWaitExpiry,
@@ -832,6 +834,16 @@ export class RuntimePromptSubscription {
     }
   }
 
+  private joinPendingRestart(identity: string, msg: JsMsg): boolean {
+    const group = this.pendingRestarts.get(identity);
+    if (!group) return false;
+    // Bound live transport handles, not durable work. Older handles expire
+    // unacknowledged and redelivery rejoins the same scoped transfer.
+    group.deliveries.add(msg);
+    if (group.deliveries.size > 64) group.deliveries.delete(group.deliveries.values().next().value!);
+    return true;
+  }
+
   private async dispatchPrompt(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
@@ -844,6 +856,17 @@ export class RuntimePromptSubscription {
     // producer text, caller authority or a continuation to another name.
     const wake = prompt._daemonRestartResume;
     if (wake?.sessionKey && !wake.noticeOnly) {
+      // A redelivery must not bypass an outstanding retry when a pause ends,
+      // the name changes, or the original execution disappears.
+      const scope = restartTransferScope(prompt);
+      if (scope) {
+        const identity = JSON.stringify([wake.restartEpoch, wake.sessionKey, ...scope]);
+        if (this.joinPendingRestart(identity, msg)) return;
+        if (restartTransferRefused(identity)) {
+          msg.ack();
+          return;
+        }
+      }
       const current = getSession(wake.sessionKey);
       const name = current?.name ?? current?.sessionKey;
       // The wake's destination agent must be the persisted session's agent: the redirected wake keeps it, or the
@@ -1137,9 +1160,7 @@ export class RuntimePromptSubscription {
   ): Promise<void> {
     if (error instanceof PendingRestartTransfer) {
       const identity = JSON.stringify([error.epoch, error.key, ...error.scope]);
-      const group = this.pendingRestarts.get(identity);
-      if (group) group.deliveries.add(msg);
-      else {
+      if (!this.joinPendingRestart(identity, msg)) {
         const entry = { pending: error, deliveries: new Set([msg]), saved: false };
         this.pendingRestarts.set(identity, entry);
         try {

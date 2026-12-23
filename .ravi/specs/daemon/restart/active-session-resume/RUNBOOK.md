@@ -43,3 +43,8 @@ ravi daemon logs --tail 200
 - **Resume opened Claude after Codex was last-used**: provider selection ignored `session.runtimeProvider` or the restart snapshot. Check `resumeDecision.requestedRuntimeProvider` and `_daemonRestartResume.runtimeProvider`.
 - **`Not logged in · Please run /login` on `main`**: login stub was treated as assistant transcript. It MUST be `turn.failed` / auth error and MUST NOT persist.
 
+## Paused restart transfers
+
+A publication receipt can exclude a snapshot from boot selection before pause ownership commits. Check the pending transfer directories and the matching snapshot by epoch and session key. A row in `work_pause_snapshots` means the snapshot was claimed. A `restart-refusal:` receipt in `work_pause_inputs` with state `recorded` preserves the reason and the original scoped pointer for inspection. It grants no permission to replay the request. Run pruning can leave the snapshot intact.
+
+If verification is incomplete, preserve the pointer, snapshot and binding. Restore storage availability and let the compatible runtime retry. Before downgrading, stop intake and reconcile all pending scoped transfers and paused contacts, including claimed rows, on that runtime. Do not delete a pointer or strip its destination or exclusions to force progress.

@@ -115,3 +115,10 @@
 - Inspect the carrier's own commands alongside the combined trace in all three buffered job cases.
 - Mix a closed producer with another session's held input. Expect no launch and the other input unchanged. Reject an unscoped automation pointer and a wrong destination on repeated recovery. Require both records until a correctly scoped transfer claims the snapshot.
 - Fail the held claim and bootstrap event independently. Require no delivery event, durable claim or in-memory confirmation on either failure. The next successful pull must commit all three.
+
+### Paused restart reconciliation
+
+Run `bun test src/cron/closed-run-turn-gate.test.ts -t COR-N6` in the isolated test environment. Capture a visible queue without a live owner, record publication and fail the pause transfer. Prune its run, delete or recreate the session, or change its agent. Fail the refusal write during retry and boot. Require no ACK until durable retention, one scoped receipt across redeliveries and restart, unchanged snapshot inputs, no waiting launch and no retained transport handles after settlement. Leave a missing snapshot unresolved through repeated delivery and require another group to advance.
+
+- C-N13 removes the executor from a queued snapshot after a failed transfer. Repeated recovery must keep the pointer without a claim or ACK. Restoring the verified binding must transfer the original contact once before ACK.
+- C-N14 puts a foreign contact ahead of a local contact during producer shutdown. Fail the first successor start. Require both attempts to select only the local contact, preserving the foreign object and both pending IDs through pool retry.
