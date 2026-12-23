@@ -2222,36 +2222,35 @@ export async function* createRuntimeMessageGenerator({
           thinking: session.currentThinking,
         },
       };
-      // Nothing asynchronous may separate this receipt from the first adapter pull.
-      for (const message of deliverable) {
-        const binding = message.launchPrompt?.[bootstrapBinding];
-        if (!binding && !message.boundNotes) continue;
-        binding?.onRestartYield?.();
-        if (binding?.receipt && session.currentCrashRecoveryAttemptId && session.traceRunId && message.pendingId) {
-          recordLocalInboxSystemEvent(binding.receipt, "bootstrap_yielded", {
-            sessionKey: session.sessionKey,
-            runId: session.traceRunId,
-            pendingId: message.pendingId,
-            attemptId: session.currentCrashRecoveryAttemptId,
-          });
-        }
-      }
       const claims = deliverable.flatMap((m) =>
         m.restartReceipt && !m.restartReceipt.committed ? [m.restartReceipt] : [],
       );
       try {
-        // A mixed cohort must commit its held inputs, contacts and notes together.
+        // No yield receipt or in-memory handoff may survive a failed claim.
+        const afterCommit: Array<() => void> = [];
         const transfer = () => {
           if (claims.length) dbClaimRestartHeldInputs(claims);
           for (const message of deliverable) {
+            const binding = message.launchPrompt?.[bootstrapBinding];
+            const confirm = binding?.onRestartYield?.();
+            if (confirm) afterCommit.push(confirm);
+            if (binding?.receipt && session.currentCrashRecoveryAttemptId && session.traceRunId && message.pendingId) {
+              recordLocalInboxSystemEvent(binding.receipt, "bootstrap_yielded", {
+                sessionKey: session.sessionKey,
+                runId: session.traceRunId,
+                pendingId: message.pendingId,
+                attemptId: session.currentCrashRecoveryAttemptId,
+              });
+            }
             if (message.boundNotes) transferBootstrapNotes(message.boundNotes);
           }
         };
         commitRestartContacts(deliverable, key, () => {
-          if (claims.length && deliverable.some((message) => message.boundNotes))
+          if (deliverable.some((message) => message.boundNotes || message.launchPrompt?.[bootstrapBinding]))
             getDb().transaction(transfer).immediate();
           else transfer();
         });
+        for (const confirm of afterCommit) confirm();
         for (const claim of claims) claim.committed = true;
         for (const message of deliverable) {
           delete message.unhandedAfterFailure;

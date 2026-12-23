@@ -183,3 +183,10 @@ Revalidate the original snapshot's execution, when present, through launch and i
 A failed restart claim also preserves any scheduled capacity retry, including its previous client ID, time floor and spent budget. Clear the time floor only at successful handoff. Keep ordinary held command metadata with its text for the next eligible turn trace without transferring the note's authority or duplicating its history.
 
 A failed trace preparation restores the same client identity and capacity schedule as a failed claim. If the receipt becomes unavailable during preparation, cancel that attempt as a stale restart input and prepare any remaining eligible messages again. Commit the contact claim and bound note transfer together before recording their history. Independent held commands appear in the turn trace and remain attributed only to the note in history.
+
+### Ownership at recovery boundaries
+
+- Rejecting a producer MUST preserve other owners' inputs under a shared session name, including during successor selection and retry.
+- Commit restored bootstrap yield receipts with held input claims, contact claims and bound notes. Set in-memory completion only after the transaction succeeds.
+- A retry without a verifiable destination or execution MUST retain the transfer pointer and leave the transport unacknowledged until reconciliation. A committed snapshot claim settles repeated deliveries without another transfer.
+- Store scoped pointers separately from two-field records. A rollback to a reader that cannot verify contact receipts requires draining or reconciling pending scoped transfers and paused contacts with the compatible runtime first. Never downgrade against unresolved rows or strip their evidence.

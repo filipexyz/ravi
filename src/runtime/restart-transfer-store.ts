@@ -6,8 +6,10 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 
-function directory() {
-  return join(getRaviStateDir(), "pending-restart-transfers");
+// The two-field reader rejects longer records and stops all intake on rollback.
+// Keep scoped records out of its directory, never strip their destination.
+function directory(scoped: boolean) {
+  return join(getRaviStateDir(), scoped ? "scoped-restart-transfers" : "pending-restart-transfers");
 }
 
 function filename(identity: string) {
@@ -15,7 +17,7 @@ function filename(identity: string) {
 }
 
 export function saveRestartTransfer(identity: string): void {
-  savePrivateTransfer(directory(), identity);
+  savePrivateTransfer(directory(JSON.parse(identity).length > 2), identity);
 }
 
 function savePrivateTransfer(dir: string, identity: string) {
@@ -30,11 +32,15 @@ function savePrivateTransfer(dir: string, identity: string) {
 }
 
 export function removeRestartTransfer(identity: string): void {
-  rmSync(join(directory(), filename(identity)), { force: true });
+  rmSync(join(directory(JSON.parse(identity).length > 2), filename(identity)), { force: true });
 }
 
 export function loadRestartTransfers(): [string, string, ...string[]][] {
-  const dir = directory();
+  return [...readTransfers(false), ...readTransfers(true)];
+}
+
+function readTransfers(scoped: boolean): [string, string, ...string[]][] {
+  const dir = directory(scoped);
   const files = transferFiles(dir);
   const transfers: [string, string, ...string[]][] = [];
   for (const file of files) {
@@ -42,7 +48,7 @@ export function loadRestartTransfers(): [string, string, ...string[]][] {
     const pair: unknown = JSON.parse(identity);
     if (
       !Array.isArray(pair) ||
-      pair.length < 2 ||
+      (scoped ? pair.length < 3 : pair.length !== 2) ||
       !pair.every((s) => typeof s === "string" && s.length > 0) ||
       JSON.stringify(pair) !== identity ||
       filename(identity) !== file

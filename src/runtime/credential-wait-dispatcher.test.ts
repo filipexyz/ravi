@@ -16620,8 +16620,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "terminal-credential",
         "session-dispatcher",
-        "this.retainReassignedStash(sessionName);\n    const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);",
-        "const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);",
+        "this.retainReassignedStash(sessionName);\n    const current = this.stashedMessages.get(sessionName);",
+        "const current = this.stashedMessages.get(sessionName);",
         "REV-N12 rechecks the terminal owner after waiting for credential",
         "toHaveBeenCalled",
       ],
@@ -17407,7 +17407,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "paused-wake",
         "work-pause",
-        "if (transferPausedRestartInputs(wake.restartEpoch, key, scope)) return true;",
+        'if (transferPausedRestartInputs(wake.restartEpoch, key, scope) === "retained") return true;',
         "",
         "B11 pause after publication — intake — offset -1 ms",
         "toEqual",

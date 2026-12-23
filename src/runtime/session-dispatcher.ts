@@ -4464,7 +4464,9 @@ export class RuntimeSessionDispatcher {
       binding.onRestartYield = () => {
         if (handedOff) return;
         receipt.commit();
-        handedOff = true;
+        return () => {
+          handedOff = true;
+        };
       };
       return true;
     });
@@ -4808,15 +4810,20 @@ export class RuntimeSessionDispatcher {
       ) {
         const run = runAtKey(launchKey);
         if (run?.status === "closed" && run.surface !== "headless") {
-          const contacts = this.stashedMessages
-            .get(sessionName)!
-            .filter((m) => humanInput(m.launchPrompt) && isCurrentBootstrapInput(m));
+          const stash = this.stashedMessages.get(sessionName)!;
+          const target = currentQueueOwner(sessionName);
+          const contacts = stash.filter(
+            (m) => matchesRestoredOwner(m, target) && humanInput(m.launchPrompt) && isCurrentBootstrapInput(m),
+          );
           const successor = buildStashedRestartPrompt(contacts);
           if (successor && humanInput(successor)) {
             // The producer rolls back staged atoms by object identity. Transfer
             // ownership before starting the contact, retaining pending IDs so a
             // transport retry deduplicates without moving it behind later input.
-            const queue = contacts.map((message) => ({ ...message }));
+            const selected = new Set(contacts);
+            const queue = stash.flatMap((m) =>
+              !matchesRestoredOwner(m, target) ? [m] : selected.has(m) ? [{ ...m }] : [],
+            );
             this.stashedMessages.set(sessionName, queue);
             await this.startContactSuccessor(
               sessionName,
@@ -4886,8 +4893,13 @@ export class RuntimeSessionDispatcher {
         isWorkPaused(key)
       )
         continue;
+      const target = currentQueueOwner(name);
       const contacts = queue.filter(
-        (m) => humanInput(m.launchPrompt) && isCurrentBootstrapInput(m) && !restartContactConsumed(m, key),
+        (m) =>
+          matchesRestoredOwner(m, target) &&
+          humanInput(m.launchPrompt) &&
+          isCurrentBootstrapInput(m) &&
+          !restartContactConsumed(m, key),
       );
       const prompt = buildStashedRestartPrompt(contacts);
       if (!prompt || !humanInput(prompt)) {
@@ -4896,8 +4908,10 @@ export class RuntimeSessionDispatcher {
       }
       if (!this.hasRuntimeSessionPoolSlotForStart(name, prompt)) continue;
       this.contactRetries.delete(queue);
-      this.stashedMessages.set(name, contacts);
-      void this.startContactSuccessor(name, prompt, contacts, owner).catch((error) => {
+      const selected = new Set(contacts);
+      const remaining = queue.filter((m) => !matchesRestoredOwner(m, target) || selected.has(m));
+      this.stashedMessages.set(name, remaining);
+      void this.startContactSuccessor(name, prompt, remaining, owner).catch((error) => {
         log.warn("Contact start retry failed", { sessionName: name, error });
       });
     }
@@ -5323,24 +5337,23 @@ export class RuntimeSessionDispatcher {
     } = {},
   ): Promise<void> {
     this.retainReassignedStash(sessionName);
-    const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);
-    if (current) this.stashedMessages.set(sessionName, current);
+    const current = this.stashedMessages.get(sessionName);
+    if (!current) return;
     const owner = currentQueueOwner(sessionName);
-    const stashed = current?.filter((message) => matchesRestoredOwner(message, owner));
-    if (!stashed || stashed.length === 0) {
-      // Another owner's held atoms stay where they are.
-      if (!current?.length) this.stashedMessages.delete(sessionName);
-      return;
-    }
-
     const admitted = (message: RuntimeUserMessage) =>
       acceptsRunInput(sessionKeyForWork(sessionName), message.launchPrompt);
-    const eligible = stashed.filter(admitted);
-    if (eligible.length !== stashed.length) {
-      if (eligible.length) this.stashedMessages.set(sessionName, eligible);
-      else this.stashedMessages.delete(sessionName);
-    }
-    let prompt = buildStashedRestartPrompt(eligible);
+    // A name can hold several generations. Only vet and remove this owner's atoms.
+    const stashed: RuntimeUserMessage[] = [];
+    const keep = current.filter((message) => {
+      if (!matchesRestoredOwner(message, owner)) return true;
+      if (!isCurrentBootstrapInput(message) || !admitted(message)) return false;
+      stashed.push(message);
+      return true;
+    });
+    if (!keep.length) this.stashedMessages.delete(sessionName);
+    else if (keep.length !== current.length) this.stashedMessages.set(sessionName, keep);
+    if (!stashed.length) return;
+    let prompt = buildStashedRestartPrompt(stashed);
     if (!prompt) {
       return;
     }

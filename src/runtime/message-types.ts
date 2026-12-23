@@ -305,7 +305,7 @@ export interface PromptMessage {
     parts: (string | null)[];
     refresh: (message: RuntimeUserMessage) => boolean;
   };
-  [bootstrapBinding]?: BootstrapInput & { validate?: () => void; onRestartYield?: () => void };
+  [bootstrapBinding]?: BootstrapInput & { validate?: () => void; onRestartYield?: () => undefined | (() => void) };
   /** Exact command from a direct, human-authored inbound. Never inferred from rendered text. */
   _workControl?: string;
   /** Assigned by the local consumer after admission. Never read from a transport body. */

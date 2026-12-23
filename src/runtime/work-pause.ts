@@ -550,7 +550,7 @@ export function holdPausedInput(
     const scope = owner ? [owner, ...(wake.excludePendingIds ?? [])] : [];
     try {
       if (prompt._automationChildRunId === undefined || runAtKey(key)?.id === prompt._automationChildRunId) {
-        if (transferPausedRestartInputs(wake.restartEpoch, key, scope)) return true;
+        if (transferPausedRestartInputs(wake.restartEpoch, key, scope) === "retained") return true;
       }
     } catch (cause) {
       throw new PendingRestartTransfer(wake.restartEpoch, key, cause, scope);
@@ -572,7 +572,8 @@ export class PendingRestartTransfer extends Error {
     super("Paused restart transfer awaiting storage", { cause });
   }
   retry(): void {
-    transferPausedRestartInputs(this.epoch, this.key, this.scope);
+    const result = transferPausedRestartInputs(this.epoch, this.key, this.scope);
+    if (result === "unverified") throw new Error("Paused restart transfer requires reconciliation");
   }
 }
 
@@ -586,16 +587,24 @@ export function snapshotAttempted(atom: RuntimeUserMessage, current: boolean, ha
   return current ? handedOff !== false : stashedAttempted(atom);
 }
 
-function transferPausedRestartInputs(epoch: string, key: string, [owner, ...excluded]: string[]): boolean {
+function transferPausedRestartInputs(
+  epoch: string,
+  key: string,
+  [owner, ...excluded]: string[],
+): "retained" | "transferred" | "unverified" {
   const db = getDb();
-  const retained = db
+  const result = db
     .transaction(() => {
       const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, key);
-      if (!snapshot) return;
-      if (retainReassignedSnapshot(epoch, key, snapshot.metadata)) return true;
-      if (!snapshot.pendingMessageCount) return;
+      if (!snapshot) return "unverified" as const;
+      if (retainReassignedSnapshot(epoch, key, snapshot.metadata)) return "retained" as const;
+      if (!snapshot.pendingMessageCount) return "transferred" as const;
       const run = runAtKey(key);
-      if (owner ? getUnexpiredSession(key)?.agentId !== owner : !!run) return;
+      if (owner ? getUnexpiredSession(key)?.agentId !== owner : !!run) return "unverified" as const;
+      const session = db
+        .query("SELECT coalesce(name,session_key) AS name, created_at FROM sessions WHERE session_key=?")
+        .get(key) as { name: string; created_at: number } | null;
+      if (!session) return "unverified" as const;
       const recorded = snapshot.metadata?.automationChildRunId;
       if (run || recorded !== undefined || snapshot.metadata?.humanContinuation === true) {
         if (
@@ -603,18 +612,14 @@ function transferPausedRestartInputs(epoch: string, key: string, [owner, ...excl
           run.surface === "headless" ||
           (recorded === undefined ? snapshot.metadata?.humanContinuation !== true : recorded !== run.id)
         )
-          return;
+          return "unverified" as const;
         // A boot pass may already own the snapshot. Roll back the marker together with the per-input claims.
         if (
           !db.query("INSERT OR IGNORE INTO work_pause_snapshots(restart_epoch,session_key) VALUES(?,?)").run(epoch, key)
             .changes
         )
-          return;
+          return "retained" as const;
       }
-      const session = db
-        .query("SELECT coalesce(name,session_key) AS name, created_at FROM sessions WHERE session_key=?")
-        .get(key) as { name: string; created_at: number } | null;
-      if (!session) return;
       const current = snapshot.metadata?.currentTurnPendingIds;
       const active = new Set(Array.isArray(current) ? current : []);
       for (const raw of dbGetDaemonRestartPendingMessages(epoch, key)) {
@@ -667,7 +672,7 @@ function transferPausedRestartInputs(epoch: string, key: string, [owner, ...excl
       }
     })
     .immediate();
-  return retained === true;
+  return result ?? "transferred";
 }
 
 // Call under the same write transaction as storeInput. Transferring

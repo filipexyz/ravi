@@ -4,7 +4,7 @@
 // the close, a stash an earlier abort left, a notice still in the debounce buffer, the restart snapshot) starts
 // nothing. Open runs and other sessions keep their queue and are resumed by a restart as before.
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { getOrCreateSession, renameSessionName, resolveSession } from "../router/sessions.js";
+import { getOrCreateSession, getSession, renameSessionName, resolveSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import type { RuntimeCrashRecoveryCoordinator } from "../runtime/crash-recovery.js";
 import type { RuntimeHostStreamingSession } from "../runtime/host-session.js";
@@ -129,9 +129,13 @@ function jobNotice(text: string) {
 }
 
 /** A run's live runtime still finishing its last turn, with job notices queued behind it. */
-function busyRunSession(overrides: Partial<RuntimeHostStreamingSession> = {}): RuntimeHostStreamingSession {
+function busyRunSession(
+  overrides: Partial<RuntimeHostStreamingSession> & { sessionKey: string },
+): RuntimeHostStreamingSession {
+  const owner = getSession(overrides.sessionKey)!;
   return {
-    sessionKey: "agent:main:cron:job:run:closed",
+    sessionCreatedAt: owner.createdAt,
+    sessionAgentId: owner.agentId,
     agentId: "main",
     queryHandle: { provider: "claude", events: (async function* () {})(), interrupt: async () => {} },
     abortController: new AbortController(),
@@ -1590,8 +1594,8 @@ describe("admission follows execution identity through asynchronous boundaries",
             expect(emittedEvents.some(({ data }) => data.type === "turn.failed")).toBe(false);
             expect(starts).not.toHaveBeenCalled();
             // #1503 keeps the delivery pending and retries the snapshot itself.
-            // The original ACK follows the committed transfer. A transport copy
-            // then records its own wake receipt without transferring twice.
+            // The snapshot claim is durable before the original ACK. Later copies
+            // see that claim and skip the envelope as well as the transfer.
             subscription.retryPendingRestarts();
           }
           await dispatch(undefined, 1, observe);
@@ -1609,7 +1613,9 @@ describe("admission follows execution identity through asynchronous boundaries",
             ],
           };
           const retried = { ...committed, receipt: false, rows: committed.rows.slice(0, -1) };
-          expect(observed).toEqual([...(failure ? [retried] : []), committed, committed]);
+          // Normal admission writes a wake receipt. A transfer-only retry owns
+          // no envelope and all three ACKs must see the same committed rows.
+          expect(observed).toEqual(failure ? [retried, retried, retried] : [committed, committed]);
           expect(starts).not.toHaveBeenCalled();
         } else dispatcher.stopPausedWork([key]);
         expect(ids()).toEqual([]);
@@ -1759,6 +1765,105 @@ describe("admission follows execution identity through asynchronous boundaries",
       [false],
     );
     expect(starts).not.toHaveBeenCalled();
+  });
+
+  it("keeps another owner's stash when the only local producer closes", async () => {
+    const run = fixture("stash-foreign", true);
+    const { dispatcher, starts } = observeStarts();
+    const foreign = {
+      ...createQueuedRuntimeUserMessage({ prompt: "another conversation", source: person }),
+      restoredFor: { sessionKey: "another-session", agentId: "main" },
+    };
+    const stale = createQueuedRuntimeUserMessage({ prompt: "stale", _automationChildRunId: run.id });
+    await closeChildRun(run, null);
+    dispatcher.stashedMessages.set(run.childSessionName, [foreign, stale]);
+    await dispatcher["restartStashedSession"](run.childSessionName, "provider_change");
+    expect(starts).not.toHaveBeenCalled();
+    expect(dispatcher.stashedMessages.get(run.childSessionName)).toEqual([foreign]);
+  });
+
+  it("keeps unverified transfer pointers through repeated recovery until a proven transfer settles them", async () => {
+    const { run, snapshot, subscription } = await mixedContactWake("unverified-retry");
+    const { saveRestartTransfer, loadRestartTransfers } = await import("../runtime/restart-transfer-store.js");
+    const { applyWorkControl } = await import("../runtime/work-pause.js");
+    const { getDb } = await import("../router/router-db.js");
+    const key = run.childSessionKey;
+    applyWorkControl(key, "owner", "pause", "!pause");
+    const pair: [string, string] = [snapshot.restartEpoch, key];
+    const wrong: [string, string, string] = [...pair, "other"];
+    saveRestartTransfer(JSON.stringify(pair));
+    saveRestartTransfer(JSON.stringify(wrong));
+    subscription.recoverPendingRestarts();
+    subscription.retryPendingRestarts();
+    expect(loadRestartTransfers()).toEqual([pair, wrong]);
+    expect(getDb().query("SELECT 1 FROM work_pause_snapshots WHERE session_key=?").get(key)).toBeNull();
+    expect(getDb().query("SELECT 1 FROM work_pause_inputs WHERE session_key=?").get(key)).toBeNull();
+    saveRestartTransfer(JSON.stringify([...pair, "main"]));
+    subscription.recoverPendingRestarts();
+    subscription.retryPendingRestarts();
+    expect(loadRestartTransfers()).toEqual([]);
+    expect(getDb().query("SELECT 1 FROM work_pause_snapshots WHERE session_key=?").get(key)).not.toBeNull();
+    expect(
+      getDb().query("SELECT 1 FROM work_pause_inputs WHERE session_key=? AND state='waiting'").all(key),
+    ).toHaveLength(1);
+  });
+
+  it("rolls back bootstrap delivery with a held claim and only confirms on a successful pull", async () => {
+    const { run, name, snapshot, contact } = await mixedContactWake("atomic-held-yield");
+    const { getDb, dbRestartHeldInputClaimed } = await import("../router/router-db.js");
+    const { bootstrapBinding } = await import("../runtime/message-types.js");
+    const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
+    const { upsertLocalInboxItem } = await import("../inbox/local-db.js");
+    const { restartInputReceipt } = await import("../runtime/start-admission-inbox.js");
+    const key = run.childSessionKey;
+    const root = upsertLocalInboxItem({ sourceDomain: "system", sourceType: "test", sourceId: key, dedupeKey: key })
+      .item.id;
+    const claim = { epoch: snapshot.restartEpoch, key, id: contact.pendingId!, committed: false };
+    const receipt = restartInputReceipt(root, key, claim.epoch, claim.id);
+    const confirmed = mock(() => {});
+    const queued = createQueuedRuntimeUserMessage({
+      prompt: "restored input",
+      [bootstrapBinding]: {
+        original: { prompt: "restored input" },
+        dependency: root,
+        onRestartYield: () => {
+          receipt.commit();
+          return confirmed;
+        },
+      },
+    });
+    queued.pendingId = claim.id;
+    queued.restartReceipt = claim;
+    const pull = () =>
+      createRuntimeMessageGenerator({
+        sessionName: name,
+        session: busyRunSession({ sessionKey: key, pendingMessages: [queued], turnActive: false }),
+        stashedMessages: new Map(),
+        traceTurnStart: async () => undefined,
+      });
+    for (const table of [
+      "UPDATE OF metadata_json ON daemon_restart_session_snapshots",
+      "INSERT ON inbox_item_events",
+    ]) {
+      getDb().exec(
+        `CREATE TEMP TRIGGER abort_handoff BEFORE ${table} BEGIN SELECT RAISE(ABORT, 'synthetic yield failed'); END`,
+      );
+      try {
+        await expect(pull().next()).rejects.toThrow("synthetic yield failed");
+      } finally {
+        getDb().exec("DROP TRIGGER abort_handoff");
+      }
+      expect(dbRestartHeldInputClaimed(claim)).toBe(false);
+      expect(receipt.delivered()).toBe(false);
+      expect(confirmed).not.toHaveBeenCalled();
+      expect(claim.committed).toBe(false);
+    }
+    const generator = pull();
+    expect((await generator.next()).done).toBe(false);
+    expect(receipt.delivered()).toBe(true);
+    expect(dbRestartHeldInputClaimed(claim)).toBe(true);
+    expect(confirmed).toHaveBeenCalledTimes(1);
+    await generator.return(undefined);
   });
 
   it("planned restart keeps the excluded input out of a paused transfer through retry and ACK", async () => {
@@ -2443,6 +2548,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         });
         dispatcher.streamingSessions.set(run.childSessionName, session);
         const [snapshot] = capture(dispatcher, "task-turn");
+        expect(snapshot?.metadata?.automationChildRunId).toBe(run.id);
         expect(snapshot?.metadata?.activeHumanTurn === true).toBe(inherited);
         await closeChildRun(run, null);
         expect(
