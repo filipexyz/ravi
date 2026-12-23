@@ -19,6 +19,8 @@ import { prepareSlackAutomaticTerminalManifest } from "../channels/slack/automat
 import { renderSlackBackendOutput } from "../channels/slack/driver.js";
 import { backfillProviderSessionId, getRecentHistory, saveMessage } from "../db.js";
 import { executeWrite } from "../db/write-retry.js";
+import { expectCronDelivery } from "../cron/run-db.js";
+import type { CronDeliveryIssue } from "../cron/turn-outcome.js";
 import { getDb } from "../router/router-db.js";
 import { isCommentaryMetadata, isFinalAssistantMessage, type UtteranceClass } from "./utterance-class.js";
 import { HEARTBEAT_OK } from "../heartbeat/index.js";
@@ -1738,6 +1740,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       });
       return { kind: "suppressed" };
     }
+    // The main session can have an unrelated attached chat or a previous turn's target.
+    if (streaming.currentTurnAuthority?._cronReplyMissing) {
+      return { kind: streaming.agentMode === "sentinel" ? "suppressed" : "unresolved" };
+    }
     if (streaming.currentReplyTarget) {
       return { kind: "target", target: streaming.currentReplyTarget };
     }
@@ -2253,9 +2259,21 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     await safeEmit(`ravi.session.${sessionName}.${legacyEventTopicSuffix}`, augmented);
   };
 
+  // An unregistered response has no gateway receipt. Carry the loss on both
+  // logical terminal paths, scoped to the admission even when the host is reused.
+  let cronIssue: { runId: string; reason: CronDeliveryIssue } | undefined;
+  const noteCronIssue = (runId: string, reason: CronDeliveryIssue) => {
+    if (cronIssue?.runId !== runId || cronIssue.reason !== "missing_target") cronIssue = { runId, reason };
+  };
+
   const emitRuntimeEvent = async (event: Record<string, unknown>) => {
+    let deliveryIssue: CronDeliveryIssue | undefined;
     if (event.type === "turn.complete" || event.type === "turn.failed" || event.type === "turn.interrupted") {
       streaming.runtimeTerminalSseEmitted = true;
+      if (cronIssue && cronIssue.runId === streaming.currentTurnProvenance?.cronRunId) {
+        deliveryIssue = cronIssue.reason;
+        if (event.turnReplayed !== true) cronIssue = undefined;
+      }
       // A physical failure can be hidden by a retry. Record only a logical
       // terminal, before best-effort transport, against its winning attempt.
       const terminal = streaming.currentCrashRecoveryTerminal;
@@ -2272,12 +2290,13 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           eventGroup: "turn",
           status: event.type.slice(5),
           timestamp: terminal.completedAt,
-          payloadJson: { attemptId: terminal.attemptId },
+          payloadJson: { attemptId: terminal.attemptId, ...(deliveryIssue ? { deliveryIssue } : {}) },
         });
       }
     }
     const augmented = {
       ...event,
+      ...(deliveryIssue ? { _cronDeliveryIssue: deliveryIssue } : {}),
       ...(streaming.currentBridgeTurnId ? { _bridgeTurnId: streaming.currentBridgeTurnId } : {}),
       // The waiting producers whose prompts this physical turn carries (voice door ownership).
       _correlationIds: streaming.currentTurnCorrelationIds ?? [],
@@ -3196,7 +3215,18 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       clearPendingGeneratedMedia();
       return;
     }
+    const provenance = streaming.currentTurnProvenance;
+    const delivery =
+      (assistantReply || mediaParts.length > 0) &&
+      provenance?.origin === "cron" &&
+      provenance.cronRunId &&
+      provenance.automationId?.startsWith("cron:")
+        ? { runId: provenance.cronRunId, jobId: provenance.automationId.slice(5) }
+        : undefined;
     if (chatTarget.kind === "unresolved") {
+      if (delivery && (streaming.currentSource || streaming.currentTurnAuthority?._cronReplyExpected)) {
+        noteCronIssue(delivery.runId, "missing_target");
+      }
       log.warn("Response target unresolved — dropping emit", {
         sessionName,
         source: "unresolved",
@@ -3229,7 +3259,17 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       targetSource: resolvedSource,
       channelBackendOwnsText,
     });
+    let tracked = false;
+    if (resolvedTarget && delivery) {
+      try {
+        tracked = expectCronDelivery(delivery, sessionName, emitId);
+      } catch (error) {
+        log.warn("Cron delivery registration failed, publishing once without tracking", { error, emitId });
+      }
+      if (!tracked) noteCronIssue(delivery.runId, "unconfirmed");
+    }
     await nats.emit(`ravi.session.${sessionName}.response`, {
+      ...(tracked ? { _cronDelivery: delivery } : {}),
       traceTurnId,
       response: responseText,
       ...(content ? { content } : {}),
@@ -3666,6 +3706,16 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               : undefined;
       if (receivedTerminalStatus) {
         clearProviderInactivityWatch();
+        // Closing the physical attempt releases its binding. Fence queued media
+        // while it is still live, but only publish after completion wins.
+        if (
+          receivedTerminalStatus === "complete" &&
+          !streaming.currentCrashRecoveryTerminal &&
+          !streaming.interrupted &&
+          pendingGeneratedMedia.length > 0
+        ) {
+          markCurrentTurnAttemptSafety({ materializedOutput: true });
+        }
         const terminal = terminalizeCurrentCrashRecoveryAttempt(receivedTerminalStatus);
         if (!terminal) {
           log.warn("Ignoring provider terminal event after crash recovery ownership loss", {
@@ -3816,6 +3866,15 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       }
 
       try {
+        // Media with no assistant text would otherwise be emitted after cron consumed the terminal.
+        if (
+          event.type === "turn.complete" &&
+          streaming.currentTurnProvenance?.cronRunId &&
+          !streaming.interrupted &&
+          pendingGeneratedMedia.length > 0
+        ) {
+          await emitResponse("", event.metadata);
+        }
         // Cron consumes both this live event and its durable receipt. Wait for
         // the post-interruption queue decision before producing either one.
         if (event.type !== "turn.failed" && event.type !== "assistant.message" && !emitDirectCronInterruption) {
@@ -4695,7 +4754,6 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         }
 
         if (!streaming.interrupted && pendingGeneratedMedia.length > 0) {
-          markCurrentTurnAttemptSafety({ materializedOutput: true });
           await emitResponse("", event.metadata);
         }
 

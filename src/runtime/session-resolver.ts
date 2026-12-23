@@ -1,3 +1,4 @@
+import { getUnexpiredSession } from "../router/sessions.js";
 import { chosenThreadChildAgentId } from "../threads/child-agent.js";
 import { configStore } from "../config-store.js";
 import { DecisionError, DecisionDispatchRejectedError } from "../decisions/model.js";
@@ -195,6 +196,27 @@ export function resolveRuntimeSession(options: {
   };
 }
 
+/** Reusable names are routing hints. Never create or reassign a row to admit a replay. */
+export function restartDestinationMatches(
+  name: string,
+  prompt: RuntimeLaunchPrompt,
+  entry = getSessionByName(name),
+): boolean {
+  const meta = prompt._daemonRestartResume;
+  if (!meta) return true;
+  const owner = meta.destinationAgentId ?? meta.reservationOwner ?? prompt._agentId;
+  return Boolean(
+    owner &&
+      meta.sessionKey &&
+      entry?.name === name &&
+      entry.sessionKey === meta.sessionKey &&
+      entry.agentId === owner &&
+      (!meta.reservationOwner || meta.reservationOwner === owner) &&
+      (!prompt._agentId || prompt._agentId === owner) &&
+      getUnexpiredSession(meta.sessionKey)?.agentId === owner,
+  );
+}
+
 export function resolveRuntimeSessionIdentity(options: {
   sessionName: string;
   prompt: RuntimeLaunchPrompt;
@@ -203,6 +225,11 @@ export function resolveRuntimeSessionIdentity(options: {
   const sessionEntry = getSessionByName(options.sessionName);
   assertRecoveryTarget(options.prompt, options.sessionName, sessionEntry?.sessionKey);
   assertThreadAttentionSession(options.prompt, sessionEntry);
+  if (
+    options.prompt._daemonRestartResume &&
+    !restartDestinationMatches(options.sessionName, options.prompt, sessionEntry)
+  )
+    throw new Error("Restart destination changed before runtime launch");
   // Dispatch preflight can await I/O. A renamed/replaced session must not inherit its queued answer.
   if (
     options.prompt._decisionDeliveryId &&
@@ -250,6 +277,8 @@ export function resolveRuntimeSessionIdentity(options: {
     return null;
   }
 
+  if (options.prompt._daemonRestartResume && agent.id !== sessionEntry?.agentId)
+    throw new Error("Restart executor unavailable before runtime launch");
   const agentCwd = expandHome(agent.cwd);
   let session: SessionEntry;
   if (sessionEntry && sessionEntry.agentId !== agentId) {

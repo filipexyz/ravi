@@ -86,6 +86,64 @@ describe("owner notice of a lost Console login", () => {
     expect(sent[1]).toContain("de volta");
   });
 
+  test("a record of an unfinished renewal for an account that is no longer the saved one ends without a notice", async () => {
+    const unfinished = {
+      ...lost,
+      id: "2026-12-02T19:00:00.000Z:CONSOLE_REQUEST_TIMEOUT",
+      code: "CONSOLE_REQUEST_TIMEOUT",
+    };
+    const sent: string[] = [];
+    let cleared = 0;
+    let started = 0;
+    const input = {
+      execute: true,
+      readLost: () => unfinished,
+      // Another account (user-2) is the saved login now: nobody is sent to approve user-1.
+      readSaved: () => ({ user: { id: "user-2" } }),
+      clearLost: (stale: CloudLoginLost) => {
+        // Only the episode the sweep read is ended (the real default is `clearCloudLoginLostIf` on this id).
+        expect(stale.id).toBe(unfinished.id);
+        cleared += 1;
+      },
+      startRelogin: async () => {
+        started += 1;
+        return relogin(new Promise<ChatReloginOutcome>(() => {}));
+      },
+      notifyOwner: async (text: string) => {
+        sent.push(text);
+        return true;
+      },
+    };
+    expect(await runCloudLoginOwnerAlert(input)).toMatchObject({ notified: false, skipped: "stale" });
+    expect(cleared).toBe(1);
+    expect(started).toBe(0);
+    expect(sent).toHaveLength(0);
+
+    // The same account saved: the notice goes out, with the text of an unfinished renewal.
+    expect(await runCloudLoginOwnerAlert({ ...input, readSaved: () => ({ user: { id: "user-1" } }) })).toMatchObject({
+      notified: true,
+      withLink: true,
+    });
+    expect(sent[0]).toContain("não terminou");
+
+    // A refusal that deleted its login keeps its notice even when another account is the saved one now.
+    resetCloudLoginOwnerAlertForTests();
+    const refused = { ...lost, id: "2026-12-02T19:30:00.000Z:AUTH_EXPIRED" };
+    const refusedSent: string[] = [];
+    expect(
+      await runCloudLoginOwnerAlert({
+        ...input,
+        readLost: () => refused,
+        readSaved: () => ({ user: { id: "user-2" } }),
+        notifyOwner: async (text: string) => {
+          refusedSent.push(text);
+          return true;
+        },
+      }),
+    ).toMatchObject({ notified: true });
+    expect(refusedSent).toHaveLength(1);
+  });
+
   test("a link approved by another account changes nothing and a new link goes out an hour later", async () => {
     const sent: string[] = [];
     const now = Date.now();

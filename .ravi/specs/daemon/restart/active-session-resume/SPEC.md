@@ -60,7 +60,7 @@ A session MUST NOT be eligible when all of the following are true:
 
 ## Event Contract
 
-- Daemon boot MUST emit a restart resume event to every eligible session.
+- Daemon boot MUST emit a restart resume event to every eligible session. On a paired forward update the narrower eligibility rules in `daemon/restart/crash-recovery` apply. A planned skip MUST NOT be counted as delivery or suppress the separate lost-background-task check.
 - The event MUST be delivered as a session input, not as a direct channel output.
 - The event MUST be persisted in session history/trace like other system commands.
 - The event MUST include restart reason/message when available.
@@ -75,7 +75,7 @@ A session MUST NOT be eligible when all of the following are true:
 - Ravi MUST record restart resume delivery per `(restart_epoch, session_key)`.
 - The delivery record MUST reflect what was actually published: `resume` for a continue/pending-only resume, `notice` for a restart notice whose resume was fenced by `daemon/restart/crash-recovery`. A skipped session or a failed publication MUST NOT be recorded as delivered.
 - Re-running boot hooks for the same restart epoch MUST NOT duplicate resume events.
-- If delivery fails transiently before the event is persisted, Ravi MAY retry within the same restart resume window.
+- Check the live name, agent and session expiry immediately before each snapshot submission. Only a proven pre-send refusal permits a new submission within the original restart window. The reservation for an ordinary snapshot or caller notice binds the matching leased orphan by attempt ID across restart epochs, including a caller without a snapshot. A completed approval hold with no publication leaves the independent queue eligible after release. Pending acceptance blocks a competing submission and cannot establish delivery. Reconcile its ACK or dispatcher admission without resubmitting.
 - If the daemon restarts again, the new restart epoch MAY emit a new event only for sessions still eligible under the new 1h window.
 
 ## Stop Snapshot Requirements
@@ -83,6 +83,8 @@ A session MUST NOT be eligible when all of the following are true:
 The host MUST bind the session key, creation time and persisted agent at launch, separately from the actual executor. A missing agent in configuration can leave a session running on its default executor. If the persisted identity and that fallback are unchanged, the handle remains eligible. A missing binding, deleted owner or different generation MUST exclude the handle before aggregation. Record only the reason and queue count in the diagnostic. An agent change MUST NOT carry over the old turn, caller, context or authority. A recycled name MUST NOT inherit its source, caller, pending work or continuation. After a rename within the same generation, only independently bound, movable inputs may follow the original key. Only the handle registered under the current name may supply live turn metadata.
 
 Live retirement and restart capture MUST use the same rule on agent change. A key and generation identify the session. They grant no authority to transfer an input. Never transfer the old turn, caller context, approvals, notes or reply target. An input already handed off, replayed or committed MUST NOT run again. Classify folded parts independently within an unattempted group. Retain a proven unsent preparation even if its client ID has already been allocated.
+
+The snapshot, restart destination and publication reservation MUST name the persisted session agent. A fallback executor identifies the running handle only. The host MUST compare restored queue targets with the persisted agent and revalidate the separate executor binding before publication and on consumption. Routing a wake to an unavailable agent MUST NOT authorize a new fallback launch. A change of default executor while that agent is absent still requires retention.
 
 The queue belongs to the persisted agent and executor at launch. Check that binding on live retirement, before building or pulling a stash, when saving it, before publishing a restart event and again on restore. If the executor changes after publication, consume the wake without replaying the previous turn or storing its envelope during a pause. Reverting configuration MUST NOT reopen an epoch already retained. A change of agent MUST leave only a local, non-executable record for each unsent input under its original owner. This applies even to a previously admitted task. Neither a pause release, a second boot nor a matching new admission may promote the old record. A new request goes through ordinary authorization with its own receipt, even when its text is identical.
 

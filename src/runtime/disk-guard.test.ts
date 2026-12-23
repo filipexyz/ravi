@@ -119,6 +119,49 @@ describe("heavy commands under a critical disk", () => {
     expect(findHeavyDiskCommand("echo 'bun install'")).toBeNull();
   });
 
+  it("sees through the documented test supervisor with the same result as the direct command", () => {
+    const supervisor = "python3 scripts/supervise-tests.py";
+    for (const direct of [
+      "bun test src/x",
+      "bun --no-env-file test src/x",
+      "bun test --timeout 20000 --preload ./p.ts src/x",
+      "bun run test",
+      "bun install",
+    ]) {
+      expect(findHeavyDiskCommand(`${supervisor} ${direct}`)).toBe(findHeavyDiskCommand(direct));
+      expect(findHeavyDiskCommand(`${supervisor} ${direct}`)).not.toBeNull();
+    }
+    expect(findHeavyDiskCommand(`${supervisor} bun test src/x`)).toBe("bun test");
+    expect(findHeavyDiskCommand(`${supervisor} bun --no-env-file test src/x`)).toBe("bun test");
+    expect(findHeavyDiskCommand("cd /r && python3 /r/scripts/supervise-tests.py bun test src/x 2>&1 | tail")).toBe(
+      "bun test",
+    );
+    expect(findHeavyDiskCommand("nice -n 10 python3.12 -I scripts/supervise-tests.py bun test src/x")).toBe("bun test");
+    expect(findHeavyDiskCommand(`FOO=1 timeout 300 ${supervisor} bun test src/x`)).toBe("bun test");
+    expect(
+      evaluateHeavyDiskCommand(`${supervisor} bun test src/x`, { headroom: () => headroom(226 * 1024 ** 2) })?.heavy,
+    ).toBe("bun test");
+    expect(evaluateHeavyDiskCommand(`${supervisor} bun test src/x`, { headroom: () => headroom(10 * GIB) })).toBeNull();
+  });
+
+  it("does not generalize past the supervisor: python and other scripts stay unclassified", () => {
+    expect(findHeavyDiskCommand("python3 scripts/other.py bun test src/x")).toBeNull();
+    expect(findHeavyDiskCommand("python3 -c 'print(1)' bun test")).toBeNull();
+    expect(findHeavyDiskCommand("python3 -m supervise-tests bun test")).toBeNull();
+    expect(findHeavyDiskCommand("python3 -X dev scripts/supervise-tests.py bun test")).toBeNull();
+    expect(findHeavyDiskCommand("python3 scripts/supervise-tests.py.bak bun test")).toBeNull();
+    expect(findHeavyDiskCommand("python scripts/supervise-tests.py bun test")).toBeNull();
+    expect(findHeavyDiskCommand("echo python3 scripts/supervise-tests.py bun test")).toBeNull();
+    expect(findHeavyDiskCommand("python3 scripts/supervise-tests.py")).toBeNull();
+    // Light commands under the supervisor stay light, like the direct command.
+    expect(findHeavyDiskCommand("python3 scripts/supervise-tests.py bun --version")).toBeNull();
+    expect(findHeavyDiskCommand("python3 scripts/supervise-tests.py bun run lint")).toBeNull();
+    expect(findHeavyDiskCommand("python3 scripts/supervise-tests.py ls")).toBeNull();
+    expect(findHeavyDiskCommand("python3 scripts/check-test-supervisor.py")).toBeNull();
+    // Quoted text is not a command.
+    expect(findHeavyDiskCommand("echo 'python3 scripts/supervise-tests.py bun test'")).toBeNull();
+  });
+
   it("refuses a heavy command only when the disk is critical", () => {
     const refusal = evaluateHeavyDiskCommand("bun install", { headroom: () => headroom(226 * 1024 ** 2) });
     expect(refusal?.heavy).toBe("bun install");

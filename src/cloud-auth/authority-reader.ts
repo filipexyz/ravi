@@ -21,10 +21,18 @@ import {
   type AuthorityDocument,
 } from "./authority-document.js";
 import { writeAuthorityStatus } from "./authority-status.js";
-import { ConsoleApiClient, refreshCredentialsForStore } from "./client.js";
+import { ConsoleApiClient, RENEWAL_NOT_WRITTEN, refreshCredentialsForStore } from "./client.js";
 import { isCloudAuthError } from "./errors.js";
 import { writeUserOnlyFile } from "./secret-backends.js";
-import { deleteCloudCredentials, getCloudAuthDir, readCloudCredentials, writeCloudCredentials } from "./storage.js";
+import {
+  deleteCloudCredentials,
+  deleteCloudCredentialsIfHolding,
+  getCloudAuthDir,
+  readCloudCredentials,
+  WRITE_NOT_STORED,
+  type WriteCloudCredentialsOptions,
+  writeCloudCredentials,
+} from "./storage.js";
 import type { CloudCredentials } from "./types.js";
 
 const log = logger.child("cloud-auth:authority");
@@ -44,12 +52,23 @@ const READABLE_STORED_FORMATS: readonly unknown[] = [1, 2];
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
+/** The saved login is not the one this session renewed any more: the renewal is dropped, nothing is written over it. */
+class RenewalNoLongerActive extends Error {
+  constructor() {
+    super("The active login changed; the renewal was not written.");
+  }
+}
+
 export type AuthorityReaderDeps = {
   env?: NodeJS.ProcessEnv;
   now?: () => number;
   fetch?: FetchLike;
   readCredentials?: (env: NodeJS.ProcessEnv) => CloudCredentials | null;
-  writeCredentials?: (credentials: CloudCredentials, env: NodeJS.ProcessEnv) => void;
+  writeCredentials?: (
+    credentials: CloudCredentials,
+    env: NodeJS.ProcessEnv,
+    options?: WriteCloudCredentialsOptions,
+  ) => void;
   deleteCredentials?: (env: NodeJS.ProcessEnv) => void;
   firstReadDelayMs?: number;
   stopWaitMs?: number;
@@ -314,12 +333,36 @@ export class AuthorityDocumentReader {
     const refreshed = await refreshCredentialsForStore({
       client,
       credentials,
-      write: (next) => {
-        if (stillActive()) (this.deps.writeCredentials ?? writeCloudCredentials)(next, this.env);
+      write: (next, _env, options) => {
+        // The login this renewal belongs to is not the active one any more: nothing is written over the active one, and the
+        // renewal helper is told so it keeps the renewal (and the mark of the consumed token) instead of clearing them.
+        if (!stillActive()) return RENEWAL_NOT_WRITTEN;
+        // The look at the active login is made again INSIDE the store lock, right before the write (and after the check the
+        // renewal itself asked for): a logout or a login to another account that lands in between is never written over.
+        try {
+          const answer: unknown = (this.deps.writeCredentials ?? writeCloudCredentials)(next, this.env, {
+            ...options,
+            validate: () => {
+              options?.validate?.();
+              if (!stillActive()) throw new RenewalNoLongerActive();
+            },
+          });
+          // A writer that judged the renewal under its lock and stored nothing (the slot holds another login) says so: the
+          // renewal is kept, never taken for stored.
+          return answer === WRITE_NOT_STORED ? RENEWAL_NOT_WRITTEN : undefined;
+        } catch (error) {
+          if (!(error instanceof RenewalNoLongerActive)) throw error;
+          return RENEWAL_NOT_WRITTEN;
+        }
       },
       delete: () => {
         if (stillActive()) (this.deps.deleteCredentials ?? deleteCloudCredentials)(this.env);
       },
+      // The removal after a refusal is decided inside the store's lock by the refused token, not by a look before it. (A
+      // stand-in store of the tests keeps its own `delete`.)
+      ...(this.deps.deleteCredentials
+        ? {}
+        : { deleteIfHolding: (token) => deleteCloudCredentialsIfHolding(token, this.env) }),
     });
     return call(refreshed.accessToken);
   }

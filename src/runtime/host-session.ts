@@ -79,7 +79,23 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   /** Original launch envelope used to recreate session metadata after an interrupt restart. */
   launchPrompt?: RuntimeLaunchPrompt;
   pendingId?: string;
+  /** Keep the safe input of a previous physical turn separate from later arrivals. */
+  updateCohortEpoch?: string;
+  /** Preserved when a provider change or credential wait moves the queue again. */
+  restoredFor?: { sessionKey: string; agentId: string };
   queuedAt?: number;
+  /** Held for a runtime credential. Expires at `queuedAt` plus the retained-request TTL until consumed. */
+  credentialHeld?: true;
+  /**
+   * Instant a confirmed restart admission judged this credential hold short of its
+   * deadline. Only the immediate start that admission began may rely on it, for a few
+   * minutes; a task deferral or a new credential wait clears it.
+   */
+  credentialAdmittedAt?: number;
+  /** Restart epoch whose envelope restored this held input; lets any later drop give its task report back. */
+  restoredRestartEpoch?: string;
+  /** Earlier restart epochs that restored this held input before the current one (B26.3). */
+  earlierRestartEpochs?: string[];
   /** Keep this supplement ahead of later arrivals through provider selection and restart. */
   retainedSupplement?: true;
   /** Trusted restart snapshot only. The transport never supplies queue atoms. */
@@ -487,8 +503,10 @@ export function stashPendingRuntimeMessages(
 
   const keptTurnIds = keepSupersededTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
   const replayedTurnIds = replaySilentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
-  stashedMessages.set(
+  stashForOwner(
+    stashedMessages,
     sessionName,
+    session,
     bindStashedCopies(session, [
       ...owedActive,
       ...replayableMessages.flatMap((message) => {
@@ -568,7 +586,7 @@ export function stashCurrentTurnRuntimeMessages(
     return 0;
   }
 
-  stashedMessages.set(sessionName, bindStashedCopies(session, messages));
+  stashForOwner(stashedMessages, sessionName, session, bindStashedCopies(session, messages));
   return messages.length;
 }
 
@@ -617,6 +635,64 @@ function cloneRuntimeMessageForStash(
     ...message,
     ...(reconcile ? { replay: true, terminalReplayAllowed } : {}),
   };
+}
+
+export type RuntimeQueueOwner = Pick<RuntimeHostStreamingSession, "sessionKey" | "agentId" | "sessionAgentId">;
+
+/** Queue ownership follows the persisted agent. Only a live handle also carries a distinct executor. */
+export function queueAgentOf(owner: Pick<RuntimeQueueOwner, "agentId" | "sessionAgentId">): string {
+  return owner.sessionAgentId ?? owner.agentId;
+}
+
+/** A name can be reused while a previous owner's credential hold is still resident. */
+export function takeOwnedStash(
+  stash: Map<string, RuntimeUserMessage[]>,
+  name: string,
+  owner: RuntimeQueueOwner | null,
+) {
+  const all = stash.get(name) ?? [];
+  const eligible = all.filter((message) => matchesRestoredOwner(message, owner));
+  const remaining = all.filter((message) => !matchesRestoredOwner(message, owner));
+  if (remaining.length) stash.set(name, remaining);
+  else stash.delete(name);
+  return eligible;
+}
+
+function stashForOwner(
+  stash: Map<string, RuntimeUserMessage[]>,
+  name: string,
+  session: RuntimeQueueOwner,
+  messages: RuntimeUserMessage[],
+) {
+  const owner = { sessionKey: session.sessionKey, agentId: queueAgentOf(session) };
+  const foreign = (stash.get(name) ?? []).filter((message) => !matchesRestoredOwner(message, owner));
+  stash.set(name, [
+    ...foreign,
+    ...messages.map((message) => ({ ...message, restoredFor: message.restoredFor ?? owner })),
+  ]);
+}
+
+/** The restarts a held hold was restored for: the current one and the earlier ones it kept (B26.3). */
+export function restoredRestartEpochs(message: RuntimeUserMessage): string[] {
+  return [message.restoredRestartEpoch, ...(message.earlierRestartEpochs ?? [])].filter((e): e is string => Boolean(e));
+}
+
+/**
+ * Every restart epoch a queued input still owes: the restarts that restored it (held or ordinary) and, for a composed
+ * atom, those of each folded part. The boot and the dispatcher judge the same inputs with this one rule (COR-N2).
+ */
+export function restartEpochsOwedBy(message: RuntimeUserMessage): string[] {
+  return [...restartEpochsOfInput(message), ...(message.foldedFrom ?? []).flatMap(restartEpochsOfInput)];
+}
+
+/** The restart epochs one input owes by itself, without the parts folded into it. */
+export function restartEpochsOfInput(message: RuntimeUserMessage): string[] {
+  return [...restoredRestartEpochs(message), ...(message.restartEpoch ? [message.restartEpoch] : [])];
+}
+
+export function matchesRestoredOwner(message: RuntimeUserMessage, owner: RuntimeQueueOwner | null): boolean {
+  const target = message.restoredFor;
+  return !target || (target.sessionKey === owner?.sessionKey && target.agentId === queueAgentOf(owner));
 }
 
 export function getReplayablePendingRuntimeMessages(session: RuntimeHostStreamingSession): RuntimeUserMessage[] {

@@ -5,19 +5,24 @@ import { isolateCloudAuthState, installCloudAuthTestState } from "../test/cloud-
 import { resolveCachedContactForConsoleUser, writeCachedActorBinding } from "./actor-bindings.js";
 import { CloudAuthError } from "./errors.js";
 import { getInstallationKeyPath, readOrCreateInstallationKey } from "./installation-key.js";
-import { detectCloudAuthBackends, selectCloudAuthBackend } from "./secret-backends.js";
+import { detectCloudAuthBackends, getCloudUserCredentialsPath, selectCloudAuthBackend } from "./secret-backends.js";
 import {
   deleteCloudCredentials,
+  deleteCloudCredentialsOfLogout,
   getActiveCloudAuthPointerPath,
   getActiveCloudCredentialsPath,
   getCloudAuthDir,
   getCloudAuthUsersDir,
   getCloudCredentialsPath,
+  isSameLoginLineage,
   listCloudAuthUserIds,
+  localLockFailureOf,
+  localSelectionFailureOf,
   persistMeIntoCredentials,
   readActiveCloudAuthUserId,
   readCloudCredentials,
   readCloudCredentialsForUser,
+  readSelectedCloudAuthUserIdStrict,
   shouldPersistHydratedIdentity,
   toSafeCloudAuthSession,
   writeCloudCredentials,
@@ -25,6 +30,101 @@ import {
 import type { CloudCredentials } from "./types.js";
 
 installCloudAuthTestState();
+
+describe("what kind of failure kept the lock file from being opened", () => {
+  const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
+  // `acquireStoreWriteLock` wraps the cause of the open in a retryable error of its own, which says nothing of the kind.
+  const wrapped = (code: string) =>
+    new CloudAuthError("SERVER_UNAVAILABLE", "The lock file of the saved logins cannot be opened", {
+      retryable: true,
+      cause: errno(code),
+    });
+
+  it("a lock file this user cannot open, or that is not a file, stays so until it is fixed", () => {
+    for (const code of ["EACCES", "EPERM", "EISDIR", "ELOOP", "EROFS"]) {
+      expect(localLockFailureOf(wrapped(code))).toBe("lockfile");
+    }
+  });
+
+  it("a failure of the open that passes can be repeated", () => {
+    for (const code of ["EIO", "EMFILE", "ENFILE", "EAGAIN", "EBUSY", "EINTR"]) {
+      expect(localLockFailureOf(wrapped(code))).toBe("transient");
+    }
+  });
+});
+
+describe("COR-N5: the order of the reasons a removal cannot be complete (names-nothing, then unconfirmed, then may-be-renewal)", () => {
+  // The logged-out login names no account and no e-mail; what was saved when its logout began is an empty record, so every
+  // saved login with no name of its own that is not the target counts as new.
+  const target = { refreshTokens: ["refresh-target"], userId: undefined, before: { slots: {} } };
+  const candidate = (slot: string) =>
+    writeCloudCredentials(makeCredentials({ user: { id: slot }, refreshToken: `refresh-${slot}` }), process.env, {
+      activateIf: () => false,
+    });
+  // A slot that cannot be read: a login saved there, then its file made unreadable.
+  const unreadable = (slot: string) => {
+    candidate(slot);
+    writeFileSync(getCloudUserCredentialsPath(getCloudAuthUsersDir(), slot), "{broken", { mode: 0o600 });
+  };
+  const reason = (): string | null => deleteCloudCredentialsOfLogout(target).ambiguousReason;
+
+  it("a login that may be a renewal alone: may-be-renewal (control)", () => {
+    candidate("user-z");
+    expect(reason()).toBe("may-be-renewal");
+  });
+
+  it("a slot that cannot be read and a login that may be a renewal, in both orders of the slots: unconfirmed", () => {
+    unreadable("user-a");
+    candidate("user-z");
+    expect(reason()).toBe("unconfirmed");
+  });
+
+  it("the same with the slots the other way round: unconfirmed", () => {
+    candidate("user-a");
+    unreadable("user-z");
+    expect(reason()).toBe("unconfirmed");
+  });
+
+  it("a saved login that names nothing and a login that may be a renewal: names-nothing", () => {
+    writeCloudCredentials(makeCredentials({ user: undefined, refreshToken: "refresh-nameless" }), process.env, {
+      activateIf: () => false,
+    });
+    candidate("user-z");
+    expect(reason()).toBe("names-nothing");
+  });
+
+  it("a saved login that names nothing and a slot that cannot be read: names-nothing", () => {
+    writeCloudCredentials(makeCredentials({ user: undefined, refreshToken: "refresh-nameless" }), process.env, {
+      activateIf: () => false,
+    });
+    unreadable("user-z");
+    expect(reason()).toBe("names-nothing");
+  });
+});
+
+describe("what kind of failure kept the selection from being read", () => {
+  const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
+
+  it("a selection that does not parse or names nobody is permanent until it is saved again", () => {
+    expect(localSelectionFailureOf(new SyntaxError("Unexpected token"))).toBe("unreadable");
+    expect(localSelectionFailureOf(new CloudAuthError("CREDENTIALS_INVALID", "not readable"))).toBe("unreadable");
+  });
+
+  it("a file this user cannot open is permanent until the access is restored", () => {
+    for (const code of ["EACCES", "EPERM", "EROFS", "EISDIR", "ELOOP", "ENAMETOOLONG"]) {
+      expect(localSelectionFailureOf(errno(code))).toBe("denied");
+    }
+  });
+
+  it("a read that failed for a reason that passes, and one of unknown kind, can be repeated (the logout changed nothing)", () => {
+    for (const code of ["EIO", "EAGAIN", "EBUSY", "EINTR", "ETIMEDOUT", "EMFILE", "ENFILE", "ENOMEM"]) {
+      expect(localSelectionFailureOf(errno(code))).toBe("transient");
+    }
+    expect(localSelectionFailureOf(errno("EWHATEVER"))).toBe("transient");
+    expect(localSelectionFailureOf(new Error("no code"))).toBe("transient");
+    expect(localSelectionFailureOf("a string")).toBe("transient");
+  });
+});
 
 it("restores the enclosing state and backend after a cloud auth fixture", () => {
   const outerDir = getCloudAuthDir();
@@ -63,6 +163,53 @@ describe("cloud auth credential storage", () => {
     expect(readActiveCloudAuthUserId()).toBe("user_alice");
     expect(readCloudCredentials()).toEqual(credentials);
     expect(existsSync(getCloudCredentialsPath())).toBe(false);
+  });
+
+  it("keeps the name of a login on disk and tells a renewal from another login of the same machine by it, never by installation or date", () => {
+    const a = makeCredentials({ user: { email: "a@example.com" }, loginId: "login-a" });
+    // The same installation and the same `createdAt` (a new login copies both from the login saved next to it), another login.
+    const b = { ...a, refreshToken: "refresh-b", accessToken: "access-b", loginId: "login-b" };
+    const renewalOfA = { ...a, refreshToken: "refresh-a-2", accessToken: "access-a-2" };
+    writeCloudCredentials(a);
+    expect(readCloudCredentials()?.loginId).toBe("login-a");
+    expect(isSameLoginLineage(renewalOfA, a)).toBe(true);
+    expect(isSameLoginLineage(b, a)).toBe(false);
+    // A login with no name (saved before names existed) is told by token or account id only.
+    const { loginId: _none, ...unnamed } = { ...a, refreshToken: "refresh-c", accessToken: "access-c" };
+    expect(isSameLoginLineage(unnamed, a)).toBe(false);
+    expect(isSameLoginLineage({ ...a }, a)).toBe(true);
+    expect(isSameLoginLineage({ ...unnamed, refreshToken: a.refreshToken }, a)).toBe(true);
+    // The same access token with another refresh token is not proof (the removal never took it for proof either).
+    expect(isSameLoginLineage({ ...unnamed, accessToken: a.accessToken }, a)).toBe(false);
+    expect(isSameLoginLineage({ ...b, user: { id: "u1" } }, { ...a, user: { id: "u1" } })).toBe(true);
+    expect(isSameLoginLineage({ ...b, user: { id: "u2" } }, { ...a, user: { id: "u1" } })).toBe(false);
+  });
+
+  it("a selection file that exists and cannot be read is told to the activation rule as a failed read, not as no selection", () => {
+    writeCloudCredentials(makeCredentials({ user: { id: "user_alice" } }));
+    writeFileSync(getActiveCloudAuthPointerPath(), "{broken", { mode: 0o600 });
+    const seen: Array<{ pointerActiveUserId: string | null; readFailed: boolean }> = [];
+    writeCloudCredentials(makeCredentials({ user: { id: "user_bob" } }), process.env, {
+      activateIf: (_active, context) => {
+        seen.push(context);
+        return false;
+      },
+    });
+    expect(seen).toEqual([{ pointerActiveUserId: null, readFailed: true }]);
+  });
+
+  it("a selection whose stat fails for a reason other than absence is a selection that cannot be known (it throws), and only an absent file is no selection", () => {
+    expect(readSelectedCloudAuthUserIdStrict()).toBeNull();
+    writeCloudCredentials(makeCredentials({ user: { id: "user_alice" } }));
+    expect(readSelectedCloudAuthUserIdStrict()).toBe("user_alice");
+    // A directory without the permission to search it: the file is there but its stat fails with EACCES (not for a root user).
+    if (process.getuid?.() === 0) return;
+    chmodSync(getCloudAuthDir(), 0o600);
+    try {
+      expect(() => readSelectedCloudAuthUserIdStrict()).toThrow();
+    } finally {
+      chmodSync(getCloudAuthDir(), 0o700);
+    }
   });
 
   it("keeps multiple users and points whoami at the active user", () => {

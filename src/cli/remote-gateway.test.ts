@@ -9,7 +9,7 @@ import { enforceRaviAppRunResult } from "../apps/error-contract.js";
 import { AUTOMATION_HOLD_CAUSES, AUTOMATION_HOLD_SUGGESTED_ACTION } from "../permissions/source/hold.js";
 import { projectAppCliFailure } from "../apps/failure.js";
 import { resolveAccountHome } from "../utils/account-home.js";
-import { CloudAuthError } from "../cloud-auth/errors.js";
+import { CloudAuthError, ConsoleRequestInterruptedError } from "../cloud-auth/errors.js";
 import { TurnRefusalError } from "../cloud-auth/turn-refusal.js";
 import { contractErrorResponse } from "../sdk/gateway/errors.js";
 import { renderContractError } from "./agent-contract.js";
@@ -2194,6 +2194,55 @@ describe("ravi link failures over the gateway", () => {
   });
 });
 
+describe("a wait for a new login over the gateway", () => {
+  it("keeps what ran, that it is not transient, and the local words of the login step, for an identity op", async () => {
+    const waiting = new ConsoleRequestInterruptedError("timeout", {
+      method: "POST",
+      purpose: "login_refresh",
+      deferred: true,
+      mayHaveRun: false,
+    });
+    const local = cloudErrorToContractError("identity link", waiting);
+    const response = contractErrorResponse(local);
+
+    const remote = remoteGatewayErrorToContractError(
+      "identity link",
+      result({ status: response.status, body: await response.text() }),
+    );
+
+    expect(remote?.details.transient).toBe(false);
+    expect(remote?.details.mayHaveRun).toBe(false);
+    // The identity catalog would say "check the state, a read can be repeated": the login step is selected instead.
+    expect(remote?.details.suggestedAction).toBe(local.details.suggestedAction);
+    expect(String(remote?.details.suggestedAction)).toContain("ravi login");
+  });
+});
+
+describe("a wait for a new login over the gateway keeps an import's own guidance", () => {
+  it("keeps the daemon's words for a partial import (rows created, how to resume) instead of replacing them with the login step", async () => {
+    const waiting = new ConsoleRequestInterruptedError("timeout", {
+      method: "POST",
+      purpose: "login_refresh",
+      deferred: true,
+      mayHaveRun: false,
+    });
+    const local = cloudErrorToContractError("bases rows import", waiting);
+    const guidance =
+      "Import stopped at batch 2 of 3: 500 rows were created and are kept; that batch was not applied. Run ravi login, then re-run with the same file, --map and --batch 2.";
+    (local.details as { suggestedAction?: string }).suggestedAction = guidance;
+    const response = contractErrorResponse(local);
+
+    const remote = remoteGatewayErrorToContractError(
+      "bases rows import",
+      result({ status: response.status, body: await response.text() }),
+    );
+
+    expect(remote?.details.transient).toBe(false);
+    expect(remote?.details.mayHaveRun).toBe(false);
+    expect(remote?.details.suggestedAction).toBe(guidance);
+  });
+});
+
 describe("ACTOR_UNKNOWN refusals over the gateway", () => {
   async function relay(error: CloudAuthError) {
     const local = cloudErrorToContractError("bases list", error);
@@ -2837,6 +2886,8 @@ describe("gateway requirement for runtime context keys", () => {
     expect(error.exitCode).toBe(1);
     expect(error.details.retryable).toBe(true);
     expect(error.details.transient).toBe(true);
+    // Nothing was sent: said as a fact, not left absent for the agent's text to guess ("it is not known if it ran").
+    expect(error.details.mayHaveRun).toBe(false);
     expect(error.details.suggestedAction).toStartWith("Retry the command; nothing was run.");
     expect(error.message).not.toContain("rctx_");
   });
@@ -2870,6 +2921,36 @@ describe("gateway requirement for runtime context keys", () => {
     }
     expect(lines.join("\n")).toContain("Nothing was run: retry the command.");
     expect(lines.join("\n")).not.toContain("may have run");
+  });
+
+  it("the plain terminal text tells apart ran, did not run and not known, as the JSON and the agent text do", () => {
+    const render = (details: Record<string, unknown>) => {
+      const lines: string[] = [];
+      const original = console.error;
+      console.error = (...args: unknown[]) => {
+        lines.push(args.map(String).join(" "));
+      };
+      try {
+        renderContractError(
+          new ContractError("pages published", "SERVER_UNAVAILABLE", "Remote failed.", 1, {
+            ...errorDiagnostic("Remote failed.", { operation: "pages published" }),
+            ...details,
+          }),
+          false,
+        );
+      } finally {
+        console.error = original;
+      }
+      return lines.join("\n");
+    };
+    expect(render({ transient: true, retryable: true, mayHaveRun: false })).toContain(
+      "Nothing was run: retry the command.",
+    );
+    expect(render({ transient: true, retryable: true, mayHaveRun: true })).toContain("The command may have run");
+    // The field is absent: nothing is known, and "nothing was run" is not said.
+    const unknown = render({ transient: true, retryable: true });
+    expect(unknown).toContain("It is not known whether the command ran");
+    expect(unknown).not.toContain("Nothing was run");
   });
 
   it("marks a gateway transport failure as possibly run: check the state before repeating a write", () => {

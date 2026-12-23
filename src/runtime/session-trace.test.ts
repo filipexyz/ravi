@@ -3818,6 +3818,389 @@ describe("runtime session trace instrumentation", () => {
     });
   }
 
+  it("registers and publishes generated cron media without text before the terminal", async () => {
+    const { dbCreateCronJob } = await import("../cron/cron-db.js");
+    const { admitCronRun, getCronRun } = await import("../cron/run-db.js");
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const job = dbCreateCronJob({
+      name: "image",
+      schedule: { type: "every", every: 60_000 },
+      message: "image",
+      agentId: AGENT_ID,
+    });
+    const runId = "media-only";
+    admitCronRun(runId, job, SESSION_NAME, Date.now());
+    const prompt = { _cron: true, _jobId: job.id, _cronRunId: runId };
+    const target = attachSpeakingOutputChat();
+    const streaming = makeStreamingSession({
+      agentMode: "active",
+      currentSource: target,
+      currentReplyTarget: target,
+      currentTurnProvenance: classifyTurnProvenance({ prompt }),
+    });
+    seedAdapterTrace(streaming, runId);
+    const attemptId = streaming.currentCrashRecoveryAttemptId!;
+    const order: unknown[] = [];
+    let path: string | undefined;
+    natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+      if (!topic.endsWith(".response")) return;
+      const reply = data as import("./message-types.js").ResponseMessage;
+      const part = reply.content?.[0];
+      if (part?.type === "media") path = part.media.filePath;
+      order.push({
+        attempt: getRuntimeTurnAttempt(attemptId),
+        text: reply.response,
+        ref: reply._cronDelivery,
+        registered: JSON.parse(getCronRun(runId)?.pending_emits ?? "[]").includes(reply._emitId),
+        media: part?.type,
+      });
+    });
+    try {
+      await runTraceLoop(
+        streaming,
+        {
+          ...makeRuntimeSession([
+            { type: "tool.started", toolUse: { id: "gen", name: "image_gen.imagegen", input: { prompt: "tiny" } } },
+            {
+              type: "tool.completed",
+              toolUseId: "gen",
+              toolName: "image_gen.imagegen",
+              content: {
+                id: "image",
+                result: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+              },
+              metadata: {
+                provider: "codex",
+                nativeEvent: "item.completed",
+                item: { id: "image", type: "imageGeneration", status: "completed" },
+              },
+            },
+            { type: "turn.complete", providerSessionId: "after", usage: { inputTokens: 1, outputTokens: 1 } },
+          ]),
+          provider: "codex",
+        },
+        {
+          safeEmit: async (topic, data) => {
+            if (topic.endsWith(".runtime") && (data as { type: string }).type === "turn.complete")
+              order.push("terminal");
+          },
+        },
+      );
+      expect(order).toEqual([
+        {
+          attempt: expect.objectContaining({ status: "complete", materializedOutput: true }),
+          text: "",
+          ref: { jobId: job.id, runId },
+          registered: true,
+          media: "media",
+        },
+        "terminal",
+      ]);
+    } finally {
+      if (path) rmSync(path, { force: true });
+    }
+  });
+
+  it.each(["missing", "silent", "valid", "default"] as const)(
+    "resolves the dispatched cron destination before using a main chat (%s)",
+    async (mode) => {
+      const stream = await import("../omni/session-stream.js");
+      const { dbCreateCronJob, dbGetCronJob } = await import("../cron/cron-db.js");
+      const { getCronRun } = await import("../cron/run-db.js");
+      const { CronRunner } = await import("../cron/runner.js");
+      updateSessionName(SESSION_KEY, SESSION_NAME);
+      const target = attachSpeakingOutputChat();
+      expect(resolveSessionOutputTarget({ sessionKey: SESSION_KEY, fallback: undefined }).target?.canonicalChatId).toBe(
+        target.canonicalChatId,
+      );
+      const job = dbCreateCronJob({
+        name: "destination",
+        schedule: { type: "at", at: Date.now() + 60_000 },
+        message: "check",
+        agentId: AGENT_ID,
+        ownerPrincipal: "operator",
+        sessionTarget: "main",
+        replySession: mode === "default" ? undefined : mode === "valid" ? SESSION_NAME : "vanished-session",
+      });
+      const runner = new CronRunner();
+      const launch = spyOn(stream, "publishSessionPrompt").mockImplementation(async () => {});
+      const prompt = await (async () => {
+        try {
+          await runner.triggerJob(job.id);
+          expect(launch).toHaveBeenCalledTimes(1);
+          expect(launch.mock.calls[0]![0]).toBe(SESSION_NAME);
+          return launch.mock.calls[0]![1] as unknown as import("./message-types.js").RuntimeLaunchPrompt;
+        } finally {
+          launch.mockRestore();
+        }
+      })();
+      expect(prompt.deliveryBarrier).toBe("after_response");
+      const session = makeSession();
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        turnActive: false,
+        lastBoundReplyTarget: target,
+        pendingMessages: [createQueuedRuntimeUserMessage(prompt)],
+      });
+      const { runtimeRequest } = await buildRuntimeStartRequest({
+        runId: "run-1",
+        sessionName: SESSION_NAME,
+        prompt,
+        session,
+        agent: makeAgent(),
+        runtimeProviderId: PROVIDER,
+        runtimeProvider: {
+          id: PROVIDER,
+          getCapabilities: () => capabilities,
+          startSession: () => makeRuntimeSession([]),
+        },
+        runtimeCapabilities: capabilities,
+        sessionCwd: stateDir!,
+        dbSessionKey: SESSION_KEY,
+        model: MODEL,
+        runtimeResolution: {
+          options: { model: MODEL },
+          sources: { model: "agent_default", effort: null, thinking: null },
+          hasTaskRuntimeContext: false,
+        },
+        storedRuntimeSessionParams: undefined,
+        canResumeStoredSession: false,
+        resolvedSource: resolveRuntimePromptSource(prompt, session),
+        streamingSession: streaming,
+        stashedMessages: new Map(),
+        defaultRuntimeProviderId: "claude",
+        crashRecovery,
+      });
+      const publications: unknown[] = [];
+      natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+        if (topic.endsWith(".response")) publications.push(data);
+      });
+      try {
+        expect((await runtimeRequest.prompt.next()).done).toBe(false);
+        const missing = mode === "missing" || mode === "silent";
+        if (missing) {
+          expect(streaming.currentSource).toBeUndefined();
+          expect(streaming.currentReplyTarget).toBeNull();
+        }
+        await runTraceLoop(
+          streaming,
+          makeRuntimeSession([
+            { type: "assistant.message", text: mode === "silent" ? "@@SILENT@@" : "fixture result" },
+            { type: "turn.complete", providerSessionId: "provider-after", usage: { inputTokens: 1, outputTokens: 1 } },
+          ]),
+          {
+            safeEmit: async (topic, data) => {
+              if (topic.endsWith(".runtime")) await runner.handleRuntimeEvent({ topic, data });
+            },
+          },
+        );
+        expect(publications).toHaveLength(missing ? 0 : 1);
+        const run = getCronRun(prompt._cronRunId!);
+        if (mode === "missing") {
+          expect(run).toMatchObject({
+            turn_status: "ok",
+            status: "error",
+            delivery_status: "dropped",
+            delivery_reason: "missing_target",
+          });
+          expect(dbGetCronJob(job.id)).toMatchObject({ lastStatus: "error", lastDeliveryReason: "missing_target" });
+          expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
+        } else if (mode === "silent") {
+          expect(run).toMatchObject({ turn_status: "ok", status: "ok", delivery_status: null });
+        } else {
+          expect(publications[0]).toMatchObject({
+            target: { canonicalChatId: target.canonicalChatId },
+            _cronDelivery: { runId: prompt._cronRunId, jobId: job.id },
+          });
+        }
+      } finally {
+        streaming.done = true;
+        streaming.onTurnComplete?.();
+        await runtimeRequest.prompt.return?.(undefined);
+      }
+    },
+  );
+
+  it("registers the exact cron reply before publication and never waits for deliberate silence", async () => {
+    const { dbCreateCronJob } = await import("../cron/cron-db.js");
+    const { admitCronRun, getCronRun } = await import("../cron/run-db.js");
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const job = dbCreateCronJob({
+      name: "fixture",
+      schedule: { type: "every", every: 60_000 },
+      message: "check",
+      agentId: AGENT_ID,
+    });
+    const target = attachSpeakingOutputChat();
+    const publications: unknown[] = [];
+    for (const [runId, text] of [
+      ["quiet", "@@SILENT@@"],
+      ["visible", "fixture result"],
+    ] as const) {
+      admitCronRun(runId, job, SESSION_NAME, Date.now());
+      const prompt = { _cron: true, _jobId: job.id, _cronRunId: runId };
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: target,
+        currentReplyTarget: target,
+        currentTurnProvenance: classifyTurnProvenance({ prompt }),
+      });
+      seedAdapterTrace(streaming, `turn-${runId}`);
+      natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+        if (!topic.endsWith(".response")) return;
+        const reply = data as import("./message-types.js").ResponseMessage;
+        publications.push({
+          ref: reply._cronDelivery,
+          registered: JSON.parse(getCronRun(runId)?.pending_emits ?? "[]").includes(reply._emitId),
+        });
+      });
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "assistant.message", text },
+          { type: "turn.complete", providerSessionId: "provider-after", usage: { inputTokens: 1, outputTokens: 1 } },
+        ]),
+      );
+    }
+    expect(getCronRun("quiet")?.delivery_status).toBeNull();
+    expect(publications).toEqual([{ ref: { jobId: job.id, runId: "visible" }, registered: true }]);
+  });
+
+  it.each(["live", "recovered"] as const)(
+    "publishes once on a refused cron registration and never settles it as success (%s)",
+    async (path) => {
+      const { dbCreateCronJob, dbGetCronJob } = await import("../cron/cron-db.js");
+      const { admitCronRun, getCronRun, pendingCronTerminals } = await import("../cron/run-db.js");
+      const { CronRunner } = await import("../cron/runner.js");
+      updateSessionName(SESSION_KEY, SESSION_NAME);
+      const job = dbCreateCronJob({
+        name: "registration",
+        schedule: { type: "at", at: Date.now() },
+        message: "check",
+        agentId: AGENT_ID,
+        ownerPrincipal: "unknown",
+      });
+      const runId = "registration-refused";
+      admitCronRun(runId, job, SESSION_NAME, Date.now());
+      const target = attachSpeakingOutputChat();
+      const prompt = { _cron: true, _jobId: job.id, _cronRunId: runId };
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: target,
+        currentReplyTarget: target,
+        currentTurnProvenance: classifyTurnProvenance({ prompt }),
+      });
+      seedAdapterTrace(streaming);
+      const publications: unknown[] = [];
+      const events: Array<{ topic: string; data: Record<string, unknown> }> = [];
+      natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+        if (topic.endsWith(".response")) publications.push(data);
+      });
+      getDb().exec(`CREATE TEMP TRIGGER refuse_registration BEFORE UPDATE OF pending_emits ON cron_runs
+        WHEN NEW.pending_emits IS NOT NULL BEGIN SELECT RAISE(ABORT, 'simulated registration failure'); END`);
+      try {
+        await runTraceLoop(
+          streaming,
+          makeRuntimeSession([
+            { type: "assistant.message", text: "authorized fixture" },
+            { type: "turn.complete", providerSessionId: "provider-after", usage: { inputTokens: 1, outputTokens: 1 } },
+          ]),
+          {
+            safeEmit: async (topic, data) => {
+              if (topic.endsWith(".runtime") && data.type === "turn.complete") events.push({ topic, data });
+            },
+          },
+        );
+      } finally {
+        getDb().exec("DROP TRIGGER refuse_registration");
+      }
+      expect(publications).toHaveLength(1);
+      expect(publications[0]).toMatchObject({ response: "authorized fixture", target, _emitId: expect.any(String) });
+      expect(publications[0]).not.toHaveProperty("_cronDelivery");
+      expect(getCronRun(runId)?.pending_emits).toBeNull();
+      expect(events).toHaveLength(1);
+      expect(events[0]!.data._cronDeliveryIssue).toBe("unconfirmed");
+      expect(pendingCronTerminals()).toEqual([
+        expect.objectContaining({ runId, kind: "complete", deliveryIssue: "unconfirmed" }),
+      ]);
+      const runner = new CronRunner();
+      if (path === "recovered") {
+        // Run only the recovery pass. No scheduler, subscriptions or dispatch.
+        runner["running"] = true;
+        await runner["reconcileTurnOutcomes"]();
+        runner["running"] = false;
+      } else {
+        await runner.handleRuntimeEvent(events[0]!);
+      }
+      expect(getCronRun(runId)).toMatchObject({
+        turn_status: "ok",
+        delivery_status: "unknown",
+        delivery_reason: "unconfirmed",
+        status: "error",
+      });
+      await runner.handleRuntimeEvent(events[0]!);
+      expect(dbGetCronJob(job.id)).toMatchObject({
+        lastStatus: "error",
+        lastError: "Response delivery unknown (unconfirmed)",
+      });
+      expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
+      expect(publications).toHaveLength(1);
+    },
+  );
+
+  it.each(["source", "declared", "headless", "suppressed", "silent"] as const)(
+    "distinguishes an unresolved cron destination from intentional absence of a reply (%s)",
+    async (mode) => {
+      const { dbCreateCronJob } = await import("../cron/cron-db.js");
+      const { admitCronRun, getCronRun } = await import("../cron/run-db.js");
+      const { CronRunner } = await import("../cron/runner.js");
+      updateSessionName(SESSION_KEY, SESSION_NAME);
+      const job = dbCreateCronJob({
+        name: "destination",
+        schedule: { type: "every", every: 60_000 },
+        message: "check",
+        agentId: AGENT_ID,
+        ownerPrincipal: "unknown",
+      });
+      const runId = "destination";
+      admitCronRun(runId, job, SESSION_NAME, Date.now());
+      const prompt = { _cron: true, _jobId: job.id, _cronRunId: runId, _cronReplyExpected: mode === "declared" };
+      const streaming = makeStreamingSession({
+        agentMode: "active",
+        currentSource: mode === "headless" || mode === "declared" ? undefined : source,
+        suppressChatEmit: mode === "suppressed",
+        currentTurnAuthority: pickRuntimeTurnAuthorityEnvelope(prompt),
+        currentTurnProvenance: classifyTurnProvenance({ prompt }),
+      });
+      seedAdapterTrace(streaming);
+      const runner = new CronRunner();
+      const publications: unknown[] = [];
+      natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+        if (topic.endsWith(".response")) publications.push(data);
+      });
+      await runTraceLoop(
+        streaming,
+        makeRuntimeSession([
+          { type: "assistant.message", text: mode === "silent" ? "@@SILENT@@" : "fixture result" },
+          { type: "turn.complete", providerSessionId: "provider-after", usage: { inputTokens: 1, outputTokens: 1 } },
+        ]),
+        {
+          safeEmit: async (topic, data) => {
+            if (topic.endsWith(".runtime")) await runner.handleRuntimeEvent({ topic, data });
+          },
+        },
+      );
+      expect(publications).toHaveLength(0);
+      const lost = mode === "source" || mode === "declared";
+      expect(getCronRun(runId)).toMatchObject({
+        turn_status: "ok",
+        status: lost ? "error" : "ok",
+        delivery_status: lost ? "dropped" : null,
+        delivery_reason: lost ? "missing_target" : null,
+      });
+    },
+  );
+
   it("keeps the turn-start reply target when subscriptions change mid-turn", async () => {
     const attachedSource = attachSpeakingOutputChat();
     const capturedTarget = resolveSessionOutputTarget({
