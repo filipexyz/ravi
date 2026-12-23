@@ -1,5 +1,7 @@
 # Cron / CHECKS
 
+- In `src/runtime/session-trace.test.ts`, reopen the stores after isolated admission and require a single tracked publication to the explicit group output through the account alias. Require zero publications and `missing_target` for a changed output or source, mismatched account or thread, missing admission evidence, or a chat moved to the worker.
+
 - In `src/runtime/session-trace.test.ts`, dispatch a missing explicit reply session with an attached default chat through the request builder and host. Require zero publications, a successful turn, dropped delivery and a retained one-shot. Control for silence, a valid named session and default routing. Check media without assistant text is registered and emitted before the terminal.
 - In `src/cron/runner-thread.test.ts`, use the real open-child check with a controlled clock, change the schedule during the run, then verify exactly one subsequent admission for every, cron and at. Race the schedule edit against admission and count sessions. Check the reply obligation at binding and in `src/channels/slack/automation-surface.test.ts` at publication.
 - In `src/cron/delivery.test.ts`, verify both orders of registration failure and concrete loss, queued refusal, multiple receipts, unmatched reasons and missing job ids. Check repeated delivery failures in `src/cron/failure-notification.test.ts`.

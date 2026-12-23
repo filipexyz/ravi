@@ -91,6 +91,11 @@ surface when the turn starts.
 4. A source-less turn with no default output MUST fail closed for *chat*
    delivery. It MUST NOT invent a chat `.response` sink.
 
+An isolated cron with an explicit reply session is a proactive turn. It may
+reply only to that same agent's selected output pinned at admission and
+revalidated at turn preparation under the cron contract. This never attaches
+the worker to a chat or permits fallback to a previous worker destination.
+
 CLI-only `sessions send` (no `--channel`/`--to`, no inbound chat, and no
 output attachment) uses the CLI transcript as its output. The waiting CLI is the
 destination. After `turn.complete`, `sessions send -w` MUST return this

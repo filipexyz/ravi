@@ -1019,6 +1019,7 @@ export class CronRunner {
           channel: replyResolved.lastChannel,
           accountId: job.accountId ?? replyResolved.lastAccountId ?? "",
           chatId: replyResolved.lastTo,
+          ...(replyResolved.lastThreadId ? { threadId: replyResolved.lastThreadId } : {}),
         };
       } else {
         source = deriveSourceFromSessionKey(job.replySession) ?? undefined;
