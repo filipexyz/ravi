@@ -724,6 +724,16 @@ export function pausedRestartEpochsOwed(sessionKey: string): string[] {
   return rows.flatMap((row) => (JSON.parse(row.payload) as RuntimeLaunchPrompt)._workOriginal?.restartEpochs ?? []);
 }
 
+/** Released inputs this process claimed from the pause and is handing to its start (admission included): no longer
+ * waiting in the pause and not yet in the dispatcher's memory. Per session key, the restarts each one owes. */
+const releasesInFlight = new Map<string, Map<object, string[]>>();
+
+/** The restarts owed by released inputs this process is still handing over from the pause (N1 of 91e182e): the boot
+ * counts them with the pause and the dispatcher's memory, so the move between the two never drops a report. */
+export function releasedRestartEpochsInFlight(sessionKey: string): string[] {
+  return [...(releasesInFlight.get(sessionKey)?.values() ?? [])].flat();
+}
+
 /**
  * The deadline rule for a released credential wait, owned by the dispatcher. `due` only reads; `settle` consumes the
  * wait with its expiry notice and report give-back, never starting it. `true` when settled.
@@ -865,6 +875,12 @@ export async function drainReleasedWork(
         return;
       }
       // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
+      const token = {};
+      const owed = prompt._workOriginal?.restartEpochs ?? [];
+      if (owed.length) {
+        const inFlight = releasesInFlight.get(row.session_key) ?? new Map<object, string[]>();
+        releasesInFlight.set(row.session_key, inFlight.set(token, [...owed]));
+      }
       try {
         await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at);
       } catch (error) {
@@ -872,6 +888,10 @@ export async function drainReleasedWork(
         refusals++;
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         return;
+      } finally {
+        const inFlight = releasesInFlight.get(row.session_key);
+        inFlight?.delete(token);
+        if (inFlight?.size === 0) releasesInFlight.delete(row.session_key);
       }
       db.query("UPDATE work_pause_inputs SET state='accepted' WHERE receipt=? AND state='claimed'").run(row.receipt);
     };

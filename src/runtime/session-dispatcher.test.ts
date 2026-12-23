@@ -9892,7 +9892,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
   );
 
   it.each(["alone", "siblingOwesFirst"] as const)(
-    "B26.3 keeps the earlier restart an ordinary input was restored for when a later one restores it again (%s)",
+    "B26.3 keeps the earlier restart an ordinary input was restored for when a later one restores it again — %s",
     async (mode) => {
       await withTaskSession("ravi-ordinary-epochs-", async ({ sessionName }) => {
         const taskId = createRunningTask(sessionName);

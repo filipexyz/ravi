@@ -33,7 +33,7 @@ import {
   getReplayablePendingRuntimeMessages,
   matchesRestoredOwner,
   markUnhandedAfterFailure,
-  restartEpochsOwedBy,
+  restartEpochsOfInput,
   type RuntimeHostStreamingSession,
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
@@ -2151,10 +2151,14 @@ export async function* createRuntimeMessageGenerator({
       // A released input from the pause carries the restarts it owes under a new delivery ID that no restore
       // registered: list them now, so the provider's acknowledgement of this turn writes their receipts too and a
       // sibling that expires later does not give back a report whose input ran (CDX-B26.3 of 0f649a8, order B).
+      // The released input may be the carrier or a part folded under a newer one (B1 of 91e182e): each input is
+      // listed under its own delivery ID with the epochs it owes itself.
       for (const message of deliverable) {
-        if (!message.pendingId || !message.launchPrompt?._workOriginal) continue;
-        for (const epoch of restartEpochsOwedBy(message))
-          registerRestartHandoff(session.sessionKey, message.pendingId, epoch);
+        for (const input of [message, ...(message.foldedFrom ?? [])]) {
+          if (!input.pendingId || !input.launchPrompt?._workOriginal) continue;
+          for (const epoch of restartEpochsOfInput(input))
+            registerRestartHandoff(session.sessionKey, input.pendingId, epoch);
+        }
       }
       session.restartReceiptPendingIds = deliverable.flatMap(restartInputIds);
       session.restartReceiptAttempt = restartAttempt;

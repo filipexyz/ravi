@@ -203,12 +203,12 @@ export class RaviBot {
     });
   }
 
-  /** This process's crash-recovery boot epoch; null before start or after a failed boot. */
   /** The restarts the dispatcher's in-memory inputs of a session still owe; the boot keeps their reports. */
   restartEpochsOwedInMemory(sessionKey: string): string[] {
     return this.sessionDispatcher.restartEpochsOwedInMemory(sessionKey);
   }
 
+  /** This process's crash-recovery boot epoch; null before start or after a failed boot. */
   get crashRecoveryBootEpoch(): string | null {
     return this.crashRecovery.bootEpoch;
   }

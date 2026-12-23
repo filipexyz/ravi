@@ -636,8 +636,12 @@ export function restoredRestartEpochs(message: RuntimeUserMessage): string[] {
  * atom, those of each folded part. The boot and the dispatcher judge the same inputs with this one rule (COR-N2).
  */
 export function restartEpochsOwedBy(message: RuntimeUserMessage): string[] {
-  const own = (m: RuntimeUserMessage) => [...restoredRestartEpochs(m), ...(m.restartEpoch ? [m.restartEpoch] : [])];
-  return [...own(message), ...(message.foldedFrom ?? []).flatMap(own)];
+  return [...restartEpochsOfInput(message), ...(message.foldedFrom ?? []).flatMap(restartEpochsOfInput)];
+}
+
+/** The restart epochs one input owes by itself, without the parts folded into it. */
+export function restartEpochsOfInput(message: RuntimeUserMessage): string[] {
+  return [...restoredRestartEpochs(message), ...(message.restartEpoch ? [message.restartEpoch] : [])];
 }
 
 export function matchesRestoredOwner(

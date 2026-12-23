@@ -739,6 +739,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       predecessorStartedAt?: number;
       /** How long before the boot the fixture task started (default 10 s). */
       taskAge?: number;
+      /** The restarts the booting process's in-memory inputs still owe, as the daemon passes them to the boot. */
+      liveRestartEpochsOwed?: (sessionKey: string) => string[];
     } = {},
   ) {
     dbCreateAgent({ id: "dev", cwd: state });
@@ -820,6 +822,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               },
         bootEpoch,
         now: () => clock,
+        ...(opts.liveRestartEpochsOwed ? { liveRestartEpochsOwed: opts.liveRestartEpochsOwed } : {}),
         schedule: (run, ms) => timers.push({ run, ms }),
         publish: async (name, payload, options) => {
           if (opts.onPublish)
@@ -1631,6 +1634,180 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               expect(reports()).toEqual([{ owner: sessionKey, id: "lost", epoch: "new-1", reason: "daemon_restart" }]);
             }
           } finally {
+            emit.mockRestore();
+          }
+        },
+      );
+
+      // B2 of 91e182e (Sonnet): the boot gets the restarts still owed in memory from the dispatcher the daemon wires in
+      // (`liveRestartEpochsOwed`). S, restored by old-0, waits in one of the three in-memory places of the booting
+      // process: its stash, the live queue of a running session, or a start deferred behind a task. The boot drops
+      // the expired hold of new-1 and keeps old-0's attribution while S owes it. Controls: S restored for another
+      // session, and no dispatcher at all, give the report back to native recovery.
+      it.each(["stash", "live", "deferred", "foreign", "unwired"] as const)(
+        "keeps an earlier restart's report while an input in the booting process's memory owes it (B2, %s)",
+        async (place) => {
+          const emit = spyOn(nats, "emit").mockImplementation(async () => {});
+          const memory = new RuntimeSessionDispatcher({
+            instanceId: "booting",
+            maxConcurrentSessions: 1,
+            interactiveReservedSessions: 0,
+            crashRecovery: { acceptingDeliveries: true } as never,
+            safeEmit: async () => {},
+            notifyRuntimeRecoveryExhausted: async () => {},
+            getConfigModel: () => "test",
+          });
+          try {
+            getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
+            const s = scenario({
+              task: true,
+              taskAge: 150 * 60_000,
+              ...(place === "unwired"
+                ? {}
+                : { liveRestartEpochsOwed: (key: string) => memory.restartEpochsOwedInMemory(key) }),
+            });
+            const S: RuntimeUserMessage = {
+              ...createQueuedRuntimeUserMessage({
+                prompt: "S",
+                source: { channel: "slack", accountId: "a", chatId: "C0S" },
+              }),
+              credentialHeld: true,
+              earlierRestartEpochs: ["old-0"],
+              restoredFor: {
+                sessionKey: place === "foreign" ? "agent:dev:test:other" : sessionKey,
+                agentId: "dev",
+              },
+            };
+            if (place === "stash" || place === "foreign" || place === "unwired")
+              memory.stashedMessages.set(sessionName, [S]);
+            if (place === "live")
+              memory.streamingSessions.set(sessionName, {
+                sessionKey,
+                pendingMessages: [S],
+                done: false,
+              } as unknown as RuntimeHostStreamingSession);
+            if (place === "deferred")
+              memory.deferredAfterTaskStarts.set(sessionName, [{ restartMessages: [S] } as never]);
+            const held = {
+              ...createQueuedRuntimeUserMessage({
+                prompt: "held for a credential",
+                source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+              }),
+              credentialHeld: true as const,
+              queuedAt: s.now - 4 * 60 * 60_000 - 1,
+              restoredRestartEpoch: "old-0",
+            };
+            recordSessionEvent({
+              sessionKey,
+              sessionName,
+              agentId: "dev",
+              eventType: "background_task.lost",
+              eventGroup: "session",
+              timestamp: s.now - 2 * 60 * 60_000,
+              payloadJson: { taskId: "lost", restartEpoch: "old-0", reason: "reported_by_restart_turn" },
+            });
+            dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
+            dbRecordDaemonRestartSessionSnapshot({
+              restartEpoch: "new-1",
+              sessionKey,
+              sessionName,
+              agentId: "dev",
+              activity: "queued",
+              nonIdle: true,
+              stoppedAt: s.now,
+              lastActivityAt: s.now,
+              pendingMessages: [held],
+              metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+            });
+            await s.boot("other");
+            await s.tick();
+            const kept = [{ owner: sessionKey, id: "lost", epoch: "old-0", reason: "reported_by_restart_turn" }];
+            if (place === "foreign" || place === "unwired") expect(reports()).not.toEqual(kept);
+            else expect(reports()).toEqual(kept);
+          } finally {
+            // The live session is a fixture with no provider handle: it leaves before the dispatcher shuts down.
+            memory.streamingSessions.delete(sessionName);
+            memory.shutdownAll();
+            emit.mockRestore();
+          }
+        },
+      );
+
+      // N1 of 91e182e (Sonnet): S was claimed from K's pause and is being handed to its start (admission included): it
+      // no longer waits in the pause and is not yet in the dispatcher's memory. A boot in that window keeps old-0's
+      // attribution. Control: once the handover is over and S went nowhere, the boot gives the report back.
+      it.each(["releasing", "released"] as const)(
+        "keeps an earlier restart's report while a released input is being handed over from the pause (N1, %s)",
+        async (moment) => {
+          const emit = spyOn(nats, "emit").mockImplementation(async () => {});
+          let open!: () => void;
+          const gate = new Promise<void>((resolve) => (open = resolve));
+          let handing!: () => void;
+          const handed = new Promise<void>((resolve) => (handing = resolve));
+          let draining: Promise<void> | undefined;
+          try {
+            getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
+            const s = scenario({ task: true, taskAge: 150 * 60_000 });
+            const pauseK = applyWorkControl(sessionKey, "owner", "hold-k", "!pause");
+            expect(
+              holdPausedInput(sessionKey, {
+                prompt: "S",
+                source: { channel: "slack", accountId: "a", chatId: "C0S" },
+                _workOriginal: {
+                  agentId: "dev",
+                  queuedAt: s.now - 60_000,
+                  credentialDeadline: s.now + 30 * 60_000,
+                  pendingId: "wait-s",
+                  restartEpochs: ["old-0"],
+                },
+              }),
+            ).toBeTrue();
+            applyWorkControl(sessionKey, "owner", "resume-k", `!resume ${pauseK.id}`);
+            draining = drainReleasedWork(async () => {
+              handing();
+              if (moment === "releasing") await gate;
+            });
+            await handed;
+            if (moment === "released") await draining;
+            const held = {
+              ...createQueuedRuntimeUserMessage({
+                prompt: "held for a credential",
+                source: { channel: "slack", accountId: "a", chatId: "C0HELD" },
+              }),
+              credentialHeld: true as const,
+              queuedAt: s.now - 4 * 60 * 60_000 - 1,
+              restoredRestartEpoch: "old-0",
+            };
+            recordSessionEvent({
+              sessionKey,
+              sessionName,
+              agentId: "dev",
+              eventType: "background_task.lost",
+              eventGroup: "session",
+              timestamp: s.now - 2 * 60 * 60_000,
+              payloadJson: { taskId: "lost", restartEpoch: "old-0", reason: "reported_by_restart_turn" },
+            });
+            dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
+            dbRecordDaemonRestartSessionSnapshot({
+              restartEpoch: "new-1",
+              sessionKey,
+              sessionName,
+              agentId: "dev",
+              activity: "queued",
+              nonIdle: true,
+              stoppedAt: s.now,
+              lastActivityAt: s.now,
+              pendingMessages: [held],
+              metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+            });
+            await s.boot("other");
+            await s.tick();
+            const kept = [{ owner: sessionKey, id: "lost", epoch: "old-0", reason: "reported_by_restart_turn" }];
+            if (moment === "releasing") expect(reports()).toEqual(kept);
+            else expect(reports()).not.toEqual(kept);
+          } finally {
+            open();
+            await draining;
             emit.mockRestore();
           }
         },

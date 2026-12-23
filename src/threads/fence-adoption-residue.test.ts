@@ -389,6 +389,12 @@ describe("restart snapshots (CodeRabbit r4595928941)", () => {
     const daemon = readFileSync(join(import.meta.dir, "..", "daemon.ts"), "utf8");
     expect(daemon).toContain("const RESTART_REASON_FILE = getRestartReasonPath();");
     expect(daemon).toContain("await recoverDaemonRestart(");
+    // B2 of 91e182e: the boot gets the restarts the dispatcher's in-memory inputs still owe (order A of CDX-B26.3).
+    expect(daemon).toContain(
+      "liveRestartEpochsOwed: (sessionKey) => bot?.restartEpochsOwedInMemory(sessionKey) ?? [],",
+    );
+    const bot = readFileSync(join(import.meta.dir, "..", "bot.ts"), "utf8");
+    expect(bot).toContain("return this.sessionDispatcher.restartEpochsOwedInMemory(sessionKey);");
     const boot = readFileSync(join(import.meta.dir, "..", "runtime", "restart-boot.ts"), "utf8");
     expect(boot).toContain("windowMs: RESTART_RESUME_WINDOW_MS");
     expect(RESTART_RESUME_WINDOW_MS).toBe(60 * 60 * 1000);

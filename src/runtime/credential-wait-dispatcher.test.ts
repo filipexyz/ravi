@@ -9574,124 +9574,177 @@ describe("recovery admission under contention", () => {
   }
 
   // CDX-B26.3 of 0f649a8 (Codex), order B: W and S owe E and wait behind independent pauses of K and P. K resumes, the
-  // credential is back, and W runs through the real generator under the new delivery ID its release gives it. When the
-  // provider acknowledges that turn, W's receipt covers E: S expiring later gives nothing back. Without the
-  // acknowledgement (the turn never reached the provider), E goes back once when S expires.
-  for (const provider of ["acknowledged", "unacknowledged"] as const) {
-    it(`a released input the provider took keeps its restart's report from a later sibling expiry — ${provider}`, async () => {
-      const { recoveryTarget } = await import("./message-types.js");
-      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
-      const { acknowledgeRestartHandoffs } = await import("./restart-handoff.js");
-      const K = SESSION_KEY;
-      const P = "agent:main:relay-sender";
-      getOrCreateSession(K, "main", stateDir!, { name: "main" });
-      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
-      const E = "taken-epoch";
-      recordSessionEvent({
-        sessionKey: K,
-        sessionName: "main",
-        agentId: "main",
-        eventType: "background_task.lost",
-        eventGroup: "session",
-        timestamp: Date.now(),
-        payloadJson: { taskId: "lost-taken", restartEpoch: E, reason: "reported_by_restart_turn" },
-      });
-      const deadline = Date.now() + 60_000;
-      let now = deadline - 10_000;
-      const reports: unknown[] = [];
-      const dispatcher = dispatcherForRecovery({
-        now: () => now,
-        getConfigModel: () => "sonnet",
-        publishBackgroundWake: async (_name, data) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
-        },
-      });
-      const record = (pendingId: string, due: number) => ({
-        agentId: "main",
-        queuedAt: due - RETAINED_REQUEST_TTL_MS,
-        credentialDeadline: due,
-        pendingId,
-        restartEpochs: [E],
-      });
-      const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
-      expect(holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline) })).toBeTrue();
-      expect(
-        holdPausedInput(K, {
-          prompt: "S",
-          source: { ...SOURCE, chatId: "C0RELAY" },
-          _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
-          _workOriginal: record("wait-s", deadline + 600_000),
-        }),
-      ).toBeTrue();
-      const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
-      applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
-      const drain = async () => {
-        const released: RuntimeLaunchPrompt[] = [];
-        await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
-          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+  // credential is back, and W runs under the new delivery ID its release gives it, through the dispatcher, the launcher,
+  // the generator and the host event loop. The provider's first event that takes the turn writes W's receipt for E (a
+  // neutral event before it writes nothing): S expiring later gives nothing back. Without that event, E goes back once.
+  // B1 of 91e182e (Sonnet) and the order B residual of 91e182e (Codex): the same when W runs as one turn with another
+  // message of the same person and chat. `folded`: a newer X carries the turn and W is a part. `reversed`: X came first
+  // and W carries it. `twoReleased`: W1 (owing E) and W2 (owing E2) both leave the pause and share one turn. Each input is
+  // listed under its own delivery ID with its own restarts: no receipt goes to X or to the other input's restart.
+  const orderBCases = [
+    ["alone", "a released input the provider took keeps its restart's report from a later sibling expiry"],
+    [
+      "folded",
+      "a released input folded under a newer carrier keeps its restart's report once the provider took the turn",
+    ],
+    ["reversed", "a released carrier keeps its restart's report and a fresh part takes none"],
+    ["twoReleased", "two released inputs in one turn each keep their own restart's report"],
+  ] as const;
+  for (const [shape, name] of orderBCases)
+    for (const provider of ["acknowledged", "unacknowledged"] as const) {
+      it(`${name} — ${provider}`, async () => {
+        const { recoveryTarget } = await import("./message-types.js");
+        const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+        const K = SESSION_KEY;
+        const P = "agent:main:relay-sender";
+        getOrCreateSession(K, "main", stateDir!, { name: "main" });
+        getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+        const E = "taken-epoch";
+        const E2 = "taken-epoch-2";
+        const epochs = shape === "twoReleased" ? [E, E2] : [E];
+        for (const [index, epoch] of epochs.entries())
+          recordSessionEvent({
+            sessionKey: K,
+            sessionName: "main",
+            agentId: "main",
+            eventType: "background_task.lost",
+            eventGroup: "session",
+            timestamp: Date.now(),
+            payloadJson: { taskId: `lost-taken-${index + 1}`, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+          });
+        const deadline = Date.now() + 60_000;
+        let now = deadline - 10_000;
+        const reports: unknown[] = [];
+        const dispatcher = dispatcherForRecovery({
+          now: () => now,
+          getConfigModel: () => "sonnet",
+          // The host records the replay fence of a text event; this fixture keeps no attempt store.
+          crashRecovery: { acceptingDeliveries: true, markTurnAttemptSafety: () => undefined } as never,
+          publishBackgroundWake: async (_name, data) => {
+            reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          },
         });
-        return released;
-      };
-      try {
-        const first = await drain();
-        expect(first.map((p) => p.prompt)).toEqual(["W"]);
-        // W runs: the launcher's own atom, a new delivery ID, through the real generator.
-        const atom = createQueuedRuntimeUserMessage(first[0]!);
-        expect(atom.pendingId).not.toBe("wait-w");
-        const session = {
-          sessionKey: K,
-          sessionName: "main",
+        const record = (pendingId: string, due: number, restartEpochs: string[]) => ({
           agentId: "main",
-          traceRunId: "taken",
-          currentModel: "sonnet",
-          queryHandle: { provider: "claude" },
-          pendingMessages: [atom],
-          starting: false,
-          done: false,
-          turnActive: false,
-          abortController: new AbortController(),
-          lastActivity: Date.now(),
-        } as unknown as RuntimeHostStreamingSession;
-        dispatcher.streamingSessions.set("main", session);
-        const generator = createRuntimeMessageGenerator({
-          sessionName: "main",
-          session,
-          stashedMessages: dispatcher.stashedMessages,
-          judgeFirstPull: (messages) => dispatcher["readyForTransfer"]("main", messages),
-          traceTurnStart: async () => ({
-            turnId: "taken",
-            startedAt: Date.now(),
-            crashRecoveryAttemptId: "attempt",
-            userPromptSha256: "user",
-            systemPromptSha256: "system",
-            requestBlobSha256: "blob",
+          queuedAt: due - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: due,
+          pendingId,
+          restartEpochs,
+        });
+        const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
+        const held = (text: string) => (shape === "alone" ? { prompt: text, source: SOURCE } : steeringPrompt(text));
+        expect(holdPausedInput(K, { ...held("W"), _workOriginal: record("wait-w", deadline, [E]) })).toBeTrue();
+        if (shape === "twoReleased")
+          expect(holdPausedInput(K, { ...held("V"), _workOriginal: record("wait-v", deadline, [E2]) })).toBeTrue();
+        expect(
+          holdPausedInput(K, {
+            prompt: "S",
+            source: { ...SOURCE, chatId: "C0RELAY" },
+            _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+            _workOriginal: record("wait-s", deadline + 600_000, epochs),
           }),
+        ).toBeTrue();
+        const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+        applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
+        const drain = async () => {
+          const released: RuntimeLaunchPrompt[] = [];
+          await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+            released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+          });
+          return released;
+        };
+        const delivered = (epoch: string, pendingId: string | undefined) =>
+          !!pendingId && restartLedgerDelivered({ sessionKey: K, restartEpoch: epoch, pendingId });
+        // What the turn's inputs and the ledger show around the provider's events.
+        const seen: { ids?: Record<string, string>; afterNeutral?: boolean[]; afterTaken?: boolean[] } = {};
+        const ready = Promise.withResolvers<void>();
+        const loop = spyOn(hostLoop, "runRuntimeEventLoop");
+        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+        spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+          const session = options.streamingSession;
+          const input = createRuntimeMessageGenerator({
+            sessionName: options.sessionName,
+            session,
+            stashedMessages: options.stashedMessages,
+            beforeStashPull: options.beforeStashPull,
+            traceTurnStart: async () => ({
+              turnId: "taken",
+              startedAt: Date.now(),
+              crashRecoveryAttemptId: "attempt",
+              userPromptSha256: "user",
+              systemPromptSha256: "system",
+              requestBlobSha256: "blob",
+            }),
+          });
+          const receipts = () => {
+            const ids = seen.ids!;
+            return [
+              delivered(E, ids.W),
+              delivered(E2, ids.V),
+              delivered(E, ids.X),
+              delivered(E2, ids.W),
+              delivered(E, ids.V),
+            ];
+          };
+          spyOn(options.runtimeProvider, "startSession").mockReturnValue({
+            provider: "claude",
+            interrupt: async () => {},
+            events: (async function* () {
+              await ready.promise;
+              await input.next();
+              // The turn's atoms as the generator handed them over: a carrier and its folded parts.
+              const ids: Record<string, string> = {};
+              for (const atom of session.currentTurnActiveAtoms ?? [])
+                for (const part of [atom, ...(atom.foldedFrom ?? [])]) {
+                  const text = part.message.content.trim().split("\n").at(-1)!;
+                  if (part.pendingId && ["W", "V", "X"].includes(text)) ids[text] = part.pendingId;
+                }
+              seen.ids = ids;
+              // A status event: the provider has not taken the turn yet.
+              yield { type: "provider.raw", rawEvent: { type: "system", subtype: "init" } } as const;
+              seen.afterNeutral = receipts();
+              if (provider === "acknowledged") {
+                yield { type: "text.delta", text: "on it" } as const;
+                seen.afterTaken = receipts();
+              }
+              session.done = true;
+            })(),
+          });
+          return { runtimeRequest: {}, toolContext: {} } as never;
         });
         try {
-          const delivered = await generator.next();
-          expect(delivered.done).toBeFalse();
-          // The provider's first event of the turn, as the host event loop reports it.
-          if (provider === "acknowledged") acknowledgeRestartHandoffs(session);
+          const first = await drain();
+          expect(first.map((p) => p.prompt)).toEqual(shape === "twoReleased" ? ["W", "V"] : ["W"]);
+          const X = steeringPrompt("X");
+          const order = shape === "folded" ? [first[0]!, X] : shape === "reversed" ? [X, first[0]!] : first;
+          for (const prompt of order) await dispatcher.handlePromptImmediate("main", prompt);
+          ready.resolve();
+          expect(loop).toHaveBeenCalledTimes(1);
+          await loop.mock.results[0]!.value;
+          // One turn carries every input of the shape.
+          const expectedIds = shape === "alone" ? ["W"] : shape === "twoReleased" ? ["V", "W"] : ["W", "X"];
+          expect(Object.keys(seen.ids!).sort()).toEqual(expectedIds);
+          // [W for E, V for E2, X for E, W for E2, V for E]: a neutral event writes nothing; the event that takes the
+          // turn writes each released input's own restart and nothing else.
+          expect(seen.afterNeutral).toEqual([false, false, false, false, false]);
+          if (provider === "acknowledged")
+            expect(seen.afterTaken).toEqual([true, shape === "twoReleased", false, false, false]);
+          // P resumes after S's deadline: S expires at its release, twice.
+          applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
+          const second = await drain();
+          expect(second.map((p) => p.prompt)).toEqual(["S"]);
+          now = deadline + 600_000;
+          expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          const lostTasks = epochs.map((_epoch, index) => [`lost-taken-${index + 1}`]);
+          expect(reports).toEqual(provider === "acknowledged" ? [] : lostTasks);
         } finally {
-          session.done = true;
-          await generator.return(undefined);
-          dispatcher.streamingSessions.delete("main");
+          dispatcher.shutdownAll();
         }
-        // P resumes after S's deadline: S expires at its release.
-        applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
-        const second = await drain();
-        expect(second.map((p) => p.prompt)).toEqual(["S"]);
-        now = deadline + 600_000;
-        expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(reports).toEqual(provider === "acknowledged" ? [] : [["lost-taken"]]);
-      } finally {
-        dispatcher.shutdownAll();
-      }
-    });
-  }
+      });
+    }
 
   // CDX-B26.3 of 0f649a8 (Codex), order A: W waits for a credential in K's stash and is persisted by E2's stop; S, from
   // P, is released into the new process and waits for a credential there too, so it is neither in E2's queue nor in
@@ -9816,6 +9869,173 @@ describe("recovery admission under contention", () => {
         await after.credentialWaiter.check("main");
         await new Promise((resolve) => setTimeout(resolve, 10));
         expect(reports).toEqual([["lost-memory"]]);
+      } finally {
+        before.shutdownAll();
+        after.shutdownAll();
+        resetRuntimeCredentialHealth(credential);
+      }
+    });
+  }
+
+  // CDX-B26.3 of 91e182e (Codex), order A with a task: S leaves P's pause while a task U of K is active, so its start is
+  // deferred behind U and kept as its prompt alone (no restored atoms). W, persisted by E2's stop, expires at E2's boot:
+  // E's attribution stays while the deferred S owes it, and goes back once when U ends after S's deadline. The
+  // dispatcher reads the same list: W expiring on its own timer while S is deferred keeps E too (`timer`). Controls: a
+  // deferred start bound to another session or generation owes nothing, and a restart only W owed goes back.
+  for (const variant of ["boot", "timer", "otherKey", "otherGeneration", "exclusiveToW"] as const) {
+    it(`a released input deferred behind a task keeps an earlier restart's report — ${variant}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+      const credential = exhaustedClaudeCredential();
+      const K = SESSION_KEY;
+      const P = "agent:main:relay-sender";
+      const { createdAt } = getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "deferred-epoch";
+      const EW = "w-only-epoch";
+      const lost = (taskId: string, restartEpoch: string) =>
+        recordSessionEvent({
+          sessionKey: K,
+          sessionName: "main",
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId, restartEpoch, reason: "reported_by_restart_turn" },
+        });
+      lost("lost-deferred", E);
+      if (variant === "exclusiveToW") lost("lost-w-only", EW);
+      const attributed = (epoch: string) =>
+        (
+          getDb()
+            .query(
+              `SELECT count(*) AS n FROM session_events WHERE session_key=? AND event_type='background_task.lost'
+              AND json_extract(payload_json,'$.restartEpoch')=? AND json_extract(payload_json,'$.reason')='reported_by_restart_turn'`,
+            )
+            .get(K, epoch) as { n: number }
+        ).n;
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 10_000;
+      const reports: unknown[] = [];
+      const options = {
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        runtimeCredentialRecheckMs: 3_600_000,
+        publishBackgroundWake: async (_name: string, data: RuntimeLaunchPrompt) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      };
+      const record = (pendingId: string, due: number, restartEpochs: string[]) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs,
+      });
+      const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
+      const wEpochs = variant === "exclusiveToW" ? [E, EW] : [E];
+      expect(
+        holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline, wEpochs) }),
+      ).toBeTrue();
+      expect(
+        holdPausedInput(K, {
+          prompt: "S",
+          source: { ...SOURCE, chatId: "C0RELAY" },
+          deliveryBarrier: "after_task",
+          _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+          _workOriginal: record("wait-s", deadline + 600_000, [E]),
+        }),
+      ).toBeTrue();
+      const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+      applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
+      const drain = async () => {
+        const released: RuntimeLaunchPrompt[] = [];
+        await drainReleasedWork(async (_name, prompt, _admitted, key, generation) => {
+          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt: generation } });
+        });
+        return released;
+      };
+      const before = dispatcherForRecovery(options as never);
+      const after = dispatcherForRecovery(options as never);
+      const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+      const U = dbCreateTask({ title: "U", instructions: "Finish" }).task;
+      try {
+        // W leaves the pause, finds no credential and waits in a stash.
+        const first = await drain();
+        expect(first.map((p) => p.prompt)).toEqual(["W"]);
+        const holder = variant === "timer" ? after : before;
+        await holder.handlePromptImmediate("main", first[0]!);
+        expect(holder.stashedMessages.get("main")?.[0]?.credentialHeld).toBeTrue();
+        const e2 = { restartEpoch: "deferred-e2", reason: "planned" };
+        if (variant !== "timer") {
+          // E2's stop persists W.
+          dbUpsertDaemonRestartEpoch({ ...e2, createdAt: Date.now() });
+          before.recordDaemonRestartSnapshot({ ...e2, stoppedAt: now });
+          before.shutdownAll();
+        }
+        // U is assigned to K, then P resumes: S's start is deferred behind U as its prompt alone.
+        dbDispatchTask(U.id, assignment);
+        applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
+        const second = await drain();
+        expect(second.map((p) => p.prompt)).toEqual(["S"]);
+        const deferStart = spyOn(after, "startStreamingSession").mockResolvedValue();
+        await after.handlePrompt("main", second[0]!);
+        expect(deferStart).not.toHaveBeenCalled();
+        deferStart.mockRestore();
+        const deferred = after.deferredAfterTaskStarts.get("main") ?? [];
+        expect(deferred.map((start) => [start.prompt.prompt.split("\n").at(-1), start.restartMessages])).toEqual([
+          ["S", undefined],
+        ]);
+        // Controls: the same deferred prompt bound to another session or another generation of this one.
+        if (variant === "otherKey")
+          Object.assign(deferred[0]!.prompt, { [recoveryTarget]: { sessionKey: P, createdAt } });
+        if (variant === "otherGeneration")
+          Object.assign(deferred[0]!.prompt, { [recoveryTarget]: { sessionKey: K, createdAt: createdAt - 1 } });
+        now = deadline + 1;
+        if (variant === "timer") {
+          // W expires on the dispatcher's own timer.
+          await after.credentialWaiter.check("main");
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(reports).toEqual([]);
+        } else {
+          // E2's boot, past W's deadline.
+          await deliverDaemonRestartSessionEvent(
+            {
+              sessionName: "main",
+              sessionKey: K,
+              kind: "active",
+              restartEpoch: e2.restartEpoch,
+              reason: "planned",
+              snapshot: dbGetDaemonRestartSessionSnapshot(e2.restartEpoch, K)!,
+            },
+            {
+              hasDelivery: dbHasDaemonRestartResumeDelivery,
+              markDelivered: dbMarkDaemonRestartResumeDelivered,
+              isTerminalTaskSession: () => false,
+              resolveSource: () => undefined,
+              publish: async () => {},
+              now: () => now,
+              liveRestartEpochsOwed: (key) => after.restartEpochsOwedInMemory(key),
+            },
+          );
+        }
+        if (variant === "otherKey" || variant === "otherGeneration") {
+          // A start bound elsewhere owes nothing here: the boot gives E back to native recovery.
+          expect(attributed(E)).toBe(0);
+          return;
+        }
+        expect(attributed(E)).toBe(1);
+        // A restart only W owed goes back.
+        if (variant === "exclusiveToW") expect(attributed(EW)).toBe(0);
+        // U ends after S's deadline: the deferred queue settles S, and E's report goes back once over two passes.
+        dbCompleteTask(U.id, { ...assignment, message: "done" });
+        now = deadline + 600_000;
+        await after.startDeferredAfterTaskSessionIfDeliverable("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await after.startDeferredAfterTaskSessionIfDeliverable("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(after.deferredAfterTaskStarts.has("main")).toBe(false);
+        expect(reports).toEqual([["lost-deferred"]]);
       } finally {
         before.shutdownAll();
         after.shutdownAll();
@@ -14011,7 +14231,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "b25-task-settle",
         "session-dispatcher",
-        "        if (settleDue()) {\n          queued.shift();\n          continue;\n        }\n",
+        "        queued.shift();\n        if (settleDue()) continue;\n        queued.unshift(start);\n",
         "",
         "B25 a released wait deferred behind a task never starts past its deadline — beforeRelease",
         "toHaveLength",
@@ -14147,11 +14367,140 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "cdx-b26-3-order-b",
         "delivery-queue",
-        "          registerRestartHandoff(session.sessionKey, message.pendingId, epoch);\n",
-        "          void epoch;\n",
+        "            registerRestartHandoff(session.sessionKey, input.pendingId, epoch);\n",
+        "            void epoch;\n",
         "a released input the provider took keeps its restart's report from a later sibling expiry — acknowledged",
         "toEqual",
       ],
+      [
+        "b1-folded-part",
+        "delivery-queue",
+        "        for (const input of [message, ...(message.foldedFrom ?? [])]) {\n",
+        "        for (const input of [message]) {\n",
+        "a released input folded under a newer carrier keeps its restart's report once the provider took the turn — acknowledged",
+        "toEqual",
+      ],
+      [
+        "b-own-epochs",
+        "delivery-queue",
+        "          for (const epoch of restartEpochsOfInput(input))\n",
+        "          for (const epoch of [message, ...(message.foldedFrom ?? [])].flatMap(restartEpochsOfInput))\n",
+        "two released inputs in one turn each keep their own restart's report — acknowledged",
+        "toEqual",
+      ],
+      [
+        "b-host-ack",
+        "host-event-loop",
+        "        acknowledgeRestartHandoffs(streaming);\n",
+        "",
+        "a released carrier keeps its restart's report and a fresh part takes none — acknowledged",
+        "toEqual",
+      ],
+      [
+        "a-judged-id",
+        "session-dispatcher",
+        "          .filter((m) => !restartInputIds(m).some((id) => judgedIds.has(id)))\n",
+        "",
+        "B26.3 keeps the earlier restart an ordinary input was restored for when a later one restores it again — alone",
+        "toEqual",
+      ],
+      [
+        "a-deferred-prompt",
+        "session-dispatcher",
+        "      return start.prompt._workOriginal?.restartEpochs ?? [];\n",
+        "      return [];\n",
+        "deferred behind a task keeps an earlier restart's report — boot",
+        "toBe",
+      ],
+      [
+        "a-deferred-timer",
+        "session-dispatcher",
+        "    if (this.deferredRestartEpochsOwed(sessionKey, judged).includes(restart.restartEpoch)) return;\n",
+        "",
+        "deferred behind a task keeps an earlier restart's report — timer",
+        "toEqual",
+      ],
+      [
+        "a-deferred-self",
+        "session-dispatcher",
+        "        queued.shift();\n        if (settleDue()) continue;\n        queued.unshift(start);\n",
+        "        if (settleDue()) {\n          queued.shift();\n          continue;\n        }\n",
+        "deferred behind a task keeps an earlier restart's report — exclusiveToW",
+        "toEqual",
+      ],
+      [
+        "a-deferred-generation",
+        "session-dispatcher",
+        "      if (target?.sessionKey !== sessionKey || target.createdAt !== generation) return [];\n",
+        "      if (target?.sessionKey !== sessionKey) return [];\n",
+        "deferred behind a task keeps an earlier restart's report — otherGeneration",
+        "toBe",
+      ],
+      [
+        "a-deferred-key",
+        "session-dispatcher",
+        "      if (target?.sessionKey !== sessionKey || target.createdAt !== generation) return [];\n",
+        "      if (target?.createdAt !== generation) return [];\n",
+        "deferred behind a task keeps an earlier restart's report — otherKey",
+        "toBe",
+      ],
+      [
+        "b2-boot-wiring",
+        "restart-boot",
+        "        liveRestartEpochsOwed: input.liveRestartEpochsOwed,\n",
+        "",
+        "B2, stash",
+        "toEqual",
+      ],
+      [
+        "b2-stash",
+        "session-dispatcher",
+        "    const queued = [...(this.stashedMessages.get(name) ?? []), ...(live && !live.done ? live.pendingMessages : [])];\n",
+        "    const queued = [...(live && !live.done ? live.pendingMessages : [])];\n",
+        "B2, stash",
+        "toEqual",
+      ],
+      [
+        "b2-live",
+        "session-dispatcher",
+        "    const queued = [...(this.stashedMessages.get(name) ?? []), ...(live && !live.done ? live.pendingMessages : [])];\n",
+        "    const queued = [...(this.stashedMessages.get(name) ?? [])];\n",
+        "B2, live",
+        "toEqual",
+      ],
+      [
+        "b2-deferred",
+        "session-dispatcher",
+        "          .filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey)\n          .flatMap(restartEpochsOwedBy);\n",
+        "          .filter(() => false)\n          .flatMap(restartEpochsOwedBy);\n",
+        "B2, deferred",
+        "toEqual",
+      ],
+      [
+        "b2-foreign",
+        "session-dispatcher",
+        "queued.filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey).flatMap(restartEpochsOwedBy)",
+        "queued.flatMap(restartEpochsOwedBy)",
+        "B2, foreign",
+        "toEqual",
+      ],
+      [
+        "n1-boot",
+        "daemon-restart-resume",
+        "        ...releasedRestartEpochsInFlight(sessionKey),\n",
+        "",
+        "N1, releasing",
+        "toEqual",
+      ],
+      [
+        "n1-register",
+        "work-pause",
+        "        releasesInFlight.set(row.session_key, inFlight.set(token, [...owed]));\n",
+        "",
+        "N1, releasing",
+        "toEqual",
+      ],
+      ["n1-forget", "work-pause", "        inFlight?.delete(token);\n", "", "N1, released", "toEqual"],
       [
         "cdx-b26-3-order-a",
         "daemon-restart-resume",
@@ -14505,17 +14854,19 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const suite =
         label === "busy-reschedule"
           ? "credential-wait"
-          : label === "cdx-b26-3-boot"
+          : label === "cdx-b26-3-boot" || label.startsWith("b2-") || label.startsWith("n1-")
             ? "update-recovery"
-            : label.startsWith("page")
-              ? "prompt-subscription"
-              : source.startsWith("codex-")
-                ? source
-                : "credential-wait-dispatcher";
+            : label === "a-judged-id"
+              ? "session-dispatcher"
+              : label.startsWith("page")
+                ? "prompt-subscription"
+                : source.startsWith("codex-")
+                  ? source
+                  : "credential-wait-dispatcher";
       const bridge =
         label === "epoch-spent" || label === "renamed-live"
           ? "bot"
-          : label === "cdx-b26-3-boot"
+          : label === "cdx-b26-3-boot" || label === "n1-boot"
             ? "restart-boot"
             : label === "snapshot-stash"
               ? "daemon-restart-resume"
@@ -14529,7 +14880,14 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
                       ? "prompt-subscription"
                       : undefined;
       const bridges =
-        source === "host-event-loop" ? ["session-dispatcher", "session-launcher"] : bridge ? [bridge] : [];
+        source === "host-event-loop"
+          ? ["session-dispatcher", "session-launcher"]
+          : label === "n1-register" || label === "n1-forget"
+            ? // The boot reads the in-flight releases through the mutated work-pause.
+              ["restart-boot", "daemon-restart-resume"]
+            : bridge
+              ? [bridge]
+              : [];
       // Mirror just the path under test outside src. All other imports point at the
       // same real modules so spies, error identities and fixture state stay shared.
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));

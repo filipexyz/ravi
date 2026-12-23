@@ -632,12 +632,34 @@ export class RuntimeSessionDispatcher {
   restartEpochsOwedInMemory(sessionKey: string): string[] {
     const name = getSession(sessionKey)?.name ?? sessionKey;
     const live = this.streamingSessions.get(name);
-    const queued = [
-      ...(this.stashedMessages.get(name) ?? []),
-      ...(live && !live.done ? live.pendingMessages : []),
-      ...(this.deferredAfterTaskStarts.get(name) ?? []).flatMap((start) => start.restartMessages ?? []),
+    const queued = [...(this.stashedMessages.get(name) ?? []), ...(live && !live.done ? live.pendingMessages : [])];
+    return [
+      ...queued.filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey).flatMap(restartEpochsOwedBy),
+      ...this.deferredRestartEpochsOwed(sessionKey),
     ];
-    return queued.filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey).flatMap(restartEpochsOwedBy);
+  }
+
+  /**
+   * The restarts owed by the starts this process deferred behind a task for a session. A restart resume keeps its
+   * restored inputs; a released input from the pause is kept only as its prompt, whose record lists the restarts it owes
+   * and whose release bound it to one session and generation (CDX-B26.3 of 91e182e). The boot and the dispatcher's
+   * give-back read the same list. The inputs being judged never owe their own restarts: a deferred start being settled
+   * has left the queue before its give-back, and a judged restored input is skipped by its delivery ID.
+   */
+  private deferredRestartEpochsOwed(sessionKey: string, judged: readonly RuntimeUserMessage[] = []): string[] {
+    const name = getSession(sessionKey)?.name ?? sessionKey;
+    const generation = getSession(sessionKey)?.createdAt;
+    const judgedIds = new Set(judged.flatMap(restartInputIds));
+    return (this.deferredAfterTaskStarts.get(name) ?? []).flatMap((start) => {
+      if (start.restartMessages)
+        return start.restartMessages
+          .filter((m) => !restartInputIds(m).some((id) => judgedIds.has(id)))
+          .filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey)
+          .flatMap(restartEpochsOwedBy);
+      const target = start.prompt[recoveryTarget];
+      if (target?.sessionKey !== sessionKey || target.createdAt !== generation) return [];
+      return start.prompt._workOriginal?.restartEpochs ?? [];
+    });
   }
 
   /** The confirmation instant a held input's grace counts from; none for an authenticated review (B28). */
@@ -1112,6 +1134,7 @@ export class RuntimeSessionDispatcher {
   private releaseDroppedRestart(
     sessionName: string,
     restart: { restartEpoch: string; sessionKey?: string; agentId?: string } | undefined,
+    judged: readonly RuntimeUserMessage[] = [],
   ) {
     const sessionKey = restart?.sessionKey ?? getSessionByName(sessionName)?.sessionKey;
     if (!restart || !sessionKey) return;
@@ -1122,6 +1145,8 @@ export class RuntimeSessionDispatcher {
     // its release, first pull, transfer or credential timer, and the epoch of an emptied resume envelope (N2 of cddd9ab;
     // CDX-B26.3 of 6f17a10; N1 of 18eddae, Sonnet). The boot applies the same rule (daemon-restart-resume).
     if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;
+    // So does an input deferred behind a task of the session, as at the boot (CDX-B26.3 of 91e182e).
+    if (this.deferredRestartEpochsOwed(sessionKey, judged).includes(restart.restartEpoch)) return;
     // Checked here, right before the claim: an earlier await may have let the name
     // move to another owner. Only the current, unexpired owner of the same key and
     // agent gets the report back; otherwise nothing is claimed (security N1).
@@ -1277,11 +1302,15 @@ export class RuntimeSessionDispatcher {
           continue;
         if ((options.skip ?? []).includes(epoch)) continue;
         done.add(pair(sessionKey, epoch));
-        this.releaseDroppedRestart(sessionName, {
-          restartEpoch: epoch,
-          sessionKey,
-          ...(message.restoredFor?.agentId ? { agentId: message.restoredFor.agentId } : {}),
-        });
+        this.releaseDroppedRestart(
+          sessionName,
+          {
+            restartEpoch: epoch,
+            sessionKey,
+            ...(message.restoredFor?.agentId ? { agentId: message.restoredFor.agentId } : {}),
+          },
+          expired,
+        );
       }
     }
   }
@@ -1294,7 +1323,7 @@ export class RuntimeSessionDispatcher {
     expired: RuntimeUserMessage[],
     survivors?: RuntimeUserMessage[],
   ): void {
-    if (restart) this.releaseDroppedRestart(sessionName, restart);
+    if (restart) this.releaseDroppedRestart(sessionName, restart, expired);
     this.releaseRestartsLeftEmpty(sessionName, expired, {
       sessionKey: restart?.sessionKey,
       skip: restart ? [restart.restartEpoch] : [],
@@ -2210,10 +2239,10 @@ export class RuntimeSessionDispatcher {
           !restartMessages &&
           !isWorkPaused(sessionKeyForWork(sessionName)) &&
           this.settleReleasedWait(sessionName, prompt, prompt[recoveryTarget]?.sessionKey);
-        if (settleDue()) {
-          queued.shift();
-          continue;
-        }
+        // The start being settled leaves the queue first: it never owes its own restarts at its give-back.
+        queued.shift();
+        if (settleDue()) continue;
+        queued.unshift(start);
         try {
           if (!restartMessages && (!live || live.done)) await this.startStreamingSession(sessionName, prompt);
           // Share live routing and the cold start's pre-admission rollback.

@@ -10,7 +10,7 @@ import {
   type DaemonRestartDeliveryKind,
   type DaemonRestartSessionSnapshotRecord,
 } from "../router/router-db.js";
-import { pausedRestartEpochsOwed, reconcilePausedSnapshot } from "./work-pause.js";
+import { pausedRestartEpochsOwed, reconcilePausedSnapshot, releasedRestartEpochsInFlight } from "./work-pause.js";
 import { credentialHoldExpired } from "./retained-request-expiry.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
@@ -819,6 +819,8 @@ async function deliverRestartEventOnce(
         // A released input already back in this process's memory (it waits for a credential again, or runs) owes
         // them too, though it is neither in the snapshot nor waiting in the pause (CDX-B26.3 of 0f649a8, order A).
         ...(deps.liveRestartEpochsOwed?.(sessionKey) ?? []),
+        // A released input between the pause and memory still owes its restarts (N1 of 91e182e).
+        ...releasedRestartEpochsInFlight(sessionKey),
       ]);
       try {
         reopenRestartReports({
