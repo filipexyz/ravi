@@ -36,15 +36,15 @@ Total: 1256 package versions (1028 package names).
 
 Components installed separately by the installer, absent from the locked dependencies of the Console (some, such as PM2 and the Ravi CLI, come from npm). Each is installed from its own distribution under its own license: Keycloak, PostgreSQL, Caddy, NATS Server, Bun, PM2, Node.js and the Ravi CLI (`ravi.bot`).
 
-## Fonts fetched at build time
+## Bundled fonts
 
-`next/font/google` downloads these families from Google Fonts during `next build` and embeds the font files in the build output. A build without access to Google Fonts fails until they are served locally or replaced.
+The 21 WOFF2 files in [src/app/_fonts/](src/app/_fonts/) are unmodified subsets supplied through Google Fonts CSS2. The build uses these local files without contacting Google Fonts. See the [font manifest](src/app/_fonts/README.md) for download URLs and SHA-256 checksums.
 
-| Font family | License | Source |
+| Font family | Bundled license | Source |
 |---|---|---|
-| Inter | OFL-1.1 | https://github.com/google/fonts/tree/main/ofl/inter |
-| Sora | OFL-1.1 | https://github.com/google/fonts/tree/main/ofl/sora |
-| IBM Plex Mono | OFL-1.1 | https://github.com/google/fonts/tree/main/ofl/ibmplexmono |
+| Inter | [OFL-1.1](src/app/_fonts/inter-OFL.txt) | https://github.com/google/fonts/tree/main/ofl/inter |
+| Sora | [OFL-1.1](src/app/_fonts/sora-OFL.txt) | https://github.com/google/fonts/tree/main/ofl/sora |
+| IBM Plex Mono | [OFL-1.1](src/app/_fonts/ibmplexmono-OFL.txt) | https://github.com/google/fonts/tree/main/ofl/ibmplexmono |
 
 ## Packages
 

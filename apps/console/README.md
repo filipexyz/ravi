@@ -60,7 +60,7 @@ To report a vulnerability, use the private channel described in the Ravi [securi
 
 ## License
 
-The code in this distribution is released under the [MIT License](LICENSE), copyright FILIPE LABS LTDA. Third-party dependencies keep their own licenses; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The Console code is released under the [MIT License](LICENSE), copyright FILIPE LABS LTDA. The bundled WOFF2 fonts in [src/app/_fonts/](src/app/_fonts/) are licensed under the SIL Open Font License 1.1 (OFL-1.1) and are excluded from the MIT grant. Third-party dependencies retain their own licenses. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 <!-- DRAFT FOR APPROVAL AT D1 (trademark line; do not remove without that decision): -->
 The MIT License does not grant rights to the Ravi name or logo.

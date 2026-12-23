@@ -369,13 +369,13 @@ jobs:
       - name: Full loop
         run: bun run test:whatsapp-native-loop
 
-  # The Console app in apps/console: its own package.json, bun.lock, tsconfig and Bun version (1.3.3), no workspace
+  # The Console app in apps/console: its own package.json, bun.lock, tsconfig and Bun version (1.4.5), no workspace
   # link with the root package, and nothing of it in the published `ravi` package. Install, typecheck, lint and the
   # module contract run inside the app, in steps that run no test. Its tests run from the repository root with explicit
   # `./apps/console/` paths (`test:console`), so src/ci/test-discovery.ts reads them like every other command and a
-  # root shard filter can never pick a Console file by substring. The database suites skip here without their
-  # `<MODULE>_TEST_DATABASE_URL`; files CI cannot run from the root are listed, with the reason, in
-  # src/ci/test-discovery-exclusions.ts.
+  # root shard filter can never pick a Console file by substring. Database suites skip in `test:console` and run separately
+  # against disposable Postgres in scripts/test-console-db.ts. See src/ci/test-discovery-exclusions.ts for
+  # files CI cannot run from the root and the reasons.
   console:
     name: Console app
     needs: changes

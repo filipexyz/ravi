@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
-import "./fonts/fonts.css";
+import "./_fonts/fonts.css";
 import "./globals.css";
 import { Providers } from "./providers";
 import { THEME_BOOT_SCRIPT } from "@/ui/theme";
 
 const inter = localFont({
   src: [
-    { path: "./fonts/inter-latin.woff2", weight: "100 900", style: "normal" },
+    { path: "./_fonts/inter-latin.woff2", weight: "100 900", style: "normal" },
   ],
   variable: "--font-inter",
   display: "swap",
@@ -17,9 +17,9 @@ const inter = localFont({
 
 const sora = localFont({
   src: [
-    { path: "./fonts/sora-latin.woff2", weight: "500", style: "normal" },
-    { path: "./fonts/sora-latin.woff2", weight: "600", style: "normal" },
-    { path: "./fonts/sora-latin.woff2", weight: "700", style: "normal" },
+    { path: "./_fonts/sora-latin.woff2", weight: "500", style: "normal" },
+    { path: "./_fonts/sora-latin.woff2", weight: "600", style: "normal" },
+    { path: "./_fonts/sora-latin.woff2", weight: "700", style: "normal" },
   ],
   variable: "--font-sora",
   display: "swap",
@@ -29,8 +29,8 @@ const sora = localFont({
 
 const plexMono = localFont({
   src: [
-    { path: "./fonts/ibmplexmono-400-latin.woff2", weight: "400", style: "normal" },
-    { path: "./fonts/ibmplexmono-500-latin.woff2", weight: "500", style: "normal" },
+    { path: "./_fonts/ibmplexmono-400-latin.woff2", weight: "400", style: "normal" },
+    { path: "./_fonts/ibmplexmono-500-latin.woff2", weight: "500", style: "normal" },
   ],
   variable: "--font-plex-mono",
   display: "swap",
