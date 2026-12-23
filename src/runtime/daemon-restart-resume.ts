@@ -10,7 +10,12 @@ import {
   type DaemonRestartDeliveryKind,
   type DaemonRestartSessionSnapshotRecord,
 } from "../router/router-db.js";
-import { pausedRestartEpochsOwed, reconcilePausedSnapshot, releasedRestartEpochsInFlight } from "./work-pause.js";
+import {
+  pausedRestartEpochsOwed,
+  reconcilePausedSnapshot,
+  retainReassignedSnapshot,
+  releasedRestartEpochsInFlight,
+} from "./work-pause.js";
 import { credentialHoldExpired } from "./retained-request-expiry.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
@@ -677,6 +682,14 @@ async function deliverRestartEventOnce(
     log.info("Restart resume event already delivered", logContext);
     return { status: "already_delivered" };
   }
+
+  if (
+    snapshot?.restartEpoch === restartEpoch &&
+    snapshot.sessionKey === sessionKey &&
+    input.snapshotEligible !== false &&
+    retainReassignedSnapshot(restartEpoch, sessionKey, snapshot.metadata)
+  )
+    return { status: "paused" };
 
   if (deps.isTerminalTaskSession(sessionName, snapshot)) {
     log.info("Skipping restart resume event for terminal task session", {

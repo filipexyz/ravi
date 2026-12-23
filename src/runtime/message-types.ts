@@ -234,6 +234,14 @@ export const retainedSupplement = Symbol("retainedSupplement");
 export const recoveryTarget = Symbol("recoveryTarget");
 /** Host-only. Recheck a native receipt across asynchronous start preparation. */
 export const resolveNativeWake = Symbol("resolveNativeWake");
+/** The pause reader and host snapshot clones restore this binding. Transport JSON cannot supply the symbol. */
+export const releasedInput = Symbol("releasedInput");
+export type ReleasedInput = {
+  recoveryNotice?: true;
+  owner: { sessionKey: string; createdAt: number; agentId: string; executorId: string };
+  pendingId: string;
+  receipt: string;
+};
 /** Kept off the wire. Validate the original envelope, before host decoration. */
 export const bootstrapBinding = Symbol("bootstrapBinding");
 
@@ -269,6 +277,7 @@ export interface PromptMessage {
   [resolveNativeWake]?: (() => string | undefined) & {
     proof?: import("./background-task-target.js").NativeWakeProof;
   };
+  [releasedInput]?: ReleasedInput;
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
   [boundNotes]?: {

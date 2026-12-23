@@ -149,6 +149,8 @@ async function fixture(
   });
   const streaming: RuntimeHostStreamingSession = {
     sessionKey: session.sessionKey,
+    sessionCreatedAt: session.createdAt,
+    sessionAgentId: session.agentId,
     agentId: agent.id,
     queryHandle: runtime,
     starting: false,
@@ -433,6 +435,35 @@ function expectLogicalFailureOnce(f: Fixture): void {
   }
 }
 
+for (const reason of ["provider_change", "runtime_event_loop_closed", "runtime_context_window_exhausted"]) {
+  it(`REV-N11 binds successors before restart — ${reason}`, async () => {
+    const recovery = reason === "runtime_context_window_exhausted";
+    const f = await fixture({ rejectReset: false, clearProviderStateMidTurn: !recovery });
+    const delivered = f.streaming.pendingMessages[0]!.pendingId;
+    const owner = {
+      sessionKey: f.session.sessionKey,
+      createdAt: f.session.createdAt,
+      agentId: f.session.agentId,
+      executorId: f.streaming.agentId,
+    };
+    const prior = { ...owner, executorId: "earlier-executor" };
+    const next = createQueuedRuntimeUserMessage({ prompt: "next", deliveryBarrier: "after_response" });
+    const bound = { ...createQueuedRuntimeUserMessage({ prompt: "bound" }), queueOwner: prior };
+    f.streaming.pendingMessages.push(next, bound);
+    if (reason === "provider_change") updateSessionRuntimeProviderOverride(f.session.sessionKey, "codex");
+    await f.run();
+    expect(f.restarts).toEqual([{ sessionName: f.session.name!, reason }]);
+    const queue = f.stash.get(f.session.name!)!;
+    expect(queue.map((atom) => atom.pendingId)).not.toContain(delivered);
+    if (recovery) expect(queue[0]).toMatchObject({ recoveryNotice: true, queueOwner: owner });
+    expect(queue.slice(recovery ? 1 : 0).map(({ pendingId, queueOwner }) => [pendingId, queueOwner])).toEqual([
+      [next.pendingId, owner],
+      [bound.pendingId, prior],
+    ]);
+    expect(next.queueOwner).toBeUndefined();
+  });
+}
+
 describe("host context-recovery reset failure", () => {
   for (const initiallyRunning of [true, false]) {
     it(`settles the accepted logical request after real reset failure (running=${initiallyRunning})`, async () => {
@@ -511,7 +542,15 @@ describe("host context-recovery reset failure", () => {
     expect(f.restarts).toEqual([{ sessionName: f.session.name!, reason: "runtime_context_window_exhausted" }]);
     expect(f.stash.get(f.session.name!)).toHaveLength(2);
     expect(f.stash.get(f.session.name!)?.[0]?.message.content).toContain("Fixture request a");
-    expect(f.stash.get(f.session.name!)?.[1]).toEqual(successor);
+    expect(f.stash.get(f.session.name!)?.[1]).toEqual({
+      ...successor,
+      queueOwner: {
+        sessionKey: f.session.sessionKey,
+        createdAt: f.session.createdAt,
+        agentId: f.session.agentId,
+        executorId: f.streaming.agentId,
+      },
+    });
     expect(resolveSession(f.session.sessionKey)?.providerSessionId).toBeUndefined();
   });
 

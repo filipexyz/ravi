@@ -86,6 +86,7 @@ import {
 } from "../router/sessions.js";
 import {
   dbCreateAgent,
+  dbGetAgent,
   dbUpsertChat,
   dbUpdateAgent,
   dbGetDaemonRestartPendingMessages,
@@ -3476,6 +3477,14 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
     expect(dispatcher.canAcceptRuntimePrompt("queued")).toBe(true);
   });
 
+  function snapshotIdentity(sessionKey: string) {
+    const owner = getSession(sessionKey)!;
+    // These snapshots model a running executor that is still configured.
+    if (!dbGetAgent(owner.agentId)) dbCreateAgent({ id: owner.agentId, cwd: owner.agentCwd });
+    configStore.refresh();
+    return { sessionKey, agentId: owner.agentId, sessionCreatedAt: owner.createdAt, sessionAgentId: owner.agentId };
+  }
+
   it("records daemon restart snapshots for non-idle runtime sessions with pending work", async () => {
     const stateDir = await createIsolatedRaviState("ravi-runtime-dispatcher-restart-snapshot-");
     try {
@@ -3496,7 +3505,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         "restart-active",
         createActiveSession({
-          sessionKey: "agent:dev:test:restart-active",
+          ...snapshotIdentity("agent:dev:test:restart-active"),
           turnActive: true,
           lastActivity: now - 1_000,
           currentSource: {
@@ -3518,7 +3527,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         "restart-idle",
         createActiveSession({
-          sessionKey: "agent:dev:test:restart-idle",
+          ...snapshotIdentity("agent:dev:test:restart-idle"),
           turnActive: false,
           lastActivity: now - 1_000,
           pendingMessages: [],
@@ -3628,7 +3637,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
-          sessionKey: sessionKey,
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           currentTraceTurnId: "turn-unsafe-snapshot",
           currentCrashRecoveryAttemptId: "attempt-unsafe-snapshot",
@@ -3692,7 +3701,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
-          sessionKey: sessionKey,
+          ...snapshotIdentity(sessionKey),
           turnActive: false,
           pendingMessages: [createQueuedRuntimeUserMessage({ prompt: forged })],
         }),
@@ -3770,7 +3779,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
-          sessionKey: sessionKey,
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           currentTraceTurnId: "turn-provider-native-snapshot",
           currentCrashRecoveryAttemptId: "attempt-provider-native-snapshot",
@@ -3821,7 +3830,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
-          sessionKey: sessionKey,
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           currentTraceTurnId: "turn-unsafe-only",
           currentCrashRecoveryAttemptId: "attempt-unsafe-only",
@@ -4013,7 +4022,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
-          sessionKey: sessionKey,
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -4081,7 +4090,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
-          sessionKey: sessionKey,
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -4161,7 +4170,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
-          sessionKey: sessionKey,
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           toolRunning: true,
           currentToolName: "bash",
@@ -4220,7 +4229,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
-          sessionKey: sessionKey,
+          ...snapshotIdentity(sessionKey),
           turnActive: true,
           toolRunning: true,
           currentTraceTurnId: "turn-yielded-only",
@@ -4274,7 +4283,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         dispatcher.streamingSessions.set(
           sessionName,
           createActiveSession({
-            sessionKey: sessionKey,
+            ...snapshotIdentity(sessionKey),
             turnActive: true,
             currentTraceTurnId: "turn-capacity-backoff",
             currentCrashRecoveryTerminal: {
@@ -4483,11 +4492,12 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       };
       const restored = prepare(firstEpoch);
       expect(restored?.messages).toHaveLength(2);
+      const identity = snapshotIdentity(sessionKey);
       const preparing = phase !== "before preparation";
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
-          sessionKey: sessionKey,
+          ...identity,
           turnActive: preparing,
           pendingMessages: restored!.messages,
           currentTurnPendingIds: preparing ? pending.map((message) => message.pendingId!) : undefined,
@@ -4511,20 +4521,20 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         expect(resolveCrashRecoveryRestartResumeMode(snapshot?.metadata)).toBe("skip");
         return;
       }
-      // Each restoration stamps the epoch it was made for, and keeps the earlier epochs it was restored for (B26.3):
-      // that is the only thing that differs between two of them.
-      const unstamped = (messages: RuntimeUserMessage[]) =>
-        messages.map(({ restartEpoch: _epoch, earlierRestartEpochs: _earlier, ...rest }) => rest);
-      // The first restoration stamped E1, the saved copy still says E1, and the second restoration says E2.
+      // The first snapshot has no owner. Recapture binds the live owner while preserving the first epoch.
+      const queueOwner = { sessionKey, createdAt: identity.sessionCreatedAt, agentId: "dev", executorId: "dev" };
       expect(restored!.messages.every((message) => message.restartEpoch === firstEpoch)).toBe(true);
-      expect(persistedAgain.every((message) => message.restartEpoch === firstEpoch)).toBe(true);
-      expect(unstamped(persistedAgain)).toEqual(unstamped(restored!.messages));
+      expect(persistedAgain).toEqual(restored!.messages.map((message) => ({ ...message, queueOwner })));
       expect(resolveCrashRecoveryRestartResumeMode(snapshot?.metadata)).toBe("pending_only");
       expect(snapshot?.metadata?.crashRecoveryTerminalStatus).toBeNull();
       const restoredAgain = prepare(secondEpoch);
-      expect(restoredAgain!.messages.every((message) => message.restartEpoch === secondEpoch)).toBe(true);
-      expect(restoredAgain!.messages.every((message) => message.earlierRestartEpochs?.includes(firstEpoch))).toBe(true);
-      expect(unstamped(restoredAgain!.messages)).toEqual(unstamped(restored!.messages));
+      expect(restoredAgain?.messages).toEqual(
+        persistedAgain.map((message) => ({
+          ...message,
+          restartEpoch: secondEpoch,
+          earlierRestartEpochs: [firstEpoch],
+        })),
+      );
       expect(restoredAgain?.messages.map((message) => message.providerCapacityRetry)).toEqual([schedule, schedule]);
       expect(restoredAgain?.prompt.prompt).toBe(restored!.prompt.prompt);
       expect(restoredAgain?.prompt.prompt).not.toContain("Daemon reiniciou");
@@ -4592,7 +4602,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         pending.providerCapacityRetry = { ...retryState, notBefore };
       }
       const session = createActiveSession({
-        sessionKey: sessionKey,
+        ...snapshotIdentity(sessionKey),
         turnActive: true,
         currentTraceTurnId: "turn-capacity-fenced",
         currentCrashRecoveryTerminal: {
@@ -4653,7 +4663,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
         dispatcher.streamingSessions.set(
           sessionName,
           createActiveSession({
-            sessionKey: sessionKey,
+            ...snapshotIdentity(sessionKey),
             turnActive: false,
             currentTraceTurnId: "turn-terminal-snapshot",
             currentTraceTurnTerminalRecorded: true,
@@ -4702,7 +4712,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
-          sessionKey: sessionKey,
+          ...snapshotIdentity(sessionKey),
           turnActive: false,
           currentTraceTurnId: "turn-terminal-post-drain",
           currentTraceTurnTerminalRecorded: true,
@@ -6462,6 +6472,7 @@ describe("RuntimeSessionDispatcher abort resolution", () => {
       dispatcher.streamingSessions.set(
         sessionName,
         createActiveSession({
+          ...snapshotIdentity(`agent:dev:${sessionName}`),
           turnActive: true,
           lastActivity: now - 1_000,
           currentTaskBarrierTaskId: created.task.id,

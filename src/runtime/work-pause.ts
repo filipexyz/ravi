@@ -1,4 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { configStore } from "../config-store.js";
+import { ensureLocalInboxSchema, upsertLocalInboxItemInTransaction } from "../inbox/local-db.js";
+import { getSession } from "../router/sessions.js";
+import { savePendingRetention, recoverPendingRetention } from "./restart-transfer-store.js";
 import { restartLedgerDelivered } from "./start-admission-inbox.js";
 import { isRestartHandoffTaken, wasRestartEpochConfirmed } from "./restart-handoff.js";
 import { logger } from "../utils/logger.js";
@@ -15,7 +19,13 @@ import { classifyTurnProvenance } from "./turn-provenance.js";
 import { startAgentId } from "../threads/child-agent.js";
 import { restartEpochsOwedBy, type RuntimeUserMessage } from "./host-session.js";
 import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
-import { isBoundToSessionName, recoveryTarget, type RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  isBoundToSessionName,
+  recoveryTarget,
+  releasedInput,
+  type ReleasedInput,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
 
 type Pause = { surface?: string; id: string; root: string; owner: string; since: number; scope: "all" | "here" };
 type Result = { id?: string; reply: string; stopped?: string[]; resumed?: boolean };
@@ -249,6 +259,264 @@ export function workInputRecorded(receipt: string): boolean {
   return !!getDb().query("SELECT 1 FROM work_pause_inputs WHERE receipt=?").get(receipt);
 }
 
+type ReassignedInput = {
+  key: string;
+  createdAt: number;
+  receipt: string;
+  originalAgentId: string;
+  pendingId: string;
+  request: string;
+};
+
+function notifyReassigned(receipt: string, owner: string): void {
+  const id = createHash("sha256").update(receipt).digest("hex");
+  upsertLocalInboxItemInTransaction({
+    sourceDomain: "system",
+    sourceType: "runtime_agent_changed",
+    sourceId: id,
+    dedupeKey: "runtime-agent-changed:" + id,
+    title: "Pedido retido após troca de agente",
+    summary:
+      "A autorização anterior não vale para o novo agente. Confira o destino e solicite um novo envio autorizado.",
+    assignedToAgentId: owner,
+    status: "open",
+    priority: "high",
+    actorType: "system",
+    metadata: { reason: "agent_changed" },
+  });
+}
+
+// The private record itself is terminal across snapshots. No provider acknowledgement
+// is implied. A new generation or a new input of identical text has a different key.
+function isRetainedInput(key: string, createdAt: number, id: string): boolean {
+  return !!getDb()
+    .query(`SELECT 1 FROM work_pause_inputs
+    WHERE state='recorded' AND admitted=0
+      AND session_key=? AND session_created_at=? AND retained_pending_id=?`)
+    .get(key, createdAt, id);
+}
+
+// Undefined preserves the carrier, including its original identity in the live queue.
+// When only a subset survives, the combined body cannot be sent or parsed back into parts.
+export function remainingQueueParts(carrier: RuntimeUserMessage): RuntimeUserMessage[] | undefined {
+  const parts = carrier.foldedFrom?.length ? carrier.foldedFrom : [carrier];
+  const remaining = parts.filter((part) => {
+    // A deferred cold start already has a generation, but no executor.
+    // Its saved target identifies a terminal decision without granting a launch.
+    const owner = part.queueOwner ?? carrier.queueOwner ?? part.restartTarget ?? carrier.restartTarget;
+    return !owner || !part.pendingId || !isRetainedInput(owner.sessionKey, owner.createdAt, part.pendingId);
+  });
+  if (remaining.length === parts.length) return;
+  return remaining.map((part) => restoreQueuePart(carrier, part));
+}
+
+// A snapshot stores the destination on its carrier. After the dispatcher
+// validates it, only the carrier has the in-memory target needed by a new host.
+export function restoreQueuePart(carrier: RuntimeUserMessage, part: RuntimeUserMessage): RuntimeUserMessage {
+  const target = carrier.launchPrompt?.[recoveryTarget];
+  return {
+    ...part,
+    queueOwner: part.queueOwner ?? carrier.queueOwner,
+    restartEpoch: part.restartEpoch ?? carrier.restartEpoch,
+    restartTarget: part.restartTarget ?? carrier.restartTarget,
+    ...(target && part.launchPrompt && !part.launchPrompt[recoveryTarget]
+      ? { launchPrompt: { ...part.launchPrompt, [recoveryTarget]: target } }
+      : {}),
+  };
+}
+
+// No launch envelope, executable state or permission survives reassignment.
+// The notice and the private record commit together, including on recovery.
+function commitRetainedInputs(inputs: ReassignedInput[]): number {
+  ensureLocalInboxSchema();
+  const db = getDb();
+  return db
+    .transaction(() => {
+      const insert = db.query(`INSERT INTO work_pause_inputs
+      (receipt,session_key,session_created_at,payload,retained_pending_id,state,admitted)
+      VALUES (?,?,?,?,?,'recorded',0) ON CONFLICT(receipt) DO NOTHING`);
+      let count = 0;
+      for (const { receipt, key, createdAt, originalAgentId, pendingId, request } of inputs) {
+        if (isRetainedInput(key, createdAt, pendingId)) continue;
+        const payload = JSON.stringify({ reason: "agent_changed", originalAgentId, pendingId, request });
+        // A pause release keeps its own receipt. Convert that very row, even
+        // when the dispatcher has already accepted it for a later handoff.
+        const converted = db
+          .query(`UPDATE work_pause_inputs SET payload=?,retained_pending_id=?,state='recorded',admitted=0,
+          pause_id=NULL,queue_binding=NULL WHERE receipt=? AND session_key=? AND session_created_at=?
+          AND state IN ('waiting','claimed','accepted') AND json_extract(queue_binding,'$.pendingId')=?`)
+          .run(payload, pendingId, receipt, key, createdAt, pendingId).changes;
+        if (!converted && !insert.run(receipt, key, createdAt, payload, pendingId).changes) continue;
+        notifyReassigned(receipt, originalAgentId);
+        count++;
+      }
+      return count;
+    })
+    .immediate();
+}
+
+export function recoverReassignedInputs(): void {
+  recoverPendingRetention((raw) => {
+    const input = JSON.parse(raw) as ReassignedInput;
+    if (
+      !input ||
+      typeof input.request !== "string" ||
+      !Number.isSafeInteger(input.createdAt) ||
+      ![input.receipt, input.key, input.originalAgentId, input.pendingId].every(
+        (value) => typeof value === "string" && value.length > 0,
+      )
+    )
+      throw new Error("Invalid retained input");
+    commitRetainedInputs([input]);
+  });
+}
+
+export function recordReassignedInputs(
+  key: string,
+  createdAt: number,
+  originalAgentId: string,
+  successors: readonly RuntimeUserMessage[],
+  stopping = false,
+): number {
+  const inputs: ReassignedInput[] = [];
+  for (const carrier of successors) {
+    if (reassignedInputAttempted(carrier)) continue;
+    for (const atom of carrier.foldedFrom?.length ? carrier.foldedFrom : [carrier]) {
+      const { pendingId, launchPrompt: prompt } = atom;
+      const target = prompt?.[recoveryTarget] ?? atom.restartTarget;
+      if (!pendingId || !prompt || atom.recoveryNotice || reassignedInputAttempted(atom)) continue;
+      if (target && (target.sessionKey !== key || target.createdAt !== createdAt)) continue;
+      const hint = prompt._sessionSurfaceHintText;
+      const request =
+        hint && prompt.prompt.startsWith(hint + "\n") ? prompt.prompt.slice(hint.length + 1) : prompt.prompt;
+      const receipt =
+        atom.pauseReceipt ??
+        prompt[releasedInput]?.receipt ??
+        prompt._workReceipt ??
+        "reassigned:" + JSON.stringify([key, createdAt, pendingId]);
+      inputs.push({ key, createdAt, receipt, originalAgentId, pendingId, request });
+    }
+  }
+  if (!inputs.length) return 0;
+  try {
+    return commitRetainedInputs(inputs);
+  } catch (error) {
+    // Live retirement leaves the original owner attached. During shutdown
+    // the host closes even on error, so hand the same records to boot first.
+    if (stopping) {
+      try {
+        for (const input of inputs) savePendingRetention(JSON.stringify(input));
+      } catch (storageError) {
+        throw new AggregateError([error, storageError], "No durable copy of reassigned work");
+      }
+    }
+    throw error;
+  }
+}
+
+type QueueOwner = NonNullable<RuntimeUserMessage["queueOwner"]>;
+
+function matchesQueueOwner(owner: QueueOwner, agentId: string): boolean {
+  const config = configStore.getConfig();
+  const executor = config.agents[agentId] ?? config.agents[config.defaultAgent];
+  return agentId === owner.agentId && executor?.id === owner.executorId;
+}
+
+// Stop a published or delayed wake before its old caller can become a new
+// turn. The same epoch marker used for pause transfers fences duplicate wakes.
+export function retainReassignedSnapshot(
+  epoch: string,
+  key: string,
+  metadata: Record<string, unknown> | undefined,
+): boolean {
+  const owner = metadata?.queueOwner as QueueOwner | undefined;
+  // Boot owns the whole snapshot once it has transferred it. A lost publication
+  // receipt can leave an older wake in transit even for a queue saved before launch.
+  const db = getDb();
+  const transferred = db
+    .query("SELECT 1 FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?")
+    .get(epoch, key);
+  if (transferred) return true;
+  if (!owner) return false;
+  if (owner.sessionKey !== key || !owner.agentId || !owner.executorId) return true;
+  const current = getSession(key);
+  if (!current || current.createdAt !== owner.createdAt) return true;
+  if (matchesQueueOwner(owner, current.agentId)) return false;
+  const ids = metadata?.currentTurnPendingIds;
+  const active = new Set(Array.isArray(ids) ? ids : []);
+  db.transaction(() => {
+    const saved = dbGetDaemonRestartPendingMessages(epoch, key) as RuntimeUserMessage[];
+    const unattempted = saved.flatMap((atom) => {
+      if (!atom?.pendingId || !atom.launchPrompt) return [];
+      if (!active.has(atom.pendingId)) return [atom];
+      return metadata?.currentTurnHandedOff === false ? [{ ...atom, unhandedAfterFailure: true as const }] : [];
+    });
+    recordReassignedInputs(key, owner.createdAt, owner.agentId, unattempted);
+    db.query("INSERT OR IGNORE INTO work_pause_snapshots(restart_epoch,session_key) VALUES(?,?)").run(epoch, key);
+  }).immediate();
+  return true;
+}
+
+export function retainChangedOwner(atom: RuntimeUserMessage, stopping = false): boolean {
+  const owner = atom.queueOwner;
+  if (!owner) return false;
+  const current = getSession(owner.sessionKey);
+  if (!current || current.createdAt !== owner.createdAt) return true;
+  if (matchesQueueOwner(owner, current.agentId)) return false;
+  recordReassignedInputs(owner.sessionKey, owner.createdAt, owner.agentId, [atom], stopping);
+  return true;
+}
+
+// Check both at reservation and after asynchronous admission/preparation.
+// The local pause reader and clones of host-owned snapshots restore this symbol and receipt.
+export function retainReleasedInput(prompt?: RuntimeLaunchPrompt): boolean {
+  const binding = prompt?.[releasedInput];
+  if (!binding || !prompt) return false;
+  const { owner, pendingId } = binding;
+  if (isRetainedInput(owner.sessionKey, owner.createdAt, pendingId)) return true;
+  const current = getSession(owner.sessionKey);
+  if (!current || current.createdAt !== owner.createdAt) return true;
+  if (matchesQueueOwner(owner, current.agentId)) return false;
+  if (binding.recoveryNotice) {
+    getDb()
+      .query(`UPDATE work_pause_inputs SET state='recorded', admitted=0, queue_binding=NULL, pause_id=NULL, retained_pending_id=?, payload=?
+      WHERE receipt=? AND session_key=? AND session_created_at=? AND state IN ('claimed','accepted')
+      AND json_extract(queue_binding,'$.pendingId')=?`)
+      .run(
+        pendingId,
+        JSON.stringify({ reason: "agent_changed", pendingId, recoveryNotice: true }),
+        binding.receipt,
+        owner.sessionKey,
+        owner.createdAt,
+        pendingId,
+      );
+    return true;
+  }
+  const hint = prompt._sessionSurfaceHintText;
+  const request = hint && prompt.prompt.startsWith(hint + "\n") ? prompt.prompt.slice(hint.length + 1) : prompt.prompt;
+  commitRetainedInputs([
+    {
+      key: owner.sessionKey,
+      createdAt: owner.createdAt,
+      originalAgentId: owner.agentId,
+      pendingId,
+      receipt: binding.receipt,
+      request,
+    },
+  ]);
+  return true;
+}
+
+export function reassignedInputAttempted(atom: RuntimeUserMessage): boolean {
+  return (
+    stashedAttempted(atom) ||
+    !!atom.replay ||
+    !!atom.yieldedRequest ||
+    !!atom.restartReceipt?.attempted ||
+    !!atom.restartReceipt?.committed
+  );
+}
+
 // Keep the exact envelope locally, including its original authority. Never replay a notification as an instruction,
 // a restart prompt as new work, or an action already handed to a provider.
 export function holdPausedInput(
@@ -256,6 +524,7 @@ export function holdPausedInput(
   prompt: RuntimeLaunchPrompt,
   opts: { receipt?: string; attempted?: boolean; admitted?: boolean } = {},
 ): boolean {
+  if (retainReleasedInput(prompt)) return true;
   const target = prompt[recoveryTarget];
   if (target && key !== target.sessionKey) throw new RecoveryTargetChanged();
   const pause = blockingPause(key, prompt);
@@ -265,7 +534,7 @@ export function holdPausedInput(
     // The publisher may already have marked the wake delivered before the
     // owner paused. Transfer the actual inputs before acknowledging the wake.
     try {
-      transferPausedRestartInputs(wake.restartEpoch, key);
+      if (transferPausedRestartInputs(wake.restartEpoch, key)) return true;
     } catch (cause) {
       throw new PendingRestartTransfer(wake.restartEpoch, key, cause);
     }
@@ -299,62 +568,67 @@ export function snapshotAttempted(atom: RuntimeUserMessage, current: boolean, ha
   return current ? handedOff !== false : stashedAttempted(atom);
 }
 
-function transferPausedRestartInputs(epoch: string, key: string): void {
+function transferPausedRestartInputs(epoch: string, key: string): boolean {
   const db = getDb();
-  db.transaction(() => {
-    const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, key);
-    if (!snapshot) return;
-    const session = db
-      .query("SELECT coalesce(name,session_key) AS name, created_at FROM sessions WHERE session_key=?")
-      .get(key) as { name: string; created_at: number } | null;
-    if (!session) return;
-    const current = snapshot.metadata?.currentTurnPendingIds;
-    const active = new Set(Array.isArray(current) ? current : []);
-    for (const raw of dbGetDaemonRestartPendingMessages(epoch, key)) {
-      const atom = raw as RuntimeUserMessage;
-      const id = atom?.pendingId;
-      if (
-        !id ||
-        !atom.launchPrompt ||
-        atom.restartTarget?.sessionKey !== key ||
-        atom.restartTarget.createdAt !== session.created_at ||
-        (snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt))
-      )
-        continue;
-      // Ordinary inputs have no credential deadline. The publication is
-      // already durable, so transfer their ownership before the wake ACK.
-      // Bootstrap inputs have their own admission and validation protocol.
-      if (atom.credentialDeadline === undefined && !atom.restartReceipt) {
-        if (atom.bootstrapInput || atom.retainedSupplement) continue;
-        transferOrdinaryRestart(
+  const retained = db
+    .transaction(() => {
+      const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, key);
+      if (!snapshot) return;
+      if (retainReassignedSnapshot(epoch, key, snapshot.metadata)) return true;
+      const session = db
+        .query("SELECT coalesce(name,session_key) AS name, created_at FROM sessions WHERE session_key=?")
+        .get(key) as { name: string; created_at: number } | null;
+      if (!session) return;
+      const current = snapshot.metadata?.currentTurnPendingIds;
+      const active = new Set(Array.isArray(current) ? current : []);
+      for (const raw of dbGetDaemonRestartPendingMessages(epoch, key)) {
+        const atom = raw as RuntimeUserMessage;
+        const id = atom?.pendingId;
+        if (
+          !id ||
+          !atom.launchPrompt ||
+          atom.restartTarget?.sessionKey !== key ||
+          atom.restartTarget.createdAt !== session.created_at ||
+          (snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt))
+        )
+          continue;
+        if (retainChangedOwner(atom)) continue;
+        // Ordinary inputs have no credential deadline. The publication is
+        // already durable, so transfer their ownership before the wake ACK.
+        // Bootstrap inputs have their own admission and validation protocol.
+        if (atom.credentialDeadline === undefined && !atom.restartReceipt) {
+          if (atom.bootstrapInput || atom.retainedSupplement) continue;
+          transferOrdinaryRestart(
+            key,
+            epoch,
+            atom,
+            snapshotAttempted(atom, active.has(id), snapshot.metadata?.currentTurnHandedOff),
+            atom.restartTarget.createdAt,
+            snapshot.sessionName !== session.name,
+          );
+          continue;
+        }
+        // The generator and pause must compete for the same uncommitted
+        // receipt even if another shutdown saved this copy in a later epoch.
+        if (!atom.restartReceipt || atom.restartReceipt.committed) atom.restartReceipt = { epoch, key, id };
+        // The wait was restored by this restart: it owes this restart's report as a restored input would, and keeps
+        // the earlier restart it was already restored for (B25, B26.1, B26.3; COR-B1 of b3b94e5).
+        const prior = atom.restoredRestartEpoch;
+        if (prior && prior !== epoch)
+          atom.earlierRestartEpochs = [...new Set([...(atom.earlierRestartEpochs ?? []), prior])];
+        atom.restoredRestartEpoch = epoch;
+        transferAtom(
           key,
-          epoch,
           atom,
-          snapshotAttempted(atom, active.has(id), snapshot.metadata?.currentTurnHandedOff),
+          snapshotAttempted(atom, active.has(atom.pendingId), snapshot.metadata?.currentTurnHandedOff),
+          "all",
+          undefined,
           atom.restartTarget.createdAt,
-          snapshot.sessionName !== session.name,
         );
-        continue;
       }
-      // The generator and pause must compete for the same uncommitted
-      // receipt even if another shutdown saved this copy in a later epoch.
-      if (!atom.restartReceipt || atom.restartReceipt.committed) atom.restartReceipt = { epoch, key, id };
-      // The wait was restored by this restart: it owes this restart's report as a restored input would, and keeps
-      // the earlier restart it was already restored for (B25, B26.1, B26.3; COR-B1 of b3b94e5).
-      const prior = atom.restoredRestartEpoch;
-      if (prior && prior !== epoch)
-        atom.earlierRestartEpochs = [...new Set([...(atom.earlierRestartEpochs ?? []), prior])];
-      atom.restoredRestartEpoch = epoch;
-      transferAtom(
-        key,
-        atom,
-        snapshotAttempted(atom, active.has(atom.pendingId), snapshot.metadata?.currentTurnHandedOff),
-        "all",
-        undefined,
-        atom.restartTarget.createdAt,
-      );
-    }
-  }).immediate();
+    })
+    .immediate();
+  return retained === true;
 }
 
 // Call under the same write transaction as storeInput. Transferring
@@ -381,6 +655,10 @@ function transferOrdinaryRestart(
       (renamed && isBoundToSessionName(prompt))
     )
       continue;
+    // The validated carrier can be the only source of a generation after
+    // serialization. Filter each ID before claiming the epoch for the pause.
+    const generation = target?.createdAt ?? createdAt;
+    if (generation !== undefined && isRetainedInput(key, generation, id)) continue;
     // A new snapshot republishes all parts under one epoch. In a live
     // fold the restored parts keep their own epochs and fresh ones have none.
     const epoch = publishedEpoch ?? part.restartEpoch;
@@ -395,11 +673,11 @@ function transferOrdinaryRestart(
     }
     storeTransferredAtom(
       key,
-      part,
+      part.queueOwner || !carrier.queueOwner ? part : { ...part, queueOwner: carrier.queueOwner },
       attempted || !!carrier.replay || !!carrier.yieldedRequest || (part !== carrier && stashedAttempted(part)),
       blockingPause(key, prompt)?.id ?? null,
       undefined,
-      target?.createdAt ?? createdAt,
+      generation,
       // The part owes the restart that published it, besides any it already owed (N8 of 52cfd84).
       epoch ? [epoch] : [],
     );
@@ -417,6 +695,8 @@ function storeInput(
     attempted?: boolean;
     admitted?: boolean;
     originalCreatedAt?: number;
+    binding?: Omit<ReleasedInput, "receipt">;
+    pauseReceipt?: string;
     original?: NonNullable<RuntimeLaunchPrompt["_workOriginal"]>;
   },
 ): void {
@@ -444,11 +724,14 @@ function storeInput(
       )) ||
     (origin?.producer === "session-relay" && ["answer", "inform"].includes(origin.action)) ||
     (origin?.producer === "channel" && origin.action === "session.return");
+  const binding = opts.binding ?? prompt[releasedInput];
+  const previous = opts.pauseReceipt ?? prompt[releasedInput]?.receipt;
   // The agent the input was accepted for and its first queue time travel with it, across repeated pauses (B24, B25).
   const original = {
     // The agent the start runs as is the one it was accepted for: a thread child's chosen agent, else the one the
     // prompt names, else the session's (COR-N1 of b3b94e5; SEG-N1 of 52cfd84).
     agentId:
+      binding?.owner.agentId ??
       prompt._workOriginal?.agentId ??
       opts.original?.agentId ??
       startAgentId(
@@ -468,23 +751,61 @@ function storeInput(
   // The receipt identifies the input itself: its recorded queue time never makes a repeated hold a second row.
   const identity = JSON.stringify({ ...prompt, _workReceipt: undefined, _workOriginal: undefined });
   const receipt =
+    previous ??
     prompt._workReceipt ??
     (opts.receipt && opts.receipt.startsWith("runtime-start:") ? opts.receipt : undefined) ??
     createHash("sha256")
       .update(JSON.stringify([pauseId, key, opts.receipt, identity]))
       .digest("hex");
+  const state = opts.attempted || (pauseId !== null && notice) ? "recorded" : "waiting";
+  if (binding) {
+    if (binding.owner.sessionKey !== key || !binding.pendingId) throw new RecoveryTargetChanged();
+    if (isRetainedInput(key, binding.owner.createdAt, binding.pendingId)) return;
+  }
+  if (previous && binding) {
+    // Do not reopen a recorded receipt, or a row from another launch.
+    const db = getDb();
+    const identity = [
+      previous,
+      key,
+      binding.owner.createdAt,
+      binding.pendingId,
+      binding.owner.agentId,
+      binding.owner.executorId,
+    ] as const;
+    const match = `receipt=? AND session_key=? AND session_created_at=? AND json_extract(queue_binding,'$.pendingId')=?
+      AND json_extract(queue_binding,'$.owner.agentId')=? AND json_extract(queue_binding,'$.owner.executorId')=?`;
+    const updated = db
+      .query(`UPDATE work_pause_inputs SET pause_id=?, payload=?, state=?
+      WHERE ${match} AND state IN ('claimed','accepted')`)
+      .run(pauseId, payload, state, ...identity);
+    // Repeating a completed transfer is harmless. A missing or unrelated row is not
+    // a transfer. Abort the transaction so the source queue still owns this input.
+    if (
+      updated.changes !== 1 &&
+      !db
+        .query(`SELECT 1 FROM work_pause_inputs WHERE ${match}
+        AND state IN ('waiting','recorded')`)
+        .get(...identity)
+    )
+      throw new Error("Pause receipt no longer owns this input");
+    return;
+  }
   getDb()
-    .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at)
-    VALUES(?,?,?,?,?,?,coalesce(?,(SELECT created_at FROM sessions WHERE session_key=?)))`)
+    .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at,queue_binding)
+    VALUES(?,?,?,?,?,?,coalesce(?,(SELECT created_at FROM sessions WHERE session_key=?)),?)`)
     .run(
       receipt,
       pauseId,
       key,
       payload,
-      opts.attempted || (pauseId !== null && notice) ? "recorded" : "waiting",
+      state,
       opts.admitted ? 1 : 0,
-      prompt[recoveryTarget]?.createdAt ?? opts.originalCreatedAt ?? null,
+      binding?.owner.createdAt ?? prompt[recoveryTarget]?.createdAt ?? opts.originalCreatedAt ?? null,
       key,
+      binding
+        ? JSON.stringify({ owner: binding.owner, pendingId: binding.pendingId, recoveryNotice: binding.recoveryNotice })
+        : null,
     );
 }
 
@@ -494,7 +815,11 @@ function hasOrdinaryRestartInput(atom: RuntimeUserMessage): boolean {
     !atom.bootstrapInput &&
     !!atom.launchPrompt &&
     !!atom.pendingId &&
-    (!!atom.restartEpoch || !!atom.foldedFrom?.some((part) => part.restartEpoch))
+    (!!atom.restartEpoch ||
+      !!atom.foldedFrom?.some((part) => part.restartEpoch) ||
+      (!!(atom.queueOwner ?? atom.restartTarget) &&
+        !!atom.foldedFrom?.length &&
+        !isScheduledProviderCapacityRetry(atom.providerCapacityRetry)))
   );
 }
 
@@ -521,6 +846,18 @@ function transferAtom(
   // The in-memory envelope may have refreshed notes. Payload equality is
   // insufficient to identify it. All three callers own a write transaction.
   const receipt = atom.restartReceipt;
+  const generation = prompt[recoveryTarget]?.createdAt ?? atom.restartTarget?.createdAt ?? originalCreatedAt;
+  const ordinary = hasOrdinaryRestartInput(atom);
+  // A boot reconciliation can transfer a cold snapshot without an epoch on
+  // the atom. Keep the original ID until the terminal lookup has run.
+  if (
+    !atom.queueOwner &&
+    atom.pendingId &&
+    generation !== undefined &&
+    !ordinary &&
+    isRetainedInput(key, generation, atom.pendingId)
+  )
+    return true;
   if (receipt && !receipt.committed) {
     if (receipt.key !== key || receipt.id !== atom.pendingId) throw new RecoveryTargetChanged();
     if (!dbTryClaimRestartHeldInput(receipt)) return true;
@@ -528,14 +865,8 @@ function transferAtom(
     // handoff commits this receipt, the saved attempt classification wins.
     attempted = receipt.attempted ?? attempted;
   }
-  if (hasOrdinaryRestartInput(atom)) {
-    transferOrdinaryRestart(
-      key,
-      undefined,
-      atom,
-      attempted,
-      prompt[recoveryTarget]?.createdAt ?? atom.restartTarget?.createdAt ?? originalCreatedAt,
-    );
+  if (ordinary) {
+    transferOrdinaryRestart(key, undefined, atom, attempted, generation);
     return true;
   }
   storeTransferredAtom(key, atom, attempted, pause?.id ?? null, fallback, originalCreatedAt);
@@ -564,6 +895,11 @@ function storeTransferredAtom(
   storeInput(key, retry ? { ...prompt, _workRetry: retry } : prompt, pauseId, {
     admitted: true,
     attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
+    binding:
+      atom.queueOwner && atom.pendingId
+        ? { owner: atom.queueOwner, pendingId: atom.pendingId, recoveryNotice: atom.recoveryNotice }
+        : undefined,
+    pauseReceipt: atom.pauseReceipt,
     receipt: atom.pendingId ?? fallback,
     originalCreatedAt,
     original: {
@@ -646,6 +982,7 @@ export function reconcilePausedSnapshot(
 
 type HeldInput = {
   session_created_at: number;
+  queue_binding: string | null;
   receipt: string;
   session_key: string;
   name: string;
@@ -668,7 +1005,6 @@ function withoutForeignConfirmation(prompt: RuntimeLaunchPrompt): RuntimeLaunchP
   return prompt;
 }
 
-/** The session still runs the agent the paused input was accepted for (rows without a recorded agent: unchanged). */
 function credentialHold(
   from: RuntimeLaunchPrompt["_workOriginal"],
 ): Pick<
@@ -770,7 +1106,7 @@ export async function drainReleasedWork(
     WHERE (i.pause_id IS NULL OR p.ended IS NOT NULL) AND i.state='waiting'
   ) SELECT id,name,position FROM ranked ORDER BY position,id`);
   const load = db.query(
-    "SELECT receipt,session_key,session_created_at,payload,admitted FROM work_pause_inputs WHERE rowid=?",
+    "SELECT receipt,session_key,session_created_at,payload,admitted,queue_binding FROM work_pause_inputs WHERE rowid=?",
   );
   const selected: { row: HeldInput; prompt: RuntimeLaunchPrompt; expireOnly?: boolean }[] = [];
   // Finish the read before scheduling any writes. Stream past paused inputs
@@ -784,10 +1120,25 @@ export async function drainReleasedWork(
     if (lane?.busy(name)) continue;
     const row = { ...(load.get(id) as Omit<HeldInput, "name">), name };
     const prompt = withoutForeignConfirmation(JSON.parse(row.payload) as RuntimeLaunchPrompt);
+    if (row.queue_binding !== null) {
+      const { owner, pendingId, recoveryNotice } = (JSON.parse(row.queue_binding) ?? {}) as ReleasedInput;
+      if (
+        !pendingId ||
+        !owner?.agentId ||
+        !owner.executorId ||
+        owner.sessionKey !== row.session_key ||
+        owner.createdAt !== row.session_created_at
+      ) {
+        // Keep the suspect row for reconciliation without blocking other released sessions.
+        logger.warn("Skipping inconsistent pause binding", { rowId: id });
+        continue;
+      }
+      prompt[releasedInput] = { owner, pendingId, receipt: row.receipt, recoveryNotice };
+    }
     if (blockingPause(row.session_key, prompt)) continue;
     // An input held for an agent the session no longer runs waits without taking a slot of the page, so a full page
     // of them never hides another session's released input (COR-N2 of 80a90e0).
-    if (!sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))) {
+    if (!row.queue_binding && !sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))) {
       // A credential wait keeps its own deadline while it waits for its agent: once due it is settled here, never run
       // nor redirected to the session's current agent (N5 of b3b94e5).
       if (
@@ -838,7 +1189,12 @@ export async function drainReleasedWork(
         if (sessionKeyForWork(name) !== row.session_key || blockingPause(row.session_key, prompt)) return false;
         // Another agent never takes an input accepted for the original one: it stays waiting, with no release (B24).
         // A due wait is claimed only to be settled, whatever agent the session runs (N5 of b3b94e5).
-        if (!expireOnly && !sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))) return false;
+        if (
+          !row.queue_binding &&
+          !expireOnly &&
+          !sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))
+        )
+          return false;
         const changed =
           db
             .query(`UPDATE work_pause_inputs SET state='claimed'
@@ -849,6 +1205,7 @@ export async function drainReleasedWork(
             .run(row.receipt, row.session_key, name).changes === 1;
         // A stalled write can cross expiry. Throwing rolls the reservation
         // back before the next owner can observe a claimed receipt.
+        if (changed && retainReleasedInput(prompt)) return false;
         if (changed && lane && !lane.canClaim(name)) throw lostClaim;
         return changed;
       });
@@ -874,7 +1231,9 @@ export async function drainReleasedWork(
       }
       // Checked again after the claim (the claim's lane check runs inside it), then bound to the start's target: every
       // later start check refuses another agent too (B24, SEG-N1 of 80a90e0).
-      if (!sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))) {
+      if (row.queue_binding) {
+        if (retainReleasedInput(prompt)) return;
+      } else if (!sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))) {
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         return;
       }
@@ -897,6 +1256,8 @@ export async function drainReleasedWork(
         await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at);
       } catch (error) {
         if (!isRetryableStartRefusal(error)) throw error;
+        // A start can reject the target after planning. A changed binding cannot wait for reassignment back.
+        if (row.queue_binding && retainReleasedInput(prompt)) return;
         refusals++;
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         return;

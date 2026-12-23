@@ -12,7 +12,13 @@ import { getSession, getSessionByName } from "../router/sessions.js";
 import { saveMessage } from "../db.js";
 import { recordLocalInboxSystemEvent } from "../inbox/local-db.js";
 import { isCurrentTaskDispatch } from "../tasks/dispatch-validity.js";
-import { holdPausedAtom } from "./work-pause.js";
+import {
+  holdPausedAtom,
+  remainingQueueParts,
+  restoreQueuePart,
+  retainChangedOwner,
+  retainReleasedInput,
+} from "./work-pause.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type ApprovalRequestType, openApprovalRequestTypesForCaller } from "../approval/store.js";
@@ -30,8 +36,10 @@ import { triggerAuthorityLendsOwner } from "../triggers/authority.js";
 import { SESSION_CLONE_SEED_CONTEXT_KIND } from "../sessions/clone-seed-turn.js";
 import { logger } from "../utils/logger.js";
 import {
+  bindQueueOwner,
   getReplayablePendingRuntimeMessages,
   matchesRestoredOwner,
+  queueAgentOf,
   markUnhandedAfterFailure,
   restartEpochsOfInput,
   type RuntimeHostStreamingSession,
@@ -42,6 +50,7 @@ import {
   bootstrapBinding,
   recoveryTarget,
   resolveNativeWake,
+  releasedInput,
   boundNotes,
   heldNoteId,
   CancelledBootstrapInput,
@@ -138,7 +147,13 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
         }
       : {}),
     ...(prompt[retainedSupplement] ? { retainedSupplement: true as const } : {}),
+    ...(prompt[releasedInput] && {
+      queueOwner: prompt[releasedInput].owner,
+      pauseReceipt: prompt[releasedInput].receipt,
+      ...(prompt[releasedInput].recoveryNotice && { recoveryNotice: true as const }),
+    }),
     pendingId:
+      prompt[releasedInput]?.pendingId ??
       prompt[bootstrapBinding]?.receipt ??
       prompt._workRetry?.pendingId ??
       // The restart handoff ledger keys on this ID, so it must not repeat inside a session.
@@ -409,6 +424,12 @@ export function prepareRuntimeInterruptSuccessor(
   }
 
   const merged = mergeRuntimeSteeringCohort(cohort, interrupting);
+  // Capture proof while the superseded turn still owns its preparation IDs.
+  if (merged.foldedFrom)
+    markUnhandedAfterFailure(
+      session,
+      merged.foldedFrom.filter((part) => part.clientMessageId),
+    );
   const cohortSet = new Set(cohort);
   const active = session.pendingMessages.filter(
     (message) => message.pendingId !== undefined && activePendingIds.has(message.pendingId),
@@ -528,6 +549,10 @@ function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | 
     // A fold keeps only the newest envelope. Each pending restart receipt
     // must survive until its own pause transfer or provider handoff.
     hasPendingRestartReceipt(message) ||
+    message.bootstrapInput ||
+    prompt?.[bootstrapBinding] ||
+    message.retainedSupplement ||
+    prompt?.[retainedSupplement] ||
     !backend ||
     !source ||
     !context ||
@@ -1607,14 +1632,14 @@ export function orderRecoveredInputs(
  */
 export function markRestartReportWakesAdmitted(
   sessionName: string,
-  session: { sessionKey?: string; agentId?: string },
+  session: { sessionKey?: string; agentId?: string; sessionAgentId?: string },
   stashed: RuntimeUserMessage[],
 ): void {
   for (const message of stashed) {
     const wake = message.launchPrompt?._backgroundTask;
     if (!wake?.originSessionKey || !wake.originRestartEpoch) continue;
     if (wake.originSessionKey !== session.sessionKey) continue;
-    if (wake.originAgentId && wake.originAgentId !== session.agentId) continue;
+    if (wake.originAgentId && wake.originAgentId !== (session.sessionAgentId ?? session.agentId)) continue;
     try {
       markRestartTaskReportDelivered({
         sessionKey: wake.originSessionKey,
@@ -1660,7 +1685,7 @@ export async function* createRuntimeMessageGenerator({
         (!target ||
           (target.sessionKey === session.sessionKey &&
             target.createdAt === current?.createdAt &&
-            (!target.agentId || target.agentId === session.agentId)))
+            (!target.agentId || target.agentId === queueAgentOf(session))))
       )
         return true;
       deferred.push(message);
@@ -1686,6 +1711,7 @@ export async function* createRuntimeMessageGenerator({
   if (judgeFirstPull && session.pendingMessages.length)
     session.pendingMessages = judgeFirstPull(session.pendingMessages);
 
+  bindQueueOwner(session, session.pendingMessages);
   session.stashPulled = true;
   const lostNotice = (message: RuntimeUserMessage): boolean => {
     const resolve = message.launchPrompt?.[resolveNativeWake];
@@ -1723,12 +1749,50 @@ export async function* createRuntimeMessageGenerator({
   };
   // Both checks precede provider handoff. A failed receipt read or paused-input
   // transaction must leave the unyielded input available to the host finalizer.
+  const replacements = new Map<RuntimeUserMessage, RuntimeUserMessage[]>();
   const heldOrSettled = (message: RuntimeUserMessage) => {
+    const remaining = remainingQueueParts(message);
+    if (remaining) {
+      if (remaining.length) replacements.set(message, remaining);
+      return true;
+    }
     const receipt = message.restartReceipt;
-    return (
-      (!!receipt && !receipt.committed && dbRestartHeldInputClaimed(receipt)) ||
-      holdPausedAtom(session.sessionKey, message)
+    if (receipt && !receipt.committed && dbRestartHeldInputClaimed(receipt)) return true;
+    const parts = message.foldedFrom;
+    const mixedOwners = parts?.some(
+      (part) =>
+        part.queueOwner?.executorId !== message.queueOwner?.executorId ||
+        part.queueOwner?.agentId !== message.queueOwner?.agentId ||
+        part.queueOwner?.sessionKey !== message.queueOwner?.sessionKey ||
+        part.queueOwner?.createdAt !== message.queueOwner?.createdAt,
     );
+    if (parts?.length && (mixedOwners || parts.some((part) => part.pauseReceipt))) {
+      // The carrier can contain several original receipts. Never convert the
+      // combined text under just the last receipt or skip the earlier parts.
+      const changed = getDb()
+        .transaction(() => {
+          const owed = parts.filter(
+            (part) => !(part.pauseReceipt ? retainReleasedInput(part.launchPrompt) : retainChangedOwner(part)),
+          );
+          if (owed.length === parts.length) return false;
+          if (owed.length)
+            replacements.set(
+              message,
+              owed.map((part) => restoreQueuePart(message, part)),
+            );
+          return true;
+        })
+        .deferred();
+      if (changed) return true;
+    } else if (retainReleasedInput(message.launchPrompt)) return true;
+    // Configuration can change during the asynchronous preparation of an
+    // ordinary turn, even when there is no pause receipt or replacement slot.
+    if (!message.pauseReceipt && message.queueOwner && session.currentTurnHandedOff === false) {
+      const copy = { ...message };
+      markUnhandedAfterFailure(session, [copy]);
+      if (retainChangedOwner(copy)) return true;
+    }
+    return holdPausedAtom(session.sessionKey, message);
   };
   const checkOwnership = <T>(check: () => T, transform?: RuntimeTurnPromptTransform): T => {
     try {
@@ -1752,7 +1816,8 @@ export async function* createRuntimeMessageGenerator({
   while (!session.done) {
     const seen = new Set<string>();
     session.pendingMessages = filterQueue(session.pendingMessages, (message) => {
-      if (!isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message)) return false;
+      if (!isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message))
+        return replacements.has(message);
       const receipt = message.restartReceipt;
       if (!receipt || receipt.committed) return true;
       const identity = JSON.stringify([receipt.epoch, receipt.key, receipt.id]);
@@ -1760,6 +1825,12 @@ export async function* createRuntimeMessageGenerator({
       seen.add(identity);
       return true;
     });
+    // A mixed group must go through selection again with only its surviving envelopes.
+    if (replacements.size) {
+      session.pendingMessages = applyRestartReplacements(session.pendingMessages, replacements);
+      replacements.clear();
+      continue;
+    }
     // A notice can wait behind several turns after the initial stash pull.
     if (session.pendingMessages.some((m) => m.launchPrompt?.[resolveNativeWake]))
       session.pendingMessages = session.pendingMessages.filter((m) => !lostNotice(m));
@@ -2068,13 +2139,28 @@ export async function* createRuntimeMessageGenerator({
       );
       if (session.done || held.size) {
         // The durable row is the sole owner. A mixed cohort's unblocked atoms still belong to the queue.
-        session.pendingMessages = session.pendingMessages.filter((message) => !held.has(message));
+        session.pendingMessages = session.pendingMessages.flatMap((message) =>
+          held.has(message) ? (replacements.get(message) ?? []) : [message],
+        );
+        const split = replacements.size > 0;
+        replacements.clear();
         session.pendingCapacityRetry = undefined;
         session.capacityRetrySnapshotSaved = false;
         settlePromptTransform(sessionName, promptTransform, "release", "work paused");
         endTurn();
         session.turnActive = false;
         session.onTurnComplete = null;
+        if (split && !session.done) {
+          if (!session.currentCrashRecoveryAttemptId) {
+            session.currentTurnPendingIds = undefined;
+            session.currentTurnSuperseded = false;
+            continue;
+          }
+          // The traced request never reached the provider. A survivor can
+          // share its ID with the carrier. Stash it as unhanded, even when
+          // this provider cannot safely replay an interrupted attempt.
+          session.durableTurnPreparationFailed = true;
+        }
         return;
       }
       if (restoredRetry) {
@@ -2171,6 +2257,7 @@ export async function* createRuntimeMessageGenerator({
       // Nothing asynchronous may separate this receipt from the first adapter pull.
       for (const message of deliverable) {
         delete message.unhandedAfterFailure;
+        for (const part of message.foldedFrom ?? []) delete part.unhandedAfterFailure;
         const binding = message.launchPrompt?.[bootstrapBinding];
         if (!binding && !message.boundNotes) continue;
         binding?.onRestartYield?.();

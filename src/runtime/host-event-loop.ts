@@ -133,6 +133,7 @@ import {
   runtimeTurnAttemptTerminalEventType,
   shutdownRuntimeStreamingSession,
   markUnhandedAfterFailure,
+  bindQueueOwner,
   stashCurrentTurnRuntimeMessages,
   stashPendingRuntimeMessages,
   type RuntimeHostStreamingSession,
@@ -280,6 +281,13 @@ function resolveRuntimeSessionRecoveryPlan(failure: RuntimeSessionRecoveryFailur
     liveSummary: "recovering context",
     logMessage: "Recovering runtime after context window exhaustion",
   };
+}
+
+// A terminal transition can outlive the old slot. Capture its owner before
+// cleanup, even when no provider is available to take the next turn yet.
+export function copyTerminalQueue(streaming: RuntimeHostStreamingSession, pending: RuntimeUserMessage[]) {
+  const copies = pending.map((message) => ({ ...message }));
+  return bindQueueOwner(streaming, copies);
 }
 
 /**
@@ -1525,12 +1533,14 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       deliveryBarrierSource: "inferred",
       ...streaming.currentTurnAuthority,
       ...continuationSource(),
-      _agentId: agent.id,
+      _agentId: streaming.sessionAgentId ?? agent.id,
       _runtimeProviderId: runtimeSession.provider,
     });
 
     stashOwnedPendingMessages({ crashRecovery });
     const queued = stashedMessages.get(sessionName) ?? [];
+    notice.recoveryNotice = true;
+    bindQueueOwner(streaming, [notice]);
     const deduped = notice.clientMessageId
       ? queued.filter((message) => message.clientMessageId !== notice.clientMessageId)
       : queued;
@@ -2243,10 +2253,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       terminal === "interrupted"
         ? getCrashRecoveryReplayablePendingRuntimeMessages(streaming, crashRecovery)
         : successors;
-    stashedMessages.set(
-      sessionName,
-      pending.map((message) => ({ ...message })),
-    );
+    stashedMessages.set(sessionName, copyTerminalQueue(streaming, pending));
     restartStashedReason = "provider_change";
     streaming.internalAbortReason = "provider_change";
     streaming.done = true;
@@ -2808,10 +2815,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     if (successors.length === 0) {
       return;
     }
-    stashedMessages.set(
-      sessionName,
-      successors.map((message) => ({ ...message })),
-    );
+    stashedMessages.set(sessionName, copyTerminalQueue(streaming, successors));
     restartStashedReason = reason;
     log.warn("Restarting runtime to deliver prompts queued behind a finished turn", {
       runId,
@@ -5549,11 +5553,12 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             ...withoutTriggerAuthority(streaming.currentTurnAuthority ?? {}),
             _channelBackend: streaming.currentChannelBackend,
             ...continuationSource(),
-            _agentId: agent.id,
+            _agentId: streaming.sessionAgentId ?? agent.id,
             _runtimeProviderId: runtimeSession.provider,
           });
           // Messages queued behind the failed turn keep their own sender's envelope.
-          stashedMessages.set(sessionName, [recoveredMessage, ...queuedSuccessors]);
+          recoveredMessage.recoveryNotice = true;
+          stashedMessages.set(sessionName, copyTerminalQueue(streaming, [recoveredMessage, ...queuedSuccessors]));
           restartStashedReason = recoveryPlan.reason;
 
           log.warn(recoveryPlan.logMessage, {
