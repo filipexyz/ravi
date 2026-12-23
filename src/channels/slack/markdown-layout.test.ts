@@ -240,3 +240,50 @@ describe("Slack links across long lines", () => {
     }
   });
 });
+
+describe("Slack long-line boundaries", () => {
+  const limit = SLACK_MRKDWN_PART_LIMIT;
+
+  it("packs many adjacent incomplete destinations without losing text", () => {
+    const text = "[](https://a<".repeat(8000);
+    expect(renderSlackMrkdwnParts(text, { converted: true }).join("")).toBe(text);
+  });
+
+  it("keeps every interior cut of escaped characters intact", () => {
+    for (const [raw, entity] of [
+      ["&", "&amp;"],
+      ["<", "&lt;"],
+      [">", "&gt;"],
+    ] as const) {
+      for (let i = 1; i < entity.length; i++) {
+        const prefix = "x".repeat(limit - i);
+        expect(renderSlackMrkdwnParts(prefix + raw + "end")).toEqual([prefix, entity + "end"]);
+        expect(renderSlackMrkdwnParts(prefix + entity + "end", { converted: true })).toEqual([prefix, entity + "end"]);
+      }
+    }
+  });
+
+  it("reopens tilde code after escaping and leaves Markdown examples literal", () => {
+    const line = "**a** & <x> [link](https://example.test)";
+    const text = ["~~~ts", "a".repeat(limit - 10), line, "~~~"].join("\n");
+    expect(renderSlackMrkdwnParts(text)).toEqual([
+      "```ts\n" + "a".repeat(limit - 10) + "\n```",
+      "```ts\n**a** &amp; &lt;x&gt; [link](https://example.test)\n```",
+    ]);
+  });
+
+  it("uses the first part for a prefixed oversized URL and protects its entities", () => {
+    const prefix = "read https://example.test/".padEnd(limit - 2, "x");
+    const text = prefix + "&amp;" + "a".repeat(100);
+    expect(renderSlackMrkdwnParts(text, { converted: true })).toEqual([prefix, "&amp;" + "a".repeat(100)]);
+  });
+
+  it("keeps emoji intact when fence metadata leaves only one code unit", () => {
+    const text = ["```" + "a".repeat(limit - 9), "🐦", "```"].join("\n");
+    expect(renderSlackMrkdwnParts(text)).toEqual(["```\n🐦\n```"]);
+  });
+});
+
+it("makes progress with a custom one-unit budget and a surrogate pair", () => {
+  expect(renderSlackMarkdownMessages("🐦x", { limit: 1 }).map((m) => m.markdown)).toEqual(["🐦", "x"]);
+});
