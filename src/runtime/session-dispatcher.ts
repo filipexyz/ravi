@@ -688,7 +688,7 @@ export class RuntimeSessionDispatcher {
       );
     });
     if (!owned.length) return 0;
-    appendToRuntimeQueue(live, owned);
+    appendToRuntimeQueue(live, owned, "waiter");
     const taken = new Set(owned);
     const remaining = queue.filter((m) => !taken.has(m));
     if (remaining.length) this.stashedMessages.set(name, remaining);
@@ -1196,7 +1196,12 @@ export class RuntimeSessionDispatcher {
       const prior = snapshot.pendingMessages.length;
       appendRestartPendingMessages(snapshot, owedRestartAtoms(snapshot.sessionKey, owned).map(cloneRuntimeUserMessage));
       const live = this.streamingSessions.get(snapshot.sessionName);
-      if (live && live.sessionKey === snapshot.sessionKey) orderRecoveredInputs(live, snapshot.pendingMessages, prior);
+      if (
+        live &&
+        live.sessionKey === snapshot.sessionKey &&
+        owned.some((m) => m.launchPrompt?._nativeWakeId !== undefined)
+      )
+        orderRecoveredInputs(live, snapshot.pendingMessages, prior);
     }
 
     for (const [sessionName, state] of this.debounceStates) {
@@ -3570,6 +3575,16 @@ export class RuntimeSessionDispatcher {
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
         onRuntimeRegistered: options.onRuntimeRegistered,
+        onTargetRefusedBeforeProvider: () => {
+          // The provisional consumer is gone. Its reservation still fences the
+          // stash until finally releases it and drains the surviving inputs.
+          if (
+            options.deferStashOnCapacity &&
+            this.refreshRestartNotices(sessionName) &&
+            this.stashedMessages.has(sessionName)
+          )
+            this.capacityBlockedRestarts.set(sessionName, undefined);
+        },
         deferAbandonment: (id, reason) => this.pendingAbandonments.set(id, reason),
         drainPendingStarts: (failedTransfer) => {
           if (failedTransfer) this.failedSuccessorTransfers.add(failedTransfer);
@@ -5816,9 +5831,16 @@ export function stashPromptForStartingSession(
   return queued;
 }
 
-function appendToRuntimeQueue(live: RuntimeHostStreamingSession, messages: RuntimeUserMessage[]): void {
+function appendToRuntimeQueue(
+  live: RuntimeHostStreamingSession,
+  messages: RuntimeUserMessage[],
+  source: "waiter" | "arrival" = "arrival",
+): void {
   const prior = live.pendingMessages.length;
   appendUniqueRuntimeMessages(live.pendingMessages, messages);
+  // A deadline on an ordinary restart receipt does not grant precedence over
+  // a fresh input. Only the waiter or a restored native batch needs ordering.
+  if (source === "arrival" && !messages.some((m) => m.restartNativeWake)) return;
   orderRecoveredInputs(live, live.pendingMessages, prior);
 }
 

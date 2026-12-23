@@ -58,7 +58,12 @@ import {
   markLocalInboxItem,
   recordLocalInboxSystemEvent,
 } from "../inbox/local-db.js";
-import { bootstrapBinding, CancelledBootstrapInput, type RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  bootstrapBinding,
+  CancelledBootstrapInput,
+  resolveNativeWake,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { listRecentSessionEventsByType } from "../session-trace/session-trace-db.js";
 import { reviewStartFailure } from "../handoffs/review-liveness.js";
@@ -3986,6 +3991,16 @@ async function drainGenerator(
     stashedMessages,
     beforeStashPull: () => {
       const drained = beforeStashPull?.(session.pendingMessages);
+      if (beforeStashPull) {
+        // Check the first-pull boundary itself, before later handoff checks
+        // could mask a missed invalidation or leave this drain waiting.
+        const ready = [...session.pendingMessages, ...(stashedMessages.get(sessionName) ?? [])];
+        expect(
+          ready.filter(
+            (m) => m.launchPrompt?.[resolveNativeWake]?.() === undefined && m.launchPrompt?.[resolveNativeWake],
+          ),
+        ).toEqual([]);
+      }
       left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
       return drained;
     },
@@ -8223,8 +8238,73 @@ describe("recovery admission under contention", () => {
     }
   }
 
+  for (const phase of ["open", "preparing", "queued"] as const) {
+    it(`B6 notice handoff — ${phase}`, async () => {
+      const credential = exhaustedClaudeCredential();
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      try {
+        const { publish, close } = await nativePair(dispatcher);
+        await publish("pair-R");
+        resetRuntimeCredentialHealth(credential);
+        const queue = dispatcher.stashedMessages.get("main")!;
+        dispatcher.stashedMessages.delete("main");
+        dispatcher.credentialWaiter.cancel("main");
+        const original = queue.map((m) => m.pendingId!);
+        const live = generatorSession(SESSION_KEY, queue);
+        const prepared: string[] = [];
+        const cancelled: string[] = [];
+        const generator = createRuntimeMessageGenerator({
+          sessionName: "main",
+          session: live,
+          stashedMessages: dispatcher.stashedMessages,
+          traceTurnStart: async ({ deliverableMessages }) => {
+            prepared.push(...deliverableMessages.map((m) => m.pendingId!));
+            if (phase === "preparing" && prepared.length === 1) {
+              close("pair-A");
+              live.currentCrashRecoveryAttemptId = "preparing-a";
+            }
+            return null;
+          },
+          onBootstrapCancelled: (id, reason) => {
+            cancelled.push(id, reason);
+          },
+        });
+        const expected = original.filter(
+          (_, i) => !((phase === "preparing" && i === 0) || (phase === "queued" && i === 1)),
+        );
+        try {
+          for (const id of expected) {
+            const result = await generator.next();
+            expect(live.currentTurnPendingIds).toEqual([id]);
+            expect(result.value.message.content).toContain(["pair-A", "pair-B", "pair-R"][original.indexOf(id)]!);
+            acknowledgeRestartHandoffs(live);
+            if (phase === "queued" && id === original[0]) close("pair-B");
+            live.turnActive = false;
+            live.onTurnComplete?.();
+          }
+          expect(prepared).toEqual(phase === "queued" ? expected : original);
+          expect(cancelled).toEqual(phase === "preparing" ? ["preparing-a", "native_wake_invalidated"] : []);
+          const drops = listSessionEventsForTest(SESSION_KEY).filter(
+            (e) => e.eventType === "dispatch.bound_input_dropped",
+          );
+          expect(drops.map((e) => e.payloadJson)).toEqual(
+            original
+              .filter((id) => !expected.includes(id))
+              .map((pendingId) => ({ pendingId, reason: "native_wake_invalidated" })),
+          );
+        } finally {
+          live.done = true;
+          await generator.return(undefined);
+        }
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
   for (const order of ["RA", "AR", "A"] as const) {
-    for (const phase of ["open", "backoff", "blocked", "reservation"] as const) {
+    for (const phase of ["open", "backoff", "blocked", "reservation", "preparation"] as const) {
+      if (phase === "preparation" && order === "AR") continue; // R leads and has no child binding.
       it(`B7 provider restart — ${order} — ${phase}`, async () => {
         const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
         const { publish, close } = await nativePublisher(dispatcher);
@@ -8232,7 +8312,24 @@ describe("recovery admission under contention", () => {
         const recovery = dispatcher as unknown as { waitForTransportRestartBackoff(ms: number): Promise<void> };
         const ids: string[] = [];
         const seen: string[] = [];
+        const realLaunch = launcher.startRuntimeSession;
+        let preparing = phase === "preparation";
+        const provider = mock((): never => {
+          throw new Error("Unexpected provider call");
+        });
+        if (preparing) {
+          spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+            spyOn(options.runtimeProvider, "startSession").mockImplementation(provider);
+            expect(dispatcher.streamingSessions.has("main")).toBeTrue();
+            close("pair-A");
+            return { runtimeRequest: {} } as never;
+          });
+        }
         const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          if (preparing) {
+            preparing = false;
+            return realLaunch(options);
+          }
           options.onRuntimeRegistered?.();
           const body = await drainGenerator(
             "main",
@@ -8262,21 +8359,28 @@ describe("recovery admission under contention", () => {
           expect(dispatcher["capacityBlockedRestarts"].has("main")).toBe(phase !== "backoff" || !!expected.length);
           if (phase === "blocked") close("pair-A");
           const leaders: string[] = [];
+          let attempt: Promise<void> | undefined;
           const start = dispatcher.startStreamingSession.bind(dispatcher);
           spyOn(dispatcher, "startStreamingSession").mockImplementation((...args) => {
             leaders.push(args[1].prompt);
             const reserved = start(...args);
+            attempt ??= reserved;
             if (phase === "reservation" && leaders.length === 1) close("pair-A");
             return reserved;
           });
           dispatcher.startReservations.delete("busy");
           for (let i = 0; i < 2; i++) {
             dispatcher.drainPendingStarts();
+            if (phase === "preparation" && i === 0) {
+              const { RecoveryTargetChanged } = await import("./start-admission.js");
+              await expect(attempt!).rejects.toBeInstanceOf(RecoveryTargetChanged);
+            }
             await new Promise((resolve) => setTimeout(resolve, 0));
             if (i === 0) expect(ids).toEqual(expectedIds);
           }
           if (phase === "blocked") expect(leaders.filter((p) => p.includes("pair-A"))).toEqual([]);
-          expect(launch).toHaveBeenCalledTimes(expected.length ? 1 : 0);
+          expect(provider).not.toHaveBeenCalled();
+          expect(launch).toHaveBeenCalledTimes(Number(phase === "preparation") + Number(!!expected.length));
           expect(seen).toEqual(expected.map((c) => "pair-" + c));
           expect(ids).toEqual(expectedIds);
           expect(original.some((m) => dispatcher["retriedRestartInputs"].has(m))).toBeFalse();
@@ -10359,6 +10463,14 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "toEqual",
       ],
       [
+        "restart-admission-order",
+        "session-dispatcher",
+        'if (source === "arrival" && !messages.some((m) => m.restartNativeWake)) return;',
+        "",
+        "SEC-N13 compatible inputs after ACK — fresh first — healthy",
+        "toEqual",
+      ],
+      [
         "restart-save-order",
         "session-dispatcher",
         "orderRecoveredInputs(live, snapshot.pendingMessages, prior);",
@@ -10396,6 +10508,30 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "if (options.deferStashOnCapacity && this.refreshRestartNotices(sessionName))",
         "if (false)",
         "B7 provider restart — RA — reservation",
+        "toEqual",
+      ],
+      [
+        "notice-preparation",
+        "session-launcher",
+        "options.onTargetRefusedBeforeProvider?.();",
+        "void 0;",
+        "B7 provider restart — RA — preparation",
+        "toEqual",
+      ],
+      [
+        "notice-selection",
+        "delivery-queue",
+        "session.pendingMessages = session.pendingMessages.filter((m) => !lostNotice(m));",
+        "void 0;",
+        "B6 notice handoff — queued",
+        "toEqual",
+      ],
+      [
+        "notice-handoff",
+        "delivery-queue",
+        "const lost = cancelled ? [] : deliverable.filter(lostNotice);",
+        "const lost = [];",
+        "B6 notice handoff — preparing",
         "toEqual",
       ],
       [

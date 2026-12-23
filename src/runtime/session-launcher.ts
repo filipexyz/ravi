@@ -103,6 +103,8 @@ export interface StartRuntimeSessionOptions {
   safeEmit: RuntimeSafeEmit;
   /** From registration onward, even a later exception cannot prove no handoff occurred. */
   onRuntimeRegistered?(): void;
+  /** Only the launcher can certify a binding refusal before invoking the provider. */
+  onTargetRefusedBeforeProvider?(): void;
   deferAbandonment?(attemptId: string, reason: string): void;
   holdPausedRecovery?(key: string): boolean;
   drainPendingStarts(failedTransfer?: FailedSuccessorTransfer): void;
@@ -713,6 +715,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
           error,
         });
       }
+      if (err instanceof RecoveryTargetChanged) options.onTargetRefusedBeforeProvider?.();
       drainPendingStarts(failedTransfer);
       throw err;
     }
