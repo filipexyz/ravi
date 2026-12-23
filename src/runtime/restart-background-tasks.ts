@@ -364,9 +364,11 @@ export function takeRestartTaskReport(input: {
       timestamp: number;
     }>;
     // A returned report may outlive its original session even when the key and agent are reused.
+    // l.timestamp is the loss time, never evidence of when the task started.
+    // An older report without a generation cannot authorize a new delivery.
     const generation = getUnexpiredSession(input.sessionKey)?.createdAt;
     const tasks = rows
-      .filter((row) => row.generation === null || row.generation === generation)
+      .filter((row) => row.generation !== null && row.generation === generation)
       .map((row) => ({
         sessionKey: input.sessionKey,
         sessionName: input.sessionName,

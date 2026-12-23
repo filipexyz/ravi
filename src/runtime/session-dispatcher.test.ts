@@ -18,6 +18,12 @@ import { getRecentHistory } from "../db.js";
 import * as dbModule from "../db.js";
 import { configStore } from "../config-store.js";
 import { nats } from "../nats.js";
+import * as natsModule from "../nats.js";
+import {
+  createStoreLostBackgroundTaskDeps,
+  recoverLostBackgroundTasks,
+  reportRestartTasks,
+} from "./restart-background-tasks.js";
 import { resolveNativeWake, type RuntimeLaunchPrompt } from "./message-types.js";
 import {
   RUNTIME_INTERRUPT_NOTICE_MARKER,
@@ -8791,7 +8797,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             eventType: "background_task.lost",
             eventGroup: "session",
             timestamp: stoppedAt + 1,
-            payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+            payloadJson: {
+              taskId: "lost-1",
+              restartEpoch,
+              sessionCreatedAt: getSession(sessionKey)!.createdAt,
+              reason: "reported_by_restart_turn",
+            },
           });
           // Short of its deadline when the update restores it; past it when it would start.
           const held = {
@@ -8906,7 +8917,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             eventType: "background_task.lost",
             eventGroup: "session",
             timestamp: stoppedAt + 1,
-            payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+            payloadJson: {
+              taskId: "lost-1",
+              restartEpoch,
+              sessionCreatedAt: getSession(sessionKey)!.createdAt,
+              reason: "reported_by_restart_turn",
+            },
           });
           // Already past the 4 h deadline when the copy arrives (real expiry).
           const held = {
@@ -9052,7 +9068,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId: "lost-1",
+            restartEpoch,
+            sessionCreatedAt: getSession(sessionKey)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
         const wakes: Array<{ name: string; taskIds: unknown }> = [];
         const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
@@ -9105,7 +9126,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             eventType: "background_task.lost",
             eventGroup: "session",
             timestamp: stoppedAt + 1,
-            payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+            payloadJson: {
+              taskId: "lost-1",
+              restartEpoch,
+              sessionCreatedAt: getSession(sessionKey)!.createdAt,
+              reason: "reported_by_restart_turn",
+            },
           });
           const held = {
             ...createQueuedRuntimeUserMessage({
@@ -9418,7 +9444,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             eventType: "background_task.lost",
             eventGroup: "session",
             timestamp: stoppedAt - 60_000,
-            payloadJson: { taskId: "lost-1", restartEpoch: "E1", reason: "reported_by_restart_turn" },
+            payloadJson: {
+              taskId: "lost-1",
+              restartEpoch: "E1",
+              sessionCreatedAt: getSession(sessionKey)!.createdAt,
+              reason: "reported_by_restart_turn",
+            },
           });
           dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: stoppedAt });
           const heldBase = createQueuedRuntimeUserMessage({
@@ -9535,6 +9566,222 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     },
   );
 
+  function acceptedReport(sessionKey: string, sessionName: string, restartEpoch: string) {
+    const now = Date.now();
+    const sessionCreatedAt = getSession(sessionKey)!.createdAt;
+    const deps = { ...createStoreLostBackgroundTaskDeps(async () => {}), now: () => now };
+    recordSessionEvent({
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      eventType: "background_task.started",
+      eventGroup: "session",
+      timestamp: now - 1,
+      payloadJson: { taskId: "returned-task", sessionCreatedAt, runId: "run-1" },
+    });
+    const ack = () => reportRestartTasks(deps, now, sessionKey, "main", restartEpoch, sessionName, new Set());
+    ack();
+    ack();
+    const rows = (type: string) =>
+      getDb()
+        .query(
+          "SELECT status FROM session_events WHERE session_key=? AND event_type=? AND json_extract(payload_json,'$.restartEpoch')=?",
+        )
+        .all(sessionKey, type, restartEpoch) as { status: string }[];
+    const report = () => ({
+      claims: rows("background_task.restart_report_released").map((r) => r.status),
+      lost: rows("background_task.lost").length,
+      open: deps.listOpenTasks({ since: now - 1, before: now + 1, sessionKey }).map((task) => task.taskId),
+    });
+    expect(report()).toEqual({ claims: [], lost: 1, open: [] });
+    return report;
+  }
+
+  it.each(["local", "localThenSuccess", "uncertainThenLocal"] as const)(
+    "N4 only returns a restart report if every attempt failed before send — %s",
+    async (mode) => {
+      await withTaskSession("ravi-report-insert-", async ({ sessionName }) => {
+        const sessionKey = `agent:main:test:${sessionName}`;
+        const restartEpoch = "outbox";
+        const report = acceptedReport(sessionKey, sessionName, restartEpoch);
+        const blockInsert = () =>
+          getDb().exec(
+            "CREATE TEMP TRIGGER fail_wake BEFORE INSERT ON native_task_wakes BEGIN SELECT RAISE(ABORT, 'fixture insert refused'); END",
+          );
+        if (mode !== "uncertainThenLocal") blockInsert();
+        const sent: unknown[] = [];
+        const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+          backgroundWakeRetryDelaysMs: [0],
+          publishBackgroundWake: async (_name, data) => {
+            sent.push(data._nativeWakeId);
+            if (mode === "uncertainThenLocal") {
+              blockInsert();
+              throw new Error("fixture transport result unknown");
+            }
+          },
+        });
+        const send = () => dispatcher["releaseDroppedRestart"](sessionName, { sessionKey, restartEpoch });
+        const initial = send();
+        // The first INSERT runs synchronously, before the retry timer.
+        if (mode === "localThenSuccess") getDb().exec("DROP TRIGGER fail_wake");
+        await initial;
+        getDb().exec("DROP TRIGGER IF EXISTS fail_wake");
+        expect(sent).toHaveLength(mode === "local" ? 0 : 1);
+        if (mode === "local") {
+          expect(report()).toEqual({ claims: [], lost: 0, open: ["returned-task"] });
+        } else {
+          expect(report()).toEqual({ claims: ["released"], lost: 1, open: [] });
+          expect(readReportReceipt(sent[0])?.prompt._backgroundTask?.taskIds).toEqual(["returned-task"]);
+        }
+        // Redelivery cannot create a second send. A future boot alone can recover an open start.
+        await send();
+        const recovery = mock(async () => {});
+        const boot = () =>
+          recoverLostBackgroundTasks(
+            { restartEpoch: "later", bootStartedAt: Date.now() + 1, reason: "test" },
+            createStoreLostBackgroundTaskDeps(recovery),
+          );
+        await boot();
+        await boot();
+        expect(sent).toHaveLength(mode === "local" ? 0 : 1);
+        expect(recovery).toHaveBeenCalledTimes(mode === "local" ? 1 : 0);
+      });
+    },
+  );
+
+  // Supply only the broker boundary. The subscriber decodes the opaque receipt,
+  // chooses its lane, installs the resolver and retires the payload on ACK.
+  async function consumeReportWire(
+    dispatcher: RuntimeSessionDispatcher,
+    sessionName: string,
+    wire: Record<string, unknown>,
+  ) {
+    let running = true;
+    const msg = {
+      subject: `ravi.session.${sessionName}.prompt`,
+      data: new TextEncoder().encode(JSON.stringify(wire)),
+      ack: mock(() => {}),
+      nak: mock(() => {}),
+      working: mock(() => {}),
+    };
+    const consumer = {
+      consume: async function* () {
+        try {
+          yield msg;
+        } finally {
+          running = false;
+        }
+      },
+    };
+    const connection = spyOn(natsModule, "getNats").mockReturnValue({
+      jetstream: () => ({ consumers: { get: async () => consumer } }),
+    } as never);
+    const emit = spyOn(nats, "emit").mockImplementation(async () => {});
+    let handled = 0;
+    const sub = new RuntimePromptSubscription({
+      isRunning: () => running,
+      canAcceptPrompt: () => true,
+      getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+      markConsumerReady: () => {},
+      ensurePromptInfrastructure: async () => {},
+      retainedStartResumeIntervalMs: 0,
+      handlePrompt: (name, prompt, _receipt, supplement, defer) => {
+        handled++;
+        return dispatcher.handlePrompt(name, prompt, supplement, defer);
+      },
+    });
+    try {
+      await sub["run"]();
+      await Promise.all(sub["sessionDispatchTails"].values());
+      expect(msg.ack).toHaveBeenCalledTimes(1);
+      expect(msg.nak).not.toHaveBeenCalled();
+      return handled;
+    } finally {
+      running = false;
+      connection.mockRestore();
+      emit.mockRestore();
+    }
+  }
+
+  for (const route of ["live", "generator"] as const) {
+    it.each(["valid", "generation", "agent", "atExpiry", "pastExpiry"] as const)(
+      `B29 rechecks the retained report after subscription ACK before ${route} — %s`,
+      async (change) => {
+        await withTaskSession("ravi-report-held-", async ({ sessionName }) => {
+          const sessionKey = `agent:main:test:${sessionName}`;
+          const restartEpoch = "retained";
+          const report = acceptedReport(sessionKey, sessionName, restartEpoch);
+          const wires: Record<string, unknown>[] = [];
+          const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+            backgroundWakeRetryDelaysMs: [],
+            publishBackgroundWake: async (_name, data) => {
+              wires.push(data);
+            },
+          });
+          const deadline = Date.now() + 60_000;
+          getDb().query("UPDATE sessions SET ephemeral=1, expires_at=? WHERE session_key=?").run(deadline, sessionKey);
+          await dispatcher["releaseDroppedRestart"](sessionName, { restartEpoch, sessionKey });
+          expect(wires).toHaveLength(1);
+          const wire = wires[0]!;
+          expect(wire.prompt).toBe("");
+          expect(wire._backgroundTask).toBeUndefined();
+          dispatcher.pendingStartSessions.add(sessionName);
+          expect(await consumeReportWire(dispatcher, sessionName, wire)).toBe(1);
+          dispatcher.pendingStartSessions.delete(sessionName);
+          expect(readReportReceipt(wire._nativeWakeId)).toBeUndefined();
+          const held = dispatcher.stashedMessages.get(sessionName);
+          expect(held).toHaveLength(1);
+          expect(held![0]!.launchPrompt?.[resolveNativeWake]?.()).toBe(sessionName);
+          expect(report()).toEqual({ claims: ["released"], lost: 1, open: [] });
+          if (change === "generation")
+            getDb().query("UPDATE sessions SET created_at=created_at+1 WHERE session_key=?").run(sessionKey);
+          if (change === "agent")
+            getDb().query("UPDATE sessions SET agent_id='other' WHERE session_key=?").run(sessionKey);
+          const valid = change === "valid";
+          const live = createTaskBoundSession({ sessionKey, turnActive: route === "live" });
+          dispatcher.streamingSessions.set(sessionName, live);
+          const until = change === "atExpiry" ? 0 : change === "pastExpiry" ? 1 : -1;
+          const clock = spyOn(Date, "now").mockReturnValue(deadline + until);
+          try {
+            expect(getSession(sessionKey)).not.toBeNull();
+            if (route === "live") {
+              expect(dispatcher["transferToLive"](sessionName, live)).toBe(valid ? 1 : 0);
+              expect(live.pendingMessages).toHaveLength(valid ? 1 : 0);
+            } else {
+              const generator = createRuntimeMessageGenerator({
+                sessionName,
+                session: live,
+                stashedMessages: dispatcher.stashedMessages,
+                beforeStashPull: (pending) => dispatcher["beforeInitialPull"](sessionName, pending),
+                judgeFirstPull: (messages) => dispatcher["readyForTransfer"](sessionName, messages),
+              });
+              const first = generator.next();
+              // An empty generator waits for its next input. Stop that wait without injecting another turn.
+              if (!valid) {
+                expect(live.pendingMessages).toHaveLength(0);
+                live.done = true;
+                live.pushMessage?.(null);
+              }
+              const result = await first;
+              expect(result.done).toBe(!valid);
+              if (valid) expect(JSON.stringify(result.value)).toContain("returned-task");
+              await generator.return(undefined);
+            }
+            expect(dispatcher.stashedMessages.get(sessionName) ?? []).toHaveLength(0);
+            const expected = valid
+              ? { claims: ["delivered"], lost: 1, open: [] }
+              : { claims: [], lost: 0, open: ["returned-task"] };
+            expect(report()).toEqual(expected);
+            expect(await consumeReportWire(dispatcher, sessionName, wire)).toBe(0);
+            expect(report()).toEqual(expected);
+          } finally {
+            clock.mockRestore();
+          }
+        });
+      },
+    );
+  }
+
   // B29: a returned report reaches only the same session key and agent.
   it.each([
     "beforeRetry",
@@ -9565,6 +9812,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           taskId: "lost-1",
           description: "secret of A",
           restartEpoch,
+          sessionCreatedAt: getSession(sessionKey)!.createdAt,
           reason: "reported_by_restart_turn",
         },
       });
@@ -9777,7 +10025,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId: "lost-1",
+            restartEpoch,
+            sessionCreatedAt: getSession(sessionKey)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
         const accepted: Array<{ wire: Record<string, unknown>; prompt: RuntimeLaunchPrompt }> = [];
         const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
@@ -9942,7 +10195,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId: "lost-1", restartEpoch: "E1", reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId: "lost-1",
+            restartEpoch: "E1",
+            sessionCreatedAt: getSession(sessionKey)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
         const wakes: Array<{ name: string; taskIds: unknown }> = [];
         const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
@@ -9991,7 +10249,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId: "lost-1", restartEpoch: "E1", reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId: "lost-1",
+            restartEpoch: "E1",
+            sessionCreatedAt: getSession(sessionKey)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
         const now = Date.now();
         const wakes: Array<{ taskIds: unknown }> = [];
@@ -10058,7 +10321,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId: "lost-1", restartEpoch: "E1", reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId: "lost-1",
+            restartEpoch: "E1",
+            sessionCreatedAt: getSession(sessionKey)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
         const now = Date.now();
         const wakes: Array<{ taskIds: unknown }> = [];
@@ -10116,7 +10384,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId: "lost-1", restartEpoch: "E1", reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId: "lost-1",
+            restartEpoch: "E1",
+            sessionCreatedAt: getSession(sessionKey)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
         const wakes: Array<{ taskIds: unknown }> = [];
         const emit = spyOn(nats, "emit").mockImplementation(async () => {});
@@ -10184,7 +10457,12 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
               eventType: "background_task.lost",
               eventGroup: "session",
               timestamp: Date.now(),
-              payloadJson: { taskId: "lost-1", restartEpoch: "first", reason: "reported_by_restart_turn" },
+              payloadJson: {
+                taskId: "lost-1",
+                restartEpoch: "first",
+                sessionCreatedAt: getSession(sessionKey)!.createdAt,
+                reason: "reported_by_restart_turn",
+              },
             });
           dispatcher = make();
           await dispatcher.handlePromptImmediate(sessionName, {

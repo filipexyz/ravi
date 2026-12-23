@@ -389,6 +389,60 @@ describe("giving a restart task report back needs the claim it undoes (security 
     );
   };
 
+  it.each([-1, 0, 1])("checks an unversioned start against session creation at offset %i", (offset) => {
+    const startedAt = bootStartedAt - 100;
+    getDb()
+      .query("UPDATE sessions SET created_at=? WHERE session_key=?")
+      .run(startedAt + offset, sessionKey);
+    recordSessionEvent({
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      eventType: "background_task.started",
+      eventGroup: "session",
+      timestamp: startedAt,
+      payloadJson: { taskId: "old" },
+    });
+    const deps = { ...createStoreLostBackgroundTaskDeps(publish), now: () => bootStartedAt };
+    const [open] = deps.listOpenTasks({ since: startedAt, before: bootStartedAt, sessionKey });
+    expect(open!.sessionCreatedAt).toBeNull();
+    expect(deps.resolveSession(open!)?.sessionKey).toBe(offset <= 0 ? sessionKey : undefined);
+    reportRestartTasks(deps, bootStartedAt, sessionKey, "main", "restart_test", sessionName, new Set());
+    expect(count(BACKGROUND_TASK_LOST_EVENT)).toBe(offset <= 0 ? 1 : 0);
+    expect(deps.listOpenTasks({ since: startedAt, before: bootStartedAt, sessionKey })).toHaveLength(
+      offset <= 0 ? 0 : 1,
+    );
+  });
+
+  it.each([false, true])("never infers generation from a report timestamp — replaced=%s", (replaced) => {
+    const startedAt = bootStartedAt - 100;
+    getDb()
+      .query("UPDATE sessions SET created_at=? WHERE session_key=?")
+      .run(startedAt - 1, sessionKey);
+    recordSessionEvent({
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      eventType: BACKGROUND_TASK_LOST_EVENT,
+      eventGroup: "session",
+      timestamp: bootStartedAt,
+      payloadJson: { taskId: "old", restartEpoch: "legacy", reason: "reported_by_restart_turn" },
+    });
+    if (replaced)
+      getDb()
+        .query("UPDATE sessions SET created_at=? WHERE session_key=?")
+        .run(startedAt + 1, sessionKey);
+    expect(
+      takeRestartTaskReport({
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        restartEpoch: "legacy",
+        at: bootStartedAt + 1,
+      }),
+    ).toEqual([]);
+  });
+
   it.each(["expired", "replaced"] as const)(
     "records an accepted turn after expiry only for its own generation — %s",
     async (mode) => {

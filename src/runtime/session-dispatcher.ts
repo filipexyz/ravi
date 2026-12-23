@@ -634,7 +634,10 @@ export class RuntimeSessionDispatcher {
   private expireBeforeTransfer(name: string, notifiedChats?: Set<string>): undefined | (() => void) {
     const messages = this.stashedMessages.get(name);
     if (!messages?.length) return;
-    const kept = this.readyForTransfer(name, messages, notifiedChats);
+    const ready = this.readyForTransfer(name, messages, notifiedChats);
+    // The subscription ACK only transferred custody to the stash. Apply B29
+    // before either queue takes it, not after the first pull marks it delivered.
+    const kept = this.checkStashedReports(name, ready);
     if (!kept.length) {
       this.stashedMessages.delete(name);
       this.credentialWaiter.cancel(name);
@@ -643,6 +646,16 @@ export class RuntimeSessionDispatcher {
     if (kept !== messages) this.stashedMessages.set(name, kept);
     // Only the generator knows whether it deferred a different generation.
     return () => this.credentialWaiter.cancel(name);
+  }
+
+  private checkStashedReports(name: string, messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
+    if (!messages.some((m) => m.launchPrompt?._backgroundTask?.originSessionKey)) return messages;
+    return messages.filter(({ launchPrompt }) => {
+      const wake = launchPrompt?._backgroundTask;
+      if (!wake?.originSessionKey || getUnexpiredSession(wake.originSessionKey)) return true;
+      this.giveBackRestartReport(name, wake);
+      return false;
+    });
   }
 
   // The restart envelope may describe a sibling. Resolve each held notice
@@ -655,6 +668,9 @@ export class RuntimeSessionDispatcher {
     if (!resolve && !message.restartNativeWake && !prompt?._backgroundTask && prompt?._nativeWakeId === undefined)
       return false;
     if (resolve?.()) return false;
+    // A replacement can keep the key and agent but invalidate the generation.
+    // A consumed receipt cannot be redelivered to return this claim for us.
+    if (prompt?._backgroundTask?.originSessionKey) this.giveBackRestartReport(name, prompt._backgroundTask);
     recordRuntimeTraceEvent({
       sessionKey: prompt?.[recoveryTarget]?.sessionKey ?? sessionKeyForWork(name),
       sessionName: name,
@@ -1242,7 +1258,7 @@ export class RuntimeSessionDispatcher {
     let uncertain = false;
     const base = boundTaskPublisher(owner, sessionName, this.options.publishBackgroundWake);
     const ownerAgent = owner.agentId;
-    void deliverBackgroundWake({
+    return deliverBackgroundWake({
       sessionName,
       prompt: buildRestartLostBackgroundTasksPrompt({ tasks, reason: "o pedido retomado venceu antes de rodar" }),
       meta: {
@@ -1310,6 +1326,7 @@ export class RuntimeSessionDispatcher {
     if (
       owner &&
       origin &&
+      (!prompt[resolveNativeWake] || prompt[resolveNativeWake]() === sessionName) &&
       origin.name === sessionName &&
       owner.sessionKey === wake.originSessionKey &&
       (!wake.originAgentId || owner.agentId === wake.originAgentId) &&
@@ -1319,21 +1336,25 @@ export class RuntimeSessionDispatcher {
     )
       return false;
     log.warn("Refusing a restart task report for a session that changed owner", { sessionName });
-    if (wake.originRestartEpoch)
-      try {
-        // The origin and task IDs come from the wake: only a matching persisted claim is undone.
-        if (
-          !returnRestartTaskReport({
-            sessionKey: wake.originSessionKey,
-            restartEpoch: wake.originRestartEpoch,
-            taskIds: wake.taskIds,
-          })
-        )
-          log.warn("No matching restart claim to give back for a refused report", { sessionName });
-      } catch (error) {
-        log.error("Could not give a refused restart task report back", { sessionName, error });
-      }
+    this.giveBackRestartReport(sessionName, wake);
     return true;
+  }
+
+  private giveBackRestartReport(sessionName: string, wake: NonNullable<RuntimeLaunchPrompt["_backgroundTask"]>): void {
+    if (!wake.originSessionKey || !wake.originRestartEpoch) return;
+    try {
+      // The origin and task IDs come from the wake: only a matching persisted claim is undone.
+      if (
+        !returnRestartTaskReport({
+          sessionKey: wake.originSessionKey,
+          restartEpoch: wake.originRestartEpoch,
+          taskIds: wake.taskIds,
+        })
+      )
+        log.warn("No matching restart claim to give back for a refused report", { sessionName });
+    } catch (error) {
+      log.error("Could not give a refused restart task report back", { sessionName, error });
+    }
   }
 
   /**
@@ -4503,7 +4524,15 @@ export class RuntimeSessionDispatcher {
         onRuntimeRegistered: () => {
           registered = true;
           const live = this.streamingSessions.get(sessionName);
-          if (live) markRestartReportWakesAdmitted(sessionName, live, live.pendingMessages);
+          if (live) {
+            live.pendingMessages = live.pendingMessages.filter((message) => {
+              const input = message.launchPrompt;
+              return (
+                !input?._backgroundTask?.originSessionKey || !this.refuseForeignRestartReport(sessionName, input, live)
+              );
+            });
+            markRestartReportWakesAdmitted(sessionName, live, live.pendingMessages);
+          }
           options.onRuntimeRegistered?.();
         },
         onTargetRefusedBeforeProvider: () => {
@@ -6219,6 +6248,8 @@ export class RuntimeSessionDispatcher {
       ? this.readyForTransfer(sessionName, daemonRestartMessages)
       : [createQueuedRuntimeUserMessage(prompt)];
     if (!queuedMessages.length) return;
+    if (prompt._backgroundTask?.originSessionKey && this.refuseForeignRestartReport(sessionName, prompt, existing))
+      return;
     appendToRuntimeQueue(existing, queuedMessages);
     // Now in the origin's live queue: a returned report's claim can no longer be given back (security N1, B29).
     markRestartReportWakesAdmitted(sessionName, existing, queuedMessages);

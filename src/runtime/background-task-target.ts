@@ -68,27 +68,33 @@ export function boundTaskPublisher(
   const owner = identity(session);
   let frozen: { binding: Binding; target: string; id: string } | undefined;
   return async (target, payload, options) => {
-    if (!frozen) {
-      const binding = capture(owner, name, target);
-      if (!binding) throw new Error("Background task destination changed");
-      frozen = { binding, target, id: randomUUID() };
+    let destination: string | undefined;
+    try {
+      if (!frozen) {
+        const binding = capture(owner, name, target);
+        if (!binding) throw new Error("Background task destination changed");
+        frozen = { binding, target, id: randomUUID() };
+      }
+      destination = resolve(frozen.binding);
+      if (target !== frozen.target || !destination) throw new Error("Background task destination changed");
+      const db = getDb();
+      const now = Date.now();
+      // Only observed runs have an instance id. Boot loss already has its own
+      // retry owner (an open start), and must not create a second obligation.
+      const observed = (payload._backgroundTask as RuntimeLaunchPrompt["_backgroundTask"])?.instanceId;
+      db.query(`INSERT INTO native_task_wakes(id, binding, expires_at, payload, message_id, retry_at)
+        VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`).run(
+        frozen.id,
+        JSON.stringify(frozen.binding),
+        observed ? null : now + receiptLifetime,
+        JSON.stringify(payload),
+        options?.messageId ?? null,
+        observed ? now + 18 * 60_000 : null,
+      );
+    } catch (cause) {
+      // This attempt never reached the transport. An earlier attempt can still be uncertain.
+      throw Object.assign(new Error("Could not prepare background task wake", { cause }), { mayHaveRun: false });
     }
-    const destination = resolve(frozen.binding);
-    if (target !== frozen.target || !destination) throw new Error("Background task destination changed");
-    const db = getDb();
-    const now = Date.now();
-    // Only observed runs have an instance id. Boot loss already has its own
-    // retry owner (an open start), and must not create a second obligation.
-    const observed = (payload._backgroundTask as RuntimeLaunchPrompt["_backgroundTask"])?.instanceId;
-    db.query(`INSERT INTO native_task_wakes(id, binding, expires_at, payload, message_id, retry_at)
-      VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`).run(
-      frozen.id,
-      JSON.stringify(frozen.binding),
-      observed ? null : now + receiptLifetime,
-      JSON.stringify(payload),
-      options?.messageId ?? null,
-      observed ? now + 18 * 60_000 : null,
-    );
     await publish(destination, notice(frozen.id), options);
   };
 }

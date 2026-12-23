@@ -103,6 +103,7 @@ import {
   getOrCreateSession,
   renameSessionName,
   updateSessionRuntimeProviderOverride,
+  getSession,
   getSessionByName,
 } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
@@ -1640,7 +1641,12 @@ describe("a session whose start finds the credential pool empty", () => {
       eventType: "background_task.lost",
       eventGroup: "session",
       timestamp: deadline - 100_000,
-      payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+      payloadJson: {
+        taskId: "lost-1",
+        restartEpoch,
+        sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+        reason: "reported_by_restart_turn",
+      },
     });
     const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
     try {
@@ -1730,7 +1736,12 @@ describe("a session whose start finds the credential pool empty", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now() - 60_000,
-        payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-1",
+          restartEpoch,
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       // Confirmed and started, then the start found no credential: a new wait judged by the clock.
       const restored = {
@@ -8835,7 +8846,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId: "lost-b25", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId: "lost-b25",
+            restartEpoch: epoch,
+            sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
         let now = deadline - 2;
         const reports: unknown[] = [];
@@ -8953,7 +8969,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId: "lost-cross", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId: "lost-cross",
+            restartEpoch: epoch,
+            sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
         let now = deadline - 2;
         const reports: unknown[] = [];
@@ -9031,7 +9052,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-sib", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-sib",
+          restartEpoch: epoch,
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const now = Date.now();
       const reports: unknown[] = [];
@@ -9240,7 +9266,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId, restartEpoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId,
+            restartEpoch,
+            sessionCreatedAt: getSession(sessionKey)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
       for (const epoch of c.epochs) lost(acceptedKey, c.nameMoved ? "main-moved" : "main", `lost-${epoch}`, epoch);
       // The name's current owner has a report of the same restart: it is never the one given back.
@@ -9370,7 +9401,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId,
+          restartEpoch: epoch,
+          sessionCreatedAt: getSession(K)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
     const deadline = Date.now() + 60_000;
     let now = deadline - 1;
@@ -9497,15 +9533,6 @@ describe("recovery admission under contention", () => {
       getOrCreateSession(K, "main", stateDir!, { name: "main" });
       getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
       const E = "generation-epoch";
-      recordSessionEvent({
-        sessionKey: K,
-        sessionName: "main",
-        agentId: "main",
-        eventType: "background_task.lost",
-        eventGroup: "session",
-        timestamp: Date.now(),
-        payloadJson: { taskId: "lost-generation", restartEpoch: E, reason: "reported_by_restart_turn" },
-      });
       const deadline = Date.now() + 60_000;
       let now = deadline - 1;
       const reports: unknown[] = [];
@@ -9538,6 +9565,21 @@ describe("recovery admission under contention", () => {
         await new Promise((resolve) => setTimeout(resolve, 5));
         getOrCreateSession(K, "main", stateDir!, { name: "main" });
       }
+      // The report belongs to W, even when S belonged to an earlier generation.
+      recordSessionEvent({
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: {
+          taskId: "lost-generation",
+          restartEpoch: E,
+          sessionCreatedAt: getSession(K)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
+      });
       expect(holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline) })).toBeTrue();
       applyWorkControl(K, "owner", "resume-k", `!resume ${pauseS.id}`);
       const released: RuntimeLaunchPrompt[] = [];
@@ -9581,7 +9623,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId,
+            restartEpoch: epoch,
+            sessionCreatedAt: getSession(K)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
       exhaustedClaudeCredential();
       const deadline = Date.now() + 60_000;
@@ -9703,7 +9750,12 @@ describe("recovery admission under contention", () => {
             eventType: "background_task.lost",
             eventGroup: "session",
             timestamp: Date.now(),
-            payloadJson: { taskId: `lost-taken-${index + 1}`, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+            payloadJson: {
+              taskId: `lost-taken-${index + 1}`,
+              restartEpoch: epoch,
+              sessionCreatedAt: getSession(K)!.createdAt,
+              reason: "reported_by_restart_turn",
+            },
           });
         const deadline = Date.now() + 60_000;
         let now = deadline - 10_000;
@@ -9860,7 +9912,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-memory", restartEpoch: E, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-memory",
+          restartEpoch: E,
+          sessionCreatedAt: getSession(K)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const attributed = () =>
         getDb()
@@ -9990,7 +10047,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-flight", restartEpoch: E, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-flight",
+          restartEpoch: E,
+          sessionCreatedAt: getSession(K)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const deadline = Date.now() + 60_000;
       let now = deadline - 10_000;
@@ -10093,7 +10155,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-settled", restartEpoch: E, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-settled",
+          restartEpoch: E,
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const deadline = Date.now() + 60_000;
       let now = deadline - 1;
@@ -10227,7 +10294,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-first-pull", restartEpoch: E, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-first-pull",
+          restartEpoch: E,
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const deadline = Date.now() + 60_000;
       let now = deadline - 1;
@@ -10366,7 +10438,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId, restartEpoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId,
+            restartEpoch,
+            sessionCreatedAt: getSession(K)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
       lost("lost-deferred", E);
       if (variant === "exclusiveToW") lost("lost-w-only", EW);
@@ -10894,7 +10971,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-n5", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-n5",
+          restartEpoch: epoch,
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       let now = deadline - 2;
       const reports: unknown[] = [];
@@ -11034,7 +11116,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId, restartEpoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId,
+            restartEpoch,
+            sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
       // The wait is held for a credential, then restart E1 restores it while the pool is still empty.
       const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
@@ -11172,7 +11259,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-n3", restartEpoch: "E-n3", reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-n3",
+          restartEpoch: "E-n3",
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const reports: unknown[] = [];
       const now = Date.now();

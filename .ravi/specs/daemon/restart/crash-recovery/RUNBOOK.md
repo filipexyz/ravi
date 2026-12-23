@@ -69,6 +69,10 @@ Candidate keys are generated from durable source identity. Do not invent aliases
 
 Inspect and dry-run must never create a claim.
 
+## Returned task reports
+
+Compare the original task start, the restart ACK and the queue admission separately. A report without a session generation cannot be returned by matching its loss time. A consumed receipt can still have a released claim while its notice waits for admission. Check for a changed binding or session expiry before the queue took the notice. A returned claim makes the original start eligible for normal recovery under its own identity. Never replay a delivered claim or infer that an earlier send failed from a later local write error.
+
 ## Development Validation
 
 ```bash
