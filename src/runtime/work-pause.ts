@@ -21,7 +21,13 @@ import { getUnexpiredSession } from "../router/sessions.js";
 import { startAgentId } from "../threads/child-agent.js";
 import { restartEpochsOwedBy, type RuntimeUserMessage } from "./host-session.js";
 import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
-import { bindRestartContact, humanInput, restartContactMarker, runAtKey } from "../automation/run-admission.js";
+import {
+  bindRestartContact,
+  humanInput,
+  restartContactMarker,
+  restartRunAllowed,
+  runAtKey,
+} from "../automation/run-admission.js";
 import {
   isBoundToSessionName,
   recoveryTarget,
@@ -658,9 +664,8 @@ function reconcileRestartLoss(
   const recorded = metadata?.automationChildRunId;
   const run = runAtKey(key);
   const binding = metadata?.queueOwner as QueueOwner | undefined;
-  const lostRun =
-    (typeof recorded === "string" && !!recorded && run?.id !== recorded) ||
-    (metadata?.humanContinuation === true && !run);
+  // A contact captured after visible closure has no execution to lose.
+  const lostRun = typeof recorded === "string" && !!recorded && run?.id !== recorded;
   if (
     binding &&
     (binding.sessionKey !== key || !Number.isFinite(binding.createdAt) || !binding.agentId || !binding.executorId)
@@ -746,16 +751,45 @@ function transferPausedRestartInputs(
         .get(key) as { name: string; created_at: number } | null;
       if (!session) return "unverified" as const;
       const recorded = snapshot.metadata?.automationChildRunId;
-      if (run || recorded !== undefined || snapshot.metadata?.humanContinuation === true) {
+      const continuation = snapshot.metadata?.humanContinuation === true && recorded === undefined;
+      const prunedContinuation = !run && continuation;
+      const messages = dbGetDaemonRestartPendingMessages(epoch, key) as RuntimeUserMessage[];
+      if (prunedContinuation) {
+        // The run row cannot attest this conversation anymore. Verify the saved
+        // destination and generation before taking ownership of the snapshot.
+        if (
+          !owner ||
+          snapshot.agentId !== owner ||
+          messages.length !== snapshot.pendingMessageCount ||
+          !restartRunAllowed(key, snapshot.metadata)
+        )
+          return "unverified" as const;
+        for (const atom of messages) {
+          if (atom?.pendingId && excluded.includes(atom.pendingId)) continue;
+          const target = atom?.restartTarget;
+          if (
+            !atom?.pendingId ||
+            !atom.launchPrompt ||
+            target?.sessionKey !== key ||
+            target.createdAt !== session.created_at ||
+            (atom.restoredFor && (atom.restoredFor.sessionKey !== key || atom.restoredFor.agentId !== owner)) ||
+            (atom.queueOwner &&
+              (atom.queueOwner.sessionKey !== key ||
+                atom.queueOwner.createdAt !== session.created_at ||
+                !matchesQueueOwner(atom.queueOwner, owner)))
+          )
+            return "unverified" as const;
+        }
+      } else if (run || recorded !== undefined) {
         if (
           !run ||
           (run.surface === "headless"
             ? run.status !== "open" || recorded !== run.id
-            : recorded === undefined
-              ? snapshot.metadata?.humanContinuation !== true
-              : recorded !== run.id)
+            : !continuation && recorded !== run.id)
         )
           return "unverified" as const;
+      }
+      if (run || prunedContinuation) {
         // A boot pass may already own the snapshot. Roll back the marker together with the per-input claims.
         if (
           !db.query("INSERT OR IGNORE INTO work_pause_snapshots(restart_epoch,session_key) VALUES(?,?)").run(epoch, key)
@@ -765,13 +799,13 @@ function transferPausedRestartInputs(
       }
       const current = snapshot.metadata?.currentTurnPendingIds;
       const active = new Set(Array.isArray(current) ? current : []);
-      for (const raw of dbGetDaemonRestartPendingMessages(epoch, key)) {
-        const atom = raw as RuntimeUserMessage;
+      for (const atom of messages) {
         const id = atom?.pendingId;
         if (
           !id ||
           excluded.includes(id) ||
           !atom.launchPrompt ||
+          (prunedContinuation && !humanInput(atom.launchPrompt)) ||
           atom.restartTarget?.sessionKey !== key ||
           atom.restartTarget.createdAt !== session.created_at ||
           (snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt))
@@ -783,7 +817,8 @@ function transferPausedRestartInputs(
           for (const part of [atom, ...(atom.foldedFrom ?? [])]) {
             if (part.launchPrompt) part.launchPrompt._automationChildRunId ??= run.id;
           }
-        } else if (run && !atom.bootstrapInput?.dependency) bindRestartContact(atom, key, epoch);
+        } else if ((run || prunedContinuation) && !atom.bootstrapInput?.dependency)
+          bindRestartContact(atom, key, epoch);
         // Ordinary inputs have no credential deadline. The publication is
         // already durable, so transfer their ownership before the wake ACK.
         // Bootstrap inputs have their own admission and validation protocol.
@@ -797,6 +832,7 @@ function transferPausedRestartInputs(
             atom.restartTarget.createdAt,
             snapshot.sessionName !== session.name,
             excluded,
+            prunedContinuation,
           );
           continue;
         }
@@ -834,6 +870,7 @@ function transferOrdinaryRestart(
   createdAt?: number,
   renamed = false,
   excluded: string[] = [],
+  contactsOnly = false,
 ): void {
   for (const part of carrier.foldedFrom?.length ? carrier.foldedFrom : [carrier]) {
     const id = part.pendingId;
@@ -843,6 +880,7 @@ function transferOrdinaryRestart(
       !id ||
       excluded.includes(id) ||
       !prompt ||
+      (contactsOnly && !humanInput(prompt)) ||
       part.bootstrapInput ||
       part.retainedSupplement ||
       (target && (target.sessionKey !== key || (createdAt !== undefined && target.createdAt !== createdAt))) ||
@@ -865,7 +903,8 @@ function transferOrdinaryRestart(
         continue;
       if (!dbTryClaimRestartHeldInput({ epoch, key, id })) continue;
     }
-    if (part !== carrier && publishedEpoch && runAtKey(key)) bindRestartContact(part, key, publishedEpoch);
+    if (part !== carrier && publishedEpoch && (contactsOnly || runAtKey(key)))
+      bindRestartContact(part, key, publishedEpoch);
     storeTransferredAtom(
       key,
       part.queueOwner || !carrier.queueOwner ? part : { ...part, queueOwner: carrier.queueOwner },

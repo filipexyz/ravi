@@ -1746,6 +1746,51 @@ describe("admission follows execution identity through asynchronous boundaries",
     });
   }
 
+  it("COR-N7 waits for the pruned contact's generation and skips an explicit task in the same fold", async () => {
+    const { run, dispatcher, dispatch, events, snapshot, subscription, newer } = await mixedContactWake(
+      "pruned-contact-scope",
+      false,
+      [1],
+      true,
+      false,
+      { closedAtCapture: true, fold: true },
+    );
+    const { getDb, dbMarkDaemonRestartResumeDelivered } = await import("../router/router-db.js");
+    const { applyWorkControl } = await import("../runtime/work-pause.js");
+    const key = run.childSessionKey;
+    const epoch = snapshot.restartEpoch;
+    const db = getDb();
+    dbMarkDaemonRestartResumeDelivered({ restartEpoch: epoch, sessionKey: key, deliveryKind: "resume" });
+    expect(pruneClosedChildRuns("cron", "fixture", 0, Date.now() + 2 * 86400_000)).toContain(key);
+    const pause = applyWorkControl(key, "owner", "pause", "!pause");
+    const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+    const saved = dbGetDaemonRestartPendingMessages(epoch, key);
+    const replace = db.query(`UPDATE daemon_restart_session_snapshots SET pending_messages_json=json_set(
+      json(?),'$[0].foldedFrom[0].launchPrompt.taskBarrierTaskId','explicit-task')
+      WHERE restart_epoch=? AND session_key=?`);
+    const [carrier] = saved as { restartTarget: unknown }[];
+    replace.run(JSON.stringify([{ ...carrier, restartTarget: undefined }]), epoch, key);
+    await dispatch();
+    expect(events).toEqual([]);
+    expect(db.query("SELECT 1 FROM work_pause_snapshots WHERE session_key=?").get(key)).toBeNull();
+    expect(db.query("SELECT 1 FROM work_pause_inputs WHERE session_key=?").get(key)).toBeNull();
+
+    replace.run(JSON.stringify(saved), epoch, key);
+    subscription.retryPendingRestarts();
+    expect(events).toEqual(["ack"]);
+    expect(
+      db
+        .query(`SELECT json_extract(payload,'$.savedRestartContact.pendingId') AS id
+      FROM work_pause_inputs WHERE session_key=? AND state='waiting'`)
+        .all(key),
+    ).toEqual([{ id: newer.pendingId }]);
+    applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
+    await subscription["drainReleased"]();
+    expect(starts).toHaveBeenCalledTimes(1);
+    expect(starts.mock.calls[0]![1].prompt).toContain("second contact");
+    expect(starts.mock.calls[0]![1].prompt).not.toContain("saved contact");
+  });
+
   for (const [timing, failure] of [
     ["before publication"],
     ["in transit"],
