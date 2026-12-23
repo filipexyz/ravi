@@ -34,7 +34,18 @@ grep -Fq 'wrong package or version' output
 # The scoped JS package alone cannot supply the native executable.
 cp "$root/node_modules/@biomejs/biome/package.json" node_modules/@biomejs/biome/
 expect_missing bun run lint
-grep -Fq '@biomejs/cli-' output
+grep -Fq 'ENOENT' output
+grep -Eq '@biomejs/cli-[a-z0-9-]+/package[.]json' output
+
+# A valid wrapper must not make a mismatched native package acceptable.
+for package in "$root"/node_modules/@biomejs/biome/../cli-*; do
+  name="@biomejs/${package##*/}"
+  mkdir -p "node_modules/$name"
+  printf '{"name":"%s","version":"0.0.0"}' "$name" > "node_modules/$name/package.json"
+done
+expect_missing bun run lint
+grep -Eq 'wrong package or version at .*/@biomejs/cli-' output
+
 mv node_modules/@biomejs stale
 ln -s "$root/node_modules/@biomejs" node_modules/@biomejs
 printf 'export const value = 1;\n' > 'src/a file.ts'
