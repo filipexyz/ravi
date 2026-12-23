@@ -125,6 +125,16 @@ export interface DaemonRestartResumePromptMetadata {
   pendingOnly?: true;
   /** Restart notice for a fenced resume: deliver only this prompt; never hydrate persisted pending work. */
   noticeOnly?: true;
+  /** Original executor, including direct updates without a publication journal. */
+  destinationAgentId?: string;
+  /** A withdrawn restart event must not race a native fallback. */
+  reservationOwner?: string;
+  /** A reconciliation of interrupted work, never a restart notice. */
+  updateContinuation?: true;
+  /** Omit the consumed or held cohort when hydrating queued successors. */
+  excludePendingIds?: string[];
+  /** Pending-only update. These ids share the prior safe input turn. */
+  updateCohortIds?: string[];
   /**
    * Last-used / live provider captured on the restart snapshot. Resume selection
    * treats this as a last-used hint, not a launch override.
@@ -250,7 +260,12 @@ export class CancelledBootstrapInput extends Error {
 
 /** Prompt message structure */
 export interface PromptMessage {
-  [recoveryTarget]?: { sessionKey: string; createdAt: number };
+  /**
+   * agentId: a released paused input starts only for the agent it was accepted for, and only while that agent exists
+   * (B24). expired: bound by the dispatcher to a released credential wait; every start check refuses it once its
+   * deadline passes outside the start's grace (B25 of b3b94e5). Local only, never serialized.
+   */
+  [recoveryTarget]?: { sessionKey: string; createdAt: number; agentId?: string; expired?: () => boolean };
   [resolveNativeWake]?: (() => string | undefined) & {
     proof?: import("./background-task-target.js").NativeWakeProof;
   };
@@ -271,6 +286,22 @@ export interface PromptMessage {
     pendingId: string;
     clientMessageId?: string;
     state: import("./provider-capacity-retry.js").ProviderCapacityRetryState;
+  };
+  /**
+   * Only the local pause ledger sets it, never read from a transport body: the agent the paused input was accepted
+   * for and when it first queued. Release keeps both: another agent never runs it and its deadline never restarts.
+   */
+  _workOriginal?: {
+    agentId?: string;
+    queuedAt?: number;
+    /** A held credential wait keeps its deadline, its confirmed admission and the restarts it owes (B25). */
+    credentialDeadline?: number;
+    credentialAdmittedAt?: number;
+    /** The daemon process that made that confirmation: a release in another process gives it no grace. */
+    credentialAdmittedIn?: string;
+    restartEpochs?: string[];
+    /** The wait's own ID: its expiry notice keeps the ID it would have had before the pause. */
+    pendingId?: string;
   };
   /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
   _bridgeTurnId?: string;

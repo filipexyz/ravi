@@ -498,6 +498,12 @@ export function getOrCreateSession(
 /**
  * Get session by key
  */
+/** A row may outlive its ephemeral session until the next cleanup pass. */
+export function getUnexpiredSession(sessionKey: string, now = Date.now()): SessionEntry | null {
+  const session = getSession(sessionKey);
+  return session?.ephemeral && session.expiresAt != null && session.expiresAt <= now ? null : session;
+}
+
 export function getSession(sessionKey: string): SessionEntry | null {
   const s = getStatements();
   const row = s.getByKey.get(sessionKey) as SessionRow | undefined;

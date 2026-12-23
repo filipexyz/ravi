@@ -28,6 +28,22 @@ Check these fields in trace/logs:
 
 If an external session event interrupted a text response and did not carry explicit immediate intent, treat it as a bug.
 
+## Paused Input Waiting For Its Agent
+
+A paused input runs only for the agent it was accepted for. After a release, an input whose session now runs another
+agent stays `waiting` and logs once per process: `Released input waits for the agent it was accepted for`, with the
+session key and the expected agent id. It does not take a slot from other sessions' released inputs.
+
+- Read-only check: `SELECT session_key, state, json_extract(payload, '$._workOriginal.agentId') AS expected_agent FROM work_pause_inputs WHERE state='waiting'`, compared with `sessions.agent_id` of the same key.
+- It runs once the session runs the expected agent again. There is no command to move it to another agent or to
+  discard it: do not edit the row by hand; escalate to the owner with the session key, the expected agent and the
+  current one.
+- A credential wait (`_workOriginal.credentialDeadline` set) does not wait past its deadline: once the pause has ended
+  and the deadline has passed, the release consumes it (`accepted`) with the usual expiry notice and never runs it. Its
+  restart task report is left for the agent it was restored for, not given to the current one.
+- Its expiry notice is sent at most once: if that notice fails after the row was consumed, it is not sent again. Check
+  the daemon log for `Could not report expired held input` and tell the origin by hand if needed.
+
 ## Barrier Diagnosis
 
 - `immediate_interrupt`: should interrupt only after startup, compaction, and unsafe tool barriers clear.

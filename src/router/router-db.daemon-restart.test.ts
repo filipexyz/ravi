@@ -2,12 +2,16 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { join } from "node:path";
 import { openStateDatabase } from "../db/state-boundary.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { getOrCreateSession, renameSessionName } from "./sessions.js";
 import { prepareThreadFence } from "../threads/schema-fence.js";
 import {
-  dbGetDaemonRestartResumeDelivery,
-  dbGetDaemonRestartSessionSnapshot,
+  getDb,
+  dbDeferUpdateQueue,
+  dbListDeferredUpdateQueues,
   dbRecordDaemonRestartSessionSnapshot,
   dbGetDaemonRestartPendingMessages,
+  dbGetDaemonRestartResumeDelivery,
+  dbGetDaemonRestartSessionSnapshot,
   dbHasDaemonRestartResumeDelivery,
   dbMarkDaemonRestartResumeDelivered,
   dbUpsertDaemonRestartEpoch,
@@ -23,6 +27,71 @@ describe("daemon restart delivery ledger", () => {
   afterEach(async () => {
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("keeps deferred data but never wakes a 40-day-old queue or expired ephemeral session", () => {
+    const now = Date.now(),
+      sessionKey = "agent:main:reserved",
+      sessionName = "reserved",
+      restartEpoch = "original";
+    getOrCreateSession(sessionKey, "main", stateDir!, { name: sessionName });
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "update" });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      activity: "active",
+      nonIdle: true,
+      stoppedAt: now,
+      lastActivityAt: now,
+      pendingMessages: [{ pendingId: "later" }],
+    });
+    dbDeferUpdateQueue(restartEpoch, sessionKey, []);
+    expect(dbListDeferredUpdateQueues(now + 3600000)).toHaveLength(1);
+    expect(dbListDeferredUpdateQueues(now + 3600001)).toEqual([]);
+    expect(dbListDeferredUpdateQueues(now + 40 * 86400000)).toEqual([]);
+    getDb()
+      .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
+      .run(now + 10, sessionKey);
+    expect(dbListDeferredUpdateQueues(now + 9)).toHaveLength(1);
+    expect(dbListDeferredUpdateQueues(now + 10)).toEqual([]);
+    expect(dbGetDaemonRestartPendingMessages(restartEpoch, sessionKey)).toEqual([{ pendingId: "later" }]);
+    expect(dbHasDaemonRestartResumeDelivery(restartEpoch, sessionKey)).toBe(false);
+  });
+  it("reopens only the original undelivered approval queue with its exclusions and owner", () => {
+    const sessionKey = "agent:main:test:held";
+    const sessionName = "approval-owner";
+    getOrCreateSession(sessionKey, "main", stateDir!, { name: sessionName });
+    for (const restartEpoch of ["paired", "following"]) {
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "supervised_restart" });
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch,
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        activity: "active",
+        nonIdle: true,
+        stoppedAt: Date.now(),
+        lastActivityAt: Date.now(),
+        pendingMessages: [{ pendingId: "held" }, { pendingId: "later" }],
+        metadata: { updateHold: true },
+      });
+      if (restartEpoch === "paired") dbDeferUpdateQueue(restartEpoch, sessionKey, ["held"]);
+    }
+    const queues = dbListDeferredUpdateQueues();
+    expect(queues.map((s) => s.restartEpoch)).toEqual(["paired"]);
+    expect(queues[0]?.metadata).toMatchObject({ updateHold: true, approvalDeferredExcludeIds: ["held"] });
+    expect(dbGetDaemonRestartPendingMessages("paired", sessionKey)).toEqual([
+      { pendingId: "held" },
+      { pendingId: "later" },
+    ]);
+    renameSessionName(sessionKey, "changed");
+    expect(dbListDeferredUpdateQueues()).toEqual([]);
+    renameSessionName(sessionKey, sessionName);
+    expect(dbListDeferredUpdateQueues()).toHaveLength(1);
+    dbMarkDaemonRestartResumeDelivered({ restartEpoch: "paired", sessionKey, sessionName, deliveryKind: "resume" });
+    expect(dbListDeferredUpdateQueues()).toEqual([]);
   });
 
   it("receipts only the matching interrupted attempt and leaves the successor delivery slot free", () => {

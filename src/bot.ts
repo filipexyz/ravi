@@ -121,6 +121,11 @@ export class RaviBot {
       markConsumerReady: () => this.markConsumerReady(),
       stopPausedWork: (keys) => this.sessionDispatcher.stopPausedWork(keys),
       retryPausedSuccessors: () => this.sessionDispatcher.retryPausedSuccessors(),
+      releasedWaitExpiry: {
+        due: (name, prompt) => this.sessionDispatcher.releasedWaitDue(name, prompt),
+        settle: (name, prompt, key) => this.sessionDispatcher.settleReleasedWait(name, prompt, key),
+        agentAvailable: (agentId) => this.sessionDispatcher.releasedAgentAvailable(agentId),
+      },
       // Preserve the exact admitted task envelope. Only the runtime copy carries transport metadata.
       handlePrompt: (sessionName, prompt, receipt, supplement, defer) =>
         this.handlePrompt(sessionName, receipt ? { ...prompt, _workReceipt: receipt } : prompt, supplement, defer),
@@ -196,6 +201,11 @@ export class RaviBot {
       instanceId: this.instanceId,
       agents: Object.keys(configStore.getConfig().agents),
     });
+  }
+
+  /** The restarts the dispatcher's in-memory inputs of a session still owe; the boot keeps their reports. */
+  restartEpochsOwedInMemory(sessionKey: string): string[] {
+    return this.sessionDispatcher.restartEpochsOwedInMemory(sessionKey);
   }
 
   /** This process's crash-recovery boot epoch; null before start or after a failed boot. */

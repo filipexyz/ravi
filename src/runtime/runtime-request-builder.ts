@@ -342,6 +342,7 @@ export interface RuntimeStartRequestBuildOptions {
   streamingSession: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
   beforeStashPull?: (pending?: RuntimeUserMessage[]) => undefined | (() => void);
+  judgeFirstPull?: (messages: RuntimeUserMessage[]) => RuntimeUserMessage[];
   restartNotices?: RuntimeRestartNotices;
   defaultRuntimeProviderId: RuntimeProviderId;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
@@ -1304,6 +1305,11 @@ async function buildRuntimeStartRequestInternal(
             ...(input.deliverableMessages.some((message) => message.launchPrompt?._daemonRestartResume)
               ? { [RESTART_RESUME_ATTEMPT_METADATA_KEY]: true }
               : {}),
+            ...(input.deliverableMessages.length === 1 &&
+            firstMessage?.launchPrompt?._daemonRestartResume?.updateContinuation === true &&
+            !firstMessage.launchPrompt._daemonRestartResume.noticeOnly
+              ? { updateContinuation: true }
+              : {}),
             // The authority this turn acts with beyond its source (relay narrowing,
             // message context): a restart resume restores it and never more.
             [RESTART_TURN_AUTHORITY_METADATA_KEY]: captureRestartTurnAuthority(streamingSession.currentTurnAuthority),
@@ -1368,6 +1374,7 @@ async function buildRuntimeStartRequestInternal(
     session: streamingSession,
     stashedMessages,
     beforeStashPull: options.beforeStashPull,
+    judgeFirstPull: options.judgeFirstPull,
     restartNotices: options.restartNotices,
     onCapacityRetryExhausted: options.onCapacityRetryExhausted,
     onCapacityRetryCancelled: options.onCapacityRetryCancelled,

@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { restartLedgerDelivered } from "./start-admission-inbox.js";
 import { isRestartHandoffTaken, wasRestartEpochConfirmed } from "./restart-handoff.js";
 import { logger } from "../utils/logger.js";
@@ -12,7 +12,9 @@ import {
   dbTryClaimRestartHeldInput,
 } from "../router/router-db.js";
 import { classifyTurnProvenance } from "./turn-provenance.js";
-import type { RuntimeUserMessage } from "./host-session.js";
+import { startAgentId } from "../threads/child-agent.js";
+import { restartEpochsOwedBy, type RuntimeUserMessage } from "./host-session.js";
+import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { isBoundToSessionName, recoveryTarget, type RuntimeLaunchPrompt } from "./message-types.js";
 
 type Pause = { surface?: string; id: string; root: string; owner: string; since: number; scope: "all" | "here" };
@@ -337,6 +339,12 @@ function transferPausedRestartInputs(epoch: string, key: string): void {
       // The generator and pause must compete for the same uncommitted
       // receipt even if another shutdown saved this copy in a later epoch.
       if (!atom.restartReceipt || atom.restartReceipt.committed) atom.restartReceipt = { epoch, key, id };
+      // The wait was restored by this restart: it owes this restart's report as a restored input would, and keeps
+      // the earlier restart it was already restored for (B25, B26.1, B26.3; COR-B1 of b3b94e5).
+      const prior = atom.restoredRestartEpoch;
+      if (prior && prior !== epoch)
+        atom.earlierRestartEpochs = [...new Set([...(atom.earlierRestartEpochs ?? []), prior])];
+      atom.restoredRestartEpoch = epoch;
       transferAtom(
         key,
         atom,
@@ -392,6 +400,8 @@ function transferOrdinaryRestart(
       blockingPause(key, prompt)?.id ?? null,
       undefined,
       target?.createdAt ?? createdAt,
+      // The part owes the restart that published it, besides any it already owed (N8 of 52cfd84).
+      epoch ? [epoch] : [],
     );
   }
 }
@@ -402,7 +412,13 @@ function storeInput(
   key: string,
   prompt: RuntimeLaunchPrompt,
   pauseId: string | null,
-  opts: { receipt?: string; attempted?: boolean; admitted?: boolean; originalCreatedAt?: number },
+  opts: {
+    receipt?: string;
+    attempted?: boolean;
+    admitted?: boolean;
+    originalCreatedAt?: number;
+    original?: NonNullable<RuntimeLaunchPrompt["_workOriginal"]>;
+  },
 ): void {
   const origin = prompt._turnOrigin;
   const notice =
@@ -428,13 +444,34 @@ function storeInput(
       )) ||
     (origin?.producer === "session-relay" && ["answer", "inform"].includes(origin.action)) ||
     (origin?.producer === "channel" && origin.action === "session.return");
+  // The agent the input was accepted for and its first queue time travel with it, across repeated pauses (B24, B25).
+  const original = {
+    // The agent the start runs as is the one it was accepted for: a thread child's chosen agent, else the one the
+    // prompt names, else the session's (COR-N1 of b3b94e5; SEG-N1 of 52cfd84).
+    agentId:
+      prompt._workOriginal?.agentId ??
+      opts.original?.agentId ??
+      startAgentId(
+        key,
+        (getDb().query("SELECT agent_id FROM sessions WHERE session_key=?").get(key) as { agent_id?: string } | null)
+          ?.agent_id,
+        prompt._agentId,
+      ),
+    queuedAt: prompt._workOriginal?.queuedAt ?? opts.original?.queuedAt ?? Date.now(),
+    // A credential wait moved into the pause keeps its deadline: the release judges it before any run (B25). A host
+    // atom states its own wait (a new wait cleared its confirmation, a new restart added an epoch); a record copied
+    // inside its envelope from an earlier pause never overrides it (COR-B1 of b3b94e5).
+    ...credentialHold(opts.original ?? prompt._workOriginal),
+  };
   // The original receipt remains durable for redelivery. A later fresh hold after release gets its own row.
-  const payload = JSON.stringify({ ...prompt, _workReceipt: undefined });
+  const payload = JSON.stringify({ ...prompt, _workReceipt: undefined, _workOriginal: original });
+  // The receipt identifies the input itself: its recorded queue time never makes a repeated hold a second row.
+  const identity = JSON.stringify({ ...prompt, _workReceipt: undefined, _workOriginal: undefined });
   const receipt =
     prompt._workReceipt ??
     (opts.receipt && opts.receipt.startsWith("runtime-start:") ? opts.receipt : undefined) ??
     createHash("sha256")
-      .update(JSON.stringify([pauseId, key, opts.receipt, payload]))
+      .update(JSON.stringify([pauseId, key, opts.receipt, identity]))
       .digest("hex");
   getDb()
     .query(`INSERT OR IGNORE INTO work_pause_inputs(receipt,pause_id,session_key,payload,state,admitted,session_created_at)
@@ -512,6 +549,7 @@ function storeTransferredAtom(
   pauseId: string | null,
   fallback?: string,
   originalCreatedAt?: number,
+  owedEpochs: string[] = [],
 ): void {
   const prompt = atom.launchPrompt ?? { prompt: atom.message.content };
   // A retry schedule represents the next logical attempt. The previous client id
@@ -528,6 +566,18 @@ function storeTransferredAtom(
     attempted: !retry && (attempted || !!atom.replay || !!atom.yieldedRequest),
     receipt: atom.pendingId ?? fallback,
     originalCreatedAt,
+    original: {
+      agentId: atom.restoredFor?.agentId,
+      queuedAt: atom.queuedAt,
+      ...credentialHold({
+        credentialDeadline:
+          atom.credentialDeadline ??
+          (atom.credentialHeld && atom.queuedAt !== undefined ? atom.queuedAt + RETAINED_REQUEST_TTL_MS : undefined),
+        credentialAdmittedAt: atom.credentialAdmittedAt,
+        restartEpochs: [...new Set([...restartEpochsOwedBy(atom), ...owedEpochs])],
+        pendingId: atom.pendingId,
+      }),
+    },
   });
 }
 
@@ -602,6 +652,103 @@ type HeldInput = {
   payload: string;
   admitted: number;
 };
+// A start confirmation belongs to the daemon process that confirmed it. A pause record outlives its process: after
+// any restart, planned or not, the process that releases it never takes that grace (N1 of 6f17a10, Sonnet).
+let confirmingProcess = randomUUID();
+/** Test hook: the next release runs as another daemon process. */
+export function startNewDaemonProcessForWorkPauseTests(): void {
+  confirmingProcess = randomUUID();
+}
+function withoutForeignConfirmation(prompt: RuntimeLaunchPrompt): RuntimeLaunchPrompt {
+  const held = prompt._workOriginal;
+  if (held?.credentialAdmittedAt !== undefined && held.credentialAdmittedIn !== confirmingProcess) {
+    delete held.credentialAdmittedAt;
+    delete held.credentialAdmittedIn;
+  }
+  return prompt;
+}
+
+/** The session still runs the agent the paused input was accepted for (rows without a recorded agent: unchanged). */
+function credentialHold(
+  from: RuntimeLaunchPrompt["_workOriginal"],
+): Pick<
+  NonNullable<RuntimeLaunchPrompt["_workOriginal"]>,
+  "credentialDeadline" | "credentialAdmittedAt" | "credentialAdmittedIn" | "restartEpochs" | "pendingId"
+> {
+  // An ordinary input restored by a restart keeps the restarts it owes too: while it waits in the pause it still owes
+  // them, as it does in the stash, so a sibling wait that expires keeps their report (N8 of 52cfd84).
+  if (from?.credentialDeadline === undefined)
+    return from?.restartEpochs?.length ? { restartEpochs: [...from.restartEpochs] } : {};
+  return {
+    credentialDeadline: from.credentialDeadline,
+    // A confirmation without its process is one this process made: an atom only carries a confirmation stamped
+    // here, or one a release kept because this process made it.
+    ...(from.credentialAdmittedAt !== undefined
+      ? {
+          credentialAdmittedAt: from.credentialAdmittedAt,
+          credentialAdmittedIn: from.credentialAdmittedIn ?? confirmingProcess,
+        }
+      : {}),
+    ...(from.restartEpochs?.length ? { restartEpochs: [...from.restartEpochs] } : {}),
+    ...(from.pendingId ? { pendingId: from.pendingId } : {}),
+  };
+}
+
+// One log line per held receipt and process: a pass that skips it again says nothing new. Only a log aid, so it is
+// bounded: past the cap it starts over and a held receipt may be logged once more (N4 of b3b94e5).
+const heldForAnotherAgent = new Set<string>();
+const HELD_FOR_ANOTHER_AGENT_LOG_CAP = 10_000;
+
+function sameAgent(key: string, prompt: RuntimeLaunchPrompt, available?: (agentId: string) => boolean): boolean {
+  const expected = prompt._workOriginal?.agentId;
+  if (!expected) return true;
+  // A removed agent is never replaced by the session's default: the input waits for it (B24 of b3b94e5). The
+  // dispatcher, which owns the agent configuration, says which agents exist.
+  if (available && !available(expected)) return false;
+  // The agent the start will run as, with the runtime's precedence (COR-N1 of b3b94e5; SEG-N1 of 52cfd84).
+  const row = getDb().query("SELECT agent_id FROM sessions WHERE session_key=?").get(key) as {
+    agent_id?: string;
+  } | null;
+  return startAgentId(key, row?.agent_id, prompt._agentId) === expected;
+}
+
+/** The restarts still owed by the session's other paused inputs that wait to be released (COR-N3, Codex N4 of b3b94e5).
+ * Only inputs of the session's current generation count: a row of an earlier generation is never released, so it never
+ * keeps a report (N3 of 18eddae). */
+export function pausedRestartEpochsOwed(sessionKey: string): string[] {
+  const rows = getDb()
+    .query(`SELECT i.payload FROM work_pause_inputs i
+      JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at
+      WHERE i.session_key=? AND i.state='waiting'`)
+    .all(sessionKey) as Array<{ payload: string }>;
+  return rows.flatMap((row) => (JSON.parse(row.payload) as RuntimeLaunchPrompt)._workOriginal?.restartEpochs ?? []);
+}
+
+/** Released inputs this process claimed from the pause and is handing to its start (admission included): no longer
+ * waiting in the pause and not yet in the dispatcher's memory. Per session key, the restarts each one owes. */
+const releasesInFlight = new Map<string, Map<object, { pendingId?: string; epochs: string[] }>>();
+
+/** The restarts owed by released inputs this process is still handing over from the pause (N1 of 91e182e): the boot
+ * and the dispatcher's give-back count them with the pause and the dispatcher's memory, so the move between the two
+ * never drops a report. An input being given back never counts for itself: it is skipped by its wait's pending ID
+ * (N1 of 76d6111). */
+export function releasedRestartEpochsInFlight(sessionKey: string, judged: ReadonlySet<string> = new Set()): string[] {
+  return [...(releasesInFlight.get(sessionKey)?.values() ?? [])].flatMap((release) =>
+    release.pendingId && judged.has(release.pendingId) ? [] : release.epochs,
+  );
+}
+
+/**
+ * The deadline rule for a released credential wait, owned by the dispatcher. `due` only reads; `settle` consumes the
+ * wait with its expiry notice and report give-back, never starting it. `true` when settled.
+ */
+export interface ReleasedWaitExpiry {
+  due(name: string, prompt: RuntimeLaunchPrompt, key: string): boolean;
+  settle(name: string, prompt: RuntimeLaunchPrompt, key: string): boolean;
+  /** Whether the agent an input was accepted for still exists (B24 of b3b94e5). */
+  agentAvailable?(agentId: string): boolean;
+}
+
 export async function drainReleasedWork(
   run: (name: string, prompt: RuntimeLaunchPrompt, admitted: boolean, key: string, createdAt: number) => Promise<void>,
   lane?: {
@@ -611,6 +758,7 @@ export async function drainReleasedWork(
     canClaim(name: string): boolean;
     cursor?: { position: number; id: number };
   },
+  expiry?: ReleasedWaitExpiry,
 ): Promise<void> {
   const db = getDb();
   // Rank narrow rows before loading payloads. A single busy session cannot fill
@@ -624,7 +772,7 @@ export async function drainReleasedWork(
   const load = db.query(
     "SELECT receipt,session_key,session_created_at,payload,admitted FROM work_pause_inputs WHERE rowid=?",
   );
-  const selected: { row: HeldInput; prompt: RuntimeLaunchPrompt }[] = [];
+  const selected: { row: HeldInput; prompt: RuntimeLaunchPrompt; expireOnly?: boolean }[] = [];
   // Finish the read before scheduling any writes. Stream past paused inputs
   // without sorting the same backlog again for each page.
   // A full page of repeat refusals must not hide the next eligible turn forever.
@@ -635,21 +783,46 @@ export async function drainReleasedWork(
     if (cursor && (position < cursor.position || (position === cursor.position && id <= cursor.id))) continue;
     if (lane?.busy(name)) continue;
     const row = { ...(load.get(id) as Omit<HeldInput, "name">), name };
-    const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;
+    const prompt = withoutForeignConfirmation(JSON.parse(row.payload) as RuntimeLaunchPrompt);
     if (blockingPause(row.session_key, prompt)) continue;
+    // An input held for an agent the session no longer runs waits without taking a slot of the page, so a full page
+    // of them never hides another session's released input (COR-N2 of 80a90e0).
+    if (!sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))) {
+      // A credential wait keeps its own deadline while it waits for its agent: once due it is settled here, never run
+      // nor redirected to the session's current agent (N5 of b3b94e5).
+      if (
+        expiry &&
+        prompt._workOriginal?.credentialDeadline !== undefined &&
+        expiry.due(name, prompt, row.session_key)
+      ) {
+        selected.push({ row, prompt, expireOnly: true });
+        last = { position, id };
+        if (selected.length === 100) break;
+        continue;
+      }
+      if (!heldForAnotherAgent.has(row.receipt)) {
+        if (heldForAnotherAgent.size >= HELD_FOR_ANOTHER_AGENT_LOG_CAP) heldForAnotherAgent.clear();
+        heldForAnotherAgent.add(row.receipt);
+        logger.info("Released input waits for the agent it was accepted for", {
+          sessionKey: row.session_key,
+          expectedAgentId: prompt._workOriginal?.agentId,
+        });
+      }
+      continue;
+    }
     selected.push({ row, prompt });
     last = { position, id };
     if (selected.length === 100) break;
   }
   if (cursor && !selected.length && cursor.position) {
     Object.assign(cursor, { position: 0, id: 0 });
-    return drainReleasedWork(run, lane);
+    return drainReleasedWork(run, lane, expiry);
   }
   let refusals = 0;
   let stopped = false;
   const lostClaim = new Error("Released work lost ownership during claim");
   const batches = new Map<string, (() => Promise<void>)[]>();
-  for (const { row, prompt } of selected) {
+  for (const { row, prompt, expireOnly } of selected) {
     delete prompt._modelBrokerTurnId;
     const name = row.name ?? row.session_key;
     const dispatch = async () => {
@@ -663,6 +836,9 @@ export async function drainReleasedWork(
           return false;
         }
         if (sessionKeyForWork(name) !== row.session_key || blockingPause(row.session_key, prompt)) return false;
+        // Another agent never takes an input accepted for the original one: it stays waiting, with no release (B24).
+        // A due wait is claimed only to be settled, whatever agent the session runs (N5 of b3b94e5).
+        if (!expireOnly && !sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))) return false;
         const changed =
           db
             .query(`UPDATE work_pause_inputs SET state='claimed'
@@ -683,7 +859,37 @@ export async function drainReleasedWork(
         stopped = true;
         return;
       }
+      if (expireOnly) {
+        // Settling never starts it: consumed when settled, else waiting as before.
+        let settled = false;
+        try {
+          settled = expiry!.settle(name, prompt, row.session_key);
+        } finally {
+          db.query(`UPDATE work_pause_inputs SET state=? WHERE receipt=? AND state='claimed'`).run(
+            settled ? "accepted" : "waiting",
+            row.receipt,
+          );
+        }
+        return;
+      }
+      // Checked again after the claim (the claim's lane check runs inside it), then bound to the start's target: every
+      // later start check refuses another agent too (B24, SEG-N1 of 80a90e0).
+      if (!sameAgent(row.session_key, prompt, expiry?.agentAvailable?.bind(expiry))) {
+        db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
+        return;
+      }
       // A crash or uncertain handoff stays claimed for inspection, never a blind retry.
+      const token = {};
+      const owed = prompt._workOriginal?.restartEpochs ?? [];
+      if (owed.length) {
+        const inFlight =
+          releasesInFlight.get(row.session_key) ?? new Map<object, { pendingId?: string; epochs: string[] }>();
+        const pendingId = prompt._workOriginal?.pendingId;
+        releasesInFlight.set(
+          row.session_key,
+          inFlight.set(token, { ...(pendingId ? { pendingId } : {}), epochs: [...owed] }),
+        );
+      }
       try {
         // Only the release queue can attest the manual receipt. Never trust
         // a serialized copy. Native readmission reloads the actual envelope.
@@ -694,6 +900,10 @@ export async function drainReleasedWork(
         refusals++;
         db.query("UPDATE work_pause_inputs SET state='waiting' WHERE receipt=? AND state='claimed'").run(row.receipt);
         return;
+      } finally {
+        const inFlight = releasesInFlight.get(row.session_key);
+        inFlight?.delete(token);
+        if (inFlight?.size === 0) releasesInFlight.delete(row.session_key);
       }
       db.query("UPDATE work_pause_inputs SET state='accepted' WHERE receipt=? AND state='claimed'").run(row.receipt);
     };

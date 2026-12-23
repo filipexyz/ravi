@@ -1,6 +1,8 @@
 import { getDb } from "../router/router-db.js";
 import { ensureLocalInboxSchema } from "../inbox/local-db.js";
 import { RecoveryTargetChanged } from "./start-admission.js";
+import { configStore } from "../config-store.js";
+import { startAgentId } from "../threads/child-agent.js";
 import { recoveryTarget, resolveNativeWake, type RuntimeLaunchPrompt } from "./message-types.js";
 
 // A timer can outlive SESSION_PROMPTS. Keep the receipt separate from
@@ -47,12 +49,18 @@ export function assertRecoveryTarget(prompt: RuntimeLaunchPrompt, name: string, 
   if (resolve && resolve() !== name) throw new RecoveryTargetChanged();
   const target = prompt[recoveryTarget];
   if (!target) return;
-  if (
-    (liveKey && liveKey !== target.sessionKey) ||
-    !getDb()
-      .query("SELECT 1 FROM sessions WHERE session_key=? AND created_at=? AND coalesce(name,session_key)=?")
-      .get(target.sessionKey, target.createdAt, name)
-  )
+  // A removed agent is never replaced by the default one, and a released credential wait never starts past its
+  // deadline: the input goes back to waiting and its release judges it again (B24, B25 of b3b94e5).
+  if (target.agentId && !configStore.getConfig().agents[target.agentId]) throw new RecoveryTargetChanged();
+  if (target.expired?.()) throw new RecoveryTargetChanged();
+  if (liveKey && liveKey !== target.sessionKey) throw new RecoveryTargetChanged();
+  const session = getDb()
+    .query("SELECT agent_id FROM sessions WHERE session_key=? AND created_at=? AND coalesce(name,session_key)=?")
+    .get(target.sessionKey, target.createdAt, name) as { agent_id: string | null } | null;
+  if (!session) throw new RecoveryTargetChanged();
+  // A released input runs only as the agent it was accepted for, with the start's own precedence: a thread child's
+  // chosen agent, else the one the prompt names, else the session's (COR-N1 of b3b94e5; SEG-N1 of 52cfd84).
+  if (target.agentId && startAgentId(target.sessionKey, session.agent_id, prompt._agentId) !== target.agentId)
     throw new RecoveryTargetChanged();
 }
 

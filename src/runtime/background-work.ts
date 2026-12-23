@@ -79,6 +79,10 @@ export interface BackgroundWakeMeta {
   kind: "native_task_finished" | "native_task_lost" | "native_task_overdue";
   instanceId?: string;
   taskIds: string[];
+  /** Destination identity of a returned restart report: the consumer refuses any other owner (B29). */
+  originSessionKey?: string;
+  originAgentId?: string;
+  originRestartEpoch?: string;
 }
 
 export type NativeBackgroundTaskStatus = "completed" | "failed" | "stopped" | "killed";

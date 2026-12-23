@@ -3,8 +3,11 @@ import {
   createApprovalRequest,
   expireApprovalRequest,
   getApprovalRequest,
+  hasOpenTurnApprovalForSession,
+  releaseElicitationApprovalCaller,
   settleElicitationApprovalRequest,
 } from "../approval/store.js";
+import { getOrCreateSession } from "../router/sessions.js";
 import { dbCreateContext } from "../router/router-db.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
@@ -105,6 +108,33 @@ describe("a new message while the turn waits on a person's approval", () => {
   afterEach(async () => {
     if (stateDir) await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("recovers the same turn wait from durable ancestry and leaves detached questions independent", () => {
+    const sessionKey = "agent:main:main";
+    getOrCreateSession(sessionKey, "main", stateDir!, { name: "main" });
+    const root = dbCreateContext({
+      contextId: "ctx_root",
+      contextKey: "fixture_root",
+      kind: "turn-runtime",
+      sessionKey,
+      capabilities: [],
+    });
+    turnContext("ctx_relay", root.contextId);
+    turnContext("ctx_leaf", "ctx_relay");
+    pendingQuestion("question", "ctx_leaf");
+    expect(shouldInterruptRuntimeForIncoming("main", makeTurn(root.contextKey), "after_tool").interrupt).toBe(false);
+    expect(hasOpenTurnApprovalForSession(sessionKey, Date.now())).toBe(true);
+    expect(hasOpenTurnApprovalForSession("unrelated", Date.now())).toBe(false);
+    expect(getApprovalRequest("question")).toMatchObject({ status: "pending", callerContextId: "ctx_leaf" });
+    expect(releaseElicitationApprovalCaller("question")).toBe(true);
+    expect(hasOpenTurnApprovalForSession(sessionKey, Date.now())).toBe(false);
+    expect(getApprovalRequest("question")?.status).toBe("pending");
+    const deadline = Date.now() + 60000;
+    pendingApproval("card", root.contextId, deadline);
+    expect(hasOpenTurnApprovalForSession(sessionKey, deadline - 1)).toBe(true);
+    expect(hasOpenTurnApprovalForSession(sessionKey, deadline)).toBe(false);
+    expect(getApprovalRequest("card")?.status).toBe("pending");
   });
 
   it("queues behind the turn instead of superseding it, so the card stays clickable", () => {

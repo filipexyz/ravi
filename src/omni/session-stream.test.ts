@@ -1,3 +1,5 @@
+import { promptPublishTimeoutToContractError } from "../cli/agent-contract.js";
+import { isPromptPublishTimeout, threadSendPublishTimeoutError } from "../sessions/thread-send-timeout.js";
 import { beforeEach, describe, expect, it, mock } from "bun:test";
 import {
   ensureSessionConsumer,
@@ -472,6 +474,55 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(isSessionPromptPublishAckTimeout(timeout.cause)).toBe(true);
   });
 
+  it.each(["closed", "setup", "budget", "confirmed"] as const)(
+    "retains uncertainty through %s after a lost ACK",
+    async (mode) => {
+      const ids: (string | undefined)[] = [];
+      let refreshed = false;
+      const onAck = mock(() => {});
+      const result = await publishSessionPromptWithRetry(
+        async (opts) => {
+          ids.push(opts?.msgID);
+          if (ids.length === 1) throw natsTimeout();
+          if (mode === "closed") throw new Error("connection closed");
+          if (!refreshed) throw new Error("stream not found");
+          return { duplicate: true };
+        },
+        { messageId: "stable", repeatable: true, deadlineAt: 5000, onAck },
+        {
+          delay: noDelay,
+          now: () => (refreshed && mode === "budget" ? 5000 : 0),
+          revalidate: async () => {
+            refreshed = true;
+            if (mode === "setup") throw new Error("setup refused");
+          },
+        },
+      ).catch((error: unknown) => error);
+      expect(refreshed).toBe(mode !== "closed");
+      expect(ids).toEqual(Array(mode === "confirmed" ? 3 : 2).fill("stable"));
+      if (mode === "confirmed") {
+        expect(result).toBeUndefined();
+        expect(onAck).toHaveBeenCalledWith({ duplicate: false, confirmedAfterTimeout: true });
+      } else {
+        expect(result).toMatchObject({ mayHaveRun: true });
+        if (mode === "budget") {
+          expect(result).toMatchObject({
+            code: "PROMPT_PUBLISH_TIMEOUT",
+            phase: "budget",
+            attempts: 2,
+            messageId: "stable",
+            idempotent: true,
+          });
+          expect(promptPublishTimeoutToContractError("send", result)?.details.mayHaveRun).toBe(true);
+          expect(isPromptPublishTimeout(result)).toBe(true);
+          expect(threadSendPublishTimeoutError(result as Error).details?.mayHaveRun).toBe(true);
+          expect((result as Error).message).toContain("may already be queued");
+          expect((result as Error).message).not.toContain("nothing was sent");
+        }
+      }
+    },
+  );
+
   it("does not retry a failure that is not an ack timeout", async () => {
     let attempts = 0;
     const failure = await publishSessionPromptWithRetry(
@@ -484,6 +535,7 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     ).catch((error: unknown) => error);
     expect(attempts).toBe(1);
     expect((failure as Error).message).toBe("stream not found");
+    expect(failure).toMatchObject({ mayHaveRun: true });
   });
 
   it("waits only what is left of the caller's deadline, and stops before an attempt it has no time for", async () => {
@@ -504,6 +556,43 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(clock).toBeLessThanOrEqual(10_000);
   });
 
+  it.each(["connect", "infrastructure", "budget"] as const)(
+    "distinguishes setup retries from a previous send at %s",
+    async (phase) => {
+      const setup = new SessionPromptPublishTimeoutError({
+        phase,
+        attempts: 3,
+        messageId: "stable",
+        repeatable: true,
+        waitedMs: 5000,
+        cause: new Error("timeout"),
+      });
+      expect(setup.mayHaveRun).toBe(false);
+      expect(setup.message).toContain("nothing was sent");
+      const failure = await publishSessionPromptWithRetry(
+        async () => {
+          throw new Error("stream not found");
+        },
+        { messageId: "stable", repeatable: true },
+        {
+          revalidate: async () => {
+            throw setup;
+          },
+        },
+      ).catch((error: unknown) => error);
+      expect(failure).toMatchObject({
+        phase,
+        attempts: 1,
+        code: "PROMPT_PUBLISH_TIMEOUT",
+        mayHaveRun: true,
+        idempotent: true,
+        cause: setup,
+      });
+      expect((failure as Error).message).toContain("may already be queued");
+      expect((failure as Error).message).not.toContain("nothing was sent");
+    },
+  );
+
   it("says nothing was sent when the earlier steps used up the whole budget", async () => {
     let published = false;
     const failure = await publishSessionPromptWithRetry(
@@ -517,6 +606,9 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(published).toBe(false);
     const timeout = failure as SessionPromptPublishTimeoutError;
     expect(timeout.phase).toBe("budget");
+    expect(promptPublishTimeoutToContractError("send", timeout)?.details.mayHaveRun).toBe(false);
+    expect(threadSendPublishTimeoutError(timeout).details?.mayHaveRun).toBe(false);
+    expect(timeout.message).toContain("nothing was sent");
     expect(timeout.attempts).toBe(0);
     expect(timeout.mayHaveRun).toBe(false);
   });
@@ -530,11 +622,11 @@ describe("idempotent session prompt publish under a saturated daemon", () => {
     expect(timeout.phase).toBe("infrastructure");
     expect(timeout.mayHaveRun).toBe(false);
     expect(timeout.message).toContain("nothing was sent");
-    // Any other failure is left as it was.
+    // A refused connection is also known to precede any send.
     const other = await runSessionPromptPrePublishStep("connect", { messageId: "m" }, async () => {
       throw new Error("auth failed");
     }).catch((error: unknown) => error);
-    expect((other as Error).message).toBe("auth failed");
+    expect(other).toMatchObject({ message: "auth failed", mayHaveRun: false });
   });
 
   it("keeps the whole retry inside the CLI gateway's 30 s budget", () => {

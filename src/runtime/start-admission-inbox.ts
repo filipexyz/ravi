@@ -57,6 +57,11 @@ export function restartLedgerDelivered({ sessionKey, restartEpoch, pendingId }: 
   return ledger ? restartInputReceipt(ledger.id, sessionKey, restartEpoch, pendingId).delivered() : false;
 }
 
+/** True once the provider confirmed any input of this restart: its turn ran, so its task report was delivered. */
+export function restartEpochTakenByProvider(sessionKey: string, restartEpoch: string): boolean {
+  return Boolean(findLocalInboxItemByDedupeKey(restartLedgerKey(sessionKey, restartEpoch)));
+}
+
 /** Records every handoff of one provider turn in a single transaction. A failed
  * write leaves none of them marked delivered. */
 export function commitRestartLedgerReceipts(inputs: readonly RestartLedgerInput[]): string[] {
