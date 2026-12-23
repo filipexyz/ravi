@@ -8023,7 +8023,12 @@ describe("recovery admission under contention", () => {
           expect(sent[0]?._daemonRestartResume?.pendingOnly).toBeTrue();
           const second = liveIntake(next);
           const live = generatorSession(SESSION_KEY, []);
-          if (route === "live") next.streamingSessions.set("main", live);
+          if (route === "live") {
+            // Match the recovered route so a provider change cannot turn this into another cold start.
+            live.queryHandle = { ...live.queryHandle, provider: "claude" };
+            live.currentModel = "sonnet";
+            next.streamingSessions.set("main", live);
+          }
           if (route === "held") {
             await second.send(sent[0]!);
             expect(next.credentialWaiter.has("main")).toBeTrue();
@@ -8044,6 +8049,8 @@ describe("recovery admission under contention", () => {
           if (route === "held") await next.credentialWaiter.check("main");
           else await second.send(sent[0]!);
           if (route === "live") {
+            expect(next.streamingSessions.get("main")).toBe(live);
+            expect(live.pendingMessages.length).toBeGreaterThan(0);
             await capture(live);
             next.streamingSessions.delete("main");
           }
