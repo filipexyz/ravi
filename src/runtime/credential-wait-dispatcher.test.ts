@@ -16215,6 +16215,8 @@ describe("recovery admission under contention", () => {
 // Disposable CI copies exercise the production guards. This parent must not
 // acquire the state lock needed by the child suite's own fixture.
 if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credential-wait-dispatcher.test.ts")) {
+  // Each control starts two isolated processes. The 285th pair hit the
+  // former ten-minute suite deadline. Keep the enclosing CI job at 20 min.
   it("checks planning and recovery mutants in isolated processes", async () => {
     const { writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
     const { join } = await import("node:path");
@@ -18566,5 +18568,5 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       }
     }
     if (failures.length) throw new AggregateError(failures, "Recovery controls failed");
-  }, 600000);
+  }, 720_000);
 }
