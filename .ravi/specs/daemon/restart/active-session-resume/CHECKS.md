@@ -122,3 +122,7 @@ Run `bun test src/cron/closed-run-turn-gate.test.ts -t COR-N6` in the isolated t
 
 - C-N13 removes the executor from a queued snapshot after a failed transfer. Repeated recovery must keep the pointer without a claim or ACK. Restoring the verified binding must transfer the original contact once before ACK.
 - C-N14 puts a foreign contact ahead of a local contact during producer shutdown. Fail the first successor start. Require both attempts to select only the local contact, preserving the foreign object and both pending IDs through pool retry.
+
+### Pause after publication
+
+Run `bun test src/cron/closed-run-turn-gate.test.ts` with synthetic state. Check two contradictory ordinary deliveries without ACK or claim, then one valid release. Remove the visible execution proof before the first transfer and recover the outstanding pointer before restoring proof. Check the open headless request retains its ID. Fold two contacts and require both original IDs at release and handoff. Reject substituted tasks and contacts.

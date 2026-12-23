@@ -524,6 +524,8 @@ export function reassignedInputAttempted(atom: RuntimeUserMessage): boolean {
   );
 }
 
+export class RejectedRestartScope extends Error {}
+
 // Match the publication, not just the session. Never "repair" an invalid
 // exclusion list by dropping entries and expanding the eligible cohort.
 export function restartTransferScope(prompt: RuntimeLaunchPrompt): string[] | null {
@@ -560,16 +562,31 @@ export function holdPausedInput(
     // The publisher may already have marked the wake delivered before the
     // owner paused. Transfer the actual inputs before acknowledging the wake.
     const scope = restartTransferScope(prompt);
-    if (!scope) {
-      logger.warn("Paused restart rejected", { sessionKey: key, reason: "invalid_scope" });
-      return true;
-    }
-    try {
-      if (prompt._automationChildRunId === undefined || runAtKey(key)?.id === prompt._automationChildRunId) {
-        if (transferPausedRestartInputs(wake.restartEpoch, key, scope) === "retained") return true;
+    if (!scope) throw new RejectedRestartScope("invalid_scope");
+    // A wrong publication is distinct from reassignment of the original
+    // owner. Only reject when both saved and current destinations agree.
+    if (scope[0]) {
+      const current = getUnexpiredSession(key);
+      if (current && current.agentId !== scope[0]) {
+        const snapshot = dbGetDaemonRestartSessionSnapshot(wake.restartEpoch, key);
+        if (snapshot?.agentId === current.agentId && !snapshot.metadata?.queueOwner) {
+          logger.warn("Paused restart rejected", { reason: "destination_mismatch" });
+          throw new RejectedRestartScope("destination_mismatch");
+        }
       }
-    } catch (cause) {
-      throw new PendingRestartTransfer(wake.restartEpoch, key, cause, scope);
+    }
+    if (prompt._automationChildRunId === undefined || runAtKey(key)?.id === prompt._automationChildRunId) {
+      let disposition: ReturnType<typeof transferPausedRestartInputs>;
+      try {
+        disposition = transferPausedRestartInputs(wake.restartEpoch, key, scope);
+      } catch (cause) {
+        throw new PendingRestartTransfer(wake.restartEpoch, key, cause, scope);
+      }
+      if (disposition === "retained") return true;
+      if (disposition === "unverified") {
+        logger.warn("Paused restart deferred", { reason: "unverified_target" });
+        throw new PendingRestartTransfer(wake.restartEpoch, key, new Error("Unverified restart target"), scope);
+      }
     }
   }
   storeInput(key, prompt, pause.id, opts);
@@ -588,7 +605,7 @@ export class PendingRestartTransfer extends Error {
     super("Paused restart transfer awaiting storage", { cause });
   }
   retry(): void {
-    const result = transferPausedRestartInputs(this.epoch, this.key, this.scope, true);
+    const result = transferPausedRestartInputs(this.epoch, this.key, this.scope);
     if (result === "unverified") throw new Error("Paused restart transfer requires reconciliation");
   }
 }
@@ -687,21 +704,18 @@ function transferPausedRestartInputs(
   epoch: string,
   key: string,
   scope: string[],
-  retry = false,
 ): "retained" | "transferred" | "unverified" {
   const db = getDb();
   const result = db
     .transaction(() => {
       const [owner, ...excluded] = scope;
       if (restartTransferRefused(JSON.stringify([epoch, key, ...scope]))) return "retained" as const;
+      if (db.query("SELECT 1 FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?").get(epoch, key))
+        return "retained" as const;
       const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, key);
-      if (retry) {
-        if (db.query("SELECT 1 FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?").get(epoch, key))
-          return "retained" as const;
-        const disposition = snapshot && reconcileRestartLoss(snapshot, scope);
-        if (disposition) return disposition;
-      }
       if (!snapshot) return "unverified" as const;
+      const disposition = reconcileRestartLoss(snapshot, scope);
+      if (disposition) return disposition;
       if (retainReassignedSnapshot(epoch, key, snapshot.metadata)) return "retained" as const;
       if (!snapshot.pendingMessageCount) return "transferred" as const;
       const run = runAtKey(key);
@@ -714,8 +728,11 @@ function transferPausedRestartInputs(
       if (run || recorded !== undefined || snapshot.metadata?.humanContinuation === true) {
         if (
           !run ||
-          run.surface === "headless" ||
-          (recorded === undefined ? snapshot.metadata?.humanContinuation !== true : recorded !== run.id)
+          (run.surface === "headless"
+            ? run.status !== "open" || recorded !== run.id
+            : recorded === undefined
+              ? snapshot.metadata?.humanContinuation !== true
+              : recorded !== run.id)
         )
           return "unverified" as const;
         // A boot pass may already own the snapshot. Roll back the marker together with the per-input claims.
@@ -740,7 +757,12 @@ function transferPausedRestartInputs(
         )
           continue;
         if (retainChangedOwner(atom)) continue;
-        if (run && !atom.bootstrapInput?.dependency) bindRestartContact(atom, key, epoch);
+        if (run?.surface === "headless") {
+          // Keep the producer fence through release, including split cohorts.
+          for (const part of [atom, ...(atom.foldedFrom ?? [])]) {
+            if (part.launchPrompt) part.launchPrompt._automationChildRunId ??= run.id;
+          }
+        } else if (run && !atom.bootstrapInput?.dependency) bindRestartContact(atom, key, epoch);
         // Ordinary inputs have no credential deadline. The publication is
         // already durable, so transfer their ownership before the wake ACK.
         // Bootstrap inputs have their own admission and validation protocol.

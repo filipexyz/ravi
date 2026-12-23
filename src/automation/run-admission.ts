@@ -1,4 +1,9 @@
-import { dbGetDaemonRestartPendingMessages, dbGetDaemonRestartSessionSnapshot, getDb } from "../router/router-db.js";
+import {
+  dbJobExecutionId,
+  dbGetDaemonRestartPendingMessages,
+  dbGetDaemonRestartSessionSnapshot,
+  getDb,
+} from "../router/router-db.js";
 import { createHash } from "node:crypto";
 import type { RuntimeUserMessage } from "../runtime/host-session.js";
 import {
@@ -95,15 +100,20 @@ export function matchesReleasedContact(key: string, prompt: RuntimeLaunchPrompt)
   if (prompt._workRetry && prompt._workRetry.pendingId !== marker.pendingId) return false;
   return dbGetDaemonRestartPendingMessages(marker.epoch, key).some((raw) => {
     const atom = raw as RuntimeUserMessage | null;
-    const saved = atom?.launchPrompt;
-    return (
-      atom?.pendingId === marker.pendingId &&
-      !!saved &&
-      humanInput(saved) &&
-      saved.source?.contactId === prompt.source?.contactId &&
-      saved.taskBarrierTaskId === prompt.taskBarrierTaskId &&
-      saved._inheritedTaskBarrierTaskId === prompt._inheritedTaskBarrierTaskId
-    );
+    if (!atom) return false;
+    // Pause splits a steering cohort. Only the matching original part can
+    // attest its contact and task, even for the carrier's own pending ID.
+    return (atom.foldedFrom?.length ? atom.foldedFrom : [atom]).some((part) => {
+      const saved = part.launchPrompt;
+      return (
+        part.pendingId === marker.pendingId &&
+        !!saved &&
+        humanInput(saved) &&
+        saved.source?.contactId === prompt.source?.contactId &&
+        saved.taskBarrierTaskId === prompt.taskBarrierTaskId &&
+        saved._inheritedTaskBarrierTaskId === prompt._inheritedTaskBarrierTaskId
+      );
+    });
   });
 }
 
@@ -176,7 +186,11 @@ export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPromp
       (inherited.pendingId && prompt?._workRetry && prompt._workRetry.pendingId !== inherited.pendingId))
   )
     return false;
-  const expected = prompt?._automationChildRunId;
+  const jobId = prompt?._jobOutcome?.jobId;
+  const expected =
+    prompt?._automationChildRunId === undefined && typeof jobId === "string"
+      ? dbJobExecutionId(jobId)
+      : prompt?._automationChildRunId;
   const restart = prompt?._daemonRestartResume;
   if (
     restart?.sessionKey &&

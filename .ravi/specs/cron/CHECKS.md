@@ -202,4 +202,6 @@ RAVI_CONTEXT_KEY=<viewer-ctx> ravi cron disable <other-agent-job-id> --json
 
 ### Child execution identity
 
-Run src/cron/closed-run-turn-gate.test.ts with synthetic state and mocked transports. Cover the runner's return, late JobsRunner notification, queue, abort stash, debounce, release after a name change, retention deleting both run and session, and task and credential wakeups. Assert no start or session recreation after prune and preserve the new owner's stash, snapshot and start after a name change. Keep an ordinary conversation and an open run as positive controls.
+Run `bun test src/cron/closed-run-turn-gate.test.ts` with synthetic state and mocked transports. Cover the runner's return, late JobsRunner notification, queue, abort stash, debounce, release after a name change, retention deleting both run and session, and task and credential wakeups. Assert no start or session recreation after prune and preserve the new owner's stash, snapshot and start after a name change. Keep an ordinary conversation and an open run as positive controls.
+
+For COR-N2, deliver visible job outcomes with and without a wire execution ID before and after pruning. Exercise jobs from both sides of closure and an unbound historical row. Verify zero starts from stale outcomes, human admission throughout and an independent job start after pruning.

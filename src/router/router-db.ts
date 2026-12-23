@@ -4395,6 +4395,35 @@ function tableHasColumn(database: Database, table: string, column: string): bool
   return columns.some((c) => c.name === column);
 }
 
+// A job outcome can already be in transport without the execution field.
+// The jobs table is optional and owned by the jobs store.
+export function dbJobExecutionId(jobId: string): string | undefined {
+  const db = getDb();
+  if (!tableHasColumn(db, "jobs", "child_run_id")) return undefined;
+  return (
+    db.query<{ id: string | null }, [string]>("SELECT child_run_id AS id FROM jobs WHERE id=?").get(jobId)?.id ??
+    undefined
+  );
+}
+
+// Earlier writers did not bind jobs from a human turn after visible closure.
+// Fence those jobs while the original name and generation are still provable.
+// Never infer ownership from a historical name alone.
+export function dbPruneVisibleRun(id: string): void {
+  const db = getDb();
+  db.transaction(() => {
+    if (tableHasColumn(db, "jobs", "session_name")) {
+      ensureColumn(db, "jobs", "child_run_id", "TEXT");
+      db.query(`UPDATE jobs SET child_run_id=r.id FROM automation_child_runs r
+        JOIN sessions s ON s.session_key=r.child_session_key
+        WHERE r.id=? AND r.status='closed' AND r.surface!='headless' AND s.name=r.child_session_name
+          AND s.created_at<=r.closed_at AND jobs.session_name=s.name AND jobs.child_run_id IS NULL
+          AND jobs.created_at>=max(s.created_at,r.created_at)`).run(id);
+    }
+    db.query("DELETE FROM automation_child_runs WHERE id=? AND status='closed' AND surface!='headless'").run(id);
+  }).immediate();
+}
+
 const CHANNEL_OUTBOUND_RECEIPT_COLUMNS = [
   "idempotency_key",
   "request_fingerprint",

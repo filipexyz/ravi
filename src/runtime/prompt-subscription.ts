@@ -41,6 +41,7 @@ import { admitThreadAttention } from "../channels/slack/thread-attention-admissi
 import { admitThreadWaitBlocked } from "../threads/wait-blocked-admission.js";
 import {
   PendingRestartTransfer,
+  RejectedRestartScope,
   restartTransferRefused,
   restartTransferScope,
   completeWorkStop,
@@ -859,13 +860,18 @@ export class RuntimePromptSubscription {
       // A redelivery must not bypass an outstanding retry when a pause ends,
       // the name changes, or the original execution disappears.
       const scope = restartTransferScope(prompt);
-      if (scope) {
-        const identity = JSON.stringify([wake.restartEpoch, wake.sessionKey, ...scope]);
-        if (this.joinPendingRestart(identity, msg)) return;
-        if (restartTransferRefused(identity)) {
-          msg.ack();
-          return;
-        }
+      if (!scope) {
+        // A contradictory destination cannot be represented by a valid
+        // retry pointer. Reject it before a rename can rewrite the owner.
+        log.warn("Restart publication rejected", { reason: "invalid_scope" });
+        msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+        return;
+      }
+      const identity = JSON.stringify([wake.restartEpoch, wake.sessionKey, ...scope]);
+      if (this.joinPendingRestart(identity, msg)) return;
+      if (restartTransferRefused(identity)) {
+        msg.ack();
+        return;
       }
       const current = getSession(wake.sessionKey);
       const name = current?.name ?? current?.sessionKey;
@@ -1158,6 +1164,10 @@ export class RuntimePromptSubscription {
     deferred = false,
     intakeTarget?: ReturnType<typeof captureStartTarget>,
   ): Promise<void> {
+    if (error instanceof RejectedRestartScope) {
+      msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+      return;
+    }
     if (error instanceof PendingRestartTransfer) {
       const identity = JSON.stringify([error.epoch, error.key, ...error.scope]);
       if (!this.joinPendingRestart(identity, msg)) {

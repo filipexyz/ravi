@@ -1959,7 +1959,7 @@ export class RuntimeSessionDispatcher {
       if (!snapshot.nonIdle) continue;
       const key = snapshot.sessionKey;
       const run = runAtKey(key);
-      const visibleOwner = run && run.surface !== "headless" ? getSession(key) : undefined;
+      const runOwner = run ? getSession(key) : undefined;
       const hadPending = snapshot.pendingMessages.length > 0;
       snapshot.pendingMessages = snapshot.pendingMessages.filter((message) =>
         acceptsRunInput(key, message.launchPrompt),
@@ -1996,8 +1996,8 @@ export class RuntimeSessionDispatcher {
           const message = withoutStartConfirmation(stashed);
           const target = message.launchPrompt?.[recoveryTarget];
           if (target) message.restartTarget = target;
-          else if (visibleOwner && !message.restartTarget)
-            message.restartTarget = { sessionKey: key, createdAt: visibleOwner.createdAt };
+          else if (runOwner && !message.restartTarget)
+            message.restartTarget = { sessionKey: key, createdAt: runOwner.createdAt };
           const binding = message.launchPrompt?.[bootstrapBinding];
           const marker = message[restartContact];
           if (marker && !marker.handedOff) return { ...message, savedRestartEpoch: marker.epoch };
