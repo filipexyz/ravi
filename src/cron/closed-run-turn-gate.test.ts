@@ -804,6 +804,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     delays = [1],
     withContact = true,
     inheritTask = false,
+    { closedAtCapture = false, includeProducerInput = false } = {},
   ) {
     const run = fixture(id, true);
     const dispatcher = createDispatcher();
@@ -833,15 +834,19 @@ describe("admission follows execution identity through asynchronous boundaries",
         _automationChildRunId: run.id,
         _jobOutcome: { jobId: "obsolete", status: "succeeded" },
       }),
+      ...(includeProducerInput
+        ? [createQueuedRuntimeUserMessage({ prompt: "producer input", _automationChildRunId: run.id })]
+        : []),
       ...(withContact ? [contact] : []),
     ]);
+    if (closedAtCapture) await closeChildRun(run, null);
     const [snapshot] = capture(dispatcher, id);
     dispatcher.stashedMessages.clear();
     const transport = spyOn(dispatcher, "handlePrompt").mockResolvedValue(undefined);
     await deliver(snapshot!, dispatcher);
     const [, wake] = transport.mock.calls[0]!;
     transport.mockRestore();
-    expect(wake._automationChildRunId).toBe(run.id);
+    expect(wake._automationChildRunId).toBe(closedAtCapture ? undefined : run.id);
     const events: string[] = [];
     const { RuntimePromptSubscription } = await import("../runtime/prompt-subscription.js");
     const subscription = new RuntimePromptSubscription({
@@ -853,7 +858,11 @@ describe("admission follows execution identity through asynchronous boundaries",
       startCapacityRetryDelaysMs: delays,
       retainedStartResumeIntervalMs: 0,
     });
-    const dispatch = (payload: Parameters<typeof dispatcher.handlePrompt>[1] = wake, seq = 1) =>
+    const dispatch = (
+      payload: Parameters<typeof dispatcher.handlePrompt>[1] = wake,
+      seq = 1,
+      observe?: (outcome: "ack" | "nak", delay?: number) => void,
+    ) =>
       (
         subscription as unknown as {
           dispatchPrompt: (
@@ -865,8 +874,14 @@ describe("admission follows execution identity through asynchronous boundaries",
       ).dispatchPrompt(name, structuredClone(payload), {
         info: { stream: "synthetic", streamSequence: seq, timestampNanos: seq },
         subject: "ravi.session." + name + ".prompt",
-        ack: () => events.push("ack"),
-        nak: () => events.push("nak"),
+        ack: () => {
+          events.push("ack");
+          observe?.("ack");
+        },
+        nak: (delay?: number) => {
+          events.push("nak");
+          observe?.("nak", delay);
+        },
         working: () => {},
       });
     const ids = () => dispatcher.stashedMessages.get(name)?.map((m) => m.pendingId) ?? [];
@@ -1469,20 +1484,39 @@ describe("admission follows execution identity through asynchronous boundaries",
     });
   }
 
-  for (const timing of ["before publication", "in transit", "after dispatch"] as const) {
+  for (const [timing, failure] of [
+    ["before publication"],
+    ["in transit"],
+    ["in transit after closed capture"],
+    ["after dispatch"],
+    ["in transit", "database or disk is full"],
+    ["in transit", "disk I/O error"],
+    ["in transit", "SQLITE_NOMEM"],
+    ["in transit", "paused transfer failed"],
+  ] as const) {
     it(
-      "B5 releases an inherited restart contact exactly once through dispatcher intake with the producer closed and pause " +
-        timing,
+      failure
+        ? "B7 retries before ACK and releases the original contact exactly once after " + failure
+        : "B5 releases an inherited restart contact exactly once through dispatcher intake with the producer closed and pause " +
+            timing,
       async () => {
-        const { run, dispatcher, name, contact, dispatch, ids, snapshot, events, subscription } =
-          await mixedContactWake("paused-inherited-" + timing.replaceAll(" ", "-"), false, [1], true, true);
+        const closedAtCapture = timing === "in transit after closed capture";
+        const inTransit = timing === "in transit" || closedAtCapture;
+        const { run, dispatcher, name, contact, wake, dispatch, ids, snapshot, events, subscription } =
+          await mixedContactWake("paused-inherited-" + timing.replaceAll(" ", "-"), false, [1], true, true, {
+            closedAtCapture,
+          });
         const { applyWorkControl, drainReleasedWork } = await import("../runtime/work-pause.js");
         const { bindRestartContact, restartContactConsumed } = await import("../automation/run-admission.js");
         const { createRuntimeMessageGenerator } = await import("../runtime/delivery-queue.js");
         const { getDb } = await import("../router/router-db.js");
         const key = run.childSessionKey;
         const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
-        await closeChildRun(run, null);
+        if (closedAtCapture) {
+          expect(snapshot.metadata?.automationChildRunId).toBeUndefined();
+          expect(snapshot.metadata?.humanContinuation).toBe(true);
+          expect(snapshot.pendingMessageCount).toBe(1);
+        } else await closeChildRun(run, null);
         if (timing === "after dispatch") {
           await dispatch();
           expect(ids()).toEqual([contact.pendingId]);
@@ -1490,11 +1524,70 @@ describe("admission follows execution identity through asynchronous boundaries",
         const pause = applyWorkControl(key, "owner", "pause", "!pause");
         expect(pause.id).toBeTruthy();
         if (timing === "before publication") expect((await deliver(snapshot, dispatcher)).status).toBe("paused");
-        else if (timing === "in transit") {
+        else if (inTransit) {
           // The daemon has published the wake. Pause before subscription intake.
-          await dispatch();
-          await dispatch();
-          expect(events).toEqual(["ack", "ack"]);
+          const db = getDb();
+          const { runtimeStartReceiptKey } = await import("../runtime/start-admission-inbox.js");
+          const { workInputRecorded } = await import("../runtime/work-pause.js");
+          const receipt = runtimeStartReceiptKey(name, wake, "synthetic:1:1");
+          const observed: unknown[] = [];
+          // Capture at the transport boundary. An assertion thrown by ack itself could be swallowed.
+          const observe = (outcome: "ack" | "nak", delay?: number) => {
+            observed.push({
+              outcome,
+              delay,
+              inTransaction: db.inTransaction,
+              receipt: workInputRecorded(receipt),
+              claim: db
+                .query("SELECT 1 AS held FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?")
+                .get(snapshot.restartEpoch, key),
+              rows: db
+                .query(`SELECT state, json_extract(payload,'$.savedRestartContact.pendingId') AS id
+                FROM work_pause_inputs WHERE session_key=? ORDER BY rowid`)
+                .all(key),
+            });
+          };
+          if (failure) {
+            db.exec(`CREATE TEMP TRIGGER fail_transfer BEFORE INSERT ON work_pause_inputs
+              WHEN json_extract(NEW.payload,'$.savedRestartContact') IS NOT NULL
+              BEGIN SELECT RAISE(ABORT, '${failure}'); END`);
+            try {
+              await dispatch(undefined, 1, observe);
+            } finally {
+              db.exec("DROP TRIGGER fail_transfer");
+            }
+            expect(observed).toEqual([]);
+            expect(db.inTransaction).toBe(false);
+            expect(workInputRecorded(receipt)).toBe(false);
+            expect(
+              db
+                .query("SELECT 1 FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?")
+                .get(snapshot.restartEpoch, key),
+            ).toBeNull();
+            expect(db.query("SELECT state FROM work_pause_inputs WHERE session_key=?").all(key)).toEqual([]);
+            expect(emittedEvents.some(({ data }) => data.type === "turn.failed")).toBe(false);
+            expect(starts).not.toHaveBeenCalled();
+            // #1503 keeps the delivery pending and retries the snapshot itself.
+            // The original ACK follows the committed transfer. A transport copy
+            // then records its own wake receipt without transferring twice.
+            subscription.retryPendingRestarts();
+          }
+          await dispatch(undefined, 1, observe);
+          await dispatch(undefined, 1, observe);
+          const committed = {
+            outcome: "ack",
+            delay: undefined,
+            inTransaction: false,
+            receipt: true,
+            claim: { held: 1 },
+            rows: [
+              ...(closedAtCapture ? [] : [{ state: "recorded", id: null }]),
+              { state: "waiting", id: contact.pendingId },
+              { state: "recorded", id: null },
+            ],
+          };
+          const retried = { ...committed, receipt: false, rows: committed.rows.slice(0, -1) };
+          expect(observed).toEqual([...(failure ? [retried] : []), committed, committed]);
           expect(starts).not.toHaveBeenCalled();
         } else dispatcher.stopPausedWork([key]);
         expect(ids()).toEqual([]);
@@ -1513,7 +1606,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         expect(held()).toEqual([{ state: "waiting" }]);
         applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
         const drain = () =>
-          timing === "in transit"
+          inTransit
             ? (subscription as unknown as { drainReleased(): Promise<void> }).drainReleased()
             : drainReleasedWork(async (target, prompt, admitted, heldKey) => {
                 expect(heldKey).toBe(key);
@@ -1557,9 +1650,9 @@ describe("admission follows execution identity through asynchronous boundaries",
         live.turnActive = false;
         await drain();
         await dispatch();
-        if (timing === "in transit") {
+        if (inTransit) {
           await dispatch(undefined, 2);
-          expect(events).toEqual(["ack", "ack", "ack", "ack"]);
+          expect(events).toEqual([...(failure ? ["ack"] : []), "ack", "ack", "ack", "ack"]);
           expect(held()).toEqual([{ state: "accepted" }]);
         }
         expect(live.pendingMessages).toHaveLength(0);
@@ -1569,6 +1662,82 @@ describe("admission follows execution identity through asynchronous boundaries",
       },
     );
   }
+
+  it("B7 propagates a paused transfer failure during request preparation after releasing the launch", async () => {
+    const { run, dispatcher, name, dispatch, events, ids, contact, subscription } =
+      await mixedContactWake("late-pause-transfer");
+    const { applyWorkControl } = await import("../runtime/work-pause.js");
+    const { getDb } = await import("../router/router-db.js");
+    const builder = await import("../runtime/runtime-request-builder.js");
+    const key = run.childSessionKey;
+    const config = configStore.getConfig();
+    spyOn(configStore, "getConfig").mockReturnValue({
+      ...config,
+      agents: { ...config.agents, main: { ...config.agents.main!, cwd: stateDir! } },
+    });
+    spyOn(planning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+    await closeChildRun(run, null);
+    const fresh = createQueuedRuntimeUserMessage({ prompt: "queued during preparation", source: person });
+    const provider = mock((): never => {
+      throw new Error("Unexpected provider start");
+    });
+    const build = spyOn(builder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+      spyOn(options.runtimeProvider, "startSession").mockImplementation(provider);
+      options.streamingSession.pendingMessages.push(fresh);
+      applyWorkControl(key, "owner", "pause", "!pause");
+      return { runtimeRequest: {} as never, toolContext: {} };
+    });
+    const db = getDb();
+    db.exec(`CREATE TEMP TRIGGER late_transfer BEFORE INSERT ON work_pause_inputs
+      WHEN json_extract(NEW.payload,'$.savedRestartContact') IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
+    try {
+      await dispatch();
+    } finally {
+      db.exec("DROP TRIGGER late_transfer");
+    }
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+    expect(dispatcher.streamingSessions.has(name)).toBe(false);
+    expect(dispatcher.startReservations.has(name)).toBe(false);
+    expect(ids()).toEqual([]);
+    const waiting = () =>
+      db
+        .query(`SELECT json_extract(payload,'$.prompt') AS text,
+      json_extract(payload,'$.savedRestartContact.pendingId') AS id FROM work_pause_inputs
+      WHERE session_key=? AND state='waiting' ORDER BY rowid`)
+        .all(key);
+    const separate = { text: "queued during preparation", id: null };
+    expect(waiting()).toEqual([separate]);
+    subscription.retryPendingRestarts();
+    expect(events).toEqual(["ack"]);
+    await dispatch();
+    expect(events).toEqual(["ack", "ack"]);
+    expect(waiting()).toEqual([separate, { text: contact.launchPrompt!.prompt, id: contact.pendingId }]);
+    expect(provider).not.toHaveBeenCalled();
+    expect(getChildRun(run.id)?.status).toBe("closed");
+  });
+
+  it("B7 keeps terminal capacity handling for unrelated paused input", async () => {
+    const { run, dispatcher, dispatch, events } = await mixedContactWake("ordinary-paused-capacity");
+    const { applyWorkControl } = await import("../runtime/work-pause.js");
+    const { getDb } = await import("../router/router-db.js");
+    const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+    applyWorkControl(run.childSessionKey, "owner", "pause", "!pause");
+    const db = getDb();
+    db.exec(`CREATE TEMP TRIGGER fail_ordinary BEFORE INSERT ON work_pause_inputs
+      BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
+    try {
+      await dispatch({ prompt: "ordinary input", source: person });
+    } finally {
+      db.exec("DROP TRIGGER fail_ordinary");
+    }
+    expect(events).toEqual(["ack"]);
+    expect(emittedEvents.filter(({ data }) => data.type === "turn.failed").map(({ data }) => data.recoverable)).toEqual(
+      [false],
+    );
+    expect(starts).not.toHaveBeenCalled();
+  });
 
   it("B5 verifies the paused wake and retries a failed transfer before acknowledging", async () => {
     const { run, wake, dispatch, events, contact, dispatcher, subscription } = await mixedContactWake("paused-retry");
@@ -1619,6 +1788,107 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(claimed()).toEqual({ claimed: 1 });
     expect(pending()).toEqual([{ id: contact.pendingId }]);
     expect(starts).not.toHaveBeenCalled();
+  });
+
+  for (const reason of ["unverified", "other execution", "headless", "empty"] as const) {
+    it("N1 leaves a paused snapshot unclaimed when " + reason, async () => {
+      const epoch = "paused-" + reason.replaceAll(" ", "-");
+      const run = fixture(epoch, reason !== "headless");
+      const key = run.childSessionKey;
+      const { applyWorkControl, holdPausedInput } = await import("../runtime/work-pause.js");
+      const { getDb } = await import("../router/router-db.js");
+      const now = Date.now();
+      dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "supervised_restart", createdAt: now });
+      // Even a continuation flag cannot override an explicit execution mismatch.
+      const metadata =
+        reason === "unverified"
+          ? {}
+          : reason === "other execution"
+            ? { automationChildRunId: run.id + "-other", humanContinuation: true }
+            : { automationChildRunId: run.id };
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch: epoch,
+        sessionKey: key,
+        sessionName: run.childSessionName,
+        activity: "queued",
+        nonIdle: true,
+        lastActivityAt: now,
+        stoppedAt: now,
+        metadata,
+        pendingMessages:
+          reason === "empty" ? [] : [createQueuedRuntimeUserMessage({ prompt: "saved contact", source: person })],
+      });
+      await closeChildRun(run, null);
+      const wake = buildDaemonRestartResumePrompt({
+        sessionKey: key,
+        restartEpoch: epoch,
+        reason: "supervised_restart",
+        mode: "pending_only",
+      });
+      applyWorkControl(key, "owner", "pause", "!pause");
+      expect(holdPausedInput(key, wake)).toBe(true);
+      // Checking the claim itself also catches a transfer of an empty snapshot.
+      expect(
+        getDb().query("SELECT 1 FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?").get(epoch, key),
+      ).toBeNull();
+      expect(getDb().query("SELECT state FROM work_pause_inputs WHERE session_key=?").all(key)).toEqual([
+        { state: "recorded" },
+      ]);
+    });
+  }
+
+  it("N2 drains a producer-only snapshot without a turn when the run closes in transit", async () => {
+    const { run, dispatcher, dispatch, subscription, events, snapshot, ids } = await mixedContactWake(
+      "paused-producer-only",
+      false,
+      [],
+      false,
+      false,
+      { includeProducerInput: true },
+    );
+    const { applyWorkControl } = await import("../runtime/work-pause.js");
+    const { getDb } = await import("../router/router-db.js");
+    const key = run.childSessionKey;
+    const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+    expect(snapshot.pendingMessageCount).toBe(2);
+    await closeChildRun(run, null);
+    expect((await deliver(snapshot, dispatcher)).status).toBe("skipped_closed_run");
+    const pause = applyWorkControl(key, "owner", "pause", "!pause");
+    await dispatch();
+    const rows = () =>
+      getDb()
+        .query(
+          `SELECT state, CASE WHEN json_extract(payload,'$._daemonRestartResume') IS NOT NULL THEN 'wake'
+            ELSE json_extract(payload,'$.prompt') END AS kind
+            FROM work_pause_inputs WHERE session_key=? ORDER BY kind`,
+        )
+        .all(key);
+    // Both notices terminate on hold. The ordinary input must reach admission at release.
+    expect(rows()).toEqual([
+      { state: "recorded", kind: "obsolete job" },
+      { state: "waiting", kind: "producer input" },
+      { state: "recorded", kind: "wake" },
+    ]);
+    const intake = spyOn(dispatcher, "handlePrompt");
+    intake.mockClear();
+    expect(applyWorkControl(key, "owner", "resume", "!resume " + pause.id).resumed).toBe(true);
+    const drain = () => (subscription as unknown as { drainReleased(): Promise<void> }).drainReleased();
+    await drain();
+    const released = rows();
+    expect(released).toEqual([
+      { state: "recorded", kind: "obsolete job" },
+      { state: expect.stringMatching(/^(accepted|recorded)$/), kind: "producer input" },
+      { state: "recorded", kind: "wake" },
+    ]);
+    await dispatch();
+    await drain();
+    expect(events).toEqual(["ack", "ack"]);
+    expect(rows()).toEqual(released);
+    expect(intake).toHaveBeenCalledTimes(1);
+    expect(intake.mock.calls[0]![1]).toMatchObject({ prompt: "producer input", _automationChildRunId: run.id });
+    expect(starts).not.toHaveBeenCalled();
+    expect(ids()).toEqual([]);
+    expect(getChildRun(run.id)?.status).toBe("closed");
   });
 
   it("records a refused release without accepting it or consuming the original contact", async () => {

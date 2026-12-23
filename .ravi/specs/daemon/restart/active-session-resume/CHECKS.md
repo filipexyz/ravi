@@ -67,7 +67,9 @@
 
 ### Upgrade and reservation checks
 
-- Pause after the wake is published. Confirm that a notice or mismatched key or execution cannot claim the snapshot. Fail the contact insert, require a transport retry and an unclaimed snapshot, then redeliver twice and check for one waiting contact.
+- Pause after the wake is published. Confirm that a notice or mismatched key or execution cannot claim the snapshot. In separate cases fail the contact insert with a generic error, full database, I/O error and memory exhaustion. Before retry require no ACK or NAK, no open transaction, no claim, no held rows and no wake receipt. Require no terminal turn failure. Retry the retained transfer and verify the committed claim and single waiting contact at the original ACK. Redeliver twice and check that the wake receipt is recorded without a second transfer. Release, pull the original ID once and repeat drain and delivery without another turn or producer restart.
+- Pause during request preparation and fail the transfer. Verify cleanup of the live session and slot, retention of a separate arrival and a retry with no provider start. An ordinary paused input with a capacity failure still receives an ACK and a terminal failure.
+- Distinguish a human continuation captured after closure from missing proof, a conflicting snapshot ID, a headless execution and an empty snapshot. With only producer inputs, close in transit and require no waiting rows or starts after repeated release and redelivery.
 - Send an ordinary inherited contact through the dispatcher into an already running session. Check that no start occurs at intake. Pause, reopen storage, release twice and replay the transport receipt. Require one adapter handoff under the original ID and no producer turn.
 - Under actual saturation the reservation throws a capacity error and leaves the row waiting. The pending-start tests inject a waiter to exercise a separate continuation. A late refusal must reach the drain, record the row and pass the slot to the next waiter once.
 
