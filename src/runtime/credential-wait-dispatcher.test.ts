@@ -14854,7 +14854,9 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const suite =
         label === "busy-reschedule"
           ? "credential-wait"
-          : label === "cdx-b26-3-boot" || label.startsWith("b2-") || label.startsWith("n1-")
+          : label === "cdx-b26-3-boot" ||
+              label.startsWith("b2-") ||
+              ["n1-boot", "n1-register", "n1-forget"].includes(label)
             ? "update-recovery"
             : label === "a-judged-id"
               ? "session-dispatcher"
