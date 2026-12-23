@@ -8,13 +8,12 @@ import { updateSessionContext, updateSessionDisplayName, updateSessionSource } f
 import { dbGetSetting } from "../router/router-db.js";
 import { createSessionTraceRunId, recordRuntimeTraceEvent } from "../session-trace/runtime-trace.js";
 import { logRef } from "../channels/log-ref.js";
-import { errorDiagnostic } from "../utils/error-diagnostic.js";
 import { logger } from "../utils/logger.js";
 import { DEFAULT_RUNTIME_PROVIDER_ID, assertRuntimeCompatibility } from "./provider-registry.js";
 import { completeRuntimeCredentialAttempt, markRuntimeCredentialAttemptStarted } from "./credential-store.js";
 import { createModelBroker } from "./model-broker-registry.js";
+import { reportAbandonedPlan } from "./model-broker-abandonment.js";
 import {
-  abandonClaimedRuntimeModelBrokerPlan,
   buildRuntimeModelBrokerPlanIdentity,
   claimRuntimeModelBrokerPlan,
   planRuntimeModelBrokerRoute,
@@ -72,27 +71,6 @@ import { classifyTurnProvenance } from "./turn-provenance.js";
 import { mintRuntimeTree, type RuntimeTreeMark } from "./runtime-tree.js";
 
 const log = logger.child("runtime:session-launcher");
-
-// Feedback is cleanup. Its failure cannot change which launch failed or
-// turn a proven pre-registration refusal into a generic launch exception.
-async function reportAbandonedPlan(claim: ClaimedRuntimeModelBrokerPlan, failureKind: string): Promise<void> {
-  try {
-    await abandonClaimedRuntimeModelBrokerPlan(claim, failureKind);
-  } catch (feedbackError) {
-    const diagnostic = errorDiagnostic(feedbackError, { operation: "report abandoned plan" });
-    recordRuntimeTraceEvent({
-      sessionKey: claim.plan.sessionKey,
-      eventGroup: "dispatch",
-      eventType: "dispatch.broker_abandonment_failed",
-      status: "failed",
-      payloadJson: { reason: failureKind, ...diagnostic },
-    });
-    log.warn("Failed to report abandoned model-broker plan", {
-      attemptRef: logRef(claim.plan.lease.attemptId),
-      ...diagnostic,
-    });
-  }
-}
 
 export interface PendingRuntimeSessionStart {
   sessionName: string;

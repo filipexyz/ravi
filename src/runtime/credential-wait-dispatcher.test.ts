@@ -8535,8 +8535,9 @@ describe("recovery admission under contention", () => {
 
   for (const capacity of ["immediate", "deferred"]) {
     for (const order of ["RA", "AR", "A"]) {
-      for (const scenario of ["replan", "feedback rejected", "resolution error"] as const) {
-        const generic = scenario === "resolution error";
+      for (const scenario of ["replan", "feedback rejected", "resolution error", "preparation error"] as const) {
+        const preparation = scenario === "preparation error";
+        const generic = preparation || scenario === "resolution error";
         if (generic && order !== "AR") continue;
         it(`B7 provider restart — ${scenario} ${capacity} — ${order}`, async () => {
           const { RecoveryTargetChanged } = await import("./start-admission.js");
@@ -8624,7 +8625,16 @@ describe("recovery admission under contention", () => {
             const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
               if (first) {
                 first = false;
-                if (generic)
+                if (preparation) {
+                  // Compatibility is checked after registration, before the claim passes to the builder.
+                  const registered = options.onRuntimeRegistered;
+                  options.onRuntimeRegistered = () => {
+                    registered?.();
+                    spyOn(providerRegistry, "assertRuntimeCompatibility").mockImplementationOnce(() => {
+                      throw resolutionError;
+                    });
+                  };
+                } else if (generic)
                   options.assertRestartNotices = () => {
                     throw resolutionError;
                   };
@@ -8660,8 +8670,14 @@ describe("recovery admission under contention", () => {
             expect(plans).toBe(2);
             expect(refused).toHaveBeenCalledTimes(1);
             expect(prepare).not.toHaveBeenCalled();
-            expect(failures).toHaveLength(1);
-            if (generic) expect(failures[0]).toBe(resolutionError);
+            expect(failures).toHaveLength(preparation ? 0 : 1);
+            if (preparation) {
+              expect(
+                listSessionEventsForTest(SESSION_KEY)
+                  .filter((e) => e.eventType === "runtime.start" && e.status === "failed")
+                  .map((e) => e.error),
+              ).toEqual([resolutionError.message]);
+            } else if (generic) expect(failures[0]).toBe(resolutionError);
             else expect(failures[0]).toBeInstanceOf(RecoveryTargetChanged);
             const reports = listSessionEventsForTest(SESSION_KEY).filter(
               (e) => e.eventType === "dispatch.broker_abandonment_failed",
@@ -8671,12 +8687,26 @@ describe("recovery admission under contention", () => {
                 ? []
                 : [
                     expect.objectContaining({
-                      reason: "provider_resolution_failed",
+                      reason: preparation ? "runtime_preparation_failed" : "provider_resolution_failed",
                       cause: "feedback unavailable (503)",
                       context: { operation: "report abandoned plan" },
                     }),
                   ],
             );
+            if (preparation) {
+              expect(errors).toEqual([]);
+              for (let i = 0; i < 2; i++) {
+                dispatcher.drainPendingStarts();
+                await new Promise((resolve) => setTimeout(resolve, 0));
+              }
+              expect(launch).toHaveBeenCalledTimes(1);
+              expect(refused).toHaveBeenCalledTimes(1);
+              expect(dispatcher["retriedRestartInputs"].has(original[0]!)).toBeFalse();
+              expect(dispatcher.streamingSessions.size).toBe(0);
+              expect(dispatcher.startReservations.size).toBe(0);
+              expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
+              return;
+            }
             if (generic) {
               const deferred = capacity === "deferred";
               expect(errors).toEqual(deferred ? [] : [resolutionError]);
@@ -10899,11 +10929,35 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
             "notice-feedback-" + capacity,
             "session-launcher",
             'await reportAbandonedPlan(modelBrokerPlanClaim, "provider_resolution_failed");',
-            'await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");',
+            'await (await import("./model-broker-planning.js")).abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");',
             "B7 provider restart — feedback rejected " + capacity + " — AR",
             "error: expect(received).toBeInstanceOf",
           ] as const,
       ),
+      [
+        "notice-feedback-build",
+        "runtime-request-builder",
+        'await reportAbandonedPlan(options.modelBrokerPlanClaim, "runtime_request_build_failed");',
+        'await (await import("./model-broker-planning.js")).abandonClaimedRuntimeModelBrokerPlan(options.modelBrokerPlanClaim, "runtime_request_build_failed").catch(() => undefined);',
+        "claimed build failure",
+        "error: expect(received).toEqual",
+      ],
+      [
+        "notice-feedback-rotation",
+        "runtime-request-builder",
+        'await reportAbandonedPlan(planned, "provider_reconfiguration_failed");',
+        'await (await import("./model-broker-planning.js")).abandonClaimedRuntimeModelBrokerPlan(planned, "provider_reconfiguration_failed").catch(() => undefined);',
+        "claimed reconfiguration failure",
+        "error: expect(received).toEqual",
+      ],
+      [
+        "notice-feedback-preparation",
+        "session-launcher",
+        'await reportAbandonedPlan(modelBrokerPlanClaim, "runtime_preparation_failed");',
+        'await (await import("./model-broker-planning.js")).abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "runtime_preparation_failed").catch(() => undefined);',
+        "B7 provider restart — preparation error deferred — AR",
+        "error: expect(received).toEqual",
+      ],
       [
         "notice-replan-sibling",
         "session-launcher",
@@ -12270,13 +12324,15 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       if (original.split(before).length !== 2)
         throw new Error(`Recovery control ${label} needs one match in ${source}.ts for ${JSON.stringify(before)}`);
       const suite =
-        label === "busy-reschedule"
-          ? "credential-wait"
-          : label.startsWith("page") || label === "native-manual"
-            ? "prompt-subscription"
-            : source.startsWith("codex-")
-              ? source
-              : "credential-wait-dispatcher";
+        source === "runtime-request-builder"
+          ? "runtime-request-builder.crash-recovery"
+          : label === "busy-reschedule"
+            ? "credential-wait"
+            : label.startsWith("page") || label === "native-manual"
+              ? "prompt-subscription"
+              : source.startsWith("codex-")
+                ? source
+                : "credential-wait-dispatcher";
       const bridge =
         label === "epoch-spent" || label === "renamed-live"
           ? "bot"

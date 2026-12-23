@@ -292,7 +292,7 @@ function retiredHookResult(event: string) {
 
 // A retired query can report existing work but cannot initiate new tools.
 // Check both sides of every await: a host decision can outlive the turn.
-function isolateQueryHooks(options: Options, ended: (agentId?: string) => boolean) {
+function isolateQueryHooks(options: Options, decisionGuard: (agentId?: string) => () => boolean) {
   const hooks = { ...options.hooks };
   for (const key of Object.keys(hooks) as Array<keyof typeof hooks>) {
     hooks[key] = hooks[key]?.map((matcher) => ({
@@ -300,17 +300,17 @@ function isolateQueryHooks(options: Options, ended: (agentId?: string) => boolea
       hooks: matcher.hooks.map(
         (hook): HookCallback =>
           async (...args) => {
-            const agentId = args[0]?.agent_id;
-            if (ended(agentId)) return retiredHookResult(key);
+            const ended = decisionGuard(args[0]?.agent_id);
+            if (ended()) return retiredHookResult(key);
             const result = await hook(...args);
-            return ended(agentId) ? retiredHookResult(key) : result;
+            return ended() ? retiredHookResult(key) : result;
           },
       ),
     }));
   }
   // This explicit decision applies even when the SDK skips canUseTool.
   hooks.PreToolUse = [
-    { hooks: [async (input) => (ended(input?.agent_id) ? retiredHookResult("PreToolUse") : {})] },
+    { hooks: [async (input) => (decisionGuard(input?.agent_id)() ? retiredHookResult("PreToolUse") : {})] },
     ...(hooks.PreToolUse ?? []),
   ];
   options.hooks = hooks;
@@ -318,10 +318,10 @@ function isolateQueryHooks(options: Options, ended: (agentId?: string) => boolea
   if (permit) {
     options.canUseTool = async (...args) => {
       const denied = { behavior: "deny" as const, message: ENDED_TURN };
-      const agentId = args[2]?.agentID;
-      if (ended(agentId)) return denied;
+      const ended = decisionGuard(args[2]?.agentID);
+      if (ended()) return denied;
       const result = await permit(...args);
-      return ended(agentId) ? denied : result;
+      return ended() ? denied : result;
     };
   }
 }
@@ -417,17 +417,26 @@ async function* runClaudeTurns(
     const release = () => parentSignal.removeEventListener("abort", abortQuery);
     queryOptions.abortController = localAbort;
     let held: Extract<RuntimeEvent, { type: "turn.complete" }> | undefined;
+    const tasks = new ClaudeBackgroundTasks((signal) => {
+      runtime.taskListener()?.(
+        (held || terminalTracker.terminalEmitted) && signal.kind === "finished"
+          ? { ...signal, detached: true }
+          : signal,
+      );
+      if (!tasks.pending && runtime.tails.delete(queryResult)) queryResult.close();
+    }, registeredTaskIds);
     if (runtime.taskListener()) {
-      // The parent has answered, but the host still owns the foreground.
-      // Only an identified, unfinished agent can reach the existing policies.
-      isolateQueryHooks(
-        queryOptions,
-        (id) =>
+      isolateQueryHooks(queryOptions, (id) => {
+        // A task ID survives a resume. A pending decision belongs to exactly
+        // one registration, including when the parent result arrives mid-call.
+        const run = tasks.activeAgentRun(id);
+        return () =>
           terminalTracker.terminalEmitted ||
           runtime.closed() ||
           localAbort.signal.aborted ||
-          (!!held && !tasks.activeAgent(id)),
-      );
+          (!!run && tasks.activeAgentRun(id) !== run) ||
+          (!!held && !run);
+      });
     }
     const queryResult = query({ prompt, options: queryOptions });
     parentSignal.addEventListener("abort", abortQuery, { once: true });
@@ -438,14 +447,6 @@ async function* runClaudeTurns(
 
     let detached = false;
     let exhausted = false;
-    const tasks = new ClaudeBackgroundTasks((signal) => {
-      runtime.taskListener()?.(
-        (held || terminalTracker.terminalEmitted) && signal.kind === "finished"
-          ? { ...signal, detached: true }
-          : signal,
-      );
-      if (!tasks.pending && runtime.tails.delete(queryResult)) queryResult.close();
-    }, registeredTaskIds);
     const leadingNotificationTurn = createLeadingNotificationTurnGuard();
     try {
       const events = normalizeClaudeEvents(queryResult, Date.now, {
@@ -489,6 +490,7 @@ async function* runClaudeTurns(
             if (tasks.needsForeground) {
               if (
                 event.type === "provider.activity" ||
+                tasks.isActiveAgentOutput(event) ||
                 (event.type === "provider.raw" && event.rawEvent.subtype === "task_progress")
               ) {
                 yield { type: "provider.activity" };

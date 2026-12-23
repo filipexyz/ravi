@@ -47,9 +47,30 @@ export class ClaudeBackgroundTasks {
     );
   }
 
+  activeAgentRun(id?: string): NativeBackgroundTask | undefined {
+    return id && this.activeAgent(id) ? this.open.get(id) : undefined;
+  }
+
+  // Count only normalized output linked to a still-open agent launch.
+  // This link confers no authority and never forwards the child's content.
+  isActiveAgentOutput(event: RuntimeEvent): boolean {
+    if (event.type !== "assistant.message" && event.type !== "tool.started" && event.type !== "tool.completed")
+      return false;
+    const parent = event.rawEvent?.parent_tool_use_id;
+    if (typeof parent !== "string" || !parent) return false;
+    for (const task of this.open.values()) {
+      if (task.toolUseId === parent && this.activeAgent(task.taskId)) return true;
+    }
+    return false;
+  }
+
   belongsToForeground(event: RuntimeEvent): boolean {
     if (event.type !== "provider.raw" || event.rawEvent.subtype !== "task_started") return true;
-    const parent = event.rawEvent.parent_task_id;
+    // A resume can keep the original parent even after that parent exits.
+    // Only an ordered successor of a registration in this query qualifies.
+    const { task_id: id, run_id: run, parent_task_id: parent } = event.rawEvent;
+    const previous = typeof id === "string" && this.latest.get(id)?.runId;
+    if (previous && typeof run === "string" && run > previous) return true;
     return typeof parent === "string" && this.activeAgent(parent);
   }
 

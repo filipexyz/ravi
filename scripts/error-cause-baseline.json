@@ -4560,21 +4560,7 @@
       "count": 1
     },
     {
-      "id": "src/runtime/runtime-request-builder.ts:1811a7ab1cda44b52fb4b036",
-      "file": "src/runtime/runtime-request-builder.ts",
-      "boundary": "runtime-chat",
-      "rule": "rejection-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/runtime/runtime-request-builder.ts:97f069feec77376de9ce4cfe",
-      "file": "src/runtime/runtime-request-builder.ts",
-      "boundary": "runtime-chat",
-      "rule": "rejection-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/runtime/runtime-request-builder.ts:fe50d1206bebdad537025ec0",
       "file": "src/runtime/runtime-request-builder.ts",
       "boundary": "runtime-chat",
       "rule": "rejection-without-binding",
@@ -5534,7 +5520,7 @@
     }
   ],
   "totals": {
-    "violations": 827,
+    "violations": 825,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5599,7 +5585,7 @@
       "src/prox/calls": 5,
       "src/reference": 1,
       "src/router": 24,
-      "src/runtime": 92,
+      "src/runtime": 90,
       "src/sandbox": 3,
       "src/sdk/gateway": 9,
       "src/sdk/gateway/streaming": 6,

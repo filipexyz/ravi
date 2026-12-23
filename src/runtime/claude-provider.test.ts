@@ -775,7 +775,7 @@ describe("createClaudeRuntimeProvider", () => {
     });
   }
 
-  function observedTurn() {
+  function observedTurn(overrides: Partial<RuntimeStartRequest> = {}) {
     const signals: Array<{ kind: string; detached?: boolean; status?: string }> = [];
     const session = createClaudeRuntimeProvider().startSession(
       makeStartRequest(
@@ -787,6 +787,7 @@ describe("createClaudeRuntimeProvider", () => {
             parent_tool_use_id: null,
           };
         })(),
+        overrides,
       ),
     );
     session.observeBackgroundTasks!((signal) => signals.push(signal));
@@ -1037,6 +1038,139 @@ describe("createClaudeRuntimeProvider", () => {
       watch.close();
     }
     expect(wakes).toHaveLength(1);
+  });
+
+  for (const parent of ["absent", "finished"] as const) {
+    for (const late of [false, true]) {
+      it(`pins held decisions to the agent run — parent ${parent}, late terminal ${late}`, async () => {
+        const before = heldFrame();
+        const after = heldFrame();
+        const policy = heldFrame();
+        let stage = 0;
+        const owner = parent === "finished" ? { parent_task_id: "owner" } : {};
+        const original = { ...worker, ...owner, tool_use_id: "launch1" };
+        const resumed = { ...original, run_id: "02", tool_use_id: "launch2" };
+        nextMessages = [
+          ...(parent === "finished" ? [{ ...worker, task_id: "owner" }] : []),
+          original,
+          parentResult,
+          ...(parent === "finished" ? [notify("owner")] : []),
+          () => {
+            stage = 1;
+            return before.frame;
+          },
+          original,
+          resumed,
+          { ...resumed, task_id: "foreign" },
+          ...(late ? [{ ...notify("agent"), run_id: "01" }] : []),
+          () => {
+            stage = 2;
+            return after.frame;
+          },
+        ];
+        const hook = mock(async () => {
+          await policy.frame;
+          return { continue: true };
+        });
+        const permit = mock(async () => {
+          await policy.frame;
+          return { behavior: "allow" as const };
+        });
+        const { session, signals } = observedTurn({ hooks: { PreToolUse: [{ hooks: [hook] }] }, canUseTool: permit });
+        const collected = collectEvents(session.events);
+        try {
+          await waitFor(() => stage === 1);
+          const opts = workerOptions();
+          const callHook = opts.hooks.PreToolUse[1]!.hooks[0]!;
+          const oldHook = callHook({ agent_id: "agent" });
+          const oldPermit = opts.canUseTool("Read", {}, { agentID: "agent" });
+          expect(hook).toHaveBeenCalledTimes(1);
+          expect(permit).toHaveBeenCalledTimes(1);
+          before.send(resumed);
+          await waitFor(() => stage === 2);
+          policy.send(null);
+          expect(await oldHook).toEqual(terminalDeny);
+          expect(await oldPermit).toMatchObject({ behavior: "deny" });
+          expect(await callHook({ agent_id: "foreign" })).toEqual(terminalDeny);
+          expect(await callHook({ agent_id: "agent" })).toEqual({ continue: true });
+          expect(await opts.canUseTool("Read", {}, { agentID: "agent" })).toMatchObject({ behavior: "allow" });
+          expect(hook).toHaveBeenCalledTimes(2);
+          expect(permit).toHaveBeenCalledTimes(2);
+          after.send({ ...notify("agent"), run_id: "02" });
+          const output = await collected;
+          expect(findEventsByType(output, "turn.complete")).toHaveLength(1);
+          expect(findEventsByType(output, "turn.failed")).toHaveLength(0);
+          expect(signals).toMatchObject([
+            ...(parent === "finished" ? [{ kind: "started", task: { taskId: "owner" } }] : []),
+            { kind: "started", task: { taskId: "agent", runId: "01" } },
+            ...(parent === "finished" ? [{ kind: "finished", task: { taskId: "owner" } }] : []),
+            { kind: "started", task: { taskId: "agent", runId: "02" } },
+            { kind: "finished", task: { taskId: "agent", runId: "02" }, detached: true },
+          ]);
+          expect(await callHook({ agent_id: "agent" })).toEqual(terminalDeny);
+        } finally {
+          policy.send(null);
+          before.send(resumed);
+          after.send({ ...notify("agent"), run_id: "02" });
+          await session.close?.();
+        }
+      });
+    }
+  }
+
+  it("keeps a held turn live across idle windows using only linked agent output", async () => {
+    const { isModelOutputEvent, resolveProviderTurnInactivityDeadline } = await import("./turn-liveness.js");
+    let clock = 0;
+    const frame =
+      (at: number, parent: string | null, block: object, type = "assistant") =>
+      () => {
+        clock = at;
+        return { type, parent_tool_use_id: parent, message: { role: type, content: [block] } };
+      };
+    const text = { type: "text", text: "private child output" };
+    nextMessages = [
+      { ...worker, tool_use_id: "launch" },
+      { ...worker, task_id: "other", tool_use_id: "second" },
+      parentResult,
+      frame(5, null, text),
+      frame(10, "unknown", text),
+      frame(35, "launch", { type: "tool_use", id: "tool", name: "Read", input: { path: "private" } }),
+      frame(70, "launch", { type: "tool_result", tool_use_id: "tool", content: "private result" }, "user"),
+      frame(105, "launch", text),
+      notify("agent"),
+      frame(110, "launch", text),
+      notify("other"),
+    ];
+    const { session } = observedTurn();
+    const seen: RuntimeEvent[] = [];
+    const pulses: number[] = [];
+    try {
+      for await (const event of session.events) {
+        if (event.type === "provider.activity") {
+          expect(isModelOutputEvent(event)).toBeTrue();
+          expect(event).toEqual({ type: "provider.activity" });
+          pulses.push(clock);
+        }
+        seen.push(event);
+      }
+    } finally {
+      await session.close?.();
+    }
+    const { timeoutMs } = resolveProviderTurnInactivityDeadline({ modelOutputSeen: true, idleTimeoutMs: 50 });
+    expect(clock).toBeGreaterThan(2 * timeoutMs);
+    expect(pulses).toEqual([35, 70, 105]);
+    let last = 0;
+    for (const at of [...pulses, clock]) {
+      expect(at - last).toBeLessThan(timeoutMs);
+      last = at;
+    }
+    expect(seen.filter((event) => event.type === "turn.complete")).toHaveLength(1);
+    expect(
+      seen.filter((event) =>
+        ["assistant.message", "tool.started", "tool.completed", "turn.failed"].includes(event.type),
+      ),
+    ).toEqual([]);
+    expect(JSON.stringify(seen)).not.toContain("private");
   });
 
   it("keeps a nested agent in front after its parent finishes and preserves a host refusal", async () => {
