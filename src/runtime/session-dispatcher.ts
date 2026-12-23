@@ -1,4 +1,8 @@
-import { admittedWakeDestination, boundTaskPublisher } from "./background-task-target.js";
+import {
+  admittedWakeDestination,
+  backgroundWakePreparationError,
+  boundTaskPublisher,
+} from "./background-task-target.js";
 import { getUnexpiredSession } from "../router/sessions.js";
 import { matchesRestoredOwner, restoredRestartEpochs, restartEpochsOwedBy } from "./host-session.js";
 import { completeRuntimeCredentialAttempt } from "./credential-store.js";
@@ -1270,14 +1274,18 @@ export class RuntimeSessionDispatcher {
       },
       // Every attempt rechecks that the name still belongs to the same key and agent (B29).
       publish: async (name, payload, options) => {
-        const current = getUnexpiredSession(sessionKey);
-        if (
-          !current ||
-          current.name !== name ||
-          current.agentId !== ownerAgent ||
-          current.createdAt !== owner.createdAt
-        )
-          throw Object.assign(new Error("Restart task report destination changed"), { mayHaveRun: false });
+        try {
+          const current = getUnexpiredSession(sessionKey);
+          if (
+            !current ||
+            current.name !== name ||
+            current.agentId !== ownerAgent ||
+            current.createdAt !== owner.createdAt
+          )
+            throw new Error("Restart task report destination changed");
+        } catch (cause) {
+          throw backgroundWakePreparationError(cause);
+        }
         await base(name, payload, options);
       },
       ...(this.options.backgroundWakeRetryDelaysMs ? { retryDelaysMs: this.options.backgroundWakeRetryDelaysMs } : {}),

@@ -58,6 +58,12 @@ function notice(id: string) {
   return { _nativeWakeId: id, prompt: "", deliveryBarrier: "after_response", deliveryBarrierSource: "default" };
 }
 
+// Only use before calling the transport. This says nothing about earlier attempts.
+export function backgroundWakePreparationError(cause: unknown) {
+  const message = cause instanceof Error ? cause.message : "Could not prepare background task wake";
+  return Object.assign(new Error(message, { cause }), { mayHaveRun: false });
+}
+
 // One publisher per notice. Pin both generations and the relationship before the first await.
 // The broker transports only a receipt, never authority to choose another session.
 export function boundTaskPublisher(
@@ -92,9 +98,7 @@ export function boundTaskPublisher(
         observed ? now + 18 * 60_000 : null,
       );
     } catch (cause) {
-      // This attempt never reached the transport. An earlier attempt can still be uncertain.
-      const message = cause instanceof Error ? cause.message : "Could not prepare background task wake";
-      throw Object.assign(new Error(message, { cause }), { mayHaveRun: false });
+      throw backgroundWakePreparationError(cause);
     }
     await publish(destination, notice(frozen.id), options);
   };

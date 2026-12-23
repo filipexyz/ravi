@@ -71,7 +71,7 @@ Inspect and dry-run must never create a claim.
 
 ## Returned task reports
 
-Compare the original task start, the restart ACK and the queue admission separately. A report without a session generation cannot be returned by matching its loss time. A consumed receipt can still have a released claim while its notice waits for admission. Check for a changed binding or session expiry before the queue took the notice. A returned claim makes the original start eligible for normal recovery under its own identity. Never replay a delivered claim or infer that an earlier send failed from a later local write error.
+Compare the original task start, the restart ACK and the queue admission separately. A report without a session generation cannot be returned by matching its loss time. A consumed receipt can still have a released claim while its notice waits for admission. Check for a changed binding or session expiry before the queue took the notice. A returned claim makes the original start eligible for normal recovery under its own identity. Check each attempt separately. A failed owner read after reservation or a failed outbox insert precedes transport. Neither rules out an earlier send. Never replay a delivered claim.
 
 ## Development Validation
 

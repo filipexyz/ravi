@@ -69,6 +69,7 @@ import {
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeRecoveryExhaustedAlertInput } from "./runtime-recovery-alert.js";
 import type { PendingRuntimeSessionStart } from "./session-launcher.js";
+import * as sessionsModule from "../router/sessions.js";
 import * as launcherModule from "./session-launcher.js";
 import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 import {
@@ -9648,6 +9649,69 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       });
     },
   );
+
+  it.each([
+    ["read", "insert"],
+    ["insert", "read"],
+    ["read", "read"],
+    ["read", "success"],
+    ["read", "uncertain"],
+    ["uncertain", "read"],
+  ] as const)("N4 owner lookup after the restart claim — %s then %s", async (first, second) => {
+    await withTaskSession("ravi-report-read-", async ({ sessionName }) => {
+      const sessionKey = `agent:main:test:${sessionName}`;
+      const restartEpoch = "lookup";
+      const report = acceptedReport(sessionKey, sessionName, restartEpoch);
+      const steps = [first, second];
+      const attempts: string[] = [];
+      const sent: unknown[] = [];
+      const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+        backgroundWakeRetryDelaysMs: [0],
+        publishBackgroundWake: async (_name, data) => {
+          sent.push(data._nativeWakeId);
+          if (attempts.at(-1) === "uncertain") throw new Error("fixture transport result unknown");
+        },
+      });
+      const lookup = sessionsModule.getUnexpiredSession;
+      const db = getDb();
+      const spy = spyOn(sessionsModule, "getUnexpiredSession").mockImplementation((key, now) => {
+        // Let admission and the claim transaction read the real owner. Fail only after commit.
+        if (key === sessionKey && report().claims.includes("released")) {
+          const step = steps[attempts.length];
+          attempts.push(step);
+          db.exec("DROP TRIGGER IF EXISTS refuse_report_insert");
+          if (step === "read") db.query("SELECT * FROM missing_report_owner_fixture").get();
+          if (step === "insert")
+            db.exec(
+              "CREATE TEMP TRIGGER refuse_report_insert BEFORE INSERT ON native_task_wakes BEGIN SELECT RAISE(ABORT, 'fixture insert refused'); END",
+            );
+        }
+        return lookup(key, now);
+      });
+      try {
+        await dispatcher["releaseDroppedRestart"](sessionName, { sessionKey, restartEpoch });
+      } finally {
+        spy.mockRestore();
+        db.exec("DROP TRIGGER IF EXISTS refuse_report_insert");
+      }
+      expect(attempts).toEqual(steps);
+      const reachedTransport = steps.includes("uncertain") || steps.includes("success");
+      expect(sent).toHaveLength(reachedTransport ? 1 : 0);
+      if (reachedTransport) {
+        expect(report()).toEqual({ claims: ["released"], lost: 1, open: [] });
+        expect(readReportReceipt(sent[0])?.prompt._backgroundTask?.taskIds).toEqual(["returned-task"]);
+      } else {
+        expect(report()).toEqual({ claims: [], lost: 0, open: ["returned-task"] });
+      }
+      const recovery = mock(async () => {});
+      for (const epoch of ["next", "again"])
+        await recoverLostBackgroundTasks(
+          { restartEpoch: epoch, bootStartedAt: Date.now() + 1, reason: "test" },
+          createStoreLostBackgroundTaskDeps(recovery),
+        );
+      expect(recovery).toHaveBeenCalledTimes(reachedTransport ? 0 : 1);
+    });
+  });
 
   // Supply only the broker boundary. The subscriber decodes the opaque receipt,
   // chooses its lane, installs the resolver and retires the payload on ACK.
