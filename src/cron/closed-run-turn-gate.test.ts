@@ -858,6 +858,11 @@ describe("admission follows execution identity through asynchronous boundaries",
       getStreamingSessionCount: () => 0,
       markConsumerReady: () => {},
       handlePrompt: (target, prompt) => dispatcher.handlePrompt(target, prompt),
+      releasedWaitExpiry: {
+        due: (name, prompt) => dispatcher.releasedWaitDue(name, prompt),
+        settle: (name, prompt, key) => dispatcher.settleReleasedWait(name, prompt, key),
+        agentAvailable: (agentId) => dispatcher.releasedAgentAvailable(agentId),
+      },
       startCapacityRetryDelaysMs: delays,
       retainedStartResumeIntervalMs: 0,
     });
@@ -892,7 +897,7 @@ describe("admission follows execution identity through asynchronous boundaries",
   }
 
   it("mixed restart closing in broker planning transfers the contact before ACK, even on redelivery", async () => {
-    const { run, dispatcher, name, contact, dispatch, events, ids } = await mixedContactWake("close-in-plan");
+    const { run, dispatcher, name, contact, dispatch, events, ids, snapshot } = await mixedContactWake("close-in-plan");
     const plan = spyOn(planning, "planRuntimeModelBrokerRoute")
       .mockResolvedValue(undefined)
       .mockImplementationOnce(async () => {
@@ -906,7 +911,21 @@ describe("admission follows execution identity through asynchronous boundaries",
     });
     await dispatch();
     await dispatch();
-    expect(events).toEqual(["accepted", "ack", "ack"]);
+    // A pending slot is not a verified runtime. The second delivery has to retry.
+    expect(events).toEqual(["accepted", "ack", "nak"]);
+    expect(ids()).toEqual([contact.pendingId]);
+    const { bindRestartContact, commitRestartContacts, restartContactConsumed } = await import(
+      "../automation/run-admission.js"
+    );
+    // Inspect a fresh copy. The adapter can retry the very same handed-off object.
+    bindRestartContact(contact, run.childSessionKey, snapshot.restartEpoch);
+    expect(restartContactConsumed(contact, run.childSessionKey)).toBe(false);
+    commitRestartContacts(dispatcher.stashedMessages.get(name)!, run.childSessionKey);
+    expect(restartContactConsumed(contact, run.childSessionKey)).toBe(true);
+    dispatcher.stashedMessages.delete(name);
+    dispatcher.pendingStartSessions.delete(name);
+    await dispatch();
+    expect(events).toEqual(["accepted", "ack", "nak", "ack"]);
     expect(plan.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(starts).toHaveBeenCalledTimes(1);
     const prompt = starts.mock.calls[0]![1];
@@ -916,7 +935,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(prompt.prompt).toContain("saved contact");
     expect(prompt.prompt).not.toContain("obsolete job");
     expect(prompt.prompt).not.toContain("Continue de onde parou");
-    expect(ids()).toEqual([contact.pendingId]);
+    expect(ids()).toEqual([]);
     expect(getChildRun(run.id)?.status).toBe("closed");
   });
 
@@ -2023,27 +2042,31 @@ describe("admission follows execution identity through asynchronous boundaries",
       } else {
         spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: {}, defaultAgent: "missing" });
       }
-      const lane = subscription as unknown as {
-        drainReleased(): void;
-        runInSessionLane(name: string, work: () => Promise<void>): Promise<void>;
-      };
+      const lane = subscription as unknown as { drainReleased(): Promise<void> };
       applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
-      for (let i = 0; i < 2; i++) {
-        lane.drainReleased();
-        await lane.runInSessionLane(name, async () => {});
-      }
+      await lane.drainReleased();
+      await lane.drainReleased();
       const timer = dispatcher.debounceStates.get(name);
       if (timer) clearTimeout(timer.timer);
       expect(timer).toBeUndefined();
       expect(starts).not.toHaveBeenCalled();
       expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(mode === "debounce" ? [contact.pendingId] : []);
-      expect(
+      const held = () =>
         getDb()
           .query(
             "SELECT state FROM work_pause_inputs WHERE session_key=? AND json_extract(payload,'$.savedRestartContact.pendingId')=?",
           )
-          .all(key, contact.pendingId!),
-      ).toEqual([{ state: mode === "debounce" ? "accepted" : "recorded" }]);
+          .all(key, contact.pendingId!);
+      if (mode === "no-agent") {
+        expect(held()).toEqual([{ state: "waiting" }]);
+        spyOn(configStore, "getConfig").mockReturnValue(config);
+        dispatcher.streamingSessions.set(name, live);
+        await lane.drainReleased();
+        await lane.drainReleased();
+        expect(live.pendingMessages.map((m) => m.pendingId)).toEqual([contact.pendingId]);
+        expect(starts).not.toHaveBeenCalled();
+      }
+      expect(held()).toEqual([{ state: mode === "removed" ? "recorded" : "accepted" }]);
       bindRestartContact(contact, key, snapshot.restartEpoch);
       if (mode === "removed") {
         expect(getChildRun(run.id)?.status).toBeUndefined();
