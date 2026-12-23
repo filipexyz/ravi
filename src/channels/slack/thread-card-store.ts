@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { executeWrite } from "../../db/write-retry.js";
 import { getDb } from "../../router/router-db.js";
+import { recordChannelOutboundFinalFailure } from "../outbound-receipts.js";
 import type { SlackThreadLifecycleRecord } from "./thread-lifecycle-store.js";
 
 type Revision = { requestId: string; id: string };
@@ -159,6 +160,25 @@ export function readCardState(requestId: string): string | null {
     card_state: string | null;
   } | null;
   return row?.card_state ?? null;
+}
+
+/**
+ * Stop the sweep and remember why in one transaction. A crash before the consumer releases
+ * the claim must replay the refusal, not turn the stopped edit into a superseded success.
+ * A newer projection can take over during the HTTP call and keeps its own retry deadline.
+ */
+export function refuseInactiveCardEdit(revision: Revision, idempotencyKey: string, error: string): void {
+  executeWrite(
+    getDb(),
+    (db) => {
+      recordChannelOutboundFinalFailure({ idempotencyKey, error });
+      db.query("UPDATE slack_thread_card_updates SET retry_at=NULL WHERE request_id=? AND revision=?").run(
+        revision.requestId,
+        revision.id,
+      );
+    },
+    { label: "thread-card-inactive" },
+  );
 }
 
 /** Slack asked to wait (Retry-After): the revision is not due before then. */

@@ -362,8 +362,13 @@ managed root with the projection it shows, verify it before chat.update,
 serialize edits for that root, honor Retry-After durably per account (a
 restarted runner waits for the same deadline) and re-claim an unconfirmed
 revision with backoff, giving up after 8 claims of it (a redelivered edit job
-is not a claim); an enqueue the outbound refuses keeps that backoff. A wait
-card is claimed by the wait rule without that cap, and the sweep never selects
+is not a claim); an enqueue the outbound refuses keeps that backoff.
+For a managed edit, Slack's `chat.update` error `is_inactive` MUST durably
+fail that outbound key and stop retries of that revision together before ACK.
+After restart neither redelivery nor reconciliation may repeat the edit.
+A newer revision keeps its own deadline. Transient errors remain retryable.
+
+A wait card is claimed by the wait rule without that cap, and the sweep never selects
 or postpones it. The wait rule tries it again only when it was not shown (the
 outbound refused the enqueue or the claim failed); an accepted edit Slack never
 confirms is not re-sent until the wait changes (known gap, follow-up). Due roots come first in a sweep,
