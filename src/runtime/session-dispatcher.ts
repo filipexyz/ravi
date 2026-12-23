@@ -643,7 +643,13 @@ export class RuntimeSessionDispatcher {
     const queue = this.stashedMessages.get(name);
     if (!queue?.length) return false;
     // Publish the filtered queue only after all local writes succeed.
-    const filter = () => queue.filter((atom) => !retainChangedOwner(atom));
+    // A returned report is still reserved after the subscription ACK. Give it
+    // back before generic owner retention can remove the only in-memory copy.
+    const filter = () =>
+      queue.filter((atom) => {
+        if (atom.launchPrompt?._backgroundTask?.originSessionKey && this.invalidHeldWake(name, atom)) return false;
+        return !retainChangedOwner(atom);
+      });
     const kept = queue.length > 1 ? getDb().transaction(filter).immediate() : filter();
     if (kept.length === queue.length) return false;
     if (kept.length) this.stashedMessages.set(name, kept);
@@ -1864,6 +1870,9 @@ export class RuntimeSessionDispatcher {
       // session is unexpired with the same agent, and dropped otherwise.
       const owner = currentQueueOwner(sessionName);
       for (const message of messages) {
+        // Shutdown can see the reassignment before another arrival or queue pull.
+        if (message.launchPrompt?._backgroundTask?.originSessionKey && this.invalidHeldWake(sessionName, message))
+          continue;
         let named = sessionName;
         if (!matchesRestoredOwner(message, owner)) {
           const target = message.restoredFor!;

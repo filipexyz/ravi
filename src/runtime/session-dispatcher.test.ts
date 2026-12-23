@@ -9778,6 +9778,46 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
     }
   }
 
+  for (const route of ["arrival", "snapshot"] as const) {
+    it.each(["generation", "agent"] as const)(
+      `B29 returns the held report before reassignment on ${route} — %s`,
+      async (change) => {
+        await withTaskSession("ravi-reassigned-report-", async ({ sessionName }) => {
+          const sessionKey = `agent:main:test:${sessionName}`;
+          const restartEpoch = "held-report";
+          const report = acceptedReport(sessionKey, sessionName, restartEpoch);
+          const wires: Record<string, unknown>[] = [];
+          const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+            backgroundWakeRetryDelaysMs: [],
+            publishBackgroundWake: async (_name, data) => {
+              wires.push(data);
+            },
+          });
+          await dispatcher["releaseDroppedRestart"](sessionName, { restartEpoch, sessionKey });
+          dispatcher.pendingStartSessions.add(sessionName);
+          expect(await consumeReportWire(dispatcher, sessionName, wires[0]!)).toBe(1);
+          dispatcher.pendingStartSessions.delete(sessionName);
+          expect(dispatcher.stashedMessages.get(sessionName)).toHaveLength(1);
+          expect(report()).toEqual({ claims: ["released"], lost: 1, open: [] });
+          if (change === "agent")
+            getDb().query("UPDATE sessions SET agent_id='other' WHERE session_key=?").run(sessionKey);
+          else getDb().query("UPDATE sessions SET created_at=created_at+1 WHERE session_key=?").run(sessionKey);
+          if (route === "arrival") {
+            dispatcher["reconcileBeforeArrival"](sessionName);
+            expect(dispatcher.stashedMessages.has(sessionName)).toBeFalse();
+          } else {
+            dbUpsertDaemonRestartEpoch({ restartEpoch: "later", reason: "test", createdAt: Date.now() });
+            dispatcher.recordDaemonRestartSnapshot({ restartEpoch: "later", reason: "test" });
+            expect(dbGetDaemonRestartPendingMessages("later", sessionKey)).toHaveLength(0);
+          }
+          expect(report()).toEqual({ claims: [], lost: 0, open: ["returned-task"] });
+          expect(await consumeReportWire(dispatcher, sessionName, wires[0]!)).toBe(0);
+          expect(wires).toHaveLength(1);
+        });
+      },
+    );
+  }
+
   for (const route of ["live", "generator"] as const) {
     it.each(["valid", "generation", "agent", "atExpiry", "pastExpiry"] as const)(
       `B29 rechecks the retained report after subscription ACK before ${route} — %s`,
