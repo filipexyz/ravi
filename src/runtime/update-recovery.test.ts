@@ -737,6 +737,8 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       legacy?: boolean;
       ordinaryAge?: number;
       predecessorStartedAt?: number;
+      /** How long before the boot the fixture task started (default 10 s). */
+      taskAge?: number;
     } = {},
   ) {
     dbCreateAgent({ id: "dev", cwd: state });
@@ -780,7 +782,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         agentId: "dev",
         eventType: "background_task.started",
         eventGroup: "session",
-        timestamp: now - 10000,
+        timestamp: now - (opts.taskAge ?? 10000),
         payloadJson: { taskId: "lost", description: "fixture" },
       });
     const names: string[] = [];
@@ -1470,6 +1472,9 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             getOrCreateSession("agent:dev:test:other", "dev", state, { name: "other" });
             const s = scenario({
               task: true,
+              // CDX-N6 of 0f649a8: T started before the native recovery's hour, so only its attribution to old-0 can
+              // still bring its report back.
+              ...(pausedSibling ? { taskAge: 150 * 60_000 } : {}),
               onPublish: async (name, _id, payload) => {
                 if (name !== sessionName) return;
                 calls.push(payload?._backgroundTask ? "task" : "queue");

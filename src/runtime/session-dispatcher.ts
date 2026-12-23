@@ -624,6 +624,22 @@ export class RuntimeSessionDispatcher {
     }
   }
 
+  /**
+   * The restarts still owed by the inputs this process holds in memory for a session: its stash, its live queue and
+   * its starts deferred behind a task. A boot that drops an expired hold keeps an earlier restart's report while one
+   * of them still owes it, as it does for the snapshot queue and the pause (CDX-B26.3 of 0f649a8, order A).
+   */
+  restartEpochsOwedInMemory(sessionKey: string): string[] {
+    const name = getSession(sessionKey)?.name ?? sessionKey;
+    const live = this.streamingSessions.get(name);
+    const queued = [
+      ...(this.stashedMessages.get(name) ?? []),
+      ...(live && !live.done ? live.pendingMessages : []),
+      ...(this.deferredAfterTaskStarts.get(name) ?? []).flatMap((start) => start.restartMessages ?? []),
+    ];
+    return queued.filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey).flatMap(restartEpochsOwedBy);
+  }
+
   /** The confirmation instant a held input's grace counts from; none for an authenticated review (B28). */
   private graceBase(sessionName: string, message: RuntimeUserMessage): number | undefined {
     if (message.credentialAdmittedAt === undefined) return undefined;

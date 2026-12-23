@@ -86,6 +86,8 @@ export async function recoverDaemonRestart(input: {
   publish: typeof publishPrompt;
   now?: () => number;
   schedule?: (callback: () => Promise<void>, delayMs: number) => void;
+  /** The restarts the dispatcher's in-memory inputs of a session still owe (`restartEpochsOwedInMemory`). */
+  liveRestartEpochsOwed?: (sessionKey: string) => string[];
 }) {
   const publishSessionPrompt = input.publish;
   const predecessorEpoch = input.reason?.updatePredecessorPid
@@ -969,6 +971,7 @@ export async function recoverDaemonRestart(input: {
         },
         now,
         notifyExpiredHolds,
+        liveRestartEpochsOwed: input.liveRestartEpochsOwed,
         isTerminalTaskSession: shouldSkipRestartResumeForTerminalTaskSession,
         resolveSource: resolveRestartResumeSource,
         updateSessionMatches,

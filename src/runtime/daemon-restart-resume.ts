@@ -420,6 +420,8 @@ export interface DaemonRestartSessionEventDeps {
   now?(): number;
   /** Tell each origin chat that its held request expired. Never wakes the session. */
   notifyExpiredHolds?(sessionName: string, expired: RuntimeUserMessage[]): void;
+  /** The restarts the inputs this process already holds in memory for the session still owe (stash, live queue). */
+  liveRestartEpochsOwed?(sessionKey: string): string[];
 }
 
 export const DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY = "crashRecoveryAttemptId";
@@ -814,6 +816,9 @@ async function deliverRestartEventOnce(
       const stillOwed = new Set([
         ...queued.filter((m) => !expired.includes(m)).flatMap(restartEpochsOwedBy),
         ...pausedRestartEpochsOwed(sessionKey),
+        // A released input already back in this process's memory (it waits for a credential again, or runs) owes
+        // them too, though it is neither in the snapshot nor waiting in the pause (CDX-B26.3 of 0f649a8, order A).
+        ...(deps.liveRestartEpochsOwed?.(sessionKey) ?? []),
       ]);
       try {
         reopenRestartReports({

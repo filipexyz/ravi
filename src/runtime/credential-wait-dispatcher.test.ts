@@ -9573,6 +9573,257 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  // CDX-B26.3 of 0f649a8 (Codex), order B: W and S owe E and wait behind independent pauses of K and P. K resumes, the
+  // credential is back, and W runs through the real generator under the new delivery ID its release gives it. When the
+  // provider acknowledges that turn, W's receipt covers E: S expiring later gives nothing back. Without the
+  // acknowledgement (the turn never reached the provider), E goes back once when S expires.
+  for (const provider of ["acknowledged", "unacknowledged"] as const) {
+    it(`a released input the provider took keeps its restart's report from a later sibling expiry — ${provider}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+      const { acknowledgeRestartHandoffs } = await import("./restart-handoff.js");
+      const K = SESSION_KEY;
+      const P = "agent:main:relay-sender";
+      getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "taken-epoch";
+      recordSessionEvent({
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-taken", restartEpoch: E, reason: "reported_by_restart_turn" },
+      });
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 10_000;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const record = (pendingId: string, due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: [E],
+      });
+      const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
+      expect(holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline) })).toBeTrue();
+      expect(
+        holdPausedInput(K, {
+          prompt: "S",
+          source: { ...SOURCE, chatId: "C0RELAY" },
+          _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+          _workOriginal: record("wait-s", deadline + 600_000),
+        }),
+      ).toBeTrue();
+      const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+      applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
+      const drain = async () => {
+        const released: RuntimeLaunchPrompt[] = [];
+        await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+        });
+        return released;
+      };
+      try {
+        const first = await drain();
+        expect(first.map((p) => p.prompt)).toEqual(["W"]);
+        // W runs: the launcher's own atom, a new delivery ID, through the real generator.
+        const atom = createQueuedRuntimeUserMessage(first[0]!);
+        expect(atom.pendingId).not.toBe("wait-w");
+        const session = {
+          sessionKey: K,
+          sessionName: "main",
+          agentId: "main",
+          traceRunId: "taken",
+          currentModel: "sonnet",
+          queryHandle: { provider: "claude" },
+          pendingMessages: [atom],
+          starting: false,
+          done: false,
+          turnActive: false,
+          abortController: new AbortController(),
+          lastActivity: Date.now(),
+        } as unknown as RuntimeHostStreamingSession;
+        dispatcher.streamingSessions.set("main", session);
+        const generator = createRuntimeMessageGenerator({
+          sessionName: "main",
+          session,
+          stashedMessages: dispatcher.stashedMessages,
+          judgeFirstPull: (messages) => dispatcher["readyForTransfer"]("main", messages),
+          traceTurnStart: async () => ({
+            turnId: "taken",
+            startedAt: Date.now(),
+            crashRecoveryAttemptId: "attempt",
+            userPromptSha256: "user",
+            systemPromptSha256: "system",
+            requestBlobSha256: "blob",
+          }),
+        });
+        try {
+          const delivered = await generator.next();
+          expect(delivered.done).toBeFalse();
+          // The provider's first event of the turn, as the host event loop reports it.
+          if (provider === "acknowledged") acknowledgeRestartHandoffs(session);
+        } finally {
+          session.done = true;
+          await generator.return(undefined);
+          dispatcher.streamingSessions.delete("main");
+        }
+        // P resumes after S's deadline: S expires at its release.
+        applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
+        const second = await drain();
+        expect(second.map((p) => p.prompt)).toEqual(["S"]);
+        now = deadline + 600_000;
+        expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(reports).toEqual(provider === "acknowledged" ? [] : [["lost-taken"]]);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // CDX-B26.3 of 0f649a8 (Codex), order A: W waits for a credential in K's stash and is persisted by E2's stop; S, from
+  // P, is released into the new process and waits for a credential there too, so it is neither in E2's queue nor in
+  // the pause. E2's boot drops W past its deadline: E's attribution stays while S, in memory, still owes it, and goes
+  // back once when S expires. Without S in memory (the control), the boot gives E back to native recovery.
+  for (const sibling of ["in memory", "gone"] as const) {
+    it(`a boot keeps an earlier restart's report a released input in memory still owes — ${sibling}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+      const credential = exhaustedClaudeCredential();
+      const K = SESSION_KEY;
+      const P = "agent:main:relay-sender";
+      getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "memory-epoch";
+      recordSessionEvent({
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-memory", restartEpoch: E, reason: "reported_by_restart_turn" },
+      });
+      const attributed = () =>
+        getDb()
+          .query(
+            `SELECT count(*) AS n FROM session_events WHERE session_key=? AND event_type='background_task.lost'
+              AND json_extract(payload_json,'$.restartEpoch')=? AND json_extract(payload_json,'$.reason')='reported_by_restart_turn'`,
+          )
+          .get(K, E) as { n: number };
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 10_000;
+      const reports: unknown[] = [];
+      const options = {
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        runtimeCredentialRecheckMs: 3_600_000,
+        publishBackgroundWake: async (_name: string, data: RuntimeLaunchPrompt) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      };
+      const record = (pendingId: string, due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: [E],
+      });
+      const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
+      expect(holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline) })).toBeTrue();
+      expect(
+        holdPausedInput(K, {
+          prompt: "S",
+          source: { ...SOURCE, chatId: "C0RELAY" },
+          _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+          _workOriginal: record("wait-s", deadline + 600_000),
+        }),
+      ).toBeTrue();
+      const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+      applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
+      const drain = async () => {
+        const released: RuntimeLaunchPrompt[] = [];
+        await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+        });
+        return released;
+      };
+      const before = dispatcherForRecovery(options as never);
+      const after = dispatcherForRecovery(options as never);
+      try {
+        // W leaves the pause, finds no credential and waits in K's stash; E2's stop persists it.
+        const first = await drain();
+        expect(first.map((p) => p.prompt)).toEqual(["W"]);
+        await before.handlePromptImmediate("main", first[0]!);
+        expect(before.stashedMessages.get("main")?.[0]?.credentialHeld).toBeTrue();
+        const e2 = { restartEpoch: "memory-e2", reason: "planned" };
+        dbUpsertDaemonRestartEpoch({ ...e2, createdAt: Date.now() });
+        before.recordDaemonRestartSnapshot({ ...e2, stoppedAt: now });
+        before.shutdownAll();
+        // In the new process, P resumes before the boot judges W: S leaves the pause and waits for a credential.
+        applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
+        const second = await drain();
+        expect(second.map((p) => p.prompt)).toEqual(["S"]);
+        if (sibling === "in memory") {
+          await after.handlePromptImmediate("main", second[0]!);
+          const waiting = after.stashedMessages.get("main") ?? [];
+          expect(waiting).toHaveLength(1);
+          expect(waiting[0]!.credentialHeld).toBeTrue();
+        }
+        // E2's boot, past W's deadline.
+        now = deadline + 1;
+        await deliverDaemonRestartSessionEvent(
+          {
+            sessionName: "main",
+            sessionKey: K,
+            kind: "active",
+            restartEpoch: e2.restartEpoch,
+            reason: "planned",
+            snapshot: dbGetDaemonRestartSessionSnapshot(e2.restartEpoch, K)!,
+          },
+          {
+            hasDelivery: dbHasDaemonRestartResumeDelivery,
+            markDelivered: dbMarkDaemonRestartResumeDelivered,
+            isTerminalTaskSession: () => false,
+            resolveSource: () => undefined,
+            publish: async () => {},
+            now: () => now,
+            liveRestartEpochsOwed: (key) => after.restartEpochsOwedInMemory(key),
+          },
+        );
+        if (sibling === "gone") {
+          // Nothing owes E any more: the boot gives its report back to native recovery.
+          expect(attributed().n).toBe(0);
+          return;
+        }
+        expect(attributed().n).toBe(1);
+        // S expires in the new process: E's report goes back once.
+        now = deadline + 600_000;
+        await after.credentialWaiter.check("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await after.credentialWaiter.check("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(reports).toEqual([["lost-memory"]]);
+      } finally {
+        before.shutdownAll();
+        after.shutdownAll();
+        resetRuntimeCredentialHealth(credential);
+      }
+    });
+  }
+
   // B25 of cddd9ab (Codex): E1's start is confirmed at C1, paused and released, so the launcher's atom carries C1.
   // E2 stops the daemon before that start's first pull and persists the queue. If a pause takes E2's resume before E2
   // confirms, the released wait has no confirmation of its own: C1 gives no grace. If E2 confirms at C2 first, the
@@ -13892,6 +14143,22 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "  if (held?.credentialAdmittedAt !== undefined && !held.credentialAdmittedIn) {\n",
         "a paused record keeps its start confirmation only in the process after a restart",
         "toBeTrue",
+      ],
+      [
+        "cdx-b26-3-order-b",
+        "delivery-queue",
+        "          registerRestartHandoff(session.sessionKey, message.pendingId, epoch);\n",
+        "          void epoch;\n",
+        "a released input the provider took keeps its restart's report from a later sibling expiry — acknowledged",
+        "toEqual",
+      ],
+      [
+        "cdx-b26-3-order-a",
+        "daemon-restart-resume",
+        "        ...(deps.liveRestartEpochsOwed?.(sessionKey) ?? []),\n",
+        "",
+        "a boot keeps an earlier restart's report a released input in memory still owes — in memory",
+        "toBe",
       ],
       [
         "cdx-b26-3-boot",

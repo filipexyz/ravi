@@ -901,6 +901,7 @@ export async function startDaemon() {
         reason: await consumeRestartIntent(RESTART_REASON_FILE, () => readRestartReasonInfo({ consume: true })),
         bootEpoch: bot?.crashRecoveryBootEpoch ?? null,
         publish: publishSessionPrompt,
+        liveRestartEpochsOwed: (sessionKey) => bot?.restartEpochsOwedInMemory(sessionKey) ?? [],
       });
     })
     .catch((err) => {
