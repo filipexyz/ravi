@@ -8667,7 +8667,15 @@ describe("recovery admission under contention", () => {
               (e) => e.eventType === "dispatch.broker_abandonment_failed",
             );
             expect(reports.map((e) => e.payloadJson)).toEqual(
-              scenario === "replan" ? [] : [{ failureKind: "provider_resolution_failed" }],
+              scenario === "replan"
+                ? []
+                : [
+                    expect.objectContaining({
+                      reason: "provider_resolution_failed",
+                      cause: "feedback unavailable (503)",
+                      context: { operation: "report abandoned plan" },
+                    }),
+                  ],
             );
             if (generic) {
               const deferred = capacity === "deferred";

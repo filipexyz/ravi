@@ -79,16 +79,17 @@ async function reportAbandonedPlan(claim: ClaimedRuntimeModelBrokerPlan, failure
   try {
     await abandonClaimedRuntimeModelBrokerPlan(claim, failureKind);
   } catch (feedbackError) {
+    const diagnostic = errorDiagnostic(feedbackError, { operation: "report abandoned plan" });
     recordRuntimeTraceEvent({
       sessionKey: claim.plan.sessionKey,
       eventGroup: "dispatch",
       eventType: "dispatch.broker_abandonment_failed",
       status: "failed",
-      payloadJson: { failureKind },
+      payloadJson: { reason: failureKind, ...diagnostic },
     });
     log.warn("Failed to report abandoned model-broker plan", {
       attemptRef: logRef(claim.plan.lease.attemptId),
-      ...errorDiagnostic(feedbackError, { operation: "report abandoned plan" }),
+      ...diagnostic,
     });
   }
 }
