@@ -9652,7 +9652,7 @@ describe("recovery admission under contention", () => {
       }
       const rows = (): unknown[][] =>
         db
-          .query(`SELECT receipt,state,admitted,queue_binding,json_extract(payload,'$.pendingId'),
+          .query(`SELECT receipt,state,admitted,queue_binding,retained_pending_id,json_extract(payload,'$.pendingId'),
           json_extract(payload,'$._workOriginal.agentId'),json_extract(payload,'$._workOriginal.queuedAt')
           FROM work_pause_inputs ORDER BY rowid`)
           .values();
@@ -9662,9 +9662,9 @@ describe("recovery admission under contention", () => {
       const left = JSON.stringify({ owner, pendingId: "left" });
       const right = JSON.stringify({ owner, pendingId: "right" });
       expect(original).toEqual([
-        [ids[0], "waiting", 1, left, null, "main", first],
-        [ids[1], "waiting", 1, right, null, "main", first + 1],
-        [ids[2], "waiting", 0, null, null, "main", first],
+        [ids[0], "waiting", 1, left, null, null, "main", first],
+        [ids[1], "waiting", 1, right, null, null, "main", first + 1],
+        [ids[2], "waiting", 0, null, null, null, "main", first],
       ]);
       expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
       const assign = (agent: string) =>
@@ -9720,8 +9720,8 @@ describe("recovery admission under contention", () => {
       expect(switched).toBe(change === "after claim");
       expect(seen).toEqual([]);
       const retained = [
-        [ids[0], "recorded", 0, null, "left", null, null],
-        [ids[1], "recorded", 0, null, "right", null, null],
+        [ids[0], "recorded", 0, null, "left", "left", null, null],
+        [ids[1], "recorded", 0, null, "right", "right", null, null],
       ];
       expect(rows()).toEqual([...retained, original[2]]);
       expect(notices()).toHaveLength(2);
@@ -9729,7 +9729,7 @@ describe("recovery admission under contention", () => {
       await drain();
       await drain();
       expect(seen).toEqual([["ordinary", first]]);
-      expect(rows()).toEqual([...retained, [ids[2], "accepted", 0, null, null, "main", first]]);
+      expect(rows()).toEqual([...retained, [ids[2], "accepted", 0, null, null, null, "main", first]]);
       expect(notices()).toHaveLength(2);
     });
   }
@@ -16493,8 +16493,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "work-pause",
         "if (changed && retainReleasedInput(prompt)) return false;",
         "",
-        "REV-B2 claim fences changed owners and never notifies for recovery context",
-        "toHaveBeenCalled",
+        "B24/B25 pause distinguishes bound parts from ordinary input — before claim",
+        "toEqual",
       ],
       [
         "live-handoff",
