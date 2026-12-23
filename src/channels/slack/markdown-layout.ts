@@ -243,17 +243,24 @@ export function renderSlackMrkdwnParts(markdown: string, options: { readonly con
   let size = 0;
   const flush = () => {
     if (current.length === 0) return;
-    const joined = current.join("\n\n");
-    const text = (options.converted ? joined : markdownToSlackMrkdwn(joined)).trim();
+    const text = current.join("\n\n").trim();
     if (text) parts.push(text);
     current = [];
     size = 0;
   };
-  for (const unit of fitUnits(splitSlackMarkdownUnits(markdown), SLACK_MRKDWN_PART_LIMIT)) {
+  // Measure the wire representation: escaping can grow a line, and a
+  // Markdown link must become one Slack token before we choose a cut.
+  const units = splitSlackMarkdownUnits(markdown).map(
+    (unit): SlackMarkdownUnit =>
+      options.converted || unit.kind === "fence"
+        ? unit
+        : { kind: "markdown", text: markdownToSlackMrkdwn(unit.text), heading: false },
+  );
+  for (const unit of fitUnits(units, SLACK_MRKDWN_PART_LIMIT)) {
     const added = unit.text.length + (size > 0 ? 2 : 0);
     if (size > 0 && size + added > SLACK_MRKDWN_PART_LIMIT) flush();
     current.push(unit.text);
-    size += added;
+    size += unit.text.length + (current.length > 1 ? 2 : 0);
   }
   flush();
   return parts;
@@ -389,8 +396,29 @@ function packLines(lines: readonly string[], limit: number): string[][] {
 
 function chunkString(value: string, size: number): string[] {
   const chunks: string[] = [];
-  const symbols = Array.from(value);
-  for (let index = 0; index < symbols.length; index += size) chunks.push(symbols.slice(index, index + size).join(""));
+  // Both packers budget UTF-16 units. Walk links once, moving a cut
+  // back only when the whole token can fit in a fresh part.
+  const links = value.matchAll(
+    /!?\[[^[\]]*\]\(\s*<?https?:\/\/[^\s)>]+>?\s*\)|<https?:\/\/[^<>\s|]+(?:\|[^<>]*)?>|https?:\/\/[^\s<>]+/gi,
+  );
+  let link = links.next();
+  for (let start = 0; start < value.length; ) {
+    let end = Math.min(start + size, value.length);
+    while (!link.done && link.value.index < end) {
+      const { index, 0: token } = link.value;
+      if (index > start && index + token.length > end && token.length <= size) {
+        end = index;
+        break;
+      }
+      link = links.next();
+    }
+    // Never separate the two halves of an astral character.
+    if (end < value.length && /[\uD800-\uDBFF]/.test(value.charAt(end - 1))) {
+      end += end - start === 1 ? 1 : -1;
+    }
+    chunks.push(value.slice(start, end));
+    start = end;
+  }
   return chunks;
 }
 

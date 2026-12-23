@@ -190,6 +190,59 @@ describe("daemon restart delivery ledger", () => {
     expect(dbGetDaemonRestartResumeDelivery("epoch-empty", "agent:main:main")).toBeNull();
   });
 
+  it("migrates paused restart inputs without inventing an owner and preserves new bindings on reopen", () => {
+    if (!stateDir) throw new Error("missing isolated state dir");
+    const legacy = openStateDatabase(join(stateDir, "ravi.db"));
+    try {
+      prepareThreadFence(legacy);
+      legacy.exec(`
+        CREATE TABLE work_pause_inputs (
+          receipt TEXT PRIMARY KEY, pause_id TEXT, session_key TEXT NOT NULL,
+          session_created_at INTEGER, payload TEXT NOT NULL, admitted INTEGER NOT NULL, state TEXT NOT NULL
+        );
+        INSERT INTO work_pause_inputs VALUES ('old', NULL, 'session', 42, '{"prompt":"old"}', 1, 'waiting');
+      `);
+    } finally {
+      legacy.close();
+    }
+
+    const binding = JSON.stringify({
+      owner: { sessionKey: "session", createdAt: 42, agentId: "configured", executorId: "fallback" },
+      pendingId: "original",
+    });
+    getDb()
+      .query(`INSERT INTO work_pause_inputs
+      (receipt, session_key, session_created_at, payload, admitted, state, queue_binding)
+      VALUES ('new', 'session', 42, '{"prompt":"new"}', 1, 'waiting', ?)`)
+      .run(binding);
+    closeRouterDb();
+    expect(
+      getDb()
+        .query(`SELECT receipt, session_created_at, payload, admitted, state, queue_binding, retained_pending_id
+      FROM work_pause_inputs ORDER BY rowid`)
+        .all(),
+    ).toEqual([
+      {
+        receipt: "old",
+        session_created_at: 42,
+        payload: '{"prompt":"old"}',
+        admitted: 1,
+        state: "waiting",
+        retained_pending_id: null,
+        queue_binding: null,
+      },
+      {
+        receipt: "new",
+        session_created_at: 42,
+        payload: '{"prompt":"new"}',
+        admitted: 1,
+        state: "waiting",
+        retained_pending_id: null,
+        queue_binding: binding,
+      },
+    ]);
+  });
+
   it("upgrades the pause ledger without inferring a run from old payloads or clearing host evidence on reopen", () => {
     if (!stateDir) throw new Error("missing isolated state dir");
     const legacy = openStateDatabase(join(stateDir, "ravi.db"));

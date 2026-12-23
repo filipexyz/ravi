@@ -46,6 +46,8 @@ import {
   type ReleasedWaitExpiry,
   holdPausedInput,
   sessionKeyForWork,
+  recoverReassignedInputs,
+  retainReleasedInput,
   workInputRecorded,
 } from "./work-pause.js";
 import { consumeWorkControl } from "./work-control.js";
@@ -63,6 +65,7 @@ import { logger } from "../utils/logger.js";
 import {
   bootstrapBinding,
   recoveryTarget,
+  releasedInput,
   heldNoteId,
   isThreadAttentionPrompt,
   isBoundToSessionName,
@@ -361,6 +364,7 @@ export class RuntimePromptSubscription {
   }
 
   recoverPendingRestarts(): void {
+    recoverReassignedInputs();
     for (const [epoch, key, ...scope] of loadRestartTransfers()) {
       const identity = JSON.stringify([epoch, key, ...scope]);
       if (!this.pendingRestarts.has(identity))
@@ -431,9 +435,11 @@ export class RuntimePromptSubscription {
     return drainReleasedWork(
       async (name, prompt, admitted, sessionKey, createdAt) => {
         // This queue owns the next retry. Never wait out live intake backoff.
-        const run = (accepted: RuntimeLaunchPrompt) =>
-          this.options.handlePrompt(name, {
+        const run = async (accepted: RuntimeLaunchPrompt) => {
+          if (retainReleasedInput(prompt)) return;
+          await this.options.handlePrompt(name, {
             ...accepted,
+            ...(prompt[releasedInput] && { [releasedInput]: prompt[releasedInput] }),
             ...(prompt._workRetry ? { _workRetry: prompt._workRetry } : {}),
             // The claim checked the agent, but admission awaits before the start: every start check refuses
             // another agent too, and the input waits for its own one (B24, SEG-N1 of 80a90e0).
@@ -443,6 +449,7 @@ export class RuntimePromptSubscription {
               ...(prompt._workOriginal?.agentId ? { agentId: prompt._workOriginal.agentId } : {}),
             },
           });
+        };
         if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
         else if (admitted) await run(prompt);
         else await this.admitAndRun(name, prompt, run);

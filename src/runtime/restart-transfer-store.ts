@@ -15,7 +15,10 @@ function filename(identity: string) {
 }
 
 export function saveRestartTransfer(identity: string): void {
-  const dir = directory();
+  savePrivateTransfer(directory(), identity);
+}
+
+function savePrivateTransfer(dir: string, identity: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const temp = join(dir, randomUUID() + ".tmp");
   try {
@@ -32,16 +35,9 @@ export function removeRestartTransfer(identity: string): void {
 
 export function loadRestartTransfers(): [string, string, ...string[]][] {
   const dir = directory();
-  let files: string[];
-  try {
-    files = readdirSync(dir);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
+  const files = transferFiles(dir);
   const transfers: [string, string, ...string[]][] = [];
   for (const file of files) {
-    if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
     const identity = readFileSync(join(dir, file), "utf8");
     const pair: unknown = JSON.parse(identity);
     if (
@@ -55,4 +51,36 @@ export function loadRestartTransfers(): [string, string, ...string[]][] {
     transfers.push([pair[0], pair[1], ...pair.slice(2)]);
   }
   return transfers;
+}
+
+// Keep failed local retention separate from executable restart pointers.
+// Only the minimal record is ever written here, never a launch envelope.
+function transferFiles(dir: string): string[] {
+  let files: string[];
+  try {
+    files = readdirSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return files.filter((file) => /^[a-f0-9]{64}\.json$/.test(file));
+}
+
+function retentionDirectory() {
+  return join(getRaviStateDir(), "pending-agent-change-records");
+}
+
+export function savePendingRetention(record: string): void {
+  savePrivateTransfer(retentionDirectory(), record);
+}
+
+export function recoverPendingRetention(commit: (record: string) => void): void {
+  const dir = retentionDirectory();
+  for (const file of transferFiles(dir)) {
+    const path = join(dir, file);
+    const record = readFileSync(path, "utf8");
+    if (filename(record) !== file) throw new Error("Invalid pending agent change record");
+    commit(record);
+    rmSync(path, { force: true });
+  }
 }

@@ -253,6 +253,14 @@ export interface RestartContact {
 
 /** Host-only. A recovered input may run only in the generation recorded before buffering. */
 export const recoveryTarget = Symbol("recoveryTarget");
+/** The pause reader and host snapshot clones restore this binding. Transport JSON cannot supply the symbol. */
+export const releasedInput = Symbol("releasedInput");
+export type ReleasedInput = {
+  recoveryNotice?: true;
+  owner: { sessionKey: string; createdAt: number; agentId: string; executorId: string };
+  pendingId: string;
+  receipt: string;
+};
 /** Kept off the wire. Validate the original envelope, before host decoration. */
 export const bootstrapBinding = Symbol("bootstrapBinding");
 
@@ -288,6 +296,7 @@ export interface PromptMessage {
    * deadline passes outside the start's grace (B25 of b3b94e5). Local only, never serialized.
    */
   [recoveryTarget]?: { sessionKey: string; createdAt: number; agentId?: string; expired?: () => boolean };
+  [releasedInput]?: ReleasedInput;
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
   [heldCommands]?: RaviCommandPromptMetadata[];

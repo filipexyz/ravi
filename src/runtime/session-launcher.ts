@@ -10,6 +10,7 @@ import {
   sessionKeyForWork,
   isReleasedContact,
   ReleasedContactRejected,
+  retainReleasedInput,
 } from "./work-pause.js";
 import { runWithContext } from "../cli/context.js";
 import { saveMessage } from "../db.js";
@@ -51,6 +52,7 @@ import {
   takeOwnedStash,
   type RuntimeQueueOwner,
   createPendingRuntimeHandle,
+  bindQueueOwner,
   resolveRuntimeToolEffectFence,
   type RuntimeHostStreamingSession,
   type RuntimeUserMessage,
@@ -307,6 +309,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const runId = createSessionTraceRunId();
   const resumeStashedMessages = prompt._resumeStashedMessages === true;
 
+  if (retainReleasedInput(prompt)) return;
   const rejectReleasedContact = () => {
     if (isReleasedContact(prompt)) throw new ReleasedContactRejected("Contact admission refused during launch");
   };
@@ -501,6 +504,8 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     resumeStashedMessages || options.restartMessages ? undefined : createQueuedRuntimeUserMessage(prompt);
   const streamingSession: RuntimeHostStreamingSession = {
     sessionKey: dbSessionKey,
+    sessionCreatedAt: session.createdAt,
+    sessionAgentId: session.agentId,
     agentId: agent.id,
     queryHandle: createPendingRuntimeHandle(runtimeProviderId),
     runtimeProviderConfigRevision: session.runtimeProviderConfigRevision ?? 0,
@@ -529,10 +534,11 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     traceRunId: runId,
     toolEffectFence: resolveRuntimeToolEffectFence(runtimeProviderId, runtimeCapabilities.tools.permissionMode),
   };
+  bindQueueOwner(streamingSession, streamingSession.pendingMessages);
   const ownsDestination = () => {
     if (streamingSessions.get(sessionName) !== streamingSession) return false;
     const owner = getUnexpiredSession(dbSessionKey);
-    if (!owner || owner.agentId !== agent.id || (owner.name ?? owner.sessionKey) !== sessionName) return false;
+    if (!owner || owner.agentId !== session.agentId || (owner.name ?? owner.sessionKey) !== sessionName) return false;
     const named = getSessionByName(sessionName);
     return (
       (!named || named.sessionKey === dbSessionKey) &&
@@ -662,6 +668,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     if (
       staleRun ||
       staleTask ||
+      retainReleasedInput(prompt) ||
       (launchAtom
         ? holdPausedAtom(dbSessionKey, launchAtom)
         : options.holdPausedRecovery?.(dbSessionKey) || holdPausedInput(dbSessionKey, prompt, { admitted: true }))
@@ -822,7 +829,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
       current && isRuntimeCredentialUnavailableError(err)
         ? holdStartForRuntimeCredential(options, streamingSession.pendingMessages.splice(0), err.selection, {
             sessionKey: dbSessionKey,
-            agentId: agent.id,
+            agentId: session.agentId,
           })
         : undefined;
 
@@ -905,7 +912,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     // Only the originals which this start actually holds can claim a queue notice.
     if (credentialHold?.held || resumeStashedMessages) {
       // Another owner's held atoms never claim this start's notice.
-      const owner = { sessionKey: dbSessionKey, agentId: agent.id };
+      const owner = { sessionKey: dbSessionKey, agentId: session.agentId };
       for (const message of alreadyStashed)
         if (message.launchPrompt && matchesRestoredOwner(message, owner)) candidates.push(message.launchPrompt);
     }

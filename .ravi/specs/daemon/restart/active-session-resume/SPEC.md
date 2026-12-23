@@ -80,6 +80,20 @@ A session MUST NOT be eligible when all of the following are true:
 
 ## Stop Snapshot Requirements
 
+The host MUST bind the session key, creation time and persisted agent at launch, separately from the actual executor. A missing agent in configuration can leave a session running on its default executor. If the persisted identity and that fallback are unchanged, the handle remains eligible. A missing binding, deleted owner or different generation MUST exclude the handle before aggregation. Record only the reason and queue count in the diagnostic. An agent change MUST NOT carry over the old turn, caller, context or authority. A recycled name MUST NOT inherit its source, caller, pending work or continuation. After a rename within the same generation, only independently bound, movable inputs may follow the original key. Only the handle registered under the current name may supply live turn metadata.
+
+Live retirement and restart capture MUST use the same rule on agent change. A key and generation identify the session. They grant no authority to transfer an input. Never transfer the old turn, caller context, approvals, notes or reply target. An input already handed off, replayed or committed MUST NOT run again. Classify folded parts independently within an unattempted group. Retain a proven unsent preparation even if its client ID has already been allocated.
+
+The snapshot, restart destination and publication reservation MUST name the persisted session agent. A fallback executor identifies the running handle only. The host MUST compare restored queue targets with the persisted agent and revalidate the separate executor binding before publication and on consumption. Routing a wake to an unavailable agent MUST NOT authorize a new fallback launch. A change of default executor while that agent is absent still requires retention.
+
+The queue belongs to the persisted agent and executor at launch. Check that binding on live retirement, before building or pulling a stash, when saving it, before publishing a restart event and again on restore. If the executor changes after publication, consume the wake without replaying the previous turn or storing its envelope during a pause. Reverting configuration MUST NOT reopen an epoch already retained. A change of agent MUST leave only a local, non-executable record for each unsent input under its original owner. This applies even to a previously admitted task. Neither a pause release, a second boot nor a matching new admission may promote the old record. A new request goes through ordinary authorization with its own receipt, even when its text is identical.
+
+Every host that copies queued work after a provider change, event-loop closure or provider recovery MUST preserve the launch binding on the carrier and each part. Recovery notices follow the same binding and never count as a sender's request. A late delivery to a free former name cannot retire the original handle.
+
+When a paused boot or an already published wake transfers these inputs, store each pending ID and its launch binding separately from the transport envelope. Check that binding inside the claim transaction and again before delivery. On change, convert the same receipt into one non-executable record and notify the original owner once. Releasing again, restarting or reverting configuration MUST NOT make it runnable. With a stable binding, deliver each owed input once. These checks cover work transferred from a runtime queue or snapshot. An ordinary intake paused before a launch has no launch binding.
+
+Keep the pending ID, original session key, creation time, owner and request text without the runtime preamble. Store each receipt once with a content-free local inbox notice for the original owner. On write failure the live owner MUST keep the queue. During shutdown preserve the minimal records in private local storage, finish unrelated snapshots and surface the error. At boot commit each record and notice before removing its recovery copy. Recovery MUST NOT invoke a launcher. Report failure of both stores as a loss of durability.
+
 Before or during shutdown, Ravi SHOULD persist a best-effort runtime activity snapshot for live sessions. The snapshot SHOULD include:
 
 - session key and canonical session name.
@@ -102,7 +116,10 @@ Expired work MUST report capacity exhaustion without another provider call.
 Abort, supersession, effects, or mismatched cohort identity invalidate the live
 checkpoint; unrelated queued successors keep their own order and authority.
 Once that snapshot write succeeds, daemon shutdown MUST leave the saved logical
-channel request open for its resumed attempt. This handoff exception MUST NOT
+channel request open for its resumed attempt. Only acknowledge the handle that
+contributed the complete scheduled cohort, including after a rename. A different
+handle under the current name MUST NOT receive this acknowledgment, even if it
+shares the same key. This handoff exception MUST NOT
 apply to explicit abort/supersession or to an unsaved retry; its retiring runtime
 must detach the saved binding before asynchronous credential cleanup can fail.
 
