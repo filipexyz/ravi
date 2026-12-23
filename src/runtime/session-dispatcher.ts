@@ -68,6 +68,7 @@ import {
   sessionKeyForWork,
   isWorkPaused,
   pausedRestartEpochsOwed,
+  releasedRestartEpochsInFlight,
 } from "./work-pause.js";
 import { terminalizePendingChannelMessages } from "./pending-channel-turns.js";
 import { saveMessage } from "../db.js";
@@ -1147,6 +1148,11 @@ export class RuntimeSessionDispatcher {
     if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;
     // So does an input deferred behind a task of the session, as at the boot (CDX-B26.3 of 91e182e).
     if (this.deferredRestartEpochsOwed(sessionKey, judged).includes(restart.restartEpoch)) return;
+    // And so does a released input this process is still handing over from the pause, as at the boot (N1 of 76d6111).
+    if (
+      releasedRestartEpochsInFlight(sessionKey, new Set(judged.flatMap(restartInputIds))).includes(restart.restartEpoch)
+    )
+      return;
     // Checked here, right before the claim: an earlier await may have let the name
     // move to another owner. Only the current, unexpired owner of the same key and
     // agent gets the report back; otherwise nothing is claimed (security N1).
@@ -2235,14 +2241,21 @@ export class RuntimeSessionDispatcher {
         // A released credential wait whose deadline passed while the task ran (or while this start was prepared) is
         // settled here, the queue that owns it: never started, its origin told once, its owed restarts given back, and
         // the next deferred input goes on (B25 of 52cfd84, Codex). An active pause still holds it.
-        const settleDue = () =>
-          !restartMessages &&
-          !isWorkPaused(sessionKeyForWork(sessionName)) &&
-          this.settleReleasedWait(sessionName, prompt, prompt[recoveryTarget]?.sessionKey);
-        // The start being settled leaves the queue first: it never owes its own restarts at its give-back.
-        queued.shift();
+        // The start being settled leaves the queue first, on every path that settles it: it never owes its own restarts
+        // at its give-back (B1 of 76d6111). It goes back to the head of the queue unless it was settled, also when the
+        // settling throws (N2 of 76d6111).
+        const settleDue = () => {
+          if (restartMessages || isWorkPaused(sessionKeyForWork(sessionName))) return false;
+          queued.shift();
+          let settled = false;
+          try {
+            settled = this.settleReleasedWait(sessionName, prompt, prompt[recoveryTarget]?.sessionKey);
+          } finally {
+            if (!settled) queued.unshift(start);
+          }
+          return settled;
+        };
         if (settleDue()) continue;
-        queued.unshift(start);
         try {
           if (!restartMessages && (!live || live.done)) await this.startStreamingSession(sessionName, prompt);
           // Share live routing and the cold start's pre-admission rollback.
@@ -2253,10 +2266,8 @@ export class RuntimeSessionDispatcher {
             this.deferredAfterTaskStarts.get(sessionName) === queued &&
             queued[0] === start &&
             settleDue()
-          ) {
-            queued.shift();
+          )
             continue;
-          }
           if (
             error instanceof RuntimeStartCapacityError ||
             this.pendingStartSessions.has(sessionName) ||

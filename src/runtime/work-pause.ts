@@ -726,12 +726,16 @@ export function pausedRestartEpochsOwed(sessionKey: string): string[] {
 
 /** Released inputs this process claimed from the pause and is handing to its start (admission included): no longer
  * waiting in the pause and not yet in the dispatcher's memory. Per session key, the restarts each one owes. */
-const releasesInFlight = new Map<string, Map<object, string[]>>();
+const releasesInFlight = new Map<string, Map<object, { pendingId?: string; epochs: string[] }>>();
 
 /** The restarts owed by released inputs this process is still handing over from the pause (N1 of 91e182e): the boot
- * counts them with the pause and the dispatcher's memory, so the move between the two never drops a report. */
-export function releasedRestartEpochsInFlight(sessionKey: string): string[] {
-  return [...(releasesInFlight.get(sessionKey)?.values() ?? [])].flat();
+ * and the dispatcher's give-back count them with the pause and the dispatcher's memory, so the move between the two
+ * never drops a report. An input being given back never counts for itself: it is skipped by its wait's pending ID
+ * (N1 of 76d6111). */
+export function releasedRestartEpochsInFlight(sessionKey: string, judged: ReadonlySet<string> = new Set()): string[] {
+  return [...(releasesInFlight.get(sessionKey)?.values() ?? [])].flatMap((release) =>
+    release.pendingId && judged.has(release.pendingId) ? [] : release.epochs,
+  );
 }
 
 /**
@@ -878,8 +882,13 @@ export async function drainReleasedWork(
       const token = {};
       const owed = prompt._workOriginal?.restartEpochs ?? [];
       if (owed.length) {
-        const inFlight = releasesInFlight.get(row.session_key) ?? new Map<object, string[]>();
-        releasesInFlight.set(row.session_key, inFlight.set(token, [...owed]));
+        const inFlight =
+          releasesInFlight.get(row.session_key) ?? new Map<object, { pendingId?: string; epochs: string[] }>();
+        const pendingId = prompt._workOriginal?.pendingId;
+        releasesInFlight.set(
+          row.session_key,
+          inFlight.set(token, { ...(pendingId ? { pendingId } : {}), epochs: [...owed] }),
+        );
       }
       try {
         await run(name, prompt, !!row.admitted, row.session_key, row.session_created_at);

@@ -9877,6 +9877,219 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  // N1 of 76d6111 (Sonnet): the dispatcher's give-back counts a released input this process is still handing over from
+  // the pause, as the boot does. `sibling`: W waits in the stash for a credential while S, which owes the same restart,
+  // is claimed and held in its handover; W expires on the dispatcher's timer and nothing goes back. `self`: S itself is
+  // settled while it is handed over, and its restart goes back once. `none` is the control: W expires with nothing in
+  // flight and its restart goes back once.
+  for (const variant of ["sibling", "self", "none"] as const) {
+    it(`a released input in its handover keeps a sibling's restart report on the dispatcher's give-back — ${variant}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+      const credential = exhaustedClaudeCredential();
+      const K = SESSION_KEY;
+      getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      const E = "flight-epoch";
+      recordSessionEvent({
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-flight", restartEpoch: E, reason: "reported_by_restart_turn" },
+      });
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 10_000;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        runtimeCredentialRecheckMs: 3_600_000,
+        publishBackgroundWake: async (_name: string, data: RuntimeLaunchPrompt) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      } as never);
+      const record = (pendingId: string, due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: [E],
+      });
+      const pause = applyWorkControl(K, "owner", "hold-k", "!pause");
+      if (variant !== "self")
+        expect(
+          holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline) }),
+        ).toBeTrue();
+      if (variant !== "none")
+        expect(
+          holdPausedInput(K, {
+            prompt: "S",
+            source: { ...SOURCE, chatId: "C0FLIGHT" },
+            _workOriginal: record("wait-s", deadline + 600_000),
+          }),
+        ).toBeTrue();
+      applyWorkControl(K, "owner", "resume-k", `!resume ${pause.id}`);
+      const gate = Promise.withResolvers<void>();
+      const handing = Promise.withResolvers<RuntimeLaunchPrompt>();
+      const draining = drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+        const bound = { ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } } as RuntimeLaunchPrompt;
+        if (prompt.prompt === "W") {
+          // W finds no credential and waits in the stash.
+          await dispatcher.handlePromptImmediate("main", bound);
+          if (variant === "none") handing.resolve(bound);
+          return;
+        }
+        // S is claimed and held in its handover (its start waits for admission).
+        handing.resolve(bound);
+        await gate.promise;
+      });
+      try {
+        const s = await handing.promise;
+        if (variant === "self") {
+          // S itself is due during its handover: settled, and its restart goes back once.
+          now = deadline + 600_000;
+          expect(dispatcher.settleReleasedWait("main", s, K)).toBeTrue();
+        } else {
+          expect(dispatcher.stashedMessages.get("main")?.[0]?.credentialHeld).toBeTrue();
+          // W expires on the dispatcher's own timer.
+          now = deadline + 1;
+          await dispatcher.credentialWaiter.check("main");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(reports).toEqual(variant === "sibling" ? [] : [["lost-flight"]]);
+      } finally {
+        gate.resolve();
+        await draining;
+        dispatcher.shutdownAll();
+        resetRuntimeCredentialHealth(credential);
+      }
+    });
+  }
+
+  // B1 of 76d6111 (Sonnet) = CDX-B26.3 of 76d6111 (Codex): a released wait deferred behind a task, whose deadline passes
+  // while its own start is prepared, is settled by the deferred queue's catch. The restart it owes goes back exactly once
+  // over two passes: the start being settled never owes its own restarts, on either of the queue's two decisions. The
+  // valid input deferred behind it starts. `beforeRelease` is due before any start (the first decision). `siblingOwes`
+  // and `receipt` are controls that give nothing back: another paused input still owes the restart, or the provider
+  // took one of its inputs. N2 of 76d6111 (Sonnet): `settleThrows` makes the first settling throw, and the queue keeps
+  // its head and its suffix for the next release.
+  for (const at of ["duringStart", "beforeRelease", "settleThrows", "siblingOwes", "receipt"] as const) {
+    it(`a released wait settled by the deferred queue gives back the restart it owes — ${at}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { RecoveryTargetChanged } = await import("./start-admission.js");
+      const { holdPausedInput } = await import("./work-pause.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const P = "agent:main:relay-sender";
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "settled-epoch";
+      recordSessionEvent({
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-settled", restartEpoch: E, reason: "reported_by_restart_turn" },
+      });
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 1;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const record = (pendingId: string, due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: [E],
+      });
+      if (at === "siblingOwes") {
+        // Another input of the session, relayed from P, still waits behind P's pause and owes E.
+        const pauseK = applyWorkControl(SESSION_KEY, "owner", "hold-k", "!pause");
+        expect(
+          holdPausedInput(SESSION_KEY, {
+            prompt: "sibling",
+            source: { ...SOURCE, chatId: "C0RELAY" },
+            _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+            _workOriginal: record("wait-sibling", deadline + 600_000),
+          }),
+        ).toBeTrue();
+        applyWorkControl(P, "owner", "hold-p", "!pause");
+        applyWorkControl(SESSION_KEY, "owner", "resume-k", `!resume ${pauseK.id}`);
+      }
+      // The provider took another input of E: its turn ran and delivered the report.
+      if (at === "receipt")
+        commitRestartLedgerReceipts([{ sessionKey: SESSION_KEY, restartEpoch: E, pendingId: "other-input" }]);
+      const released = {
+        prompt: "released-behind-task",
+        source: SOURCE,
+        deliveryBarrier: "after_task" as const,
+        _workOriginal: record("wait-settled", deadline),
+        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt, agentId: "main" },
+      } as RuntimeLaunchPrompt;
+      const valid = { prompt: "valid-behind-task", source: SOURCE, deliveryBarrier: "after_task" as const };
+      const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+      const blocker = dbCreateTask({ title: "Blocker", instructions: "Finish" }).task;
+      dbDispatchTask(blocker.id, assignment);
+      const deferStart = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      await dispatcher.handlePrompt("main", released);
+      await dispatcher.handlePrompt("main", valid);
+      expect(deferStart).not.toHaveBeenCalled();
+      const queuedTexts = () =>
+        (dispatcher.deferredAfterTaskStarts.get("main") ?? []).map((start) => start.prompt.prompt.split("\n").at(-1));
+      expect(queuedTexts()).toEqual(["released-behind-task", "valid-behind-task"]);
+      expect(dispatcher.deferredAfterTaskStarts.get("main")?.[0]?.restartMessages).toBeUndefined();
+      deferStart.mockRestore();
+      dbCompleteTask(blocker.id, { ...assignment, message: "done" });
+      // Already due when the task ends: settled before any start.
+      if (at === "beforeRelease" || at === "settleThrows") now = deadline + 1;
+      const attempts: string[] = [];
+      const started: string[] = [];
+      spyOn(dispatcher, "startStreamingSession").mockImplementation(async (_name, prompt) => {
+        const text = prompt.prompt.split("\n").at(-1) ?? "";
+        if (text === "valid-behind-task") {
+          started.push(text);
+          return;
+        }
+        attempts.push(text);
+        // The deadline passes while the start is prepared: the start refuses before any delivery.
+        now = deadline;
+        throw new RecoveryTargetChanged();
+      });
+      try {
+        if (at === "settleThrows") {
+          const settle = spyOn(dispatcher, "settleReleasedWait").mockImplementationOnce(() => {
+            throw new Error("settling refused");
+          });
+          await expect(dispatcher.startDeferredAfterTaskSessionIfDeliverable("main")).rejects.toThrow(
+            "settling refused",
+          );
+          // The head and the suffix are kept for the next release.
+          expect(queuedTexts()).toEqual(["released-behind-task", "valid-behind-task"]);
+          settle.mockRestore();
+        }
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        // Prepared once only when it was still valid at the task's end; never delivered.
+        expect(attempts).toEqual(at === "beforeRelease" || at === "settleThrows" ? [] : ["released-behind-task"]);
+        expect(started).toEqual(["valid-behind-task"]);
+        expect(dispatcher.deferredAfterTaskStarts.has("main")).toBe(false);
+        expect(responses.filter((r) => r._emitId === "credential-expired:wait-settled")).toHaveLength(1);
+        expect(reports).toEqual(at === "siblingOwes" || at === "receipt" ? [] : [["lost-settled"]]);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
   // CDX-B26.3 of 91e182e (Codex), order A with a task: S leaves P's pause while a task U of K is active, so its start is
   // deferred behind U and kept as its prompt alone (no restored atoms). W, persisted by E2's stop, expires at E2's boot:
   // E's attribution stays while the deferred S owes it, and goes back once when U ends after S's deadline. The
@@ -14231,7 +14444,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "b25-task-settle",
         "session-dispatcher",
-        "        queued.shift();\n        if (settleDue()) continue;\n        queued.unshift(start);\n",
+        "        if (settleDue()) continue;\n",
         "",
         "B25 a released wait deferred behind a task never starts past its deadline — beforeRelease",
         "toHaveLength",
@@ -14405,6 +14618,38 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "toEqual",
       ],
       [
+        "b1-catch-self",
+        "session-dispatcher",
+        "            settleDue()\n          )\n            continue;\n",
+        "            this.settleReleasedWait(sessionName, prompt, prompt[recoveryTarget]?.sessionKey)\n          ) {\n            queued.shift();\n            continue;\n          }\n",
+        "a released wait settled by the deferred queue gives back the restart it owes — duringStart",
+        "toEqual",
+      ],
+      [
+        "n2-settle-throws",
+        "session-dispatcher",
+        "          } finally {\n            if (!settled) queued.unshift(start);\n          }\n",
+        "          } catch (error) {\n            throw error;\n          }\n          if (!settled) queued.unshift(start);\n",
+        "a released wait settled by the deferred queue gives back the restart it owes — settleThrows",
+        "toEqual",
+      ],
+      [
+        "n1-dispatcher",
+        "session-dispatcher",
+        "    if (\n      releasedRestartEpochsInFlight(sessionKey, new Set(judged.flatMap(restartInputIds))).includes(restart.restartEpoch)\n    )\n      return;\n",
+        "",
+        "in its handover keeps a sibling's restart report on the dispatcher's give-back — sibling",
+        "toEqual",
+      ],
+      [
+        "n1-self",
+        "work-pause",
+        "    release.pendingId && judged.has(release.pendingId) ? [] : release.epochs,\n",
+        "    release.epochs,\n",
+        "in its handover keeps a sibling's restart report on the dispatcher's give-back — self",
+        "toEqual",
+      ],
+      [
         "a-deferred-prompt",
         "session-dispatcher",
         "      return start.prompt._workOriginal?.restartEpochs ?? [];\n",
@@ -14423,10 +14668,10 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "a-deferred-self",
         "session-dispatcher",
-        "        queued.shift();\n        if (settleDue()) continue;\n        queued.unshift(start);\n",
-        "        if (settleDue()) {\n          queued.shift();\n          continue;\n        }\n",
+        "          queued.shift();\n          let settled = false;\n",
+        "          let settled = false;\n",
         "deferred behind a task keeps an earlier restart's report — exclusiveToW",
-        "toEqual",
+        "toBe",
       ],
       [
         "a-deferred-generation",
@@ -14495,8 +14740,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "n1-register",
         "work-pause",
-        "        releasesInFlight.set(row.session_key, inFlight.set(token, [...owed]));\n",
-        "",
+        "          inFlight.set(token, { ...(pendingId ? { pendingId } : {}), epochs: [...owed] }),\n",
+        "          inFlight,\n",
         "N1, releasing",
         "toEqual",
       ],
@@ -14872,7 +15117,10 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
             ? "restart-boot"
             : label === "snapshot-stash"
               ? "daemon-restart-resume"
-              : label === "restart-prepare-attempt" || label === "prepared-attempt" || label === "n3-paused-generation"
+              : label === "restart-prepare-attempt" ||
+                  label === "prepared-attempt" ||
+                  label === "n3-paused-generation" ||
+                  label === "n1-self"
                 ? "session-dispatcher"
                 : label === "paused-atomic"
                   ? "delivery-queue"
