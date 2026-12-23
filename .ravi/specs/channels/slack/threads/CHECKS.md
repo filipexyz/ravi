@@ -170,6 +170,7 @@ bun run typecheck
 bun run build
 ```
 
+- `src/channels/outbound-consumer.test.ts` MUST verify a managed `chat.update` refused with `is_inactive` stays failed after SQLite reopen, including a failed claim release. A failed card write rolls back the refusal. Transient errors can still succeed. `src/channels/slack/socket-mode.test.ts` MUST verify a newer revision remains due.
 - `bun test src/decisions/decisions.test.ts src/channels/slack/thread-card.test.ts` MUST verify pending close refusal, one admission, sibling isolation, retry and pending-card fallback.
 
 - `src/channels/slack/thread-lifecycle.test.ts` MUST classify human-requested bootstraps as interactive while keeping agent/cron/observer bootstraps background and actor authority unchanged.
