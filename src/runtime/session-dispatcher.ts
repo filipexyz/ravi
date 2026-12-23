@@ -4380,10 +4380,19 @@ export class RuntimeSessionDispatcher {
       // owner during the await must return it through the same finally.
       if (restart && !restartDestinationMatches(sessionName, prompt)) return void this.refusedRestarts.add(restart);
       assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
+      // The reservation belongs to the wake, not to any individual input in the stash.
+      const rebuildForOwner = (messages: RuntimeUserMessage[]) => {
+        const owner = currentQueueOwner(sessionName);
+        const rebuilt = buildStashedRestartPrompt(messages.filter((m) => matchesRestoredOwner(m, owner)));
+        if (!rebuilt) return null;
+        return restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
+      };
       if (prompt._resumeStashedMessages && this.retainReassignedStash(sessionName)) {
-        const remaining = this.stashedMessages.get(sessionName);
-        const rebuilt = remaining && buildStashedRestartPrompt(remaining);
-        if (!rebuilt) return;
+        const rebuilt = rebuildForOwner(this.stashedMessages.get(sessionName) ?? []);
+        if (!rebuilt) {
+          this.releaseDroppedOrLeftEmpty(sessionName, restart, expired);
+          return;
+        }
         prompt = rebuilt;
       }
       this.reconcileBeforeArrival(sessionName);
@@ -4502,16 +4511,12 @@ export class RuntimeSessionDispatcher {
           return;
         }
         if (redelivery || (prompt._resumeStashedMessages && stash !== remaining)) {
-          // Rebuild the envelope from the current owner's atoms only, as every other
-          // stash rebuild does. Another owner's atoms stay held for that owner.
-          const owner = currentQueueOwner(sessionName);
-          const rebuilt = buildStashedRestartPrompt(remaining.filter((m) => matchesRestoredOwner(m, owner)));
+          const rebuilt = rebuildForOwner(remaining);
           if (!rebuilt) {
             if (expired.length) this.releaseDroppedOrLeftEmpty(sessionName, restart, expired);
             return;
           }
-          // A restart replay keeps its admitted destination and restart contract.
-          prompt = restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
+          prompt = rebuilt;
         }
       }
       if (options.retryLeader && this.firstOwnedStashed(sessionName) !== options.retryLeader) return;
@@ -4520,16 +4525,12 @@ export class RuntimeSessionDispatcher {
       if (staleHolds.length) {
         expired.push(...staleHolds);
         if (prompt._resumeStashedMessages) {
-          // The resumed envelope may name expired atoms: rebuild it from what the owner still holds.
-          const owner = currentQueueOwner(sessionName);
-          const rebuilt = buildStashedRestartPrompt(
-            (this.stashedMessages.get(sessionName) ?? []).filter((m) => matchesRestoredOwner(m, owner)),
-          );
+          const rebuilt = rebuildForOwner(this.stashedMessages.get(sessionName) ?? []);
           if (!rebuilt) {
             this.releaseDroppedOrLeftEmpty(sessionName, restart, expired);
             return;
           }
-          prompt = restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;
+          prompt = rebuilt;
         }
       }
       // The last point before a cold start: a returned restart report goes only to its origin (B29).

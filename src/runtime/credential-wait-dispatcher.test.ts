@@ -16225,6 +16225,22 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
       [
+        "mixed-restart-metadata",
+        "session-dispatcher",
+        "return restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;",
+        "return rebuilt;",
+        "AD-N2 rebuilds a reserved restart after ownership changes — admitted",
+        "toBeGreaterThan",
+      ],
+      [
+        "mixed-restart-withdrawal",
+        "session-dispatcher",
+        "if (!this.confirmRestart(sessionName, prompt)) return void this.refusedRestarts.add(restart);",
+        "",
+        "AD-N2 rebuilds a reserved restart after ownership changes — withdrawn",
+        "toHaveBeenCalled",
+      ],
+      [
         "wake-agent",
         "session-dispatcher",
         "agentId: queueAgentOf(session),",
@@ -18426,6 +18442,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
           ? "credential-wait"
           : label === "cdx-b26-3-boot" ||
               label.startsWith("b2-") ||
+              label.startsWith("mixed-restart-") ||
               ["n1-boot", "n1-register", "n1-forget", "cor-n3-boot-read"].includes(label)
             ? "update-recovery"
             : label === "a-judged-id"
