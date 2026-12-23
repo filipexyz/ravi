@@ -11596,7 +11596,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "pause-deadline",
         "session-dispatcher",
-        "message.credentialDeadline <= (this.options.now?.() ?? Date.now()) &&\n            !isWorkPaused(sessionKey)",
+        "message.credentialDeadline <= (this.options.now?.() ?? Date.now()) &&\n          !isWorkPaused(sessionKey)",
         "message.credentialDeadline <= (this.options.now?.() ?? Date.now())",
         "COR-B2 restart beyond deadline with owner pause — true",
         "toEqual",
