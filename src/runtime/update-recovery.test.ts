@@ -36,6 +36,7 @@ import {
   dbDeferUpdateQueue,
   dbGetDaemonRestartResumeDelivery,
   dbCreateAgent,
+  dbGetAgent,
   dbGetContext,
   dbListDeferredUpdateQueues,
   dbListPendingRestartAcks,
@@ -204,7 +205,9 @@ function fixture(
   const now = Date.now();
   const bootEpoch = `boot-${restartEpoch}`;
   const attemptId = `attempt-${restartEpoch}`;
-  getOrCreateSession(sessionKey, "dev", state, { name: sessionName });
+  if (!dbGetAgent("dev")) dbCreateAgent({ id: "dev", cwd: state });
+  configStore.refresh();
+  const owner = getOrCreateSession(sessionKey, "dev", state, { name: sessionName });
   dbUpsertDaemonRestartEpoch({ restartEpoch, reason, createdAt: now });
   createRuntimeBootEpoch({
     bootEpoch,
@@ -280,6 +283,8 @@ function fixture(
   });
   dispatcher.streamingSessions.set(sessionName, {
     sessionKey,
+    sessionCreatedAt: owner.createdAt,
+    sessionAgentId: owner.agentId,
     agentId: "dev",
     queryHandle: { provider: "codex" },
     abortController: new AbortController(),
@@ -309,6 +314,12 @@ function fixture(
     });
   if (options.wait) openHandoff({ childSessionKey: sessionKey, parentSessionKey: "parent", kind: "decision", now });
   const snapshot = dbGetDaemonRestartSessionSnapshot(restartEpoch, sessionKey)!;
+  expect(snapshot?.metadata?.queueOwner).toEqual({
+    sessionKey,
+    createdAt: owner.createdAt,
+    agentId: owner.agentId,
+    executorId: "dev",
+  });
   expect(updateSessionMatches(snapshot)).toBe(true);
   if (options.approval) expect(snapshot.metadata?.updateHold).toBe(true);
   const messages: RuntimeUserMessage[] = [];

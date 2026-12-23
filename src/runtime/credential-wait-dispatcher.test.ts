@@ -5868,7 +5868,13 @@ describe("recovery admission under contention", () => {
   // `stopNearDeadline`: the daemon stopped half an hour before the hold's original deadline, on the same simulated
   // clock the test then uses for the first admission (#1464 refuses a restart queue first admitted more than an hour
   // after its stop). The hold keeps its creation time and deadline.
-  async function publishedHold(change = "reuse", second = false, steering = false, stopNearDeadline = false) {
+  async function publishedHold(
+    change = "reuse",
+    second = false,
+    steering = false,
+    stopNearDeadline = false,
+    unbound = false,
+  ) {
     const credential = exhaustedClaudeCredential();
     const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
     const epoch = "published-hold";
@@ -5895,6 +5901,10 @@ describe("recovery admission under contention", () => {
       const held = first.stashedMessages.get("main")![0]!;
       const stoppedAt = stopNearDeadline ? held.queuedAt! + RETAINED_REQUEST_TTL_MS - 30 * 60_000 : Date.now();
       dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: stoppedAt });
+      // N5 exercises an ordinary wait accepted for an agent before any host
+      // binding. Keep its real ID, deadline and destination. Bound waits have
+      // a separate disposition when their executor changes (B24/B25).
+      if (unbound) first.stashedMessages.set("main", [{ ...held, queueOwner: undefined }]);
       first.stopPoolReclaimer();
       first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test", stoppedAt });
       resetRuntimeCredentialHealth(credential);
@@ -8774,7 +8784,7 @@ describe("recovery admission under contention", () => {
     it(`REV-B2 prelaunch snapshot keeps late retention terminal — ${route} (REV-N13)`, async () => {
       const config = configStore.getConfig();
       const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
-      const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
+      const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt, agentId: "main" };
       const restartEpoch = "cold-" + route;
       const before = snapshotHost(undefined, 100);
       const read = () => dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
@@ -8980,7 +8990,16 @@ describe("recovery admission under contention", () => {
           if (hold) await resume(duplicate, hold.id!);
           expect(duplicate.inputs.size).toBe(0);
           expect(duplicate.dispatcher.stashedMessages.get("main") ?? []).toEqual([]);
-          expect(rows()).toEqual(settled);
+          // A wake first received under a pause may itself leave a non-executable
+          // audit row. No part of the original queue may be admitted again.
+          const after = rows();
+          expect(after.slice(0, settled.length)).toEqual(settled);
+          expect(after.length - settled.length).toBeLessThanOrEqual(paused ? 1 : 0);
+          for (const extra of after.slice(settled.length)) {
+            expect(extra.state).toBe("recorded");
+            expect(extra.retained_pending_id).toBeNull();
+            expect(JSON.parse(extra.payload)._daemonRestartResume?.restartEpoch).toBe(restartEpoch);
+          }
           expect(sent).toHaveLength(1);
           expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch, pendingId: p })).toBeFalse();
           expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
@@ -9291,7 +9310,19 @@ describe("recovery admission under contention", () => {
       agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
     });
     const run = mock(async () => {});
-    await drainReleasedWork(run);
+    // A post-claim check alone would keep the provider quiet but leave a
+    // claimed row if the process exited between the commit and that check.
+    const claimed = mock(() => {});
+    await drainReleasedWork(run, {
+      busy: () => false,
+      beforeNext: async () => {},
+      inLane: (_name, work) => work(),
+      canClaim: () => {
+        if (getDb().query("SELECT 1 FROM work_pause_inputs WHERE state='claimed'").get()) claimed();
+        return true;
+      },
+    });
+    expect(claimed).not.toHaveBeenCalled();
     await drainReleasedWork(run);
     expect(run).not.toHaveBeenCalled();
     expect(getDb().query("SELECT state,admitted FROM work_pause_inputs ORDER BY rowid").all()).toEqual([
@@ -10654,7 +10685,26 @@ describe("recovery admission under contention", () => {
           }
         }
         expect(dispatcher.streamingSessions.has("main")).toBe(change !== "retired" && change !== "late abort");
+        const old = dispatcher.streamingSessions.get("main");
+        const id = old?.pendingMessages[0]?.pendingId;
+        // Even the later name check would reject a different key. The deleted
+        // handle must be excluded before consulting its physical turn state.
+        const terminal = old?.currentCrashRecoveryTerminal;
+        const readTurn = mock(() => terminal);
+        if (old && change === "replacement") {
+          Object.defineProperty(old, "currentCrashRecoveryTerminal", { configurable: true, get: readTurn });
+        }
         dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        if (old && change === "replacement") {
+          delete old.currentCrashRecoveryTerminal;
+          expect(readTurn).not.toHaveBeenCalled();
+        }
+        if (change === "agent") {
+          expect(id).toBeTruthy();
+          expect(
+            getDb().query("SELECT retained_pending_id FROM work_pause_inputs WHERE state='recorded'").all(),
+          ).toEqual([{ retained_pending_id: id }]);
+        }
         expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, key)).toBeNull();
         expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
       } finally {
@@ -13295,6 +13345,39 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  it("B24/B25 a published credential hold with a launch binding converts its own receipt on release", async () => {
+    const { wake, id, deadline } = await publishedHold("stable", false, false, true);
+    const dispatcher = dispatcherForRecovery({ now: () => deadline - 2, getConfigModel: () => "sonnet" });
+    const { send, sub } = liveIntake(dispatcher);
+    const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+    try {
+      const pause = applyWorkControl(SESSION_KEY, "owner", "bound-hold", "!pause");
+      await send(wake);
+      const waiting = getDb()
+        .query("SELECT receipt,queue_binding FROM work_pause_inputs WHERE state='waiting'")
+        .get() as { receipt: string; queue_binding: string };
+      expect(JSON.parse(waiting.queue_binding)).toMatchObject({
+        pendingId: id,
+        owner: { agentId: "main", executorId: "main" },
+      });
+      getDb().query("UPDATE sessions SET agent_id='other' WHERE session_key=?").run(SESSION_KEY);
+      expect(applyWorkControl(SESSION_KEY, "owner", "release-hold", "!resume " + pause.id).resumed).toBeTrue();
+      await sub["drainReleased"]();
+      await sub["drainReleased"]();
+      expect(start).not.toHaveBeenCalled();
+      expect(
+        getDb()
+          .query(
+            "SELECT receipt,state,admitted,retained_pending_id FROM work_pause_inputs WHERE retained_pending_id IS NOT NULL",
+          )
+          .all(),
+      ).toEqual([{ receipt: waiting.receipt, state: "recorded", admitted: 0, retained_pending_id: id }]);
+      expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
   // N5 (Sonnet b3b94e5, complement): a credential wait held by a pause for agent `main` while the session now runs
   // another agent (or one that no longer exists) keeps its own deadline. Released before D it waits for `main` and
   // nothing runs; once D passes it is settled at selection: never run nor redirected, its origin told once, the restart
@@ -13309,7 +13392,7 @@ describe("recovery admission under contention", () => {
         defaultAgent: "fallback",
         agents: { fallback: { ...base.agents.main!, id: "fallback" } },
       };
-      const { wake, epoch, id, deadline } = await publishedHold("stable", false, false, true);
+      const { wake, epoch, id, deadline } = await publishedHold("stable", false, false, true, true);
       recordSessionEvent({
         sessionKey: SESSION_KEY,
         sessionName: "main",
@@ -13354,6 +13437,9 @@ describe("recovery admission under contention", () => {
         await send({ prompt: "ordinary-sibling", source: { ...SOURCE, sourceMessageId: "sib-n5" } });
         expect(rows().map((r) => r.state)).toEqual(["waiting", "waiting"]);
         expect(rows()[0]!.deadline).toBe(deadline);
+        expect(
+          getDb().query("SELECT queue_binding FROM work_pause_inputs WHERE state='waiting' ORDER BY rowid").all(),
+        ).toEqual([{ queue_binding: null }, { queue_binding: null }]);
         if (agent === "removed") spyOn(configStore, "getConfig").mockReturnValue(withoutMain);
         else getDb().query("UPDATE sessions SET agent_id=? WHERE session_key=?").run(agent, SESSION_KEY);
         // other-agent is a configured agent the session now runs; gone-agent exists only in the session row.
@@ -16490,10 +16576,10 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "reassigned-stash",
         "session-dispatcher",
-        "if (retainChangedOwner(message, true)) return;",
+        "                retainChangedOwner(message, true);",
         "",
         "REV-N2 keeps one private input through two cold restarts — stash capture",
-        "toBeNull",
+        "toEqual",
       ],
       [
         "reassigned-publication",
@@ -16549,7 +16635,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "liveOwner.agentId !== session.sessionAgentId ||",
         "",
         "SEC-N25 replacement excludes the old live snapshot — agent",
-        "toBeNull",
+        "toEqual",
       ],
       [
         "snapshot-deleted-owner",
@@ -16557,7 +16643,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "const liveOwner = getSession(session.sessionKey);",
         "const liveOwner = getSession(session.sessionKey) ?? { ...getSessionByName(sessionName), createdAt: session.sessionCreatedAt };",
         "SEC-N25 replacement excludes the old live snapshot — replacement",
-        "toBeNull",
+        "toHaveBeenCalled",
       ],
       [
         "snapshot-retry-owner",
