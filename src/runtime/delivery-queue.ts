@@ -1531,6 +1531,28 @@ export function isCurrentBootstrapInput(message: Pick<RuntimeUserMessage, "launc
   return !bootstrapInputRejection(message);
 }
 
+// Only merge the newly appended suffix. Both groups keep their internal order,
+// including ties from the same clock tick. Never move an input across a taken turn.
+export function orderRecoveredInputs(
+  live: RuntimeHostStreamingSession,
+  pending: RuntimeUserMessage[],
+  prior: number,
+): void {
+  if (!prior || prior === pending.length || live.stashPulled || live.turnActive || live.currentTurnPendingIds?.length)
+    return;
+  const incoming = pending.slice(prior);
+  if (!incoming.some((m) => m.credentialDeadline !== undefined || m.restartNativeWake)) return;
+  const current = pending.splice(0, prior);
+  pending.length = 0;
+  let i = 0;
+  for (const message of incoming) {
+    while (i < current.length && (current[i]!.queuedAt ?? Infinity) < (message.queuedAt ?? 0))
+      pending.push(current[i++]!);
+    pending.push(message);
+  }
+  pending.push(...current.slice(i));
+}
+
 export async function* createRuntimeMessageGenerator({
   sessionName,
   session,
@@ -1548,7 +1570,6 @@ export async function* createRuntimeMessageGenerator({
   traceTurnStart,
 }: RuntimeMessageGeneratorOptions): AsyncGenerator<RuntimePromptMessage> {
   const drained = beforeStashPull?.(session.pendingMessages);
-  session.stashPulled = true;
   const stashed = stashedMessages.get(sessionName);
   if (stashed && stashed.length > 0) {
     log.info("Re-injecting stashed messages", { sessionName, count: stashed.length });
@@ -1562,8 +1583,14 @@ export async function* createRuntimeMessageGenerator({
       deferred.push(message);
       return false;
     });
-    for (const message of withoutRepeatedRestartInputs(owned).reverse())
-      session.pendingMessages.unshift({ ...message });
+    const entering = withoutRepeatedRestartInputs(owned);
+    if (entering.some((m) => m.credentialDeadline !== undefined || m.restartNativeWake)) {
+      const prior = session.pendingMessages.length;
+      for (const message of entering) session.pendingMessages.push({ ...message });
+      orderRecoveredInputs(session, session.pendingMessages, prior);
+    } else {
+      for (const message of entering.reverse()) session.pendingMessages.unshift({ ...message });
+    }
     if (deferred.length) stashedMessages.set(sessionName, deferred);
     else {
       stashedMessages.delete(sessionName);
@@ -1571,6 +1598,7 @@ export async function* createRuntimeMessageGenerator({
     }
   }
 
+  session.stashPulled = true;
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
     const reason = bootstrapInputRejection(message);
     if (!reason) return true;

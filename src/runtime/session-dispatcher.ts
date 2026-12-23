@@ -50,6 +50,7 @@ import {
   assertThreadAttentionSession,
 } from "./message-types.js";
 import {
+  orderRecoveredInputs,
   mergeRuntimeSteeringCohort,
   owedRestartAtoms,
   restartInputIds,
@@ -687,19 +688,7 @@ export class RuntimeSessionDispatcher {
       );
     });
     if (!owned.length) return 0;
-    const pending = live.pendingMessages;
-    const prior = pending.length;
-    appendUniqueRuntimeMessages(pending, owned);
-    // Match the generator's initial prepend even if the timer wins the race.
-    // Never displace a turn the consumer has already taken.
-    if (
-      !live.stashPulled &&
-      !live.turnActive &&
-      !live.currentTurnPendingIds?.length &&
-      owned.some((m) => m.credentialDeadline !== undefined)
-    ) {
-      pending.unshift(...pending.splice(prior));
-    }
+    appendToRuntimeQueue(live, owned);
     const taken = new Set(owned);
     const remaining = queue.filter((m) => !taken.has(m));
     if (remaining.length) this.stashedMessages.set(name, remaining);
@@ -1204,7 +1193,10 @@ export class RuntimeSessionDispatcher {
     // A carried input may have been consumed after the successor was composed.
     // Filter under the resolved session key, before cloning for persistence.
     for (const [snapshot, owned] of stashedByOwner) {
+      const prior = snapshot.pendingMessages.length;
       appendRestartPendingMessages(snapshot, owedRestartAtoms(snapshot.sessionKey, owned).map(cloneRuntimeUserMessage));
+      const live = this.streamingSessions.get(snapshot.sessionName);
+      if (live && live.sessionKey === snapshot.sessionKey) orderRecoveredInputs(live, snapshot.pendingMessages, prior);
     }
 
     for (const [sessionName, state] of this.debounceStates) {
@@ -2644,7 +2636,7 @@ export class RuntimeSessionDispatcher {
           ? this.readyForTransfer(sessionName, daemonRestartMessages)
           : [createQueuedRuntimeUserMessage(prompt)];
         if (!queuedMessages.length) return;
-        appendUniqueRuntimeMessages(existing.pendingMessages, queuedMessages);
+        appendToRuntimeQueue(existing, queuedMessages);
         updateRuntimeLiveState(sessionName, {
           activity: "thinking",
           summary: existing.turnActive ? `queued ${existing.pendingMessages.length}` : "prompt queued",
@@ -3165,7 +3157,17 @@ export class RuntimeSessionDispatcher {
           launch[resolveNativeWake] = Object.assign(resolve, { proof });
         }
         if (this.invalidHeldWake(sessionName, message)) {
-          rejected = true;
+          // A queued notice cannot veto a different interrupted turn. Keep the
+          // veto for the turn's own inputs and snapshots without reliable IDs.
+          const { turnActive, currentTurnPendingIds } = readSnapshotMetadata();
+          const independent =
+            turnActive === true &&
+            Array.isArray(currentTurnPendingIds) &&
+            currentTurnPendingIds.length > 0 &&
+            currentTurnPendingIds.every((id) => typeof id === "string" && id.length > 0) &&
+            !!message.pendingId &&
+            !restartInputIds(message).some(wasInterrupted);
+          if (!independent) rejected = true;
           continue;
         }
       }
@@ -3446,6 +3448,12 @@ export class RuntimeSessionDispatcher {
       prompt[bootstrapBinding]?.validate?.();
       reserved = await this.reserveRuntimeSessionStart(sessionName, prompt, options);
       if (!reserved) {
+        return;
+      }
+      if (options.deferStashOnCapacity && this.refreshRestartNotices(sessionName)) {
+        // Release the old reservation. The surviving envelope must obtain its
+        // own lane, without spending the retry for an actual launch failure.
+        if (this.stashedMessages.has(sessionName)) this.capacityBlockedRestarts.set(sessionName, undefined);
         return;
       }
       assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
@@ -3980,6 +3988,29 @@ export class RuntimeSessionDispatcher {
     return resolved.sessionName;
   }
 
+  // A notice can lose its binding after backoff or while a slot is reserved.
+  // Remove just that input before its envelope can veto unrelated work.
+  private refreshRestartNotices(name: string, reconciled = false): boolean {
+    const queue = this.stashedMessages.get(name);
+    if (
+      !queue?.some(
+        (m) =>
+          m.launchPrompt?.[resolveNativeWake] ||
+          m.restartNativeWake ||
+          m.launchPrompt?._backgroundTask ||
+          m.launchPrompt?._nativeWakeId !== undefined,
+      )
+    )
+      return false;
+    const kept = queue.filter((m) => !this.invalidHeldWake(name, m));
+    if (kept.length !== queue.length) {
+      if (kept.length) this.stashedMessages.set(name, kept);
+      else this.stashedMessages.delete(name);
+    }
+    if (!reconciled) this.reconcileTransportStash(name);
+    return this.stashedMessages.get(name) !== queue;
+  }
+
   private reconcileTransportStash(name: string): void {
     const queue = this.stashedMessages.get(name);
     if (!queue?.length) return;
@@ -4011,6 +4042,7 @@ export class RuntimeSessionDispatcher {
       cutToolName?: string;
     } = {},
   ): Promise<void> {
+    if (reason !== "runtime_credential_available") this.refreshRestartNotices(sessionName);
     const stashed = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);
     if (stashed) this.stashedMessages.set(sessionName, stashed);
     if (!stashed || stashed.length === 0) {
@@ -4154,6 +4186,7 @@ export class RuntimeSessionDispatcher {
       }
 
       this.reconcileTransportStash(sessionName);
+      this.refreshRestartNotices(sessionName, true);
       const liveAfterBackoff = this.streamingSessions.get(sessionName);
       if (liveAfterBackoff && !liveAfterBackoff.done) {
         // Someone else won the race while we slept. Never start a second
@@ -4279,7 +4312,8 @@ export class RuntimeSessionDispatcher {
       if (this.pendingStartSessions.has(name) || this.startingSessions.has(name) || this.startReservations.has(name))
         continue;
       if (isWorkPaused(sessionKeyForWork(name))) continue;
-      const stash = this.stashedMessages.get(name)!.filter(isCurrentBootstrapInput);
+      this.refreshRestartNotices(name);
+      const stash = (this.stashedMessages.get(name) ?? []).filter(isCurrentBootstrapInput);
       const prompt = buildStashedRestartPrompt(stash);
       if (!prompt) {
         this.capacityBlockedRestarts.delete(name);
@@ -4308,6 +4342,10 @@ export class RuntimeSessionDispatcher {
           registered = true;
         },
       }).catch((error) => {
+        if (error instanceof RecoveryTargetChanged && registered === false && this.refreshRestartNotices(name)) {
+          if (this.stashedMessages.has(name)) this.capacityBlockedRestarts.set(name, undefined);
+          return;
+        }
         // Registration is an irreversible boundary even if the handle has already left.
         // Only retry the same unclaimed input once, on a later release or sweep.
         const first = stash[0];
@@ -5203,7 +5241,7 @@ export class RuntimeSessionDispatcher {
       ? this.readyForTransfer(sessionName, daemonRestartMessages)
       : [createQueuedRuntimeUserMessage(prompt)];
     if (!queuedMessages.length) return;
-    appendUniqueRuntimeMessages(existing.pendingMessages, queuedMessages);
+    appendToRuntimeQueue(existing, queuedMessages);
     updateRuntimeLiveState(sessionName, {
       activity: "thinking",
       summary: existing.turnActive ? `queued ${existing.pendingMessages.length}` : "prompt queued",
@@ -5776,6 +5814,12 @@ export function stashPromptForStartingSession(
   queued.push(createQueuedRuntimeUserMessage(prompt));
   stashedMessages.set(sessionName, queued);
   return queued;
+}
+
+function appendToRuntimeQueue(live: RuntimeHostStreamingSession, messages: RuntimeUserMessage[]): void {
+  const prior = live.pendingMessages.length;
+  appendUniqueRuntimeMessages(live.pendingMessages, messages);
+  orderRecoveredInputs(live, live.pendingMessages, prior);
 }
 
 export function appendUniqueRuntimeMessages(
