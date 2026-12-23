@@ -18,7 +18,7 @@ import { getRecentHistory } from "../db.js";
 import * as dbModule from "../db.js";
 import { configStore } from "../config-store.js";
 import { nats } from "../nats.js";
-import type { RuntimeLaunchPrompt } from "./message-types.js";
+import { resolveNativeWake, type RuntimeLaunchPrompt } from "./message-types.js";
 import {
   RUNTIME_INTERRUPT_NOTICE_MARKER,
   RUNTIME_CUT_TOOL_RESULTS,
@@ -9779,7 +9779,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
           timestamp: Date.now(),
           payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
         });
-        const accepted: Array<Record<string, unknown>> = [];
+        const accepted: Array<{ wire: Record<string, unknown>; prompt: RuntimeLaunchPrompt }> = [];
         const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
           backgroundWakeRetryDelaysMs: [0],
           publishBackgroundWake: async (name, data) => {
@@ -9787,7 +9787,7 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
             expect(data._backgroundTask).toBeUndefined();
             const wake = readReportReceipt(data._nativeWakeId);
             expect(wake?.name).toBe(name);
-            accepted.push({ name, ...wake!.prompt });
+            accepted.push({ wire: data, prompt: wake!.prompt });
           },
         });
         const lost = () =>
@@ -9819,8 +9819,31 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
         dispatcher.pendingStartSessions.add(sessionName);
         renameSessionName(otherKey, `${sessionName}-b`);
         renameSessionName(sessionKey, sessionName);
-        const { name: _n, ...wake } = accepted[0]!;
-        await dispatcher.handlePromptImmediate(sessionName, structuredClone(wake) as never);
+        // Only subscription intake binds the local resolver. The wire receipt is retired
+        // on ACK, but the stash must still prove its destination before a live transfer.
+        const { wire, prompt: wake } = accepted[0]!;
+        const intake = new RuntimePromptSubscription({
+          isRunning: () => true,
+          canAcceptPrompt: () => true,
+          getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+          markConsumerReady: () => {},
+          retainedStartResumeIntervalMs: 0,
+          handlePrompt: (name, prompt) => dispatcher.handlePromptImmediate(name, prompt),
+        });
+        const msg = {
+          subject: `ravi.session.${sessionName}.prompt`,
+          data: new TextEncoder().encode(JSON.stringify(wire)),
+          ack: mock(() => {}),
+          nak: mock(() => {}),
+          working: mock(() => {}),
+        };
+        await intake["dispatchPrompt"](sessionName, structuredClone(wake), msg as never);
+        expect(msg.ack).toHaveBeenCalledTimes(1);
+        expect(msg.nak).not.toHaveBeenCalled();
+        expect(readReportReceipt(wake._nativeWakeId)).toBeUndefined();
+        expect(dispatcher.stashedMessages.get(sessionName)?.[0]?.launchPrompt?.[resolveNativeWake]?.()).toBe(
+          sessionName,
+        );
         // Stashed for A, not taken by anyone: the claim is not delivered.
         expect(dispatcher.stashedMessages.get(sessionName) ?? []).toHaveLength(1);
         expect(claim()).toEqual(["released"]);
