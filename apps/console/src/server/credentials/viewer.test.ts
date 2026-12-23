@@ -9,7 +9,7 @@ import {
 } from "@/server/console/workspace";
 import { CredentialSubmitError, getCredentialPageState, type CredentialPageState } from "@/server/credentials/intakes";
 
-import { handleCredentialSubmit, type CredentialSubmitDeps } from "../../app/api/credential-intakes/submit/route";
+import { handleCredentialSubmit, type CredentialSubmitDeps } from "../../app/api/credential-intakes/submit/handler";
 import { credentialPageDeps, credentialPageForViewer, credentialViewerDeps, type CredentialPageDeps } from "./viewer";
 
 // Isolated (no database): a removed member keeps a valid sign-in session. Opening the link or

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { GET, POST, maxDuration } from "@/app/api/internal/admin/bugs/triage-jobs/run/route";
-import vercel from "../../../vercel.json";
+import bugsModule from "../../../modules/bugs/module.json";
 import { runBugTriageJobs } from "./bug-triage-jobs";
 import { handleBugTriageTickHttp } from "./bug-triage-tick";
 
@@ -94,8 +94,9 @@ describe("bug triage scheduled and manual HTTP execution", () => {
   });
 
   test("schedule targets the route with a bounded function duration", () => {
-    expect(vercel.crons.filter((cron) => cron.path === "/api/internal/admin/bugs/triage-jobs/run"))
-      .toEqual([{ path: "/api/internal/admin/bugs/triage-jobs/run", schedule: "* * * * *" }]);
+    // The bugs module declares the job; the standalone scheduler and the hosted crons call the route on it.
+    expect(bugsModule.jobs.filter((job) => job.path === "/api/internal/admin/bugs/triage-jobs/run"))
+      .toEqual([{ id: "triage", path: "/api/internal/admin/bugs/triage-jobs/run", schedule: "* * * * *" }]);
     expect(maxDuration).toBe(60);
   });
 

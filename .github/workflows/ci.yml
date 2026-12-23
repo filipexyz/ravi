@@ -404,7 +404,10 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.3.3"
+          # The Bun the Console's own test job runs (1.4.5). On 1.3.3 Bun.build returns no metafile, so the Pages
+          # runtime build cannot list its inputs, and the happy-dom window of the theme-live and runtime boot tests has
+          # no eval.
+          bun-version: "1.4.5"
 
       - name: Isolate Ravi state
         run: echo "RAVI_STATE_DIR=$RUNNER_TEMP/ravi-ci-state" >> "$GITHUB_ENV"

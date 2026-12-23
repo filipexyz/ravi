@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { GET, PUT, DELETE, handleViewerAssertionAudiencesCli } from "./route";
+import { handleViewerAssertionAudiencesCli } from "./handler";
+import { DELETE, GET, PUT } from "./route";
 import type { ViewerAssertionRegistryRepository } from "@/server/console/pages/viewer-assertions/registry";
 import { testRole } from "@/server/console/authorization/test-helpers";
 

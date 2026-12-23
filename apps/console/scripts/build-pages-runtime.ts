@@ -13,7 +13,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 import { RUNTIME_VERSION } from "../src/pages-runtime/version";
 
@@ -83,8 +83,10 @@ async function bundle(entry: string): Promise<{ js: string; inputs: string[] }> 
   }
   const js = (await result.outputs[0].text()).trim();
   const metafile = (result as unknown as { metafile?: { inputs?: Record<string, unknown> } }).metafile;
+  // Bun writes the metafile inputs relative to the working directory, not to `root`: resolve them from there so the
+  // build lists the same inputs whether it runs from apps/console or from the repository root.
   const inputs = Object.keys(metafile?.inputs ?? {})
-    .map((path) => relative(REPO_ROOT, join(REPO_ROOT, path)).split("\\").join("/"))
+    .map((path) => relative(REPO_ROOT, resolve(process.cwd(), path)).split("\\").join("/"))
     .sort();
   if (!inputs.includes(entry)) throw new Error(`Pages runtime build: the metafile does not list ${entry}.`);
   // No dependencies (CONTRACT section 6), so the source hash covers every byte that goes in.

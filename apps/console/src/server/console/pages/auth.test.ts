@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { NextRequest } from "next/server";
 
-import { handlePagesAuthOptionalGet } from "@/app/api/pages/auth/optional/route";
-import { handlePagesAuthStartGet } from "@/app/api/pages/auth/start/route";
+import { handlePagesAuthOptionalGet } from "@/app/api/pages/auth/optional/handler";
+import { handlePagesAuthStartGet } from "@/app/api/pages/auth/start/handler";
 import type { ConsoleAuthState } from "@/lib/auth/session";
 import type { ConsoleWorkspace } from "@/server/console/workspace";
 import type { SalasCaller } from "@/server/console/salas";
