@@ -17409,7 +17409,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "paused-wake",
         "work-pause",
-        "disposition = transferPausedRestartInputs(wake.restartEpoch, key, scope);",
+        "disposition = transferPausedRestartInputs(wake.restartEpoch, key, scope, requiredRun);",
         'disposition = "transferred";',
         "B11 pause after publication — intake — offset -1 ms",
         "toEqual",

@@ -647,8 +647,19 @@ describe("admission follows execution identity through asynchronous boundaries",
     await closeChildRun(run, null);
     const late = create();
     expect(late.childRunId).toBe(run.id);
+    const { dbCreateContext } = await import("../router/router-db.js");
+    const contextId = crypto.randomUUID();
+    dbCreateContext({
+      contextId,
+      contextKey: crypto.randomUUID(),
+      kind: "turn-runtime",
+      sessionKey: key,
+      sessionName: name,
+    });
     const legacy = create();
-    getDb().query("UPDATE jobs SET child_run_id=NULL WHERE id=?").run(legacy.id);
+    getDb()
+      .query("UPDATE jobs SET child_run_id=NULL, child_run_checked=0, context_id=? WHERE id=?")
+      .run(contextId, legacy.id);
     const { dispatcher, starts } = observeStarts();
     const check = async () => {
       for (const job of [early, late, legacy]) {
@@ -679,6 +690,62 @@ describe("admission follows execution identity through asynchronous boundaries",
       prompt: "independent",
       _jobOutcome: { jobId: fresh.id, status: "succeeded" },
     });
+    expect(starts).toHaveBeenCalledTimes(1);
+  });
+
+  it("5039064433 never assigns a recycled name's independent job to a visible run", async () => {
+    const { dbCreateContext, getDb } = await import("../router/router-db.js");
+    const { dbGetJob } = await import("../jobs/store.js");
+    const run = fixture("round-trip-name", true);
+    const name = run.childSessionName;
+    const key = run.childSessionKey;
+    const ordinary = "agent:main:chat:ordinary";
+    createParent(ordinary, "main", "ordinary-jobs");
+    await closeChildRun(run, null);
+    const context = (sessionKey: string) => {
+      const contextId = crypto.randomUUID();
+      dbCreateContext({
+        contextId,
+        contextKey: crypto.randomUUID(),
+        kind: "turn-runtime",
+        sessionKey,
+        sessionName: name,
+      });
+      return contextId;
+    };
+    const original = context(key);
+    renameSessionName(key, "away");
+    renameSessionName(ordinary, name);
+    const foreign = context(ordinary);
+    const create = () =>
+      dbCreateJob({ sessionName: name, command: "unused", logPath: stateDir! + "/unused", agentId: "main" });
+    const independent = create();
+    expect(independent.childRunId).toBeUndefined();
+    const lateRegistration = create();
+    const db = getDb();
+    db.query("UPDATE jobs SET context_id=? WHERE id=?").run(original, lateRegistration.id);
+    const legacy = (contextId: string | null) => {
+      const job = create();
+      db.query("UPDATE jobs SET child_run_checked=0,context_id=? WHERE id=?").run(contextId, job.id);
+      return job;
+    };
+    const unrelated = legacy(foreign);
+    const unknown = legacy(null);
+    renameSessionName(ordinary, "ordinary-jobs");
+    renameSessionName(key, name);
+    expect(pruneClosedChildRuns("cron", "fixture", 0, Date.now() + 2 * 86400_000)).toContain(key);
+    for (const job of [independent, lateRegistration, unrelated, unknown]) {
+      expect(dbGetJob(job.id)?.childRunId).toBeUndefined();
+    }
+    // Give the original job its legitimate destination again before completion.
+    renameSessionName(key, "away");
+    renameSessionName(ordinary, name);
+    dbFinishJob(independent.id, { status: "succeeded", exitCode: 0, signal: null });
+    await new JobsRunner().handleJobFinished(independent.id);
+    const notice = publishCalls.find((c) => c.payload._jobOutcome)!;
+    expect(notice.payload._automationChildRunId).toBeUndefined();
+    const { dispatcher, starts } = observeStarts();
+    await dispatcher.handlePrompt(name, notice.payload as never);
     expect(starts).toHaveBeenCalledTimes(1);
   });
 
@@ -1948,6 +2015,150 @@ describe("admission follows execution identity through asynchronous boundaries",
       expect(db.query("SELECT 1 FROM work_pause_inputs WHERE state='waiting' AND session_key=?").get(key)).toBeNull();
     });
   }
+
+  for (const mode of ["immediate", "failed write", "missing proof"] as const) {
+    it("records a pruned execution on first paused delivery before ACK — " + mode, async () => {
+      const { run, dispatch, wake, events, subscription, snapshot, contact, dispatcher } = await mixedContactWake(
+        "pruned-first-" + mode.replaceAll(" ", "-"),
+      );
+      const { getDb, dbMarkDaemonRestartResumeDelivered } = await import("../router/router-db.js");
+      const { RuntimePromptSubscription } = await import("../runtime/prompt-subscription.js");
+      const { applyWorkControl } = await import("../runtime/work-pause.js");
+      const { loadRestartTransfers, saveRestartTransfer } = await import("../runtime/restart-transfer-store.js");
+      const db = getDb();
+      const key = run.childSessionKey;
+      const epoch = snapshot.restartEpoch;
+      const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+      expect(wake._automationChildRunId).toBe(run.id);
+      dbMarkDaemonRestartResumeDelivered({ restartEpoch: epoch, sessionKey: key, deliveryKind: "resume" });
+      const saved = dbGetDaemonRestartPendingMessages(epoch, key);
+      const excluded = (saved as { pendingId: string }[]).find(
+        (atom) => atom.pendingId !== contact.pendingId,
+      )!.pendingId;
+      const payload = {
+        ...wake,
+        _daemonRestartResume: { ...wake._daemonRestartResume!, excludePendingIds: [excluded] },
+      };
+      const pointer: ReturnType<typeof loadRestartTransfers>[number] = [
+        epoch,
+        key,
+        { runId: run.id },
+        "main",
+        excluded,
+      ];
+      const identity = JSON.stringify([epoch, key, "main", excluded]);
+      const records = () =>
+        db
+          .query(`SELECT state,admitted,json_extract(payload,'$.reason') AS reason,
+        json_extract(payload,'$.runId') AS runId FROM work_pause_inputs
+        WHERE session_key=? AND json_extract(payload,'$.restartTransfer')=?`)
+          .all(key, identity);
+      const terminal = [{ state: "recorded", admitted: 0, reason: "execution_gone", runId: run.id }];
+      const seen: unknown[] = [];
+      const observe = () => seen.push([db.inTransaction, records()]);
+      await closeChildRun(run, null);
+      applyWorkControl(key, "owner", "pause", "!pause");
+      expect(pruneClosedChildRuns("cron", "fixture", 0, Date.now() + 2 * 86400_000)).toContain(key);
+      expect(getSession(key)).toBeTruthy();
+      expect(dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })).toEqual([]);
+      if (mode === "failed write")
+        db.exec(`CREATE TEMP TRIGGER fail_first_loss BEFORE INSERT ON work_pause_inputs
+          WHEN json_extract(NEW.payload,'$.restartTransfer') IS NOT NULL
+          BEGIN SELECT RAISE(ABORT,'disk I/O error'); END`);
+      if (mode === "missing proof")
+        db.query(`UPDATE daemon_restart_session_snapshots
+        SET metadata_json=json_remove(metadata_json,'$.automationChildRunId') WHERE restart_epoch=?`).run(epoch);
+      try {
+        await dispatch(payload, 101, observe);
+        await dispatch(payload, 102, observe);
+        if (mode !== "immediate") {
+          subscription.retryPendingRestarts();
+          const boot = new RuntimePromptSubscription(subscription["options"]);
+          boot.recoverPendingRestarts();
+          expect(boot["pendingRestarts"].size).toBe(1);
+          expect(loadRestartTransfers()).toEqual([pointer]);
+          expect(events).toEqual([]);
+          expect(seen).toEqual([]);
+          expect(records()).toEqual([]);
+          expect(db.query("SELECT 1 FROM work_pause_inputs WHERE session_key=?").get(key)).toBeNull();
+        }
+      } finally {
+        if (mode === "failed write") db.exec("DROP TRIGGER fail_first_loss");
+        if (mode === "missing proof")
+          db.query(
+            `UPDATE daemon_restart_session_snapshots SET metadata_json=json_set(metadata_json,'$.automationChildRunId',?) WHERE restart_epoch=?`,
+          ).run(run.id, epoch);
+      }
+      subscription.retryPendingRestarts();
+      expect(events).toEqual(["ack", "ack"]);
+      expect(subscription["pendingRestarts"].size).toBe(0);
+      expect(loadRestartTransfers()).toEqual([]);
+      saveRestartTransfer(JSON.stringify(pointer));
+      const recovered = new RuntimePromptSubscription(subscription["options"]);
+      recovered.recoverPendingRestarts();
+      expect(loadRestartTransfers()).toEqual([]);
+      await dispatch(payload, 103, observe);
+      expect(events).toEqual(["ack", "ack", "ack"]);
+      expect(seen).toEqual([
+        [false, terminal],
+        [false, terminal],
+        [false, terminal],
+      ]);
+      expect(records()).toEqual(terminal);
+      expect(db.query("SELECT 1 FROM work_pause_snapshots WHERE session_key=?").get(key)).toBeNull();
+      expect(db.query("SELECT state FROM work_pause_inputs WHERE session_key=?").all(key)).toEqual([
+        { state: "recorded" },
+      ]);
+      expect(dbGetDaemonRestartPendingMessages(epoch, key)).toEqual(saved);
+      expect(starts).not.toHaveBeenCalled();
+    });
+  }
+
+  it("recovers the original contact if missing execution evidence returns before reconciliation", async () => {
+    const { run, dispatch, wake, events, subscription, snapshot, contact } = await mixedContactWake("first-transient");
+    const { getDb } = await import("../router/router-db.js");
+    const { applyWorkControl } = await import("../runtime/work-pause.js");
+    const { loadRestartTransfers } = await import("../runtime/restart-transfer-store.js");
+    const key = run.childSessionKey;
+    const db = getDb();
+    await closeChildRun(run, null);
+    applyWorkControl(key, "owner", "pause", "!pause");
+    // Make both sources temporarily inconclusive. Neither the publication
+    // nor an absent row can substitute for the original execution proof.
+    db.exec("CREATE TEMP TABLE saved_execution AS SELECT * FROM automation_child_runs");
+    db.query("DELETE FROM automation_child_runs WHERE id=?").run(run.id);
+    db.query(
+      `UPDATE daemon_restart_session_snapshots SET metadata_json=json_remove(metadata_json,'$.automationChildRunId') WHERE restart_epoch=?`,
+    ).run(snapshot.restartEpoch);
+    await dispatch(wake, 501);
+    subscription.recoverPendingRestarts();
+    expect(events).toEqual([]);
+    expect(loadRestartTransfers()).toEqual([[snapshot.restartEpoch, key, { runId: run.id }, "main"]]);
+    expect(db.query("SELECT 1 FROM work_pause_inputs WHERE session_key=?").get(key)).toBeNull();
+    // An unrelated snapshot cannot settle the missing execution by key.
+    db.query(
+      `UPDATE daemon_restart_session_snapshots SET metadata_json=json_set(metadata_json,'$.automationChildRunId',?) WHERE restart_epoch=?`,
+    ).run("other-run", snapshot.restartEpoch);
+    subscription.retryPendingRestarts();
+    expect(events).toEqual([]);
+    expect(loadRestartTransfers()).toEqual([[snapshot.restartEpoch, key, { runId: run.id }, "main"]]);
+    expect(db.query("SELECT 1 FROM work_pause_inputs WHERE session_key=?").get(key)).toBeNull();
+    db.exec("INSERT INTO automation_child_runs SELECT * FROM saved_execution");
+    db.query(
+      `UPDATE daemon_restart_session_snapshots SET metadata_json=json_set(metadata_json,'$.automationChildRunId',?) WHERE restart_epoch=?`,
+    ).run(run.id, snapshot.restartEpoch);
+    subscription.retryPendingRestarts();
+    await dispatch(wake, 502);
+    expect(events).toEqual(["ack", "ack"]);
+    expect(loadRestartTransfers()).toEqual([]);
+    expect(
+      db
+        .query(`SELECT json_extract(payload,'$.savedRestartContact.pendingId') AS id FROM work_pause_inputs
+      WHERE session_key=? AND state='waiting'`)
+        .all(key),
+    ).toEqual([{ id: contact.pendingId }]);
+    expect(db.query("SELECT 1 FROM work_pause_inputs WHERE receipt LIKE 'restart-refusal:%'").get()).toBeNull();
+  });
 
   it("COR-N3 refuses a contradictory ordinary wake without consuming the original input", async () => {
     const { run, snapshot, subscription, dispatch, events, wake, contact, dispatcher } = await mixedContactWake(

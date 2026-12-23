@@ -126,3 +126,5 @@ Run `bun test src/cron/closed-run-turn-gate.test.ts -t COR-N6` in the isolated t
 ### Pause after publication
 
 Run `bun test src/cron/closed-run-turn-gate.test.ts` with synthetic state. Check two contradictory ordinary deliveries without ACK or claim, then one valid release. Remove the visible execution proof before the first transfer and recover the outstanding pointer before restoring proof. Check the open headless request retains its ID. Fold two contacts and require both original IDs at release and handoff. Reject substituted tasks and contacts.
+
+For first intake after visible pruning, mark the wake published before the pause. Observe the committed execution-loss refusal from inside each ACK. Repeat delivery and boot recovery. Abort the refusal write and separately withhold the snapshot execution ID. Require zero ACKs until reconciliation and no executable rows on confirmed loss. Restore the original execution and proof after a transient gap and require exactly one waiting contact. A different execution must leave the retry pending.

@@ -45,7 +45,7 @@ ravi daemon logs --tail 200
 
 ## Paused restart transfers
 
-A publication receipt can exclude a snapshot from boot selection before pause ownership commits. Check the pending transfer directories and the matching snapshot by epoch and session key. A row in `work_pause_snapshots` means the snapshot was claimed. A `restart-refusal:` receipt in `work_pause_inputs` with state `recorded` preserves the reason and the original scoped pointer for inspection. It grants no permission to replay the request. Run pruning can leave the snapshot intact.
+A publication receipt can exclude a snapshot from boot selection before pause ownership commits. Check `pending-restart-transfers`, `scoped-restart-transfers` and `execution-restart-transfers` against the snapshot by epoch and session key. The third directory preserves the required execution ID when the live execution cannot confirm it. Keep this reader until all three directories have been drained or reconciled. A row in `work_pause_snapshots` means the snapshot was claimed. A `restart-refusal:` receipt in `work_pause_inputs` with state `recorded` preserves the reason and the original scoped pointer for inspection. It grants no permission to replay the request. Run pruning can leave the snapshot intact.
 
 If verification is incomplete, preserve the pointer, snapshot and binding. Restore storage availability and let the compatible runtime retry. Before downgrading, stop intake and reconcile all pending scoped transfers and paused contacts, including claimed rows, on that runtime. Do not delete a pointer or strip its destination or exclusions to force progress.
 

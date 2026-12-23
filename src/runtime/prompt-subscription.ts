@@ -1,4 +1,9 @@
-import { loadRestartTransfers, removeRestartTransfer, saveRestartTransfer } from "./restart-transfer-store.js";
+import {
+  loadRestartTransfers,
+  removeRestartTransfer,
+  restartTransferIdentity,
+  saveRestartTransfer,
+} from "./restart-transfer-store.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { isDeepStrictEqual } from "node:util";
 import { listLocalInboxEvents } from "../inbox/local-db.js";
@@ -368,11 +373,14 @@ export class RuntimePromptSubscription {
 
   recoverPendingRestarts(): void {
     recoverReassignedInputs();
-    for (const [epoch, key, ...scope] of loadRestartTransfers()) {
-      const identity = JSON.stringify([epoch, key, ...scope]);
+    for (const pointer of loadRestartTransfers()) {
+      const [epoch, key, ...fields] = pointer;
+      const requiredRun = typeof fields[0] === "object" ? fields[0].runId : undefined;
+      const scope = fields.flatMap((field) => (typeof field === "string" ? [field] : []));
+      const identity = JSON.stringify(pointer);
       if (!this.pendingRestarts.has(identity))
         this.pendingRestarts.set(identity, {
-          pending: new PendingRestartTransfer(epoch, key, undefined, scope),
+          pending: new PendingRestartTransfer(epoch, key, undefined, scope, requiredRun),
           deliveries: new Set(),
           saved: true,
         });
@@ -867,7 +875,13 @@ export class RuntimePromptSubscription {
         msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
         return;
       }
-      const identity = JSON.stringify([wake.restartEpoch, wake.sessionKey, ...scope]);
+      const identity = restartTransferIdentity(wake.restartEpoch, wake.sessionKey, scope);
+      const requiredRun = prompt._automationChildRunId;
+      if (
+        typeof requiredRun === "string" &&
+        this.joinPendingRestart(restartTransferIdentity(wake.restartEpoch, wake.sessionKey, scope, requiredRun), msg)
+      )
+        return;
       if (this.joinPendingRestart(identity, msg)) return;
       if (restartTransferRefused(identity)) {
         msg.ack();
@@ -1169,7 +1183,7 @@ export class RuntimePromptSubscription {
       return;
     }
     if (error instanceof PendingRestartTransfer) {
-      const identity = JSON.stringify([error.epoch, error.key, ...error.scope]);
+      const identity = restartTransferIdentity(error.epoch, error.key, error.scope, error.requiredRun);
       if (!this.joinPendingRestart(identity, msg)) {
         const entry = { pending: error, deliveries: new Set([msg]), saved: false };
         this.pendingRestarts.set(identity, entry);

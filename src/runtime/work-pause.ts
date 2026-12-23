@@ -575,18 +575,29 @@ export function holdPausedInput(
         }
       }
     }
-    if (prompt._automationChildRunId === undefined || runAtKey(key)?.id === prompt._automationChildRunId) {
-      let disposition: ReturnType<typeof transferPausedRestartInputs>;
-      try {
-        disposition = transferPausedRestartInputs(wake.restartEpoch, key, scope);
-      } catch (cause) {
-        throw new PendingRestartTransfer(wake.restartEpoch, key, cause, scope);
-      }
-      if (disposition === "retained") return true;
-      if (disposition === "unverified") {
-        logger.warn("Paused restart deferred", { reason: "unverified_target" });
-        throw new PendingRestartTransfer(wake.restartEpoch, key, new Error("Unverified restart target"), scope);
-      }
+    // A published run may have been pruned before intake. Its absence does
+    // not turn the wake into a notice or authorize an ordinary transfer.
+    const expected = prompt._automationChildRunId;
+    if (expected !== undefined && (typeof expected !== "string" || !expected))
+      throw new RejectedRestartScope("invalid_execution");
+    let requiredRun = expected;
+    let disposition: ReturnType<typeof transferPausedRestartInputs>;
+    try {
+      if (expected !== undefined && runAtKey(key)?.id === expected) requiredRun = undefined;
+      disposition = transferPausedRestartInputs(wake.restartEpoch, key, scope, requiredRun);
+    } catch (cause) {
+      throw new PendingRestartTransfer(wake.restartEpoch, key, cause, scope, requiredRun);
+    }
+    if (disposition === "retained") return true;
+    if (disposition === "unverified") {
+      logger.warn("Paused restart deferred", { reason: "unverified_target" });
+      throw new PendingRestartTransfer(
+        wake.restartEpoch,
+        key,
+        new Error("Unverified restart target"),
+        scope,
+        requiredRun,
+      );
     }
   }
   storeInput(key, prompt, pause.id, opts);
@@ -601,12 +612,14 @@ export class PendingRestartTransfer extends Error {
     readonly key: string,
     cause: unknown,
     readonly scope: string[],
+    readonly requiredRun?: string,
   ) {
     super("Paused restart transfer awaiting storage", { cause });
   }
   retry(): void {
-    const result = transferPausedRestartInputs(this.epoch, this.key, this.scope);
-    if (result === "unverified") throw new Error("Paused restart transfer requires reconciliation");
+    const result = transferPausedRestartInputs(this.epoch, this.key, this.scope, this.requiredRun);
+    if (result === "unverified" || result === "foreign")
+      throw new Error("Paused restart transfer requires reconciliation");
   }
 }
 
@@ -704,7 +717,8 @@ function transferPausedRestartInputs(
   epoch: string,
   key: string,
   scope: string[],
-): "retained" | "transferred" | "unverified" {
+  requiredRun?: string,
+): "retained" | "transferred" | "unverified" | "foreign" {
   const db = getDb();
   const result = db
     .transaction(() => {
@@ -714,6 +728,13 @@ function transferPausedRestartInputs(
         return "retained" as const;
       const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, key);
       if (!snapshot) return "unverified" as const;
+      if (requiredRun !== undefined) {
+        const savedRun = snapshot.metadata?.automationChildRunId;
+        if (typeof savedRun !== "string" || !savedRun) return "unverified" as const;
+        // A different snapshot cannot prove loss of this execution. Leave
+        // that snapshot intact for its own wake, as for other foreign notices.
+        if (savedRun !== requiredRun) return "foreign" as const;
+      }
       const disposition = reconcileRestartLoss(snapshot, scope);
       if (disposition) return disposition;
       if (retainReassignedSnapshot(epoch, key, snapshot.metadata)) return "retained" as const;

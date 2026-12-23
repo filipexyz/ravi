@@ -82,8 +82,8 @@ export function dbCreateJob(input: JobCreateInput): JobRecord {
   getDb()
     .prepare(
       `INSERT INTO jobs (id, session_name, agent_id, command, cwd, status, pid, exit_code, signal, log_path, origin,
-                         notified_at, started_at, finished_at, created_at, updated_at, child_run_id)
-       VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?,
+                         notified_at, started_at, finished_at, created_at, updated_at, child_run_checked, child_run_id)
+       VALUES (?, ?, ?, ?, ?, 'pending', NULL, NULL, NULL, ?, ?, NULL, NULL, NULL, ?, ?, 1,
          (SELECT r.id FROM automation_child_runs r JOIN sessions s ON s.session_key=r.child_session_key
           WHERE s.name=?))`,
     )
@@ -384,6 +384,9 @@ function ensureJobsDeliveryColumns(): void {
   const columns = new Set(
     (db.prepare("PRAGMA table_info(jobs)").all() as Array<{ name: string }>).map((column) => column.name),
   );
+  // A negative lookup at creation is final, even if the name changes hands.
+  if (!columns.has("child_run_checked"))
+    db.exec("ALTER TABLE jobs ADD COLUMN child_run_checked INTEGER NOT NULL DEFAULT 0");
   if (!columns.has("child_run_id")) db.exec("ALTER TABLE jobs ADD COLUMN child_run_id TEXT");
   if (!columns.has("delivery_error")) db.exec("ALTER TABLE jobs ADD COLUMN delivery_error TEXT");
   if (!columns.has("delivery_attempts")) {
