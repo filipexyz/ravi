@@ -18,6 +18,7 @@ import * as traceEvents from "../session-trace/runtime-trace.js";
 import * as liveState from "./live-state.js";
 import { markDebounceAttempt, pruneDebounceReceipts, releaseDebounce, stageDebounce } from "./debounce-store.js";
 import { applyWorkControl } from "./work-pause.js";
+import * as workPauseModule from "./work-pause.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { createRuntimeBootEpoch, createRuntimeTurnAttempt, getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import {
@@ -9975,7 +9976,16 @@ describe("recovery admission under contention", () => {
   // and `receipt` are controls that give nothing back: another paused input still owes the restart, or the provider
   // took one of its inputs. N2 of 76d6111 (Sonnet): `settleThrows` makes the first settling throw, and the queue keeps
   // its head and its suffix for the next release.
-  for (const at of ["duringStart", "beforeRelease", "settleThrows", "siblingOwes", "receipt"] as const) {
+  // N2 of 24b49b2 (Sonnet): `pauseReadThrows` makes the pause read that decides whether to settle throw once; the queue
+  // keeps its head and its suffix, and the next release settles the start once.
+  for (const at of [
+    "duringStart",
+    "beforeRelease",
+    "settleThrows",
+    "pauseReadThrows",
+    "siblingOwes",
+    "receipt",
+  ] as const) {
     it(`a released wait settled by the deferred queue gives back the restart it owes — ${at}`, async () => {
       const { recoveryTarget } = await import("./message-types.js");
       const { RecoveryTargetChanged } = await import("./start-admission.js");
@@ -10048,7 +10058,7 @@ describe("recovery admission under contention", () => {
       deferStart.mockRestore();
       dbCompleteTask(blocker.id, { ...assignment, message: "done" });
       // Already due when the task ends: settled before any start.
-      if (at === "beforeRelease" || at === "settleThrows") now = deadline + 1;
+      if (at === "beforeRelease" || at === "settleThrows" || at === "pauseReadThrows") now = deadline + 1;
       const attempts: string[] = [];
       const started: string[] = [];
       spyOn(dispatcher, "startStreamingSession").mockImplementation(async (_name, prompt) => {
@@ -10074,16 +10084,166 @@ describe("recovery admission under contention", () => {
           expect(queuedTexts()).toEqual(["released-behind-task", "valid-behind-task"]);
           settle.mockRestore();
         }
+        if (at === "pauseReadThrows") {
+          const read = spyOn(workPauseModule, "isWorkPaused").mockImplementationOnce(() => {
+            throw new Error("pause read refused");
+          });
+          await expect(dispatcher.startDeferredAfterTaskSessionIfDeliverable("main")).rejects.toThrow(
+            "pause read refused",
+          );
+          // The head and the suffix are kept for the next release.
+          expect(queuedTexts()).toEqual(["released-behind-task", "valid-behind-task"]);
+          read.mockRestore();
+        }
         await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
         await new Promise((resolve) => setTimeout(resolve, 10));
         await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
         await new Promise((resolve) => setTimeout(resolve, 10));
         // Prepared once only when it was still valid at the task's end; never delivered.
-        expect(attempts).toEqual(at === "beforeRelease" || at === "settleThrows" ? [] : ["released-behind-task"]);
+        expect(attempts).toEqual(
+          at === "beforeRelease" || at === "settleThrows" || at === "pauseReadThrows" ? [] : ["released-behind-task"],
+        );
         expect(started).toEqual(["valid-behind-task"]);
         expect(dispatcher.deferredAfterTaskStarts.has("main")).toBe(false);
         expect(responses.filter((r) => r._emitId === "credential-expired:wait-settled")).toHaveLength(1);
         expect(reports).toEqual(at === "siblingOwes" || at === "receipt" ? [] : [["lost-settled"]]);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // B1 / CDX-B26.3 of 24b49b2 (Codex): the wait is still valid at the deferred start's last check (D−1) and becomes due
+  // before the generator's first pull, inside the start, while the start is still at the head of the deferred queue.
+  // The first pull settles it (never delivered, its origin told once), the start returns normally, and the restart it
+  // owes goes back exactly once over two passes; the valid input behind it starts. The controls give nothing back:
+  // another paused input still owes the restart (`siblingOwesAtFirstPull`), or the provider took another of its
+  // inputs (`receiptAtFirstPull`). Every step is the dispatcher's own: its deferred queue, the launcher, the generator's first
+  // pull and the host event loop, with a simulated provider.
+  for (const at of ["atFirstPull", "siblingOwesAtFirstPull", "receiptAtFirstPull"] as const) {
+    it(`a released wait due at its deferred start's first pull gives back the restart it owes — ${at}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput } = await import("./work-pause.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const P = "agent:main:relay-sender";
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "first-pull-epoch";
+      recordSessionEvent({
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-first-pull", restartEpoch: E, reason: "reported_by_restart_turn" },
+      });
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 1;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const record = (pendingId: string, due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: [E],
+      });
+      if (at === "siblingOwesAtFirstPull") {
+        const pauseK = applyWorkControl(SESSION_KEY, "owner", "hold-k", "!pause");
+        expect(
+          holdPausedInput(SESSION_KEY, {
+            prompt: "sibling",
+            source: { ...SOURCE, chatId: "C0RELAY" },
+            _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+            _workOriginal: record("wait-sibling", deadline + 600_000),
+          }),
+        ).toBeTrue();
+        applyWorkControl(P, "owner", "hold-p", "!pause");
+        applyWorkControl(SESSION_KEY, "owner", "resume-k", `!resume ${pauseK.id}`);
+      }
+      if (at === "receiptAtFirstPull")
+        commitRestartLedgerReceipts([{ sessionKey: SESSION_KEY, restartEpoch: E, pendingId: "other-input" }]);
+      const released = {
+        prompt: "released-behind-task",
+        source: SOURCE,
+        deliveryBarrier: "after_task" as const,
+        _workOriginal: record("wait-first-pull", deadline),
+        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt, agentId: "main" },
+      } as RuntimeLaunchPrompt;
+      const valid = { prompt: "valid-behind-task", source: SOURCE, deliveryBarrier: "after_task" as const };
+      const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+      const blocker = dbCreateTask({ title: "Blocker", instructions: "Finish" }).task;
+      dbDispatchTask(blocker.id, assignment);
+      const deferStart = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      await dispatcher.handlePrompt("main", released);
+      await dispatcher.handlePrompt("main", valid);
+      expect(deferStart).not.toHaveBeenCalled();
+      const queuedTexts = () =>
+        (dispatcher.deferredAfterTaskStarts.get("main") ?? []).map((start) => start.prompt.prompt.split("\n").at(-1));
+      expect(queuedTexts()).toEqual(["released-behind-task", "valid-behind-task"]);
+      deferStart.mockRestore();
+      // U ends while the wait is still valid (D−1).
+      dbCompleteTask(blocker.id, { ...assignment, message: "done" });
+      const delivered: string[] = [];
+      const loop = spyOn(hostLoop, "runRuntimeEventLoop");
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+        const session = options.streamingSession;
+        const input = createRuntimeMessageGenerator({
+          sessionName: options.sessionName,
+          session,
+          stashedMessages: options.stashedMessages,
+          beforeStashPull: options.beforeStashPull,
+          judgeFirstPull: options.judgeFirstPull,
+          traceTurnStart: async () => ({
+            turnId: "first-pull",
+            startedAt: Date.now(),
+            crashRecoveryAttemptId: "attempt",
+            userPromptSha256: "user",
+            systemPromptSha256: "system",
+            requestBlobSha256: "blob",
+          }),
+        });
+        spyOn(options.runtimeProvider, "startSession").mockReturnValue({
+          provider: "claude",
+          interrupt: async () => {},
+          events: (async function* () {
+            // The start passed its last check at D−1; the deadline arrives before the first pull.
+            now = deadline;
+            const pulled = input.next();
+            const first = await Promise.race([
+              pulled,
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 50)),
+            ]);
+            if (first && !first.done)
+              delivered.push(
+                ...(session.currentTurnActiveAtoms ?? []).map((a) => a.message.content.split("\n").at(-1)!),
+              );
+            session.done = true;
+            session.pushMessage?.(null);
+            if (!first) await pulled;
+          })(),
+        });
+        return { runtimeRequest: {}, toolContext: {} } as never;
+      });
+      try {
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+        for (const result of loop.mock.results) await result.value;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+        for (const result of loop.mock.results) await result.value;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        // The due wait never reached a turn; the valid input did.
+        expect(delivered).toEqual(["valid-behind-task"]);
+        expect(dispatcher.deferredAfterTaskStarts.has("main")).toBe(false);
+        expect(responses.filter((r) => r._emitId === "credential-expired:wait-first-pull")).toHaveLength(1);
+        expect(reports).toEqual(at === "atFirstPull" ? [["lost-first-pull"]] : []);
       } finally {
         dispatcher.shutdownAll();
       }
@@ -14618,14 +14778,6 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "toEqual",
       ],
       [
-        "b1-catch-self",
-        "session-dispatcher",
-        "            settleDue()\n          )\n            continue;\n",
-        "            this.settleReleasedWait(sessionName, prompt, prompt[recoveryTarget]?.sessionKey)\n          ) {\n            queued.shift();\n            continue;\n          }\n",
-        "a released wait settled by the deferred queue gives back the restart it owes — duringStart",
-        "toEqual",
-      ],
-      [
         "n2-settle-throws",
         "session-dispatcher",
         "          } finally {\n            if (!settled) queued.unshift(start);\n          }\n",
@@ -14650,9 +14802,33 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "toEqual",
       ],
       [
+        "b1-first-pull",
+        "session-dispatcher",
+        "      if (held?.pendingId && judgedIds.has(held.pendingId)) return [];\n",
+        "",
+        "due at its deferred start's first pull gives back the restart it owes — atFirstPull",
+        "toEqual",
+      ],
+      [
+        "n2-pause-read",
+        "session-dispatcher",
+        "          if (restartMessages || isWorkPaused(sessionKeyForWork(sessionName))) return false;\n          queued.shift();\n",
+        "          if (restartMessages) return false;\n          queued.shift();\n          if (isWorkPaused(sessionKeyForWork(sessionName))) return false;\n",
+        "settled by the deferred queue gives back the restart it owes — pauseReadThrows",
+        "toEqual",
+      ],
+      [
+        "cor-n3-boot-read",
+        "daemon-restart-resume",
+        '        log.error("Could not give an expired hold\'s earlier restart report back", { ...logContext, error });\n',
+        '        log.error("Could not give an expired hold\'s earlier restart report back", { ...logContext, error });\n        throw error;\n',
+        "B2, readFails",
+        "toBe",
+      ],
+      [
         "a-deferred-prompt",
         "session-dispatcher",
-        "      return start.prompt._workOriginal?.restartEpochs ?? [];\n",
+        "      return held?.restartEpochs ?? [];\n",
         "      return [];\n",
         "deferred behind a task keeps an earlier restart's report — boot",
         "toBe",
@@ -15101,7 +15277,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
           ? "credential-wait"
           : label === "cdx-b26-3-boot" ||
               label.startsWith("b2-") ||
-              ["n1-boot", "n1-register", "n1-forget"].includes(label)
+              ["n1-boot", "n1-register", "n1-forget", "cor-n3-boot-read"].includes(label)
             ? "update-recovery"
             : label === "a-judged-id"
               ? "session-dispatcher"
@@ -15113,7 +15289,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const bridge =
         label === "epoch-spent" || label === "renamed-live"
           ? "bot"
-          : label === "cdx-b26-3-boot" || label === "n1-boot"
+          : label === "cdx-b26-3-boot" || label === "n1-boot" || label === "cor-n3-boot-read"
             ? "restart-boot"
             : label === "snapshot-stash"
               ? "daemon-restart-resume"

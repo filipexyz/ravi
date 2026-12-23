@@ -1644,7 +1644,9 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
       // process: its stash, the live queue of a running session, or a start deferred behind a task. The boot drops
       // the expired hold of new-1 and keeps old-0's attribution while S owes it. Controls: S restored for another
       // session, and no dispatcher at all, give the report back to native recovery.
-      it.each(["stash", "live", "deferred", "foreign", "unwired"] as const)(
+      // COR-N3 of 6f17a10: `readFails` makes the boot's read of the memory throw. The boot goes on and the report stays
+      // with its epoch.
+      it.each(["stash", "live", "deferred", "foreign", "unwired", "readFails"] as const)(
         "keeps an earlier restart's report while an input in the booting process's memory owes it (B2, %s)",
         async (place) => {
           const emit = spyOn(nats, "emit").mockImplementation(async () => {});
@@ -1664,7 +1666,13 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               taskAge: 150 * 60_000,
               ...(place === "unwired"
                 ? {}
-                : { liveRestartEpochsOwed: (key: string) => memory.restartEpochsOwedInMemory(key) }),
+                : place === "readFails"
+                  ? {
+                      liveRestartEpochsOwed: () => {
+                        throw new Error("memory read refused");
+                      },
+                    }
+                  : { liveRestartEpochsOwed: (key: string) => memory.restartEpochsOwedInMemory(key) }),
             });
             const S: RuntimeUserMessage = {
               ...createQueuedRuntimeUserMessage({
@@ -1719,7 +1727,12 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               pendingMessages: [held],
               metadata: { crashRecoveryRestartResumeMode: "pending_only" },
             });
-            await s.boot("other");
+            // The boot goes on whatever the memory read does.
+            const booted = await s.boot("other").then(
+              () => "booted",
+              (error: unknown) => String(error),
+            );
+            expect(booted).toBe("booted");
             await s.tick();
             const kept = [{ owner: sessionKey, id: "lost", epoch: "old-0", reason: "reported_by_restart_turn" }];
             if (place === "foreign" || place === "unwired") expect(reports()).not.toEqual(kept);

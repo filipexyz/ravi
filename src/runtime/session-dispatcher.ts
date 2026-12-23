@@ -645,7 +645,8 @@ export class RuntimeSessionDispatcher {
    * restored inputs; a released input from the pause is kept only as its prompt, whose record lists the restarts it owes
    * and whose release bound it to one session and generation (CDX-B26.3 of 91e182e). The boot and the dispatcher's
    * give-back read the same list. The inputs being judged never owe their own restarts: a deferred start being settled
-   * has left the queue before its give-back, and a judged restored input is skipped by its delivery ID.
+   * by the queue has left it before its give-back, a judged restored input is skipped by its delivery ID, and a wait
+   * judged by its own start's first pull is skipped by its wait's ID.
    */
   private deferredRestartEpochsOwed(sessionKey: string, judged: readonly RuntimeUserMessage[] = []): string[] {
     const name = getSession(sessionKey)?.name ?? sessionKey;
@@ -659,7 +660,11 @@ export class RuntimeSessionDispatcher {
           .flatMap(restartEpochsOwedBy);
       const target = start.prompt[recoveryTarget];
       if (target?.sessionKey !== sessionKey || target.createdAt !== generation) return [];
-      return start.prompt._workOriginal?.restartEpochs ?? [];
+      // The wait being given back may still be this start's own prompt: the start's first pull judges it inside the
+      // start, before the queue lets the start go (B1 / CDX-B26.3 of 24b49b2). It is skipped by its wait's own ID.
+      const held = start.prompt._workOriginal;
+      if (held?.pendingId && judgedIds.has(held.pendingId)) return [];
+      return held?.restartEpochs ?? [];
     });
   }
 

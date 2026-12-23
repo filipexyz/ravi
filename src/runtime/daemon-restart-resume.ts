@@ -813,16 +813,18 @@ async function deliverRestartEventOnce(
       // composed atom: the same rule the dispatcher applies when a hold expires later (COR-N2).
       // An input of the session's current generation still waiting in the pause owes its restarts too: their reports stay
       // with the epochs until it runs or expires, as in the dispatcher (CDX-B26.3 of 18eddae).
-      const stillOwed = new Set([
-        ...queued.filter((m) => !expired.includes(m)).flatMap(restartEpochsOwedBy),
-        ...pausedRestartEpochsOwed(sessionKey),
-        // A released input already back in this process's memory (it waits for a credential again, or runs) owes
-        // them too, though it is neither in the snapshot nor waiting in the pause (CDX-B26.3 of 0f649a8, order A).
-        ...(deps.liveRestartEpochsOwed?.(sessionKey) ?? []),
-        // A released input between the pause and memory still owes its restarts (N1 of 91e182e).
-        ...releasedRestartEpochsInFlight(sessionKey),
-      ]);
+      // The reads below are inside the try: a read that fails gives nothing back, and the report stays with its epoch
+      // (COR-N3 of 6f17a10).
       try {
+        const stillOwed = new Set([
+          ...queued.filter((m) => !expired.includes(m)).flatMap(restartEpochsOwedBy),
+          ...pausedRestartEpochsOwed(sessionKey),
+          // A released input already back in this process's memory (it waits for a credential again, or runs) owes
+          // them too, though it is neither in the snapshot nor waiting in the pause (CDX-B26.3 of 0f649a8, order A).
+          ...(deps.liveRestartEpochsOwed?.(sessionKey) ?? []),
+          // A released input between the pause and memory still owes its restarts (N1 of 91e182e).
+          ...releasedRestartEpochsInFlight(sessionKey),
+        ]);
         reopenRestartReports({
           sessionKey,
           // An epoch whose turn the provider already ran delivered its report: it never reopens (B26.3).
