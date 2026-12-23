@@ -1,4 +1,5 @@
 import { readChannelOutboundEvidence } from "../channels/outbound-receipts.js";
+import { isolatedReplySnapshot, type IsolatedReplySnapshot } from "./isolated-reply.js";
 import { getDb } from "../router/router-db.js";
 import { dbGetCronJob, dbMarkJobDispatched, dbRecordJobOutcome, dbDeleteCronJob } from "./cron-db.js";
 import type { CronFailureJob } from "./failure-notification.js";
@@ -23,6 +24,23 @@ export interface CronRunRow {
 
 export function getCronRun(id: string): CronRunRow | null {
   return getDb().query<CronRunRow, [string]>("SELECT * FROM cron_runs WHERE id = ?").get(id);
+}
+
+/** Only the original, still pending run can supply an isolated reply binding. */
+export function admittedIsolatedReply(
+  runId: string,
+  jobId: string,
+  sessionName: string,
+): IsolatedReplySnapshot | undefined {
+  const run = getCronRun(runId);
+  if (!run || run.job_id !== jobId || run.session_name !== sessionName || run.status !== "pending" || run.turn_status)
+    return undefined;
+  try {
+    return JSON.parse(run.notification_json)?.isolatedReply;
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
 }
 
 export function admitCronRun(
@@ -58,7 +76,13 @@ export function admitCronRun(
       getDb()
         .query(`INSERT INTO cron_runs (id, job_id, session_name, admitted_at, notification_json, status)
       VALUES (?, ?, ?, ?, ?, 'pending')`)
-        .run(id, job.id, sessionName, admittedAt, JSON.stringify(notification));
+        .run(
+          id,
+          job.id,
+          sessionName,
+          admittedAt,
+          JSON.stringify({ ...notification, isolatedReply: isolatedReplySnapshot(job) }),
+        );
       dbMarkJobDispatched(job.id, { runId: id, lastRunAt: admittedAt, nextRunAt: oneShot ? undefined : nextRunAt });
       return true;
     })
