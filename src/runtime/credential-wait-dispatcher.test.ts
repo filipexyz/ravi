@@ -9860,6 +9860,41 @@ describe("recovery admission under contention", () => {
       });
     }
 
+  it("REV-owner checks both the wake destination and its live executor before hydration", () => {
+    getOrCreateSession(SESSION_KEY, "removed", stateDir!, { name: "main" });
+    const dispatcher = dispatcherForRecovery();
+    const live = existingConsumer();
+    const wake = restartWake({
+      restartEpoch: "admission",
+      sessionKey: SESSION_KEY,
+      reason: "test",
+      mode: "pending_only",
+    });
+    wake._daemonRestartResume!.destinationAgentId = "removed";
+    const check = () => dispatcher["assertRestartRuntime"]("main", wake);
+    dispatcher.streamingSessions.set("main", live);
+    try {
+      expect(live.sessionAgentId).toBe("removed");
+      expect(live.agentId).toBe("main");
+      expect(check).not.toThrow();
+      dispatcher.streamingSessions.set("main", { ...live, sessionAgentId: "another" });
+      expect(check).toThrow("occupied by another runtime");
+      dispatcher.streamingSessions.set("main", { ...live, agentId: "another" });
+      expect(check).toThrow("occupied by another runtime");
+      dispatcher.streamingSessions.set("main", live);
+      const config = configStore.getConfig();
+      spyOn(configStore, "getConfig").mockReturnValue({
+        ...config,
+        agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+      });
+      expect(check).toThrow("occupied by another runtime");
+      expect(live.pendingMessages).toEqual([]);
+    } finally {
+      dispatcher.streamingSessions.delete("main");
+      dispatcher.shutdownAll();
+    }
+  });
+
   for (const route of ["generator", "transfer"] as const) {
     it(`REV-owner compares the stored agent independently of the live fallback — ${route}`, async () => {
       const { recoveryTarget } = await import("./message-types.js");
@@ -16220,6 +16255,22 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "meta.destinationAgentId = 'main';",
         "REV-B2 fences the prepared fallback when its configured executor returns — after publication",
         "toMatchObject",
+      ],
+      [
+        "admission-executor",
+        "session-dispatcher",
+        "live.agentId !== configuredQueueExecutor(live.sessionAgentId)?.id",
+        "false",
+        "REV-owner checks both the wake destination and its live executor before hydration",
+        "toThrow",
+      ],
+      [
+        "admission-owner",
+        "session-dispatcher",
+        "queueAgentOf(live) !== (meta.destinationAgentId ?? meta.reservationOwner ?? prompt._agentId)",
+        "false",
+        "REV-owner checks both the wake destination and its live executor before hydration",
+        "toThrow",
       ],
       [
         "live-owner",

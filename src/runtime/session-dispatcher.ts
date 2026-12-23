@@ -404,13 +404,17 @@ type StartTarget = NonNullable<RuntimeLaunchPrompt[typeof recoveryTarget]>;
 type HeldNote = string | RuntimeLaunchPrompt;
 type NoteOwner = StartTarget & { agentId?: string; executorId?: string };
 
+function configuredQueueExecutor(agentId: string | undefined) {
+  const config = configStore.getConfig();
+  return (agentId && config.agents[agentId]) || config.agents[config.defaultAgent];
+}
+
 // A display name can change between any two operations, including after restoration.
 // Keep the original order of ordinary and bootstrap notes in one generation-owned queue.
 function noteOwnerFor(target: NoteOwner): NoteOwner {
   if ("executorId" in target) return target;
   const agentId = target.agentId ?? getSession(target.sessionKey)?.agentId;
-  const config = configStore.getConfig();
-  const executor = (agentId && config.agents[agentId]) || config.agents[config.defaultAgent];
+  const executor = configuredQueueExecutor(agentId);
   return { sessionKey: target.sessionKey, createdAt: target.createdAt, agentId, executorId: executor?.id };
 }
 
@@ -1623,8 +1627,7 @@ export class RuntimeSessionDispatcher {
         });
         continue;
       }
-      const config = configStore.getConfig();
-      const executor = config.agents[liveOwner.agentId] ?? config.agents[config.defaultAgent];
+      const executor = configuredQueueExecutor(liveOwner.agentId);
       if (liveOwner.agentId !== session.sessionAgentId || executor?.id !== session.agentId) {
         try {
           this.retainReassignedQueue(session, true);
@@ -3775,7 +3778,10 @@ export class RuntimeSessionDispatcher {
     if (live && !live.done) {
       if (
         live.sessionKey !== meta.sessionKey ||
-        queueAgentOf(live) !== (meta.destinationAgentId ?? meta.reservationOwner ?? prompt._agentId)
+        queueAgentOf(live) !== (meta.destinationAgentId ?? meta.reservationOwner ?? prompt._agentId) ||
+        // A matching destination does not authorize a different physical runtime.
+        // A fallback can occupy the slot only while it remains the resolved executor.
+        (live.sessionAgentId !== undefined && live.agentId !== configuredQueueExecutor(live.sessionAgentId)?.id)
       )
         throw new Error("Reserved restart destination is still occupied by another runtime");
     } else if (
