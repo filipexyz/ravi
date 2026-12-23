@@ -1,16 +1,41 @@
 import type { Metadata } from "next";
-import { IBM_Plex_Mono, Inter, Sora } from "next/font/google";
+import localFont from "next/font/local";
+import "./fonts/fonts.css";
 import "./globals.css";
 import { Providers } from "./providers";
 import { THEME_BOOT_SCRIPT } from "@/ui/theme";
 
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
-const sora = Sora({ subsets: ["latin"], variable: "--font-sora", weight: ["500", "600", "700"], display: "swap" });
-const plexMono = IBM_Plex_Mono({
-  subsets: ["latin"],
-  variable: "--font-plex-mono",
-  weight: ["400", "500"],
+const inter = localFont({
+  src: [
+    { path: "./fonts/inter-latin.woff2", weight: "100 900", style: "normal" },
+  ],
+  variable: "--font-inter",
   display: "swap",
+  adjustFontFallback: false,
+  fallback: ["Inter Extended", "Inter Fallback"],
+});
+
+const sora = localFont({
+  src: [
+    { path: "./fonts/sora-latin.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/sora-latin.woff2", weight: "600", style: "normal" },
+    { path: "./fonts/sora-latin.woff2", weight: "700", style: "normal" },
+  ],
+  variable: "--font-sora",
+  display: "swap",
+  adjustFontFallback: false,
+  fallback: ["Sora Extended", "Sora Fallback"],
+});
+
+const plexMono = localFont({
+  src: [
+    { path: "./fonts/ibmplexmono-400-latin.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/ibmplexmono-500-latin.woff2", weight: "500", style: "normal" },
+  ],
+  variable: "--font-plex-mono",
+  display: "swap",
+  adjustFontFallback: false,
+  fallback: ["IBM Plex Mono Extended", "IBM Plex Mono Fallback"],
 });
 
 export const metadata: Metadata = {
