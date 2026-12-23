@@ -1151,10 +1151,11 @@ describe("createClaudeRuntimeProvider", () => {
       try {
         await waitFor(() => stage === 1);
         const options = workerOptions();
+        const input = { path: "synthetic.txt" };
         const ask = (id: string) =>
           callback === "hook"
             ? options.hooks.PreToolUse[1]!.hooks[0]!({ agent_id: id })
-            : options.canUseTool("Read", {}, { agentID: id });
+            : options.canUseTool("Read", input, { agentID: id });
         const pending = ask("agent");
         expect(agentPolicy.mock.calls).toHaveLength(1);
         beforeResult.send(parentResult);
@@ -1165,7 +1166,9 @@ describe("createClaudeRuntimeProvider", () => {
         expect(await pending).toEqual(denial);
         expect(await ask("foreign")).toEqual(denial);
         expect(agentPolicy).toHaveBeenCalledTimes(1);
-        expect(await ask("agent")).toEqual(callback === "hook" ? { continue: true } : { behavior: "allow" });
+        expect(await ask("agent")).toEqual(
+          callback === "hook" ? { continue: true } : { behavior: "allow", updatedInput: { path: "synthetic.txt" } },
+        );
         expect(agentPolicy).toHaveBeenCalledTimes(2);
         afterResume.send({ ...notify("agent"), run_id: "02" });
         expect(findEventsByType(await collected, "turn.complete")).toHaveLength(1);
