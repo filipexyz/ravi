@@ -121,8 +121,8 @@ import {
   type RuntimeModelBrokerBinding,
 } from "./model-broker.js";
 import { createModelBroker } from "./model-broker-registry.js";
+import { reportAbandonedPlan } from "./model-broker-abandonment.js";
 import {
-  abandonClaimedRuntimeModelBrokerPlan,
   buildRuntimeModelBrokerPlanIdentity,
   claimRuntimeModelBrokerPlan,
   type ClaimedRuntimeModelBrokerPlan,
@@ -341,7 +341,7 @@ export interface RuntimeStartRequestBuildOptions {
   approvalSource?: RuntimeMessageTarget;
   streamingSession: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
-  beforeStashPull?: () => void;
+  beforeStashPull?: (pending?: RuntimeUserMessage[]) => undefined | (() => void);
   judgeFirstPull?: (messages: RuntimeUserMessage[]) => RuntimeUserMessage[];
   restartNotices?: RuntimeRestartNotices;
   defaultRuntimeProviderId: RuntimeProviderId;
@@ -614,9 +614,7 @@ export async function buildRuntimeStartRequest(
     return await buildRuntimeStartRequestInternal(options, lifecycle);
   } catch (error) {
     if (options.modelBrokerPlanClaim) {
-      await abandonClaimedRuntimeModelBrokerPlan(options.modelBrokerPlanClaim, "runtime_request_build_failed").catch(
-        () => undefined,
-      );
+      await reportAbandonedPlan(options.modelBrokerPlanClaim, "runtime_request_build_failed");
     } else if (lifecycle.pendingModelBroker) {
       await reportAbandonedModelBrokerBinding(lifecycle.pendingModelBroker, options.dbSessionKey);
     }
@@ -1098,7 +1096,7 @@ async function buildRuntimeStartRequestInternal(
       });
     } catch (error) {
       if (planned) {
-        await abandonClaimedRuntimeModelBrokerPlan(planned, "provider_reconfiguration_failed").catch(() => undefined);
+        await reportAbandonedPlan(planned, "provider_reconfiguration_failed");
       } else {
         await reportAbandonedModelBrokerBinding(candidate, dbSessionKey);
       }

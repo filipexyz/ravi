@@ -12,6 +12,7 @@ import {
 } from "../channels/runtime-events.js";
 import { configStore } from "../config-store.js";
 import { getRecentHistory } from "../db.js";
+import * as sessionStream from "../omni/session-stream.js";
 import { nats } from "../nats.js";
 import {
   dbCreateAgent,
@@ -977,6 +978,39 @@ const runtimeCapabilities: RuntimeCapabilities = {
   supportsMcpServers: false,
   supportsRemoteSpawn: false,
 };
+
+it("queues exactly one outcome from a retired query through the real host, even during a successor", async () => {
+  const f = await fixture({ rejectReset: false });
+  const publish = spyOn(sessionStream, "publishSessionPrompt").mockImplementation(async () => {});
+  cleanups.push(() => publish.mockRestore());
+  let observe!: Parameters<NonNullable<RuntimeSessionHandle["observeBackgroundTasks"]>>[0];
+  f.runtime.observeBackgroundTasks = (listener) => {
+    observe = listener;
+  };
+  const task = { taskId: "monitor1", toolUseId: "tool1", startedAt: Date.now() };
+  const finish = { kind: "finished" as const, task, status: "completed" as const, detached: true };
+  f.runtime.events = (async function* () {
+    observe({ kind: "started", task });
+    expect(f.streaming.pendingBackgroundTasks?.size).toBe(1);
+    observe(finish);
+    observe(finish);
+    expect(f.streaming.turnActive).toBe(true);
+    expect(f.streaming.pendingBackgroundTasks?.size).toBe(0);
+    yield { type: "turn.complete" as const, usage: USAGE };
+  })();
+  await f.run();
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(publish.mock.calls[0]![0]).toBe(f.session.name!);
+  const { readNativeWake } = await import("./background-task-target.js");
+  expect(readNativeWake(publish.mock.calls[0]![1]._nativeWakeId)?.prompt).toMatchObject({
+    deliveryBarrier: "after_response",
+    _backgroundTask: { taskIds: ["monitor1"], kind: "native_task_finished" },
+  });
+  expect(publish.mock.calls[0]![2]?.messageId).toContain("native_task_finished");
+  observe({ kind: "started", task });
+  observe(finish);
+  expect(publish).toHaveBeenCalledTimes(1);
+});
 
 it("binds a successful shell creation to the authorized session across interleaved tool calls", async () => {
   const { observeGhBashCommand } = await import("../hooks/gh-watch.js");

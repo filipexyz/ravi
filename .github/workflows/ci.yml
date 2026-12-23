@@ -228,7 +228,7 @@ jobs:
         run: bash scripts/verify-whatsapp-sidecar-package.sh
 
   # The shards are slices of the `test` script (see `test:shard-N` in
-  # package.json). `bun run test` runs all four, so local pre-push and CI cover
+  # package.json). `bun run test` runs all shards, so local pre-push and CI cover
   # the same set; src/ci/quality-gate-shards.test.ts fails if they ever diverge.
   tests:
     name: Tests / shard ${{ matrix.shard }}
@@ -240,7 +240,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7]
 
     steps:
       # Full history and tags: the fence adoption tests read legacy tags

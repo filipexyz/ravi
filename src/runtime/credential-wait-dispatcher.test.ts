@@ -1,3 +1,4 @@
+import { readNativeWake as readReportReceipt } from "./background-task-target.js";
 import { resolveRuntimeSessionIdentity } from "./session-resolver.js";
 import { takeRestartTaskReport } from "./restart-background-tasks.js";
 import {
@@ -61,7 +62,12 @@ import {
   markLocalInboxItem,
   recordLocalInboxSystemEvent,
 } from "../inbox/local-db.js";
-import { bootstrapBinding, CancelledBootstrapInput, type RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  bootstrapBinding,
+  CancelledBootstrapInput,
+  resolveNativeWake,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { listRecentSessionEventsByType } from "../session-trace/session-trace-db.js";
 import { reviewStartFailure } from "../handoffs/review-liveness.js";
@@ -609,6 +615,60 @@ describe("a session whose start finds the credential pool empty", () => {
       dispatcher.stopPoolReclaimer();
     }
   });
+
+  for (const path of ["live", "retained"] as const) {
+    it(`revalidates an admitted native wake after credential wait from ${path} intake`, async () => {
+      const { boundTaskPublisher, readNativeWake, reconcileNativeWakes } = await import("./background-task-target.js");
+      const { assertRecoveryTarget } = await import("./debounce-store.js");
+      const { runtimeStartReceiptKey } = await import("./start-admission.js");
+      const owner = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const credentialId = exhaustedClaudeCredential();
+      const dispatcher = heldDispatcher();
+      const subscription = retainedSubscription(dispatcher, () => "active", []);
+      const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+      try {
+        await boundTaskPublisher(
+          owner,
+          "main",
+          send,
+        )("main", {
+          prompt: "native result",
+          _backgroundTask: { kind: "native_task_finished", taskIds: ["one"], instanceId: "run" },
+        });
+        const id = String(send.mock.calls[0]![1]._nativeWakeId);
+        const prompt = readNativeWake(id)!.prompt;
+        if (path === "retained") {
+          preserveRejectedRuntimeStart({ key: runtimeStartReceiptKey(id, prompt, id), sessionName: "main", prompt });
+          expect((await subscription.resumeRetainedStarts()).map((d) => d.outcome)).toEqual(["resumed"]);
+        } else {
+          const ack = mock(() => {});
+          await (subscription as any).dispatchPrompt("main", prompt, {
+            ack,
+            nak: mock(() => {}),
+            info: { streamSequence: 49 },
+          });
+          expect(ack).toHaveBeenCalledTimes(1);
+        }
+        expect(dispatcher.credentialWaiter.has("main")).toBe(true);
+        expect(readNativeWake(id)).toBeUndefined();
+        const publish = mock(async () => {});
+        await reconcileNativeWakes(publish, Date.now() + 20 * 60_000);
+        expect(publish).not.toHaveBeenCalled();
+        const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+        expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
+        resetRuntimeCredentialHealth(credentialId);
+        expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+        expect(start).toHaveBeenCalledTimes(1);
+        const retry = start.mock.calls[0]![1];
+        expect(retry.prompt).toContain("native result");
+        expect(() => assertRecoveryTarget(retry, "main", SESSION_KEY)).not.toThrow();
+        getDb().query("UPDATE sessions SET agent_id='other' WHERE session_key=?").run(SESSION_KEY);
+        expect(() => assertRecoveryTarget(retry, "main", SESSION_KEY)).toThrow("Recovery session changed");
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
 
   it("keeps the message, tells the chat once with the outage, and resumes by itself when a credential is usable (no restart)", async () => {
     const credentialId = exhaustedClaudeCredential();
@@ -1547,7 +1607,7 @@ describe("a session whose start finds the credential pool empty", () => {
       crashRecovery: crashRecoveryStub,
       runtimeCredentialRecheckMs: 3_600_000,
       publishBackgroundWake: async (name, data) => {
-        wakes.push({ name, taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+        wakes.push({ name, taskIds: readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds });
       },
     });
     const expired: Array<Record<string, unknown>> = [];
@@ -1588,7 +1648,12 @@ describe("a session whose start finds the credential pool empty", () => {
       eventType: "background_task.lost",
       eventGroup: "session",
       timestamp: deadline - 100_000,
-      payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+      payloadJson: {
+        taskId: "lost-1",
+        restartEpoch,
+        sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+        reason: "reported_by_restart_turn",
+      },
     });
     const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
     try {
@@ -1667,7 +1732,7 @@ describe("a session whose start finds the credential pool empty", () => {
       crashRecovery: crashRecoveryStub,
       runtimeCredentialRecheckMs: 3_600_000,
       publishBackgroundWake: async (name, data) => {
-        wakes.push({ name, taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+        wakes.push({ name, taskIds: readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds });
       },
     });
     try {
@@ -1678,7 +1743,12 @@ describe("a session whose start finds the credential pool empty", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now() - 60_000,
-        payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-1",
+          restartEpoch,
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       // Confirmed and started, then the start found no credential: a new wait judged by the clock.
       const restored = {
@@ -4835,7 +4905,15 @@ async function deliveredText(
   }: Pick<launcher.StartRuntimeSessionOptions, "sessionName" | "prompt" | "stashedMessages" | "beforeStashPull">,
   sessionKey = SESSION_KEY,
 ) {
-  const session: RuntimeHostStreamingSession = {
+  const session = generatorSession(
+    sessionKey,
+    prompt._resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
+  );
+  return drainGenerator(sessionName, session, stashedMessages, beforeStashPull);
+}
+
+function generatorSession(sessionKey: string, pendingMessages: RuntimeUserMessage[]): RuntimeHostStreamingSession {
+  return {
     sessionKey,
     agentId: "main",
     queryHandle: { provider: "codex", events: (async function* () {})(), interrupt: async () => {} },
@@ -4843,7 +4921,7 @@ async function deliveredText(
     abortController: new AbortController(),
     pushMessage: null,
     pendingWake: false,
-    pendingMessages: prompt._resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
+    pendingMessages,
     currentModel: "fixture",
     toolRunning: false,
     lastActivity: Date.now(),
@@ -4855,14 +4933,34 @@ async function deliveredText(
     currentToolSafety: null,
     pendingAbort: false,
   };
+}
+
+async function drainGenerator(
+  sessionName: string,
+  session: RuntimeHostStreamingSession,
+  stashedMessages: launcher.StartRuntimeSessionOptions["stashedMessages"],
+  beforeStashPull?: (pending?: RuntimeUserMessage[]) => undefined | (() => void),
+  ids?: string[],
+) {
   let left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
   const generator = createRuntimeMessageGenerator({
     sessionName,
     session,
     stashedMessages,
     beforeStashPull: () => {
-      beforeStashPull?.();
+      const drained = beforeStashPull?.(session.pendingMessages);
+      if (beforeStashPull) {
+        // Check the first-pull boundary itself, before later handoff checks
+        // could mask a missed invalidation or leave this drain waiting.
+        const ready = [...session.pendingMessages, ...(stashedMessages.get(sessionName) ?? [])];
+        expect(
+          ready.filter(
+            (m) => m.launchPrompt?.[resolveNativeWake]?.() === undefined && m.launchPrompt?.[resolveNativeWake],
+          ),
+        ).toEqual([]);
+      }
       left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
+      return drained;
     },
   });
   const turns: string[] = [];
@@ -4871,7 +4969,11 @@ async function deliveredText(
       const result = await generator.next();
       if (result.done || !session.currentTurnPendingIds?.length) throw new Error("Missing delivery");
       turns.push(result.value.message.content);
+      ids?.push(...session.currentTurnPendingIds);
+      if (ids && session.restartReceiptPendingIds) acknowledgeRestartHandoffs(session);
       left -= session.currentTurnPendingIds.length;
+      // The host ends generation before releasing the next after_response input.
+      session.turnActive = false;
       session.onTurnComplete?.();
     }
     return turns.join("\n");
@@ -11343,7 +11445,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId: "lost-b25", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId: "lost-b25",
+            restartEpoch: epoch,
+            sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
         let now = deadline - 2;
         const reports: unknown[] = [];
@@ -11351,7 +11458,7 @@ describe("recovery admission under contention", () => {
           now: () => now,
           getConfigModel: () => "sonnet",
           publishBackgroundWake: async (_name, data) => {
-            reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+            reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
           },
         });
         const { send, sub } = liveIntake(dispatcher);
@@ -11461,7 +11568,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId: "lost-cross", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId: "lost-cross",
+            restartEpoch: epoch,
+            sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
         let now = deadline - 2;
         const reports: unknown[] = [];
@@ -11469,7 +11581,7 @@ describe("recovery admission under contention", () => {
           now: () => now,
           getConfigModel: () => "sonnet",
           publishBackgroundWake: async (_name, data) => {
-            reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+            reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
           },
         });
         const { send, sub } = liveIntake(dispatcher);
@@ -11539,7 +11651,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-sib", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-sib",
+          restartEpoch: epoch,
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const now = Date.now();
       const reports: unknown[] = [];
@@ -11547,7 +11664,7 @@ describe("recovery admission under contention", () => {
         now: () => now,
         getConfigModel: () => "sonnet",
         publishBackgroundWake: async (_name, data) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       });
       const { holdPausedInput } = await import("./work-pause.js");
@@ -11748,7 +11865,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId, restartEpoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId,
+            restartEpoch,
+            sessionCreatedAt: getSession(sessionKey)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
       for (const epoch of c.epochs) lost(acceptedKey, c.nameMoved ? "main-moved" : "main", `lost-${epoch}`, epoch);
       // The name's current owner has a report of the same restart: it is never the one given back.
@@ -11770,7 +11892,7 @@ describe("recovery admission under contention", () => {
         now: () => now,
         getConfigModel: () => "sonnet",
         publishBackgroundWake: async (_name, data) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       });
       // The launcher's own atom for the released prompt (session-launcher: createQueuedRuntimeUserMessage(prompt)),
@@ -11878,7 +12000,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId,
+          restartEpoch: epoch,
+          sessionCreatedAt: getSession(K)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
     const deadline = Date.now() + 60_000;
     let now = deadline - 1;
@@ -11887,7 +12014,7 @@ describe("recovery admission under contention", () => {
       now: () => now,
       getConfigModel: () => "sonnet",
       publishBackgroundWake: async (_name, data) => {
-        reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
       },
     });
     const record = (pendingId: string, epochs: string[], due: number) => ({
@@ -12005,15 +12132,6 @@ describe("recovery admission under contention", () => {
       getOrCreateSession(K, "main", stateDir!, { name: "main" });
       getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
       const E = "generation-epoch";
-      recordSessionEvent({
-        sessionKey: K,
-        sessionName: "main",
-        agentId: "main",
-        eventType: "background_task.lost",
-        eventGroup: "session",
-        timestamp: Date.now(),
-        payloadJson: { taskId: "lost-generation", restartEpoch: E, reason: "reported_by_restart_turn" },
-      });
       const deadline = Date.now() + 60_000;
       let now = deadline - 1;
       const reports: unknown[] = [];
@@ -12021,7 +12139,7 @@ describe("recovery admission under contention", () => {
         now: () => now,
         getConfigModel: () => "sonnet",
         publishBackgroundWake: async (_name, data) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       });
       const record = (pendingId: string, due: number) => ({
@@ -12046,6 +12164,21 @@ describe("recovery admission under contention", () => {
         await new Promise((resolve) => setTimeout(resolve, 5));
         getOrCreateSession(K, "main", stateDir!, { name: "main" });
       }
+      // The report belongs to W, even when S belonged to an earlier generation.
+      recordSessionEvent({
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: {
+          taskId: "lost-generation",
+          restartEpoch: E,
+          sessionCreatedAt: getSession(K)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
+      });
       expect(holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline) })).toBeTrue();
       applyWorkControl(K, "owner", "resume-k", `!resume ${pauseS.id}`);
       const released: RuntimeLaunchPrompt[] = [];
@@ -12089,7 +12222,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId,
+            restartEpoch: epoch,
+            sessionCreatedAt: getSession(K)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
       exhaustedClaudeCredential();
       const deadline = Date.now() + 60_000;
@@ -12100,7 +12238,7 @@ describe("recovery admission under contention", () => {
         getConfigModel: () => "sonnet",
         runtimeCredentialRecheckMs: 3_600_000,
         publishBackgroundWake: async (_name, data) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       });
       const record = (pendingId: string, epochs: string[], due: number) => ({
@@ -12211,7 +12349,12 @@ describe("recovery admission under contention", () => {
             eventType: "background_task.lost",
             eventGroup: "session",
             timestamp: Date.now(),
-            payloadJson: { taskId: `lost-taken-${index + 1}`, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+            payloadJson: {
+              taskId: `lost-taken-${index + 1}`,
+              restartEpoch: epoch,
+              sessionCreatedAt: getSession(K)!.createdAt,
+              reason: "reported_by_restart_turn",
+            },
           });
         const deadline = Date.now() + 60_000;
         let now = deadline - 10_000;
@@ -12222,7 +12365,7 @@ describe("recovery admission under contention", () => {
           // The host records the replay fence of a text event; this fixture keeps no attempt store.
           crashRecovery: { acceptingDeliveries: true, markTurnAttemptSafety: () => undefined } as never,
           publishBackgroundWake: async (_name, data) => {
-            reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+            reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
           },
         });
         const record = (pendingId: string, due: number, restartEpochs: string[]) => ({
@@ -12368,7 +12511,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-memory", restartEpoch: E, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-memory",
+          restartEpoch: E,
+          sessionCreatedAt: getSession(K)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const attributed = () =>
         getDb()
@@ -12385,7 +12533,7 @@ describe("recovery admission under contention", () => {
         getConfigModel: () => "sonnet",
         runtimeCredentialRecheckMs: 3_600_000,
         publishBackgroundWake: async (_name: string, data: RuntimeLaunchPrompt) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       };
       const record = (pendingId: string, due: number) => ({
@@ -12498,7 +12646,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-flight", restartEpoch: E, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-flight",
+          restartEpoch: E,
+          sessionCreatedAt: getSession(K)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const deadline = Date.now() + 60_000;
       let now = deadline - 10_000;
@@ -12508,7 +12661,7 @@ describe("recovery admission under contention", () => {
         getConfigModel: () => "sonnet",
         runtimeCredentialRecheckMs: 3_600_000,
         publishBackgroundWake: async (_name: string, data: RuntimeLaunchPrompt) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       } as never);
       const record = (pendingId: string, due: number) => ({
@@ -12601,7 +12754,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-settled", restartEpoch: E, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-settled",
+          restartEpoch: E,
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const deadline = Date.now() + 60_000;
       let now = deadline - 1;
@@ -12609,7 +12767,7 @@ describe("recovery admission under contention", () => {
       const dispatcher = dispatcherForRecovery({
         now: () => now,
         publishBackgroundWake: async (_name, data) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       });
       const record = (pendingId: string, due: number) => ({
@@ -12735,7 +12893,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-first-pull", restartEpoch: E, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-first-pull",
+          restartEpoch: E,
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const deadline = Date.now() + 60_000;
       let now = deadline - 1;
@@ -12744,7 +12907,7 @@ describe("recovery admission under contention", () => {
         now: () => now,
         getConfigModel: () => "sonnet",
         publishBackgroundWake: async (_name, data) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       });
       const record = (pendingId: string, due: number) => ({
@@ -12874,7 +13037,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId, restartEpoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId,
+            restartEpoch,
+            sessionCreatedAt: getSession(K)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
       lost("lost-deferred", E);
       if (variant === "exclusiveToW") lost("lost-w-only", EW);
@@ -12895,7 +13063,7 @@ describe("recovery admission under contention", () => {
         getConfigModel: () => "sonnet",
         runtimeCredentialRecheckMs: 3_600_000,
         publishBackgroundWake: async (_name: string, data: RuntimeLaunchPrompt) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       };
       const record = (pendingId: string, due: number, restartEpochs: string[]) => ({
@@ -13435,7 +13603,12 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-n5", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-n5",
+          restartEpoch: epoch,
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       let now = deadline - 2;
       const reports: unknown[] = [];
@@ -13443,7 +13616,7 @@ describe("recovery admission under contention", () => {
         now: () => now,
         getConfigModel: () => "sonnet",
         publishBackgroundWake: async (_name, data) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       });
       const { send, sub } = liveIntake(dispatcher);
@@ -13578,7 +13751,12 @@ describe("recovery admission under contention", () => {
           eventType: "background_task.lost",
           eventGroup: "session",
           timestamp: Date.now(),
-          payloadJson: { taskId, restartEpoch, reason: "reported_by_restart_turn" },
+          payloadJson: {
+            taskId,
+            restartEpoch,
+            sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+            reason: "reported_by_restart_turn",
+          },
         });
       // The wait is held for a credential, then restart E1 restores it while the pool is still empty.
       const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
@@ -13599,7 +13777,7 @@ describe("recovery admission under contention", () => {
         now: () => now,
         getConfigModel: () => "sonnet",
         publishBackgroundWake: async (_name, data) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       });
       const { send, sub } = liveIntake(third);
@@ -13716,14 +13894,19 @@ describe("recovery admission under contention", () => {
         eventType: "background_task.lost",
         eventGroup: "session",
         timestamp: Date.now(),
-        payloadJson: { taskId: "lost-n3", restartEpoch: "E-n3", reason: "reported_by_restart_turn" },
+        payloadJson: {
+          taskId: "lost-n3",
+          restartEpoch: "E-n3",
+          sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+          reason: "reported_by_restart_turn",
+        },
       });
       const reports: unknown[] = [];
       const now = Date.now();
       const dispatcher = dispatcherForRecovery({
         now: () => now,
         publishBackgroundWake: async (_name, data) => {
-          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          reports.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
         },
       });
       try {
@@ -14224,6 +14407,1179 @@ describe("recovery admission under contention", () => {
         dispatcher.shutdownAll();
       }
     });
+  }
+
+  async function nativePublisher(dispatcher: RuntimeSessionDispatcher) {
+    const { runThreadMutation } = await import("../threads/schema-fence.js");
+    const { boundTaskPublisher, readNativeWake } = await import("./background-task-target.js");
+
+    const intake = liveIntake(dispatcher);
+    const parent = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    const publish = async (token: string, child = false, manual = false) => {
+      const owner = child ? getOrCreateSession(token, "main", stateDir!, { name: token }) : parent;
+      if (child) {
+        runThreadMutation(
+          getDb(),
+          `INSERT INTO slack_thread_lifecycle (request_id, source, status, parent_session_key, parent_session_name,
+            account_id, instance_id, platform_chat_id, initial_prompt, child_session_key, child_session_name, created_at, updated_at)
+            VALUES (?,'action','open',?,'main','test','test',?,'test',?,?,?,?)`,
+          token,
+          SESSION_KEY,
+          token,
+          owner.sessionKey,
+          token,
+          Date.now(),
+          Date.now(),
+        );
+      }
+      const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+      await boundTaskPublisher(
+        owner,
+        owner.name!,
+        send,
+      )("main", {
+        prompt: token,
+        deliveryBarrier: "after_response",
+        deliveryBarrierSource: "default",
+        _backgroundTask: {
+          kind: child ? "native_task_overdue" : "native_task_finished",
+          taskIds: [token],
+          instanceId: token,
+        },
+      });
+      const id = String(send.mock.calls[0]![1]._nativeWakeId);
+      const prompt = readNativeWake(id)!.prompt;
+      if (manual) {
+        const { runtimeStartReceiptKey } = await import("./start-admission.js");
+        const { SessionRetainedCommands } = await import("../cli/commands/sessions-retained.js");
+        const { runWithContext } = await import("../cli/context.js");
+        const { item } = preserveRejectedRuntimeStart({
+          key: runtimeStartReceiptKey(id, prompt, id),
+          sessionName: "main",
+          prompt,
+        });
+        const cmd = new SessionRetainedCommands({ publishSessionPrompt: mock(async () => {}) });
+        await runWithContext({}, () => cmd.resume(item.id, false, true, true));
+        await intake.sub["drainReleased"]();
+      } else await intake.send(prompt);
+      expect(readNativeWake(id)).toBeUndefined();
+    };
+    const close = (id: string) =>
+      runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET status='closed' WHERE request_id=?", id);
+    return { intake, publish, close };
+  }
+
+  async function nativePair(dispatcher: RuntimeSessionDispatcher) {
+    const publisher = await nativePublisher(dispatcher);
+    await publisher.publish("pair-A", true);
+    await publisher.publish("pair-B", true);
+    return publisher;
+  }
+
+  for (const notice of [
+    "absent",
+    "open",
+    "closed sibling",
+    "closed current",
+    "expired sibling",
+    "expired current",
+    "expired unknown",
+    "expired missing sibling",
+    "expired missing current",
+    "expired missing unknown",
+    "expired mismatch sibling",
+    "expired mismatch current",
+    "expired mismatch unknown",
+  ] as const) {
+    it(`COR-N1 continue after restart — ${notice}`, async () => {
+      const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const now = Date.now();
+      const next = dispatcherForRecovery({ getConfigModel: () => "sonnet", now: () => now + 120_000 });
+      const current = notice.endsWith("current");
+      const unknown = notice.endsWith("unknown");
+      const missing = notice.includes("missing");
+      const mismatch = notice.includes("mismatch");
+      const epoch = "continue-with-notice";
+      try {
+        const active = createQueuedRuntimeUserMessage({ prompt: "interrupted work", source: SOURCE });
+        const live = existingConsumer(current ? [] : [active]);
+        live.currentModel = "sonnet";
+        first.streamingSessions.set("main", live);
+        const pair = notice === "absent" ? undefined : await nativePair(first);
+        expect(live.pendingMessages).toHaveLength(notice === "absent" ? 1 : current ? 2 : 3);
+        const expired = notice.startsWith("expired") ? live.pendingMessages[current ? 0 : 1] : undefined;
+        if (expired) expired.credentialDeadline = now + 120_000;
+        live.turnActive = true;
+        live.currentTurnPendingIds = unknown ? [] : [live.pendingMessages[0]!.pendingId!];
+        dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+        first.stopPoolReclaimer();
+        first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+        first.streamingSessions.clear();
+        first.shutdownAll();
+        closeSessionStore();
+        closeRouterDb();
+
+        const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)!;
+        expect(snapshot.metadata?.crashRecoveryRestartResumeMode).toBe("continue");
+        expect(snapshot.metadata?.currentTurnPendingIds).toEqual(live.currentTurnPendingIds);
+        if (notice.startsWith("closed")) pair!.close("pair-A");
+        if (missing || mismatch) {
+          const saved = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
+          const atom = saved.find((m) => m.pendingId === expired!.pendingId)!;
+          expect(atom.restartNativeWake?.id).toBe(atom.launchPrompt!._nativeWakeId!);
+          if (missing) delete atom.restartNativeWake;
+          else atom.restartNativeWake = { ...atom.restartNativeWake!, id: "different-receipt" };
+          getDb()
+            .query(
+              "UPDATE daemon_restart_session_snapshots SET pending_messages_json=? WHERE restart_epoch=? AND session_key=?",
+            )
+            .run(JSON.stringify(saved), epoch, SESSION_KEY);
+        }
+        const wake = buildDaemonRestartResumePrompt({
+          restartEpoch: epoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "continue",
+        });
+        const prepared = next["prepareDaemonRestartResumePrompt"]("main", wake, null);
+        const expected = current ? [] : ["interrupted work"];
+        if (notice === "open") expected.push("pair-A");
+        if (pair) expected.push("pair-B");
+        if (!current && !unknown) expected.push(wake.prompt);
+        expect(prepared?.messages.map((m) => restoredInputText(m.launchPrompt?.prompt))).toEqual(expected);
+        if (expired) {
+          const drops = listSessionEventsForTest(SESSION_KEY).filter(
+            (e) => e.eventType === "dispatch.bound_input_dropped",
+          );
+          expect(drops.map((e) => e.payloadJson)).toEqual([
+            {
+              pendingId: expired.pendingId!,
+              reason: missing || mismatch ? "native_wake_invalidated" : "native_wake_expired",
+            },
+          ]);
+        }
+      } finally {
+        first.streamingSessions.clear();
+        first.shutdownAll();
+        next.shutdownAll();
+      }
+    });
+  }
+
+  for (const route of ["cold", "live", "held"] as const) {
+    for (const links of ["open", "before", "after", "both", "unbound"] as const) {
+      it(`B6 restart at generator — ${route} — ${links}`, async () => {
+        const credential = exhaustedClaudeCredential();
+        const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const epoch = "pair-restart";
+        try {
+          const { intake, publish, close } = await nativePair(first);
+          await publish("pair-R");
+          await intake.send({ prompt: "pair-M", source: SOURCE, deliveryBarrier: "after_response" });
+          const original = first.stashedMessages.get("main")!.map((m) => m.pendingId!);
+          expect(original).toHaveLength(4);
+          if (links === "before") close("pair-A");
+          dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+          first.stopPoolReclaimer();
+          first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+          first.shutdownAll();
+          closeSessionStore();
+          closeRouterDb();
+          if (links === "unbound") {
+            const saved = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
+            delete saved[0]!.restartNativeWake;
+            getDb()
+              .query(
+                "UPDATE daemon_restart_session_snapshots SET pending_messages_json=? WHERE restart_epoch=? AND session_key=?",
+              )
+              .run(JSON.stringify(saved), epoch, SESSION_KEY);
+          }
+          if (links === "after" || links === "both") close("pair-A");
+          if (links === "both") close("pair-B");
+          const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })[0]!;
+          snapshot.metadata = { ...snapshot.metadata, crashRecoveryRestartResumeMode: "pending_only" };
+          const sent: RuntimeLaunchPrompt[] = [];
+          const result = await deliverDaemonRestartSessionEvent(
+            {
+              sessionName: "main",
+              sessionKey: SESSION_KEY,
+              kind: "active",
+              restartEpoch: epoch,
+              reason: "test",
+              snapshot,
+            },
+            {
+              hasDelivery: dbHasDaemonRestartResumeDelivery,
+              markDelivered: dbMarkDaemonRestartResumeDelivered,
+              isTerminalTaskSession: () => false,
+              resolveSource: () => undefined,
+              publish: async (_name, payload) => {
+                // As in restart-boot, bind the destination at publication.
+                payload._daemonRestartResume!.destinationAgentId = snapshot.agentId;
+                sent.push(payload);
+              },
+            },
+          );
+          expect(result.status).toBe("delivered");
+          expect(sent[0]?._daemonRestartResume?.pendingOnly).toBeTrue();
+          const second = liveIntake(next);
+          const live = generatorSession(SESSION_KEY, []);
+          if (route === "live") {
+            // Match the recovered route so a provider change cannot turn this into another cold start.
+            live.queryHandle = { ...live.queryHandle, provider: "claude" };
+            live.currentModel = "sonnet";
+            next.streamingSessions.set("main", live);
+          }
+          if (route === "held") {
+            await second.send(sent[0]!);
+            expect(next.credentialWaiter.has("main")).toBeTrue();
+          }
+          resetRuntimeCredentialHealth(credential);
+          const ids: string[] = [];
+          const seen: string[] = [];
+          const capture = async (
+            session: RuntimeHostStreamingSession,
+            before?: launcher.StartRuntimeSessionOptions["beforeStashPull"],
+          ) => {
+            const text = await drainGenerator("main", session, next.stashedMessages, before, ids);
+            seen.push(...(text.match(/pair-[ABRM]/g) ?? []));
+          };
+          const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+            await capture(generatorSession(SESSION_KEY, []), options.beforeStashPull);
+          });
+          if (route === "held") await next.credentialWaiter.check("main");
+          else await second.send(sent[0]!);
+          if (route === "live") {
+            expect(next.streamingSessions.get("main")).toBe(live);
+            expect(live.pendingMessages.length).toBeGreaterThan(0);
+            await capture(live);
+            next.streamingSessions.delete("main");
+          }
+          await second.send(sent[0]!);
+          expect(second.msg.nak).not.toHaveBeenCalled();
+          const offset = links === "open" ? 0 : links === "both" ? 2 : 1;
+          expect(seen).toEqual(["pair-A", "pair-B", "pair-R", "pair-M"].slice(offset));
+          expect(ids).toEqual(original.slice(offset));
+          expect(launch).toHaveBeenCalledTimes(route === "live" ? 0 : 1);
+          expect(next.stashedMessages.size).toBe(0);
+          expect(next.credentialWaiter.size).toBe(0);
+        } finally {
+          next.streamingSessions.clear();
+          first.shutdownAll();
+          next.shutdownAll();
+        }
+      });
+    }
+  }
+
+  for (const order of ["AO", "OA"]) {
+    for (const timing of ["older", "tie", "pulled"]) {
+      for (const closed of [false, true]) {
+        it(`B6 mixed restart — ${order} — ${timing} — ${closed ? "closed" : "open"}`, async () => {
+          const credential = exhaustedClaudeCredential();
+          const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+          const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+          const epoch = "mixed";
+          try {
+            const { intake, publish, close } = await nativePublisher(first);
+            for (const token of order) {
+              if (token === "A") await publish("pair-A", true);
+              else await intake.send(steeringPrompt("pair-O"));
+            }
+            const held = first.stashedMessages.get("main")!;
+            expect(held).toHaveLength(2);
+            const now = Date.now();
+            for (const m of held) m.queuedAt = timing === "tie" ? now : now - 1000;
+            const a = held[order.indexOf("A")]!;
+            const o = held[order.indexOf("O")]!;
+            dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: now });
+            first.stopPoolReclaimer();
+            first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+            first.shutdownAll();
+            closeSessionStore();
+            closeRouterDb();
+            if (closed) close("pair-A");
+            resetRuntimeCredentialHealth(credential);
+            const fresh = createQueuedRuntimeUserMessage(steeringPrompt("pair-F"));
+            fresh.queuedAt = now;
+            const live = generatorSession(SESSION_KEY, [fresh]);
+            live.queryHandle = { ...live.queryHandle, provider: "claude" };
+            live.currentModel = "sonnet";
+            live.stashPulled = timing === "pulled";
+            next.streamingSessions.set("main", live);
+            const resume = buildDaemonRestartResumePrompt({
+              restartEpoch: epoch,
+              reason: "test",
+              sessionKey: SESSION_KEY,
+              mode: "pending_only",
+            });
+            resume._daemonRestartResume!.destinationAgentId = "main";
+            const second = liveIntake(next);
+            await second.send(resume);
+            expect(next.streamingSessions.get("main")).toBe(live);
+            const queue = closed
+              ? [fresh, o]
+              : order === "OA"
+                ? [fresh, o, a]
+                : timing === "pulled"
+                  ? [fresh, a, o]
+                  : [a, fresh, o];
+            expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(queue.map((m) => m.pendingId));
+            const ids: string[] = [];
+            const text = await drainGenerator("main", live, next.stashedMessages, undefined, ids);
+            expect(ids.filter((id) => id !== a.pendingId)).toEqual([fresh.pendingId!, o.pendingId!]);
+            expect(ids.filter((id) => id === a.pendingId)).toEqual(closed ? [] : [a.pendingId!]);
+            expect(text.match(/pair-[FO]/g)).toEqual(["pair-F", "pair-O"]);
+            expect(text.match(/pair-A/g) ?? []).toEqual(closed ? [] : ["pair-A"]);
+          } finally {
+            first.shutdownAll();
+            next.streamingSessions.clear();
+            next.shutdownAll();
+          }
+        });
+      }
+    }
+  }
+
+  for (const path of ["saved", "live", "active"] as const) {
+    for (const closed of ["neither", "A", "B", "both"] as const) {
+      it(`B6 restart with occupied queue — ${path} — ${closed}`, async () => {
+        const credential = exhaustedClaudeCredential();
+        const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const epoch = "occupied";
+        try {
+          const { close } = await nativePair(first);
+          const held = first.stashedMessages.get("main")!;
+          const survivors = held.filter((_, i) => closed !== "both" && closed !== (i ? "B" : "A"));
+          const ids = survivors.map((m) => m.pendingId!);
+          const texts = survivors.map((m) => m.message.content);
+          resetRuntimeCredentialHealth(credential);
+          const owner = getSession(SESSION_KEY)!;
+          const live: RuntimeHostStreamingSession = {
+            ...generatorSession(SESSION_KEY, []),
+            sessionCreatedAt: owner.createdAt,
+            sessionAgentId: owner.agentId,
+          };
+          live.queryHandle = { ...live.queryHandle, provider: "claude" };
+          live.currentModel = "sonnet";
+          const incoming = path === "saved" ? first : next;
+          let before: launcher.StartRuntimeSessionOptions["beforeStashPull"];
+          const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+            before = options.beforeStashPull;
+            if (!options.prompt._resumeStashedMessages)
+              live.pendingMessages.push(createQueuedRuntimeUserMessage(options.prompt));
+            options.streamingSessions.set("main", live);
+          });
+          const arrive = async () => {
+            await (await nativePublisher(incoming)).publish("pair-M");
+            expect(incoming.streamingSessions.get("main")).toBe(live);
+            expect(live.pendingMessages).toHaveLength(1);
+            const m = live.pendingMessages[0]!;
+            if (path === "live") m.queuedAt = held[1]!.queuedAt;
+            if (path === "active") {
+              live.turnActive = true;
+              live.currentTurnPendingIds = [m.pendingId!];
+              ids.unshift(m.pendingId!);
+              texts.unshift(m.message.content);
+            } else {
+              ids.push(m.pendingId!);
+              texts.push(m.message.content);
+            }
+          };
+          if (path === "saved") await arrive();
+          dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+          first.stopPoolReclaimer();
+          first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+          first.streamingSessions.clear();
+          first.shutdownAll();
+          live.pendingMessages.length = 0;
+          closeSessionStore();
+          closeRouterDb();
+          if (closed === "both" || closed === "A") close("pair-A");
+          if (closed === "both" || closed === "B") close("pair-B");
+          if (path !== "saved") await arrive();
+          const resume = buildDaemonRestartResumePrompt({
+            restartEpoch: epoch,
+            reason: "test",
+            sessionKey: SESSION_KEY,
+            mode: "pending_only",
+          });
+          resume._daemonRestartResume!.destinationAgentId = "main";
+          const second = liveIntake(next);
+          await second.send(resume);
+          expect(next.streamingSessions.get("main")).toBe(live);
+          const queue = path === "saved" ? next.stashedMessages.get("main")! : live.pendingMessages;
+          expect(queue.map((m) => m.pendingId)).toEqual(ids);
+          expect(queue.map((m) => m.message.content)).toEqual(texts);
+          live.turnActive = false;
+          live.currentTurnPendingIds = undefined;
+          const delivered: string[] = [];
+          const body = await drainGenerator("main", live, next.stashedMessages, before, delivered);
+          expect(delivered).toEqual(ids);
+          expect([...(body.match(/pair-[ABM]/g) ?? [])]).toEqual(texts.map((text) => text.match(/pair-[ABM]/)![0]));
+          next.streamingSessions.clear();
+          await second.send(resume);
+          expect(second.msg.nak).not.toHaveBeenCalled();
+          expect(launch).toHaveBeenCalledTimes(path === "saved" ? 2 : 1);
+          expect(next.stashedMessages.size).toBe(0);
+          expect(next.credentialWaiter.size).toBe(0);
+        } finally {
+          first.streamingSessions.clear();
+          next.streamingSessions.clear();
+          first.shutdownAll();
+          next.shutdownAll();
+        }
+      });
+    }
+  }
+
+  for (const phase of ["open", "preparing", "queued"] as const) {
+    it(`B6 notice handoff — ${phase}`, async () => {
+      const credential = exhaustedClaudeCredential();
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      try {
+        const { publish, close } = await nativePair(dispatcher);
+        await publish("pair-R");
+        resetRuntimeCredentialHealth(credential);
+        const queue = dispatcher.stashedMessages.get("main")!;
+        dispatcher.stashedMessages.delete("main");
+        dispatcher.credentialWaiter.cancel("main");
+        const original = queue.map((m) => m.pendingId!);
+        // Compatible notices already present at selection form a single turn.
+        // Only the queued case adds siblings after the first handoff.
+        const later = phase === "queued" ? queue.splice(1) : [];
+        const live = generatorSession(SESSION_KEY, queue);
+        const prepared: string[] = [];
+        const cancelled: string[] = [];
+        const generator = createRuntimeMessageGenerator({
+          sessionName: "main",
+          session: live,
+          stashedMessages: dispatcher.stashedMessages,
+          traceTurnStart: async ({ deliverableMessages }) => {
+            prepared.push(...deliverableMessages.map((m) => m.pendingId!));
+            if (phase === "preparing" && prepared.length === original.length) {
+              close("pair-A");
+              live.currentCrashRecoveryAttemptId = "preparing-a";
+            }
+            return null;
+          },
+          onBootstrapCancelled: (id, reason) => {
+            cancelled.push(id, reason);
+          },
+        });
+        const expected = original.filter(
+          (_, i) => !((phase === "preparing" && i === 0) || (phase === "queued" && i === 1)),
+        );
+        try {
+          const batches = phase === "queued" ? [expected.slice(0, 1), expected.slice(1)] : [expected];
+          for (const batch of batches) {
+            const result = await generator.next();
+            expect(live.currentTurnPendingIds).toEqual(batch);
+            const marks = batch.map((id) => ["pair-A", "pair-B", "pair-R"][original.indexOf(id)]!);
+            expect([...(result.value.message.content.match(/pair-[ABR]/g) ?? [])]).toEqual(marks);
+            acknowledgeRestartHandoffs(live);
+            if (later.length) {
+              live.pendingMessages.push(...later.splice(0));
+              close("pair-B");
+            }
+            live.turnActive = false;
+            live.onTurnComplete?.();
+          }
+          // The interrupted preparation contained all three. Its replacement
+          // contains just B and R. A late invalid sibling never enters preparation.
+          expect(prepared).toEqual(phase === "preparing" ? [...original, ...expected] : expected);
+          expect(cancelled).toEqual(phase === "preparing" ? ["preparing-a", "native_wake_invalidated"] : []);
+          const drops = listSessionEventsForTest(SESSION_KEY).filter(
+            (e) => e.eventType === "dispatch.bound_input_dropped",
+          );
+          expect(drops.map((e) => e.payloadJson)).toEqual(
+            original
+              .filter((id) => !expected.includes(id))
+              .map((pendingId) => ({ pendingId, reason: "native_wake_invalidated" })),
+          );
+        } finally {
+          live.done = true;
+          await generator.return(undefined);
+        }
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  for (const phase of ["before drain", "reservation", "saturated", "tail", "alone", "replaced"] as const) {
+    it(`COR-N1 native retry leader — ${phase}`, async () => {
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const { publish, close } = await nativePublisher(dispatcher);
+      const delivered: string[] = [];
+      const texts: string[] = [];
+      const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+      const markers = dispatcher["capacityBlockedRestarts"];
+      const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+        options.onRuntimeRegistered?.();
+        const body = await drainGenerator(
+          "main",
+          generatorSession(SESSION_KEY, []),
+          dispatcher.stashedMessages,
+          options.beforeStashPull,
+          delivered,
+        );
+        texts.push(...(body.match(/pair-[ARX]/g) ?? []));
+      });
+      launch.mockRejectedValueOnce(new Error("transient failure before registration"));
+      try {
+        dispatcher.stopPoolReclaimer();
+        dispatcher.pendingStartSessions.add("main");
+        if (phase === "tail") await publish("pair-R");
+        await publish("pair-A", true);
+        if (phase !== "alone" && phase !== "tail") await publish("pair-R");
+        dispatcher.pendingStartSessions.delete("main");
+        const original = [...dispatcher.stashedMessages.get("main")!];
+        const a = original[phase === "tail" ? 1 : 0]!;
+        const r = original[phase === "tail" ? 0 : 1];
+        dispatcher.startReservations.add("busy");
+        await dispatcher["restartStashedSession"]("main", "runtime_credential_quota_exhausted");
+        expect(launch).not.toHaveBeenCalled();
+        dispatcher.startReservations.delete("busy");
+        dispatcher.drainPendingStarts();
+        await settle();
+        expect(launch).toHaveBeenCalledTimes(1);
+        expect(markers.get("main")).toBe(original[0]);
+        expect(dispatcher["retriedRestartInputs"].has(original[0]!)).toBeTrue();
+
+        const replacement = createQueuedRuntimeUserMessage({ prompt: "pair-X", source: SOURCE });
+        const start = dispatcher.startStreamingSession.bind(dispatcher);
+        const starts: Array<RuntimeUserMessage | undefined> = [];
+        spyOn(dispatcher, "startStreamingSession").mockImplementation((...args) => {
+          starts.push(args[2]?.retryLeader);
+          const attempt = start(...args);
+          if (starts.length === 1 && phase !== "before drain" && phase !== "saturated") {
+            // The reservation is taken synchronously. Only the failed leader's
+            // own invalidation can free a surviving input for a fresh start.
+            if (phase === "replaced") dispatcher.stashedMessages.set("main", [replacement, a]);
+            close("pair-A");
+          }
+          return attempt;
+        });
+        if (phase === "before drain" || phase === "saturated") close("pair-A");
+        if (phase === "saturated") dispatcher.startReservations.add("busy");
+        dispatcher.drainPendingStarts();
+        if (phase === "saturated") {
+          expect(markers.has("main")).toBeTrue();
+          expect(starts).toEqual([]);
+          dispatcher["releaseRuntimeSessionStartReservation"]("busy");
+        }
+        // Only the slot release in the dispatcher's finally can restart the
+        // survivors here. Check output before any further sweep or traffic.
+        await settle();
+        const survives = phase !== "alone" && phase !== "replaced";
+        expect(delivered).toEqual(survives ? [r!.pendingId!] : []);
+        if (survives) expect(starts.at(-1)).toBe(phase === "tail" ? r : undefined);
+        if (r) expect(dispatcher["retriedRestartInputs"].has(r)).toBe(phase === "tail");
+        expect(markers.size).toBe(0);
+        expect(dispatcher.startReservations.size).toBe(0);
+        expect(dispatcher.stashedMessages.get("main") ?? []).toEqual(phase === "replaced" ? [replacement] : []);
+        expect(
+          listSessionEventsForTest(SESSION_KEY)
+            .filter((e) => e.eventType === "dispatch.bound_input_dropped")
+            .map((e) => e.payloadJson),
+        ).toEqual([{ pendingId: a.pendingId!, reason: "native_wake_invalidated" }]);
+        for (let i = 0; i < 2; i++) {
+          dispatcher.drainPendingStarts();
+          await settle();
+        }
+        expect(delivered).toEqual(survives ? [r!.pendingId!] : []);
+        expect(texts).toEqual(survives ? ["pair-R"] : []);
+        expect(launch).toHaveBeenCalledTimes(survives ? 2 : 1);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  it("B7 provider restart — invalid before selection", async () => {
+    const dispatcher = dispatcherForRecovery();
+    try {
+      const { publish, close } = await nativePublisher(dispatcher);
+      dispatcher.pendingStartSessions.add("main");
+      await publish("pair-A", true);
+      dispatcher.pendingStartSessions.delete("main");
+      close("pair-A");
+      const recovery = dispatcher as unknown as { waitForTransportRestartBackoff(ms: number): Promise<void> };
+      const backoff = spyOn(recovery, "waitForTransportRestartBackoff").mockResolvedValue(undefined);
+      await dispatcher["restartStashedSession"]("main", "provider_transport_failure");
+      expect(backoff.mock.calls).toEqual([]);
+      expect(dispatcher.stashedMessages.size).toBe(0);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  for (const capacity of ["immediate", "deferred"]) {
+    for (const order of ["RA", "AR", "A"]) {
+      for (const scenario of ["replan", "feedback rejected", "resolution error", "preparation error"] as const) {
+        const preparation = scenario === "preparation error";
+        const generic = preparation || scenario === "resolution error";
+        if (generic && order !== "AR") continue;
+        it(`B7 provider restart — ${scenario} ${capacity} — ${order}`, async () => {
+          const { RecoveryTargetChanged } = await import("./start-admission.js");
+          const resolutionError = new Error("ordinary resolution error");
+          const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+          const broker = await import("./model-broker.js");
+          const registry = await import("./model-broker-registry.js");
+          const priorRuntime = process.env.RAVI_RUNTIME_ID;
+          const brokerId = "restart-test";
+          const turnId = "restart_turn";
+          const identity = { brokerId, runtimeId: "runtime_test", agentId: "main", sessionKey: SESSION_KEY, turnId };
+          let registeredLease: string | undefined;
+          const { publish, close } = await nativePublisher(dispatcher);
+          let plans = 0;
+          const refused = mock(async () => {
+            if (scenario !== "replan") throw new Error("feedback unavailable (503)");
+            return { recorded: true as const, nextAction: "retain" as const };
+          });
+          registry.registerModelBroker(brokerId, () => ({
+            id: brokerId,
+            reportAttempt: refused,
+            async resolveRoute(input) {
+              plans++;
+              if (plans === 2) {
+                await Promise.resolve();
+                expect(dispatcher.streamingSessions.has("main")).toBeFalse();
+                expect(dispatcher.startReservations.has("main")).toBeTrue();
+                if (!generic) close("pair-A");
+              }
+              return {
+                version: 1,
+                brokerId,
+                leaseId: "lease_" + plans,
+                attemptId: "attempt_" + plans,
+                turnId: input.turnId,
+                runtimeId: input.runtimeId,
+                runtimeProvider: "pi",
+                model: "openai/gpt-test",
+                routeRevision: "route_a",
+                compatibilityRevision: "compat_a",
+                expiresAt: Date.now() + 60_000,
+                transport: {
+                  scheme: "local-http-forwarder-v1",
+                  protocol: "openai-completions",
+                  origin: "http://127.0.0.1:43123",
+                  path: "/v1/chat/completions",
+                  publicHeaders: {},
+                },
+              };
+            },
+          }));
+          try {
+            const send = (token: string) => publish("pair-" + token, token === "A");
+            dispatcher.pendingStartSessions.add("main");
+            await send(order[0]!);
+            dispatcher.pendingStartSessions.delete("main");
+            const recovery = dispatcher as unknown as { waitForTransportRestartBackoff(ms: number): Promise<void> };
+            let original: RuntimeUserMessage[] = [];
+            spyOn(recovery, "waitForTransportRestartBackoff").mockImplementation(async () => {
+              if (order[1]) await send(order[1]);
+              original = [...dispatcher.stashedMessages.get("main")!];
+              expect(original).toHaveLength(order.length);
+              process.env.RAVI_RUNTIME_ID = "runtime_test";
+              spyOn(broker, "resolveRequiredRuntimeModelBrokerSelection").mockReturnValue({
+                brokerId,
+                profileRef: "test",
+                required: true,
+              });
+              const plan = await modelBrokerPlanning.planRuntimeModelBrokerRoute({
+                agent: { id: "main" },
+                sessionKey: SESSION_KEY,
+                turnId,
+              });
+              // Move the cached route inside the minimum remaining lifetime before claim.
+              plan!.lease.expiresAt = Date.now() + 29_000;
+              original.at(-1)!.launchPrompt!._modelBrokerTurnId = turnId;
+              if (capacity === "deferred") dispatcher.startReservations.add("busy");
+            });
+            const ids: string[] = [];
+            const texts: string[] = [];
+            const realLaunch = launcher.startRuntimeSession;
+            const prepare = spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async () => {
+              throw new Error("Unexpected provider preparation");
+            });
+            const failures: unknown[] = [];
+            let first = true;
+            const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+              if (first) {
+                first = false;
+                if (preparation) {
+                  // Compatibility is checked after registration, before the claim passes to the builder.
+                  const registered = options.onRuntimeRegistered;
+                  options.onRuntimeRegistered = () => {
+                    registered?.();
+                    registeredLease = modelBrokerPlanning.readRuntimeModelBrokerPlan(identity)?.lease.leaseId;
+                    spyOn(providerRegistry, "assertRuntimeCompatibility").mockImplementationOnce(() => {
+                      throw resolutionError;
+                    });
+                  };
+                } else if (generic)
+                  options.assertRestartNotices = () => {
+                    throw resolutionError;
+                  };
+                try {
+                  return await realLaunch(options);
+                } catch (error) {
+                  failures.push(error);
+                  throw error;
+                }
+              }
+              if (generic) throw resolutionError;
+              expect(options.prompt.prompt).not.toContain("pair-A");
+              options.onRuntimeRegistered?.();
+              const body = await drainGenerator(
+                "main",
+                generatorSession(SESSION_KEY, []),
+                dispatcher.stashedMessages,
+                options.beforeStashPull,
+                ids,
+              );
+              texts.push(...(body.match(/pair-[AR]/g) ?? []));
+            });
+            const errors: unknown[] = [];
+            await dispatcher["restartStashedSession"]("main", "provider_transport_failure").catch((error) =>
+              errors.push(error),
+            );
+            if (capacity === "deferred") {
+              expect(dispatcher["capacityBlockedRestarts"].has("main")).toBeTrue();
+              dispatcher.startReservations.delete("busy");
+              dispatcher.drainPendingStarts();
+            }
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(plans).toBe(2);
+            expect(refused).toHaveBeenCalledTimes(1);
+            expect(prepare).not.toHaveBeenCalled();
+            expect(failures).toHaveLength(preparation ? 0 : 1);
+            if (preparation) {
+              expect(
+                listSessionEventsForTest(SESSION_KEY)
+                  .filter((e) => e.eventType === "runtime.start" && e.status === "failed")
+                  .map((e) => e.error),
+              ).toEqual([resolutionError.message]);
+            } else if (generic) expect(failures[0]).toBe(resolutionError);
+            else expect(failures[0]).toBeInstanceOf(RecoveryTargetChanged);
+            const reports = listSessionEventsForTest(SESSION_KEY).filter(
+              (e) => e.eventType === "dispatch.broker_abandonment_failed",
+            );
+            expect(reports.map((e) => e.payloadJson)).toEqual(
+              scenario === "replan"
+                ? []
+                : [
+                    expect.objectContaining({
+                      reason: preparation ? "runtime_preparation_failed" : "provider_resolution_failed",
+                      cause: "feedback unavailable (503)",
+                      context: { operation: "report abandoned plan" },
+                    }),
+                  ],
+            );
+            if (preparation) {
+              expect(registeredLease).toBe("lease_2");
+              expect(modelBrokerPlanning.readRuntimeModelBrokerPlan(identity)).toBeUndefined();
+              expect(errors).toEqual([]);
+              for (let i = 0; i < 2; i++) {
+                dispatcher.drainPendingStarts();
+                await new Promise((resolve) => setTimeout(resolve, 0));
+              }
+              expect(launch).toHaveBeenCalledTimes(1);
+              expect(refused).toHaveBeenCalledTimes(1);
+              expect(dispatcher["retriedRestartInputs"].has(original[0]!)).toBeFalse();
+              expect(dispatcher.streamingSessions.size).toBe(0);
+              expect(dispatcher.startReservations.size).toBe(0);
+              expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
+              return;
+            }
+            if (generic) {
+              const deferred = capacity === "deferred";
+              expect(errors).toEqual(deferred ? [] : [resolutionError]);
+              expect(dispatcher["retriedRestartInputs"].has(original[0]!)).toBe(deferred);
+              for (let i = 0; i < 2; i++) {
+                dispatcher.drainPendingStarts();
+                await new Promise((resolve) => setTimeout(resolve, 0));
+              }
+              expect(launch).toHaveBeenCalledTimes(deferred ? 2 : 1);
+              expect(ids).toEqual([]);
+              expect(dispatcher.stashedMessages.get("main")).toEqual(original);
+              expect(dispatcher.startReservations.size).toBe(0);
+              expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
+              return;
+            }
+            expect(errors).toEqual([]);
+            expect(ids).toEqual(order === "A" ? [] : [original[order.indexOf("R")]!.pendingId!]);
+            for (let i = 0; i < 2; i++) {
+              dispatcher.drainPendingStarts();
+              await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+            expect(ids).toEqual(order === "A" ? [] : [original[order.indexOf("R")]!.pendingId!]);
+            expect(texts).toEqual(order === "A" ? [] : ["pair-R"]);
+            expect(launch).toHaveBeenCalledTimes(order.length);
+            expect(dispatcher.startReservations.size).toBe(0);
+            expect(original.some((m) => dispatcher["retriedRestartInputs"].has(m))).toBeFalse();
+            expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
+            expect(dispatcher.stashedMessages.size).toBe(0);
+            const drops = listSessionEventsForTest(SESSION_KEY).filter(
+              (e) => e.eventType === "dispatch.bound_input_dropped",
+            );
+            expect(drops.map((e) => e.payloadJson)).toEqual([
+              { pendingId: original[order.indexOf("A")]!.pendingId!, reason: "native_wake_invalidated" },
+            ]);
+          } finally {
+            dispatcher.shutdownAll();
+            registry.unregisterModelBroker(brokerId);
+            modelBrokerPlanning.resetRuntimeModelBrokerPlansForTests();
+            if (priorRuntime === undefined) delete process.env.RAVI_RUNTIME_ID;
+            else process.env.RAVI_RUNTIME_ID = priorRuntime;
+          }
+        });
+      }
+    }
+  }
+
+  for (const order of ["RA", "AR", "A"] as const) {
+    for (const phase of ["open", "backoff", "blocked", "reservation", "preparation"] as const) {
+      if (phase === "preparation" && order === "AR") continue; // R leads and has no child binding.
+      it(`B7 provider restart — ${order} — ${phase}`, async () => {
+        const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const { publish, close } = await nativePublisher(dispatcher);
+        const send = (token: string) => publish("pair-" + token, token === "A");
+        const recovery = dispatcher as unknown as { waitForTransportRestartBackoff(ms: number): Promise<void> };
+        const ids: string[] = [];
+        const seen: string[] = [];
+        const realLaunch = launcher.startRuntimeSession;
+        let preparing = phase === "preparation";
+        const provider = mock((): never => {
+          throw new Error("Unexpected provider call");
+        });
+        if (preparing) {
+          spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+            spyOn(options.runtimeProvider, "startSession").mockImplementation(provider);
+            expect(dispatcher.streamingSessions.has("main")).toBeTrue();
+            close("pair-A");
+            return { runtimeRequest: {} } as never;
+          });
+        }
+        const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          if (preparing) {
+            preparing = false;
+            return realLaunch(options);
+          }
+          options.onRuntimeRegistered?.();
+          const body = await drainGenerator(
+            "main",
+            generatorSession(SESSION_KEY, []),
+            dispatcher.stashedMessages,
+            options.beforeStashPull,
+            ids,
+          );
+          seen.push(...(body.match(/pair-[AR]/g) ?? []));
+        });
+        try {
+          dispatcher.pendingStartSessions.add("main");
+          await send(order[0]!);
+          dispatcher.pendingStartSessions.delete("main");
+          let original: RuntimeUserMessage[] = [];
+          spyOn(recovery, "waitForTransportRestartBackoff").mockImplementation(async () => {
+            if (order[1]) await send(order[1]);
+            original = [...dispatcher.stashedMessages.get("main")!];
+            expect(original).toHaveLength(order.length);
+            expect(original.every((m) => m.credentialDeadline === undefined)).toBeTrue();
+            if (phase === "backoff") close("pair-A");
+            dispatcher.startReservations.add("busy");
+          });
+          await dispatcher["restartStashedSession"]("main", "provider_transport_failure");
+          const expected = [...order].filter((c) => phase === "open" || c !== "A");
+          const expectedIds = expected.map((c) => original[order.indexOf(c)]!.pendingId!);
+          expect(dispatcher["capacityBlockedRestarts"].has("main")).toBe(phase !== "backoff" || !!expected.length);
+          if (phase === "blocked") close("pair-A");
+          const leaders: string[] = [];
+          let attempt: Promise<void> | undefined;
+          const start = dispatcher.startStreamingSession.bind(dispatcher);
+          spyOn(dispatcher, "startStreamingSession").mockImplementation((...args) => {
+            leaders.push(args[1].prompt);
+            const reserved = start(...args);
+            attempt ??= reserved;
+            if (phase === "reservation" && leaders.length === 1) close("pair-A");
+            return reserved;
+          });
+          dispatcher.startReservations.delete("busy");
+          for (let i = 0; i < 2; i++) {
+            dispatcher.drainPendingStarts();
+            if (phase === "preparation" && i === 0) {
+              const { RecoveryTargetChanged } = await import("./start-admission.js");
+              await expect(attempt!).rejects.toBeInstanceOf(RecoveryTargetChanged);
+            }
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            if (i === 0) expect(ids).toEqual(expectedIds);
+          }
+          if (phase === "reservation" && order === "AR")
+            expect(leaders.map((p) => p.includes("pair-A"))).toEqual([true, false]);
+          if (phase === "blocked") expect(leaders.filter((p) => p.includes("pair-A"))).toEqual([]);
+          expect(provider).not.toHaveBeenCalled();
+          expect(launch).toHaveBeenCalledTimes(Number(phase === "preparation") + Number(!!expected.length));
+          expect(seen).toEqual(expected.map((c) => "pair-" + c));
+          expect(ids).toEqual(expectedIds);
+          expect(original.some((m) => dispatcher["retriedRestartInputs"].has(m))).toBeFalse();
+          expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
+          expect(dispatcher.stashedMessages.size).toBe(0);
+          expect(dispatcher.credentialWaiter.size).toBe(0);
+          const drops = listSessionEventsForTest(SESSION_KEY).filter(
+            (e) => e.eventType === "dispatch.bound_input_dropped",
+          );
+          expect(drops.map((e) => e.payloadJson)).toEqual(
+            phase === "open"
+              ? []
+              : [{ pendingId: original[order.indexOf("A")]!.pendingId!, reason: "native_wake_invalidated" }],
+          );
+        } finally {
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
+  for (const proof of ["valid", "archived", "id", "target", "recipient"] as const) {
+    it(`COR-N2 manual notice after restart — ${proof}`, async () => {
+      const credential = exhaustedClaudeCredential();
+      const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const epoch = "manual-restart";
+      try {
+        const { publish } = await nativePublisher(first);
+        await publish("pair-A", true, true);
+        const item = listLocalInboxItems({ status: "done" }).find((i) => i.sourceType === "runtime_start_rejected")!;
+        dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+        first.stopPoolReclaimer();
+        first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+        first.shutdownAll();
+        resetRuntimeCredentialHealth(credential);
+        closeSessionStore();
+        closeRouterDb();
+        const saved = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
+        const notice = saved[0]!;
+        expect(notice.restartNativeWake?.manual?.item).toBe(item.id);
+        if (proof === "archived") markLocalInboxItem(item.id, "archived");
+        if (proof === "id") notice.restartNativeWake!.id = "different";
+        if (proof === "target") delete notice.restartTarget;
+        if (proof === "recipient") notice.restartNativeWake!.binding.recipient.sessionKey = "other";
+        if (proof !== "archived" && proof !== "valid") {
+          getDb()
+            .query(
+              "UPDATE daemon_restart_session_snapshots SET pending_messages_json=? WHERE restart_epoch=? AND session_key=?",
+            )
+            .run(JSON.stringify(saved), epoch, SESSION_KEY);
+        }
+        const resume = buildDaemonRestartResumePrompt({
+          restartEpoch: epoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "pending_only",
+        });
+        resume._daemonRestartResume!.destinationAgentId = "main";
+        const restored = next["prepareDaemonRestartResumePrompt"]("main", resume, getSessionByName("main") ?? null);
+        expect(restored?.messages.map((m) => m.pendingId) ?? []).toEqual(proof === "valid" ? [notice.pendingId] : []);
+        const drops = listSessionEventsForTest(SESSION_KEY).filter(
+          (e) => e.eventType === "dispatch.bound_input_dropped",
+        );
+        expect(drops.map((e) => e.payloadJson)).toEqual(
+          proof === "valid" ? [] : [{ pendingId: notice.pendingId!, reason: "native_wake_invalidated" }],
+        );
+      } finally {
+        first.shutdownAll();
+        next.shutdownAll();
+      }
+    });
+  }
+
+  for (const order of ["timer", "generator", "between"] as const) {
+    for (const links of ["open", "first", "second", "both"] as const) {
+      it(`B6 occupied queue — ${order} first — ${links}`, async () => {
+        const credential = exhaustedClaudeCredential();
+        const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        try {
+          const { publish, close } = await nativePair(dispatcher);
+          const original = dispatcher.stashedMessages.get("main")!.map((m) => m.pendingId!);
+          expect(original).toHaveLength(2);
+          resetRuntimeCredentialHealth(credential);
+          let firstPull: launcher.StartRuntimeSessionOptions["beforeStashPull"];
+          const live = generatorSession(SESSION_KEY, []);
+          spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+            live.pendingMessages.push(createQueuedRuntimeUserMessage(options.prompt));
+            firstPull = options.beforeStashPull;
+            dispatcher.streamingSessions.set("main", live);
+          });
+          await publish("pair-M");
+          expect(live.pendingMessages).toHaveLength(1);
+          const last = live.pendingMessages[0]!.pendingId!;
+          // A child can close after the timer handed work to the live queue but before its first pull.
+          if (order === "between") expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+          if (links === "first" || links === "both") close("pair-A");
+          if (links === "second" || links === "both") close("pair-B");
+          if (order === "timer") expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+          const ids: string[] = [];
+          const text = await drainGenerator("main", live, dispatcher.stashedMessages, firstPull, ids);
+          const indices = links === "both" ? [] : links === "first" ? [1] : links === "second" ? [0] : [0, 1];
+          expect([...(text.match(/pair-[ABM]/g) ?? [])]).toEqual([
+            ...indices.map((i) => ["pair-A", "pair-B"][i]!),
+            "pair-M",
+          ]);
+          expect(ids).toEqual([...indices.map((i) => original[i]), last]);
+          expect(dispatcher.stashedMessages.size).toBe(0);
+          expect(dispatcher.credentialWaiter.size).toBe(0);
+          expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+        } finally {
+          dispatcher.streamingSessions.clear();
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
+  for (const path of [
+    "timer",
+    "arrival",
+    "first-pull",
+    "live",
+    "rename",
+    "alone",
+    "second",
+    "starting",
+    "reservation",
+  ] as const) {
+    for (const closed of [false, true]) {
+      it(`B6 credential wake at generator — ${path} — ${closed ? "closed" : "open"}`, async () => {
+        const { runThreadMutation } = await import("../threads/schema-fence.js");
+        const { boundTaskPublisher, readNativeWake, reconcileNativeWakes } = await import(
+          "./background-task-target.js"
+        );
+        const credential = exhaustedClaudeCredential();
+        const dispatcher = dispatcherForRecovery({
+          getConfigModel: () => "sonnet",
+          runtimeCredentialRecheckMs: 3_600_000,
+        });
+        const intake = liveIntake(dispatcher);
+        const parent = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+        const child = getOrCreateSession("b6-child", "main", stateDir!, { name: "b6-child" });
+        const close = () =>
+          runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET status='closed' WHERE request_id='b6'");
+        const send = mock(async (_name: string, _wire: Record<string, unknown>) => {});
+        const isolated = path === "alone" || path === "reservation";
+        let deadlineId: string | undefined;
+        const hold = async (owner: typeof parent, text: string) => {
+          await boundTaskPublisher(
+            owner,
+            owner.name!,
+            send,
+          )("main", {
+            prompt: text,
+            deliveryBarrier: "after_response",
+            deliveryBarrierSource: "default",
+            _backgroundTask: {
+              kind: owner === parent ? "native_task_finished" : "native_task_overdue",
+              taskIds: [text],
+              instanceId: text,
+            },
+          });
+          const id = String(send.mock.calls.at(-1)![1]._nativeWakeId);
+          await intake.send(readNativeWake(id)!.prompt);
+          expect(readNativeWake(id)).toBeUndefined();
+          const queued = dispatcher.stashedMessages.get("main")?.at(-1);
+          expect(queued?.message.content).toContain(text);
+          if (owner === child) deadlineId = queued?.pendingId;
+          if (path === "starting" && owner === child) {
+            expect(dispatcher.startingSessions.has("main")).toBeTrue();
+            expect(queued?.credentialDeadline).toBeUndefined();
+          } else {
+            expect(dispatcher.credentialWaiter.has("main")).toBeTrue();
+          }
+        };
+        try {
+          runThreadMutation(
+            getDb(),
+            `INSERT INTO slack_thread_lifecycle (request_id, source, status, parent_session_key, parent_session_name,
+              account_id, instance_id, platform_chat_id, initial_prompt, child_session_key, child_session_name, created_at, updated_at)
+              VALUES ('b6','action','open',?,'main','test','test','D1','test',?,'b6-child',?,?)`,
+            SESSION_KEY,
+            child.sessionKey,
+            Date.now(),
+            Date.now(),
+          );
+          if (path !== "starting" && path !== "second") await hold(child, "deadline-b6");
+          if (!isolated) await hold(parent, "result-b6");
+          if (path === "second") await hold(child, "deadline-b6");
+          if (path === "live" || path === "timer") await intake.send({ prompt: "fresh-b6", source: SOURCE });
+          if (closed && !["first-pull", "live", "starting", "reservation"].includes(path)) close();
+          if (path === "rename") changeOwner("vacant");
+          const name = path === "rename" ? "moved" : "main";
+          resetRuntimeCredentialHealth(credential);
+          const seen: string[] = [];
+          const capture = (text: string) => seen.push(...(text.match(/deadline-b6|result-b6|fresh-b6/g) ?? []));
+          if (path === "reservation") {
+            const start = dispatcher.startStreamingSession.bind(dispatcher);
+            spyOn(dispatcher, "startStreamingSession").mockImplementation((...args) => {
+              const pending = start(...args);
+              // The real start has reserved its slot and yielded before assertRecoveryTarget.
+              if (closed) close();
+              return pending;
+            });
+          }
+          const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+            if (path === "starting") {
+              await hold(child, "deadline-b6");
+              await intake.send({ prompt: "fresh-b6", source: SOURCE });
+              if (closed) close();
+            }
+            if (closed && path === "first-pull") close();
+            expect(options.sessionName).toBe(name);
+            capture(await deliveredText(options));
+          });
+          if (path === "live") {
+            const live = generatorSession(SESSION_KEY, []);
+            dispatcher.streamingSessions.set(name, live);
+            // The timer has pruned the stash, but the live consumer has not taken it yet.
+            const check = dispatcher.credentialWaiter.check(name);
+            if (closed) close();
+            expect(await check).toBe("released");
+            capture(await drainGenerator(name, live, dispatcher.stashedMessages));
+            dispatcher.streamingSessions.delete(name);
+          } else if (path === "timer" || isolated || path === "starting") {
+            const outcome = await dispatcher.credentialWaiter.check(name);
+            if (isolated) {
+              expect(outcome).toBe(path === "alone" && closed ? "released" : "resumed");
+              expect(dispatcher.credentialWaiter.size).toBe(0);
+            }
+          } else {
+            await intake.send({ prompt: "fresh-b6", source: SOURCE }, name);
+          }
+          expect(dispatcher.stashedMessages.size).toBe(0);
+          expect(await dispatcher.credentialWaiter.check(name)).toBe("released");
+          expect(dispatcher.credentialWaiter.size).toBe(0);
+          expect(launch).toHaveBeenCalledTimes(path === "live" || (closed && isolated) ? 0 : 1);
+          const expected = isolated ? [] : ["result-b6", "fresh-b6"];
+          if (!closed) expected.splice(path === "second" || path === "starting" ? 1 : 0, 0, "deadline-b6");
+          expect(seen).toEqual(expected);
+          if (!deadlineId) throw new Error("Missing pending ID for the parent notice");
+          const drops = listSessionEventsForTest(SESSION_KEY).filter(
+            (event) => event.eventType === "dispatch.bound_input_dropped",
+          );
+          expect(drops.map((event) => event.payloadJson)).toEqual(
+            closed ? [{ pendingId: deadlineId, reason: "native_wake_invalidated" }] : [],
+          );
+          const republish = mock(async () => {});
+          await reconcileNativeWakes(republish, Date.now() + 20 * 60_000);
+          expect(republish).not.toHaveBeenCalled();
+        } finally {
+          dispatcher.streamingSessions.clear();
+          dispatcher.shutdownAll();
+        }
+      });
+    }
   }
 
   // "preparation": the arrival is admitted 1 ms before the deadline, which passes while the provider prepares; only
@@ -16170,2358 +17526,3 @@ describe("recovery admission under contention", () => {
     });
   }
 });
-
-// Disposable CI copies exercise the production guards. This parent must not
-// acquire the state lock needed by the child suite's own fixture.
-if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credential-wait-dispatcher.test.ts")) {
-  it("checks planning and recovery mutants in isolated processes", async () => {
-    const { writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
-    const { join } = await import("node:path");
-    const { hasReviewContext } = await import("../test/review-context.js");
-    expect(hasReviewContext(process.env)).toBe(false);
-    const Bun = await import("bun");
-    const failures: unknown[] = [];
-    function check(...args: Parameters<typeof verifyControl>) {
-      try {
-        verifyControl(...args);
-      } catch (error) {
-        // Preserve the evidence for independent controls even if one comparison fails.
-        console.error("Failed recovery control", args[2], error);
-        failures.push(error);
-      }
-    }
-    function verifyControl(
-      dir: string,
-      testFile: string,
-      label: string,
-      filter: string,
-      evidence: string,
-      restored: boolean,
-    ) {
-      const run = Bun.spawnSync(
-        [process.execPath, "--no-env-file", "test", "--timeout", "20000", testFile, "-t", filter],
-        { env: { PATH: process.env.PATH, HOME: dir, CI: "true" } },
-      );
-      const output = run.stderr.toString() + run.stdout.toString();
-      const summary = output
-        .split("\n")
-        .filter((line) =>
-          /case\.test\.ts:\d+:\d+|\(pass\)|\(fail\)|error: expect|Expected:|Received:|\d+ (pass|fail)$/.test(line),
-        );
-      console.log("Recovery control", label, restored ? "restored" : "mutant", summary.join("\n"));
-      if (run.exitCode !== (restored ? 0 : 1) || !output.includes(filter) || (!restored && !output.includes(evidence)))
-        throw new Error(`Unexpected result in ${label} (${filter}): ${output.slice(-2000)}`);
-      expect(output).not.toContain("timed out");
-      expect(output).not.toContain("REVIEW_CONTEXT_REFUSED");
-      expect(output).toContain(restored ? "1 pass" : "1 fail");
-      expect(output).toContain(restored ? "0 fail" : "0 pass");
-      if (!restored) expect(output).toContain("error: expect(");
-    }
-    const guard =
-      "if (recoverable && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);";
-    const note = "delivery?.attachNote(prompt._workReceipt, joined);";
-    const sweep = "for (const receipt of this.failedTransfers) {";
-    const generation =
-      'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
-    const cases = [
-      [
-        "mixed-restart-metadata",
-        "session-dispatcher",
-        "return restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;",
-        "return rebuilt;",
-        "AD-N2 rebuilds a reserved restart after ownership changes — admitted",
-        "toBeGreaterThan",
-      ],
-      [
-        "mixed-restart-withdrawal",
-        "session-dispatcher",
-        "if (!this.confirmRestart(sessionName, prompt)) return void this.refusedRestarts.add(restart);",
-        "",
-        "AD-N2 rebuilds a reserved restart after ownership changes — withdrawn",
-        "toHaveBeenCalled",
-      ],
-      [
-        "wake-agent",
-        "session-dispatcher",
-        "agentId: queueAgentOf(session),",
-        "agentId: session.agentId,",
-        "REV-B2 fences the prepared fallback when its configured executor returns — after publication",
-        "toHaveLength",
-      ],
-      [
-        "restored-owner",
-        "host-session",
-        "target.agentId === queueAgentOf(owner)",
-        "target.agentId === owner.agentId",
-        "REV-owner compares the stored agent independently of the live fallback — generator",
-        "toEqual",
-      ],
-      [
-        "wake-reservation",
-        "restart-boot",
-        "meta.reservationOwner = agentId;",
-        "meta.reservationOwner = 'main';",
-        "REV-B2 fences the prepared fallback when its configured executor returns — after publication",
-        "toMatchObject",
-      ],
-      [
-        "wake-publisher",
-        "restart-boot",
-        "meta.destinationAgentId = agentId;",
-        "meta.destinationAgentId = 'main';",
-        "REV-B2 fences the prepared fallback when its configured executor returns — after publication",
-        "toMatchObject",
-      ],
-      [
-        "admission-executor",
-        "session-dispatcher",
-        "live.agentId !== configuredQueueExecutor(live.sessionAgentId)?.id",
-        "false",
-        "REV-owner checks both the wake destination and its live executor before hydration",
-        "toThrow",
-      ],
-      [
-        "admission-owner",
-        "session-dispatcher",
-        "queueAgentOf(live) !== (meta.destinationAgentId ?? meta.reservationOwner ?? prompt._agentId)",
-        "false",
-        "REV-owner checks both the wake destination and its live executor before hydration",
-        "toThrow",
-      ],
-      [
-        "live-owner",
-        "session-dispatcher",
-        "target.agentId === queueAgentOf(live)",
-        "target.agentId === live.agentId",
-        "REV-owner compares the stored agent independently of the live fallback — transfer",
-        "toEqual",
-      ],
-      [
-        "pull-owner",
-        "delivery-queue",
-        "target.agentId === queueAgentOf(session)",
-        "target.agentId === session.agentId",
-        "REV-owner compares the stored agent independently of the live fallback — generator",
-        "toEqual",
-      ],
-      [
-        "bound-after-claim",
-        "work-pause",
-        "if (retainReleasedInput(prompt)) return;",
-        "",
-        "B24/B25 pause distinguishes bound parts from ordinary input — after claim",
-        "toEqual",
-      ],
-      [
-        "bound-refusal",
-        "work-pause",
-        "if (row.queue_binding && retainReleasedInput(prompt)) return;",
-        "",
-        "B24/B25 bound credential hold preserves the deadline and converts a refused start",
-        "toEqual",
-      ],
-      [
-        "stash-atomic",
-        "session-dispatcher",
-        "queue.length > 1 ? getDb().transaction(filter).immediate() : filter()",
-        "filter()",
-        "REV-B2 rolls back all stash records if the second write fails",
-        "toEqual",
-      ],
-      [
-        "ordinary-handoff",
-        "delivery-queue",
-        "if (retainChangedOwner(copy)) return true;",
-        "",
-        "REV-B2 fences an ordinary executor change at handoff — single",
-        "toBeTrue",
-      ],
-      [
-        "folded-prepared",
-        "delivery-queue",
-        "if (merged.foldedFrom)",
-        "if (false)",
-        "REV-N2 keeps the standalone input during interruption and records folded parts once — prepared",
-        "toBe",
-      ],
-      [
-        "live-parts",
-        "delivery-queue",
-        "if (parts?.length && (mixedOwners || parts.some((part) => part.pauseReceipt)))",
-        "if (false)",
-        "REV-B2 converts the original receipts of both folded parts after preparation",
-        "toEqual",
-      ],
-      [
-        "live-append",
-        "session-dispatcher",
-        "appendUniqueRuntimeMessages(live.pendingMessages, bindQueueOwner(live, messages));",
-        "appendUniqueRuntimeMessages(live.pendingMessages, messages);",
-        "REV-B2 live pause keeps its receipt — direct",
-        "toEqual",
-      ],
-      [
-        "live-receipt",
-        "delivery-queue",
-        "pauseReceipt: prompt[releasedInput].receipt,",
-        "",
-        "REV-B2 live pause keeps its receipt — occupied",
-        "toBe",
-      ],
-      [
-        "live-clone",
-        "session-dispatcher",
-        "if (cloned.pauseReceipt && cloned.queueOwner && cloned.pendingId)",
-        "if (false)",
-        "REV-B2 live pause keeps its receipt — handoff",
-        "toBeTrue",
-      ],
-      [
-        "reassigned-rehold-miss",
-        "work-pause",
-        "updated.changes !== 1 &&",
-        "false &&",
-        "SEG-N4 refuses a missing or unrelated receipt",
-        "toThrow",
-      ],
-      [
-        "protected-steering",
-        "delivery-queue",
-        "message.bootstrapInput ||",
-        "",
-        "SEG-N6 keeps independent steering envelopes through a pause — bootstrap",
-        "toHaveLength",
-      ],
-      [
-        "cold-boot-replay",
-        "work-pause",
-        "if (transferred) return true;",
-        "if (transferred && owner) return true;",
-        "REV-B2 prelaunch snapshot keeps late retention terminal — boot",
-        "toBe",
-      ],
-      [
-        "cold-restore",
-        "work-pause",
-        "part.queueOwner ?? carrier.queueOwner ?? part.restartTarget ?? carrier.restartTarget",
-        "part.queueOwner ?? carrier.queueOwner",
-        "REV-B2 prelaunch snapshot keeps late retention terminal — direct",
-        "toEqual",
-      ],
-      [
-        "cold-pause",
-        "work-pause",
-        "if (generation !== undefined && isRetainedInput(key, generation, id)) continue;",
-        "",
-        "REV-B2 prelaunch snapshot keeps late retention terminal — paused",
-        "toEqual",
-      ],
-      [
-        "cold-boot",
-        "work-pause",
-        "isRetainedInput(key, generation, atom.pendingId)",
-        "false",
-        "REV-B2 prelaunch snapshot keeps late retention terminal — boot",
-        "toEqual",
-      ],
-      [
-        "traced-split",
-        "delivery-queue",
-        "session.durableTurnPreparationFailed = true;\n        }\n        return;",
-        "}\n        return;",
-        "SEG-N7 restores a split input only to its original session — provider_event_only",
-        "toBeTrue",
-      ],
-      [
-        "split-live-target",
-        "work-pause",
-        "const target = carrier.launchPrompt?.[recoveryTarget];",
-        "const target = undefined;",
-        "SEG-N7 restores a split input only to its original session — host_write_ahead",
-        "toEqual",
-      ],
-      [
-        "mixed-executors",
-        "delivery-queue",
-        "mixedOwners || parts.some((part) => part.pauseReceipt)",
-        "parts.some((part) => part.pauseReceipt)",
-        "COR-N1 separates mixed executors without pause receipts",
-        "toBe",
-      ],
-      [
-        "mixed-inherit",
-        "delivery-queue",
-        "owed.map((part) => restoreQueuePart(message, part))",
-        "owed",
-        "COR-N1 separates mixed executors without pause receipts",
-        "toBe",
-      ],
-      [
-        "split-target",
-        "work-pause",
-        "restartTarget: part.restartTarget ?? carrier.restartTarget,",
-        "restartTarget: part.restartTarget,",
-        "SEG-N7 restores a split input only to its original session — movable",
-        "toBe",
-      ],
-      [
-        "split-conflict",
-        "session-dispatcher",
-        "if (target && (own?.sessionKey !== target.sessionKey || own.createdAt !== target.createdAt)) return false;",
-        "",
-        "SEG-N7 restores a split input only to its original session — conflict",
-        "toBe",
-      ],
-      [
-        "retention-source",
-        "work-pause",
-        "AND retained_pending_id=?",
-        "AND json_extract(payload,'$.reason')='agent_changed' AND json_extract(payload,'$.pendingId')=?",
-        "SEG-N8 ignores terminal-looking fields on an ordinary recorded envelope",
-        "toBeUndefined",
-      ],
-      [
-        "late-restore",
-        "session-dispatcher",
-        "const remaining = remainingQueueParts(carrier);",
-        "const remaining = undefined;",
-        "REV-B2 a late retention survives transport redelivery — ordinary",
-        "toBe",
-      ],
-      [
-        "late-prepare",
-        "delivery-queue",
-        "const remaining = remainingQueueParts(message);",
-        "const remaining = undefined;",
-        "REV-B2 keeps the sibling of a terminal folded part — prepare",
-        "toBe",
-      ],
-      [
-        "reassigned-rehold",
-        "work-pause",
-        "if (previous && binding) {",
-        "if (false) {",
-        "REV-B2 live pause keeps its receipt — repause",
-        "toEqual",
-      ],
-      [
-        "reassigned-claim",
-        "work-pause",
-        "if (changed && retainReleasedInput(prompt)) return false;",
-        "",
-        "B24/B25 pause distinguishes bound parts from ordinary input — before claim",
-        "toEqual",
-      ],
-      [
-        "live-handoff",
-        "delivery-queue",
-        "else if (retainReleasedInput(message.launchPrompt)) return true;",
-        "",
-        "REV-B2 live pause keeps its receipt — handoff",
-        "toBeTrue",
-      ],
-      [
-        "reassigned-notice",
-        "work-pause",
-        "if (binding.recoveryNotice) {",
-        "if (false) {",
-        "REV-B2 claim fences changed owners and never notifies for recovery context",
-        "toHaveLength",
-      ],
-      [
-        "terminal-prior",
-        "host-session",
-        "message.queueOwner ??= { sessionKey,",
-        "message.queueOwner = { sessionKey,",
-        "REV-N12 preserves earlier owners when binding a folded queue",
-        "toEqual",
-      ],
-      [
-        "terminal-part",
-        "host-session",
-        "queueOwner: part.queueOwner ?? message.queueOwner,",
-        "queueOwner: message.queueOwner,",
-        "REV-N12 preserves earlier owners when binding a folded queue",
-        "toEqual",
-      ],
-      [
-        "writer-provider_change",
-        "host-event-loop",
-        "copyTerminalQueue(streaming, pending)",
-        "pending",
-        "REV-N11 binds successors before restart — provider_change",
-        "toEqual",
-      ],
-      [
-        "writer-runtime_event_loop_closed",
-        "host-event-loop",
-        "copyTerminalQueue(streaming, successors)",
-        "successors",
-        "REV-N11 binds successors before restart — runtime_event_loop_closed",
-        "toEqual",
-      ],
-      [
-        "writer-runtime_context_window_exhausted",
-        "host-event-loop",
-        "copyTerminalQueue(streaming, [recoveredMessage, ...queuedSuccessors])",
-        "[recoveredMessage, ...queuedSuccessors]",
-        "REV-N11 binds successors before restart — runtime_context_window_exhausted",
-        "toMatchObject",
-      ],
-      [
-        "terminal-capacity",
-        "session-dispatcher",
-        "this.retainReassignedStash(name);\n      const stash = this.stashedMessages.get(name)?.filter(isCurrentBootstrapInput) ?? [];",
-        "const stash = this.stashedMessages.get(name)?.filter(isCurrentBootstrapInput) ?? [];",
-        "REV-N12 rechecks the terminal owner after waiting for capacity",
-        "toHaveBeenCalled",
-      ],
-      [
-        "terminal-credential",
-        "session-dispatcher",
-        "this.retainReassignedStash(sessionName);\n    const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);",
-        "const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);",
-        "REV-N12 rechecks the terminal owner after waiting for credential",
-        "toHaveBeenCalled",
-      ],
-      [
-        "credential-owner",
-        "session-launcher",
-        "bindQueueOwner(streamingSession, streamingSession.pendingMessages);",
-        "",
-        "keeps the message, tells the chat once with the outage",
-        "toEqual",
-      ],
-      [
-        "reassigned-fold",
-        "work-pause",
-        "part.queueOwner || !carrier.queueOwner ? part : { ...part, queueOwner: carrier.queueOwner }",
-        "part",
-        "REV-B2 a late executor change converts each claimed part just once",
-        "toEqual",
-      ],
-      [
-        "terminal-owner",
-        "host-event-loop",
-        "return bindQueueOwner(streaming, copies);",
-        "return copies;",
-        "REV-B1 terminal successor keeps the launch owner — restart",
-        "toEqual",
-      ],
-      [
-        "reassigned-pause-storage",
-        "work-pause",
-        "const binding = opts.binding ?? prompt[releasedInput];",
-        "const binding = undefined;",
-        "REV-B2 rechecks a transferred pause — published — return",
-        "toEqual",
-      ],
-      [
-        "reassigned-pause-executor",
-        "work-pause",
-        "executor?.id === owner.executorId",
-        "true",
-        "REV-B2 rechecks a transferred pause — boot — return",
-        "toHaveBeenCalled",
-      ],
-      [
-        "reassigned-record",
-        "work-pause",
-        "VALUES (?,?,?,?,?,'recorded',0)",
-        "VALUES (?,?,?,?,?,'waiting',1)",
-        "REV-N2 never releases retained task input — allowed",
-        "toEqual",
-      ],
-      [
-        "reassigned-fallback",
-        "work-pause",
-        "if (stopping) {",
-        "if (false) {",
-        "REV-N2 keeps one private input through two cold restarts — snapshot write failure",
-        "toEqual",
-      ],
-      [
-        "reassigned-stash",
-        "session-dispatcher",
-        "                retainChangedOwner(message, true);",
-        "",
-        "REV-N2 keeps one private input through two cold restarts — stash capture",
-        "toEqual",
-      ],
-      [
-        "reassigned-publication",
-        "daemon-restart-resume",
-        "retainReassignedSnapshot(restartEpoch, sessionKey, snapshot.metadata)",
-        "false",
-        "REV-B2 fences the prepared fallback when its configured executor returns — before publication",
-        "toHaveLength",
-      ],
-      [
-        "live-agent-stash",
-        "session-dispatcher",
-        "this.retainReassignedQueue(live);",
-        "stashPendingRuntimeMessages(sessionName, live, this.stashedMessages);",
-        "REV-N2 preserves an unattempted successor across agent reassignment — live",
-        "toContain",
-      ],
-      [
-        "snapshot-reassigned-input",
-        "session-dispatcher",
-        "owedRestartAtoms(sessionKey, unattempted),",
-        "[],",
-        "REV-N2 preserves an unattempted successor across agent reassignment — snapshot",
-        "toHaveLength",
-      ],
-      [
-        "snapshot-returned-agent",
-        "session-dispatcher",
-        "executor?.id !== session.agentId",
-        "false",
-        "REV-N1 fences the old fallback when its configured agent returns",
-        "toBeNull",
-      ],
-      [
-        "snapshot-persisted-agent",
-        "session-launcher",
-        "sessionAgentId: session.agentId,",
-        "sessionAgentId: agent.id,",
-        "REV-N1 snapshots a fallback executor while the persisted agent is unchanged",
-        "toBeTrue",
-      ],
-      [
-        "snapshot-binding",
-        "session-launcher",
-        "sessionCreatedAt: session.createdAt,",
-        "",
-        "REV-N1 snapshots a fallback executor while the persisted agent is unchanged",
-        "toBeTrue",
-      ],
-      [
-        "snapshot-reassigned-agent",
-        "session-dispatcher",
-        "liveOwner.agentId !== session.sessionAgentId ||",
-        "",
-        "SEC-N25 replacement excludes the old live snapshot — agent",
-        "toEqual",
-      ],
-      [
-        "snapshot-deleted-owner",
-        "session-dispatcher",
-        "const liveOwner = getSession(session.sessionKey);",
-        "const liveOwner = getSession(session.sessionKey) ?? { ...getSessionByName(sessionName), createdAt: session.sessionCreatedAt };",
-        "SEC-N25 replacement excludes the old live snapshot — replacement",
-        "toHaveBeenCalled",
-      ],
-      [
-        "snapshot-retry-owner",
-        "session-dispatcher",
-        "for (const owner of snapshot.retryOwners) owner.capacityRetrySnapshotSaved = true;",
-        "const other = this.streamingSessions.get(snapshot.sessionName); if (other) other.capacityRetrySnapshotSaved = true;",
-        "REV-N3 only the retry owner gets the saved flag — foreign",
-        "toBeTrue",
-      ],
-      [
-        "snapshot-retry-idle",
-        "session-dispatcher",
-        "snapshot.retryOwners.push(session);",
-        "snapshot.retryOwners.push(this.streamingSessions.get(snapshot.sessionName) ?? session);",
-        "REV-N3 only the retry owner gets the saved flag — idle",
-        "toBeTrue",
-      ],
-      [
-        "snapshot-renamed-metadata",
-        "session-dispatcher",
-        'const snapshot = queuedOwner(sessionName, message, "renamedLive");',
-        'const snapshot = queuedOwner(sessionName, message, "renamedLive"); if (snapshot) snapshot.metadata.currentTurnPendingIds = session.currentTurnPendingIds;',
-        "SEC-N26 live rename retains each prepared input exactly once — reverse",
-        "toEqual",
-      ],
-      [
-        "snapshot-launch-generation",
-        "session-dispatcher",
-        "liveOwner.createdAt !== session.sessionCreatedAt ||",
-        "",
-        "SEC-N25 replacement excludes the old live snapshot — recreate",
-        "toBeNull",
-      ],
-      [
-        "snapshot-prepared-copy",
-        "session-dispatcher",
-        "pendingMessages.filter((atom) => atom.clientMessageId)",
-        "[]",
-        "SEC-N26 live rename retains each prepared input exactly once — idle",
-        "toEqual",
-      ],
-      [
-        "confirmed-replan",
-        "session-dispatcher",
-        "wasRestartEpochConfirmed(sessionKey, pendingId, restartResume.restartEpoch) ||",
-        "",
-        "SEC-N24 snapshot without an attempt after terminal confirmation — refused",
-        "toBeNull",
-      ],
-      [
-        "part-target",
-        "work-pause",
-        "target.sessionKey !== key || (createdAt !== undefined && target.createdAt !== createdAt)",
-        "false",
-        "SEC-N27 a renamed paused group",
-        "toEqual",
-      ],
-      [
-        "part-bound",
-        "work-pause",
-        "renamed && isBoundToSessionName(prompt)",
-        "false",
-        "SEC-N27 a renamed paused group",
-        "toEqual",
-      ],
-      ["part-supplement", "work-pause", "part.retainedSupplement ||", "", "SEC-N27 a renamed paused group", "toEqual"],
-      [
-        "confirmed-snapshot",
-        "work-pause",
-        "wasRestartEpochConfirmed(key, id, epoch) ||",
-        "",
-        "SEC-N24 snapshot without an attempt after terminal confirmation — refused",
-        "toEqual",
-      ],
-      [
-        "credential-fold",
-        "session-dispatcher",
-        "restoredInputs.has(message) && !message.restartReceipt &&",
-        "restoredInputs.has(message) &&",
-        "SEC-N23 an already folded credential carrier",
-        "toEqual",
-      ],
-      [
-        "published-rename",
-        "prompt-subscription",
-        "(atom.credentialDeadline !== undefined || (!atom.bootstrapInput && !atom.retainedSupplement))",
-        "atom.credentialDeadline !== undefined",
-        "CONC-B2 pause after publication — published reused repair",
-        "toHaveBeenCalled",
-      ],
-      [
-        "published-ordinary",
-        "work-pause",
-        "if (atom.credentialDeadline === undefined && !atom.restartReceipt) {",
-        "if (atom.credentialDeadline === undefined && !atom.restartReceipt) { continue;",
-        "CONC-B1 pause after publication — published repair",
-        "toHaveBeenCalled",
-      ],
-      [
-        "published-consumed",
-        "work-pause",
-        "restartLedgerDelivered({ sessionKey: key, restartEpoch: epoch, pendingId: id })",
-        "false",
-        "CONC-B1 transfers only the owed part",
-        "toEqual",
-      ],
-      [
-        "published-redelivery",
-        "session-dispatcher",
-        "transferred.has(pendingId) ||",
-        "",
-        "CONC-B1 pause after publication — published repair",
-        "toBeNull",
-      ],
-      [
-        "published-queued",
-        "delivery-queue",
-        "dbRestartHeldInputClaimed({ epoch: message.restartEpoch, key, id })",
-        "false",
-        "CONC-B1 transfers only the owed part",
-        "toBe",
-      ],
-      [
-        "owned-stash",
-        "session-dispatcher",
-        "owedRestartAtoms(snapshot.sessionKey, owned)",
-        'owedRestartAtoms("agent:main:other", owned)',
-        "COR-N13 filters the renamed stash",
-        "toEqual",
-      ],
-      [
-        "owned-before-dedup",
-        "delivery-queue",
-        "withoutRepeatedRestartInputs(owned)",
-        "withoutRepeatedRestartInputs(stashed)",
-        "COR-N13 partitions a foreign duplicate",
-        'Received: "foreign"',
-      ],
-      [
-        "credential-not-ledger",
-        "session-dispatcher",
-        "if (!binding?.dependency && !message.restartReceipt) {",
-        "if (!binding?.dependency) {",
-        "COR-N2 checks restart ownership — inherited",
-        "toBeFalse",
-      ],
-      [
-        "renamed-live",
-        "session-dispatcher",
-        "const liveOwner = getSession(session.sessionKey);",
-        "const liveOwner = undefined;",
-        "SEC-N22 paused restart follows a still valid owner after live ACK — reuse",
-        'Received: "missing owner"',
-      ],
-      [
-        "host-mark",
-        "host-event-loop",
-        "markUnhandedAfterFailure(streaming, stash);",
-        "",
-        "SEC-N18 occupied recovery slot — boot queued",
-        'Received: "host unmarked"',
-      ],
-      [
-        "host-generation",
-        "host-event-loop",
-        "if (!prompt || !atom.unhandedAfterFailure) continue;",
-        "if (!prompt || atom.unhandedAfterFailure) continue;",
-        "SEC-N18 occupied recovery slot — boot missing target",
-        'Received: "host unbound"',
-      ],
-      [
-        "snapshot-generation",
-        "work-pause",
-        "atom.restartTarget?.createdAt,",
-        "undefined,",
-        "SEC-N18 paused boot keeps the saved generation",
-        "toEqual",
-      ],
-      [
-        "snapshot-key",
-        "work-pause",
-        "if (atom.restartTarget && atom.restartTarget.sessionKey !== key) {",
-        "if (false) {",
-        "SEC-N18 paused boot keeps the saved generation",
-        "toEqual",
-      ],
-      [
-        "before-clear",
-        "delivery-queue",
-        "markUnhandedAfterFailure(session, deliverable);",
-        "",
-        "SEC-N18 occupied recovery slot — trace blocked",
-        'Received: "B=recorded->recorded bodies=held-original"',
-      ],
-      [
-        "snapshot-stash",
-        "work-pause",
-        "current ? handedOff !== false : stashedAttempted(atom)",
-        "current ? handedOff !== false : !!atom.clientMessageId",
-        "SEC-N18 occupied recovery slot — boot prepared",
-        'Received: "B=recorded->recorded bodies=held-original"',
-      ],
-      [
-        "clear-on-pull",
-        "delivery-queue",
-        "delete message.unhandedAfterFailure;",
-        "",
-        "SEC-N18 failed group evidence",
-        "toBeUndefined",
-      ],
-      [
-        "only-current",
-        "host-session",
-        " && atom.pendingId && current.has(atom.pendingId)",
-        "",
-        "SEC-N18 failed group evidence",
-        'Received: "marked=prior,prepared"',
-      ],
-      [
-        "explicit-handoff",
-        "host-session",
-        "session.currentTurnHandedOff === false && atom.pendingId",
-        "atom.pendingId",
-        "SEC-N18 failed group evidence",
-        'Received: "marked=prepared"',
-      ],
-      [
-        "attempt-fences",
-        "host-session",
-        " || atom.replay || atom.yieldedRequest || atom.restartReceipt?.committed",
-        "",
-        "SEC-N18 failed group evidence",
-        'Received: "marked=replay,yielded,committed"',
-      ],
-      [
-        "prepared-attempt",
-        "work-pause",
-        " && !message.unhandedAfterFailure",
-        "",
-        "SEC-N13 separates failed preparation from an unrelated client ID — control",
-        'Received: "attempts=recorded,recorded"',
-      ],
-      [
-        "attempted-sibling",
-        "session-dispatcher",
-        "batch.messages, batch.attempted, batch.createdAt",
-        "batch.messages, undefined, batch.createdAt",
-        "SEC-N13 separates failed preparation from an unrelated client ID — retry",
-        'Received: "attempts=waiting,waiting"',
-      ],
-      [
-        "unhanded-successor",
-        "session-dispatcher",
-        "m.unhandedAfterFailure || ",
-        "",
-        "SEC-N13 compatible inputs after ACK — restored first — second preparation",
-        'Received: "successor pulls=1 bodies=held-original waiting=0"',
-      ],
-      [
-        "interrupt-preparing",
-        "delivery-queue",
-        " || hasPendingRestartReceipt(message)",
-        "",
-        "CONC-N1 failed claim keeps the preparing input ahead of a fresh interrupt",
-        'Received: "claim failure: interrupt, kept=1"',
-      ],
-      [
-        "interrupt-unacknowledged",
-        "delivery-queue",
-        "if (!session.currentTurnProviderAcknowledged && hasPendingRestartReceipt(firstEligible)) return null;",
-        "",
-        "CONC-N1 interrupt across restart receipts — unacknowledged",
-        'Received: "interrupt selection=next"',
-      ],
-      [
-        "steering-receipt",
-        "delivery-queue",
-        "hasPendingRestartReceipt(message) ||",
-        "",
-        "SEC-N13 compatible inputs after ACK — restored first — paused",
-        "toEqual",
-      ],
-      [
-        "queue-atomic",
-        "session-dispatcher",
-        "getDb().transaction(transferQueues).immediate()",
-        "transferQueues()",
-        "B11 second paused input rolls back the whole batch — queue — claim",
-        "toEqual",
-      ],
-      [
-        "deferred-atomic",
-        "session-dispatcher",
-        "getDb().transaction(transferQueues).immediate()",
-        "transferQueues()",
-        "B11 second paused input rolls back the whole batch — deferred — claim",
-        "toEqual",
-      ],
-      [
-        "generator-atomic",
-        "delivery-queue",
-        "getDb().transaction(filter).deferred()",
-        "filter()",
-        "B11 mixed queue preserves ordinary inputs on rollback — handoff",
-        "toEqual",
-      ],
-      [
-        "host-stash",
-        "session-dispatcher",
-        "this.holdPausedRecovery(sessionName, prompt, key) || ",
-        "",
-        "SEC-N13 host recovers through an active pause after ACK — claim",
-        "toEqual",
-      ],
-      [
-        "host-retry",
-        "session-dispatcher",
-        "this.failedSuccessorTransfers.add({ key, messages, createdAt, attempted });",
-        "",
-        "SEC-N13 host recovers through an active pause after ACK — insert",
-        "toEqual",
-      ],
-      [
-        "release-retry",
-        "prompt-subscription",
-        "this.options.retryPausedSuccessors?.();",
-        "",
-        "SEC-N13 host recovers through an active pause after ACK — claim",
-        "toEqual",
-      ],
-      [
-        "epoch-pending",
-        "session-dispatcher",
-        "message.restartReceipt = prior ?? {",
-        "message.restartReceipt = {",
-        "SEC-N16 claims the original pending receipt across epochs — generator",
-        "toEqual",
-      ],
-      [
-        "epoch-spent",
-        "session-dispatcher",
-        " || dbRestartHeldInputClaimed(prior)",
-        "",
-        "SEC-N16 keeps one owner across epochs — preparation — before — refreshed",
-        "toEqual",
-      ],
-      [
-        "epoch-pause",
-        "work-pause",
-        "if (!atom.restartReceipt || atom.restartReceipt.committed) atom.restartReceipt = { epoch, key, id };",
-        "atom.restartReceipt = { epoch, key, id };",
-        "SEC-N16 claims the original pending receipt across epochs — pause",
-        "toEqual",
-      ],
-      [
-        "epoch-committed",
-        "session-dispatcher",
-        "message.restartReceipt?.committed ? undefined : message.restartReceipt",
-        "message.restartReceipt",
-        "SEC-N16 claims the original pending receipt across epochs — committed",
-        "toEqual",
-      ],
-      [
-        "pause-precheck",
-        "work-pause",
-        "if (!blockingPause(key, atom.launchPrompt ?? { prompt: atom.message.content })) return false;",
-        "",
-        "SEC-N15 skips a write transaction",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "broker-abandon",
-        "session-launcher",
-        'if (runtimeCredentialAttempt?.authMethod === "model-broker") {',
-        "if (false) {",
-        "SEC-N15 keeps failed broker reporting",
-        "toBe",
-      ],
-      [
-        "restart-prepare-attempt",
-        "work-pause",
-        "attempted = receipt.attempted ?? attempted;",
-        "",
-        "B11 owner pauses while launch prepares a restart — prepared",
-        "toEqual",
-      ],
-      [
-        "restart-prepare-retry",
-        "session-launcher",
-        "|| err instanceof PendingRestartTransfer",
-        "",
-        "B11 owner pauses while launch prepares a restart — claim",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "restart-stop",
-        "bot",
-        "this.promptSubscription.retryPendingRestarts(true);",
-        "",
-        "SEC-N14 recovers a paused restart without transport replay — stop — claim",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "restart-boot",
-        "bot",
-        "this.promptSubscription.recoverPendingRestarts();",
-        "",
-        "SEC-N14 recovers a paused restart without transport replay — boot — insert",
-        "toEqual",
-      ],
-      [
-        "restart-group",
-        "prompt-subscription",
-        "const group = this.pendingRestarts.get(identity);",
-        "const group = undefined;",
-        "SEC-N12 groups failed deliveries",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "restart-progress",
-        "prompt-subscription",
-        "msg.working();\n          } catch (progressError)",
-        "void msg;\n          } catch (progressError)",
-        "SEC-N12 groups failed deliveries",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "paused-atomic",
-        "work-pause",
-        'return getDb()\n    .transaction(() => transferAtom(key, atom, attempted, "blocked"))\n    .immediate();',
-        'return transferAtom(key, atom, attempted, "blocked");',
-        "SEC-N13 paused generator rollback — intake — insert",
-        "toEqual",
-      ],
-      [
-        "restart-replay",
-        "delivery-queue",
-        'session.durableTurnPreparationFailed = true;\n      settlePromptTransform(sessionName, transform, "release", "restart ownership check failed");',
-        'settlePromptTransform(sessionName, transform, "release", "restart ownership check failed");',
-        "SEC-N13 paused generator rollback — intake — claim",
-        "toBeTrue",
-      ],
-      [
-        "restart-release",
-        "delivery-queue",
-        'settlePromptTransform(sessionName, transform, "release", "restart ownership check failed");',
-        "",
-        "SEC-N13 paused generator rollback — handoff — insert",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "paused-retry",
-        "prompt-subscription",
-        "pending.retry();",
-        "",
-        "B11 durable pause retry — insert — stable",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "paused-prepared",
-        "work-pause",
-        "current ? handedOff !== false : stashedAttempted(atom)",
-        "!!atom.clientMessageId",
-        "B11 client id after publication — prepared",
-        "toEqual",
-      ],
-      [
-        "paused-frozen",
-        "work-pause",
-        "snapshot.sessionName !== session.name && isBoundToSessionName(atom.launchPrompt)",
-        "false",
-        "B11 client id after publication — prepared",
-        "toEqual",
-      ],
-      [
-        "paused-key",
-        "work-pause",
-        "atom.restartTarget?.sessionKey !== key ||",
-        "!atom.restartTarget ||",
-        "B11 client id after publication — prepared",
-        "toEqual",
-      ],
-      [
-        "paused-generation",
-        "work-pause",
-        "atom.restartTarget.createdAt !== session.created_at ||",
-        "",
-        "B11 client id after publication — prepared",
-        "toEqual",
-      ],
-      [
-        "paused-claim",
-        "work-pause",
-        "if (!atom.restartReceipt || atom.restartReceipt.committed) atom.restartReceipt = { epoch, key, id };",
-        "",
-        "B11 client id after publication — prepared",
-        "toEqual",
-      ],
-      [
-        "expiry-claim",
-        "session-dispatcher",
-        "dbTryClaimRestartHeldInput(m.restartReceipt)",
-        "false",
-        "COR-N3 retries a failed expiry claim",
-        "toEqual",
-      ],
-      [
-        "immediate-generation",
-        "session-launcher",
-        "scheduleWorkSuccessors(dbSessionKey, successors, undefined, session.createdAt);",
-        "scheduleWorkSuccessors(dbSessionKey, successors);",
-        "COR-N1 keeps the original generation on immediate successor transfer",
-        "toEqual",
-      ],
-      [
-        "successor-claim",
-        "work-pause",
-        "if (!dbTryClaimRestartHeldInput(receipt)) return true;",
-        "",
-        "SEC-N9 divergent restart copies through final ACK — successor",
-        "toEqual",
-      ],
-      [
-        "restart-receipt-key",
-        "work-pause",
-        "receipt.key !== key || receipt.id !== atom.pendingId",
-        "receipt.id !== atom.pendingId",
-        "COR-N2 refuses a mismatched restart receipt",
-        "toThrow",
-      ],
-      [
-        "restart-receipt-id",
-        "work-pause",
-        "receipt.key !== key || receipt.id !== atom.pendingId",
-        "receipt.key !== key",
-        "COR-N2 refuses a mismatched restart receipt",
-        "toThrow",
-      ],
-      [
-        "restart-forget",
-        "prompt-subscription",
-        "this.pendingRestarts.delete(identity);",
-        "",
-        "SEC-N12 groups failed deliveries",
-        "toBe",
-      ],
-      [
-        "restart-ack",
-        "prompt-subscription",
-        'msg.ack();\n        } catch (error) {\n          log.warn("Failed to acknowledge committed restart transfer"',
-        'msg.working();\n        } catch (error) {\n          log.warn("Failed to acknowledge committed restart transfer"',
-        "SEC-N12 groups failed deliveries",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "paused-abandonment",
-        "session-launcher",
-        "await abandonOrDefer(staleTask",
-        "await abandonRuntimeStartAttempt(runtimeCredentialAttempt, staleTask",
-        "COR-N5 reconciles abandonment",
-        "toEqual",
-      ],
-      [
-        "abandon-reason",
-        "session-dispatcher",
-        'metadata: { phase: "runtime.start", error: reason }',
-        'metadata: { phase: "runtime.start" }',
-        "COR-N5 reconciles abandonment",
-        "toEqual",
-      ],
-      [
-        "expiry-atomic",
-        "session-dispatcher",
-        "getDb()\n          .transaction(() => expired.filter(claim))\n          .immediate()",
-        "expired.filter(claim)",
-        "COR-N4 isolates a persistently failing expiry",
-        "toEqual",
-      ],
-      [
-        "expiry-isolate",
-        "session-dispatcher",
-        "this.unsettledExpiries.has(batch) && expired.length > 1",
-        "false",
-        "COR-N4 isolates a persistently failing expiry",
-        "toEqual",
-      ],
-      [
-        "restart-identity",
-        "delivery-queue",
-        "if (seen.has(identity)) return false;",
-        "",
-        "COR-N2 checks restart ownership — inherited",
-        "toEqual",
-      ],
-      [
-        "restart-spent",
-        "delivery-queue",
-        "|| heldOrSettled(message))",
-        "|| holdPausedAtom(session.sessionKey, message))",
-        "COR-N2 checks restart ownership — spent",
-        "toEqual",
-      ],
-      [
-        "restart-spent-late",
-        "delivery-queue",
-        "|| heldOrSettled(message),",
-        "|| holdPausedAtom(session.sessionKey, message),",
-        "COR-N2 checks restart ownership — handoff",
-        "toEqual",
-      ],
-      [
-        "restart-claim-release",
-        "delivery-queue",
-        'settlePromptTransform(sessionName, promptTransform, "release", "restart claim failed");',
-        "",
-        "COR-N3 retains the cohort",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "held-successor",
-        "session-dispatcher",
-        "Array.from(this.failedSuccessorTransfers).some(",
-        "false && Array.from(this.failedSuccessorTransfers).some(",
-        "SEC-N9 divergent restart copies through final ACK — rollback",
-        "toHaveLength",
-      ],
-      [
-        "attempt-cleanup",
-        "session-launcher",
-        "options.deferAbandonment?.(attemptId, errorMessage);",
-        "throw error;",
-        "COR-N10 rolls back a failed successor transfer — abandon",
-        "toBeInstanceOf",
-      ],
-      [
-        "attempt-retry",
-        "session-dispatcher",
-        "this.pendingAbandonments.set(id, reason)",
-        "undefined",
-        "COR-N10 rolls back a failed successor transfer — both",
-        "toEqual",
-      ],
-      [
-        "expiry-retry",
-        "session-dispatcher",
-        "this.unsettledExpiries.add(batch);",
-        "",
-        "COR-N3 retries a failed expiry claim",
-        "toEqual",
-      ],
-      [
-        "paused-wake",
-        "work-pause",
-        "if (transferPausedRestartInputs(wake.restartEpoch, key)) return true;",
-        "",
-        "B11 pause after publication — intake — offset -1 ms",
-        "toEqual",
-      ],
-      [
-        "live-expiry-planned",
-        "session-dispatcher",
-        "\n          ? this.readyForTransfer(sessionName, daemonRestartMessages)",
-        " ? daemonRestartMessages",
-        "live restore at planning deadline — planned — offset 300000 ms",
-        "toEqual",
-      ],
-      [
-        "live-expiry-deferred",
-        "session-dispatcher",
-        "\n      ? this.readyForTransfer(sessionName, daemonRestartMessages)",
-        " ? daemonRestartMessages",
-        "live restore at planning deadline — deferred — offset 300000 ms",
-        "toEqual",
-      ],
-      [
-        "sibling-guard",
-        "session-dispatcher",
-        "if (savedName && savedName !== sessionName)",
-        "if (false)",
-        "B11 routes a saved input after rename — published — reuse — pending_only",
-        "toEqual",
-      ],
-      [
-        "expiry-pause",
-        "session-dispatcher",
-        "return !pauses.get(key);",
-        "return true;",
-        "SEC-N6 rechecks the pause at first pull after name reuse — original",
-        "toEqual",
-      ],
-      [
-        "redirect-unbound",
-        "session-dispatcher",
-        "if (savedName && savedName !== sessionName)",
-        "if (target && savedName && savedName !== sessionName)",
-        "B11 routes a saved input after rename — published — reuse — pending_only",
-        "toEqual",
-      ],
-      [
-        "redirect-frozen",
-        "session-dispatcher",
-        '          "invalid" in\n            resolveRetainedStartTarget({\n              sessionName: savedName,\n              sessionKey,\n              sessionCreatedAt: target.createdAt,\n              prompt: message.launchPrompt,\n            })',
-        "          false",
-        "B11 routes a saved input after rename — published — reuse — pending_only",
-        "toEqual",
-      ],
-      [
-        "expiry-pause-owner",
-        "session-dispatcher",
-        "const key = owner?.sessionKey ?? sessionKeyForWork(name);",
-        "const key = sessionKeyForWork(name);",
-        "SEC-N6 rechecks the pause at first pull after name reuse — original",
-        "toEqual",
-      ],
-      [
-        "busy-reschedule",
-        "credential-wait",
-        'this.schedule(sessionName, state);\n          return "waiting" as const;',
-        'return "waiting" as const;',
-        "COR-B1 schedules another timer",
-        "toHaveLength",
-      ],
-      [
-        "pause-deadline",
-        "session-dispatcher",
-        "message.credentialDeadline <= (this.options.now?.() ?? Date.now()) &&\n            !isWorkPaused(sessionKey)",
-        "message.credentialDeadline <= (this.options.now?.() ?? Date.now())",
-        "COR-B2 restart beyond deadline with owner pause — true",
-        "toEqual",
-      ],
-      [
-        "restore-generation",
-        "session-dispatcher",
-        "current?.createdAt !== target.createdAt ||",
-        "!current ||",
-        "B11 rejects a stale input target inside a current snapshot",
-        "toBeNull",
-      ],
-      [
-        "arrival-expiry",
-        "session-dispatcher",
-        "beforeStashPull: () => this.expireBeforeTransfer(sessionName),",
-        "",
-        "arrival beats credential timer — deadline crossed during preparation",
-        "toEqual",
-      ],
-      [
-        "busy-expiry",
-        "session-dispatcher",
-        "this.expireBeforeTransfer(name, notifiedChats);",
-        "",
-        "expires before the busy transfer if the first prune crosses the deadline",
-        "toHaveLength",
-      ],
-      [
-        "wake-route",
-        "prompt-subscription",
-        "if (wake?.sessionKey && !wake.noticeOnly)",
-        "if (false)",
-        "B11 routes a saved input after rename — published — reuse — continue",
-        "toEqual",
-      ],
-
-      [
-        "move-since",
-        "session-dispatcher",
-        "this.credentialWaiter.arm(to, selection, since);",
-        "this.credentialWaiter.arm(to, selection);",
-        "original deadline after a move — empty",
-        "toEqual",
-      ],
-      [
-        "earliest-since",
-        "credential-wait",
-        "Math.min(existing.since, since)",
-        "existing.since",
-        "original deadline after a move — occupied",
-        "toEqual",
-      ],
-      [
-        "restart-owner",
-        "prompt-subscription",
-        "!prompt._daemonRestartResume && !isSqliteCapacityError(error)",
-        "!isSqliteCapacityError(error)",
-        "planning refusal has one owner — restart",
-        "toHaveLength",
-      ],
-      [
-        "storage-owner",
-        "prompt-subscription",
-        "!prompt._daemonRestartResume && !isSqliteCapacityError(error)",
-        "!prompt._daemonRestartResume",
-        "planning refusal has one owner — storage",
-        "toHaveLength",
-      ],
-      [
-        "normal-owner",
-        "prompt-subscription",
-        "error instanceof RuntimePlanningFailure &&",
-        "error instanceof RecoveryTargetChanged &&",
-        "planning refusal has one owner — ordinary",
-        "toHaveLength",
-      ],
-      [
-        "transport-generation",
-        "session-dispatcher",
-        "this.reconcileTransportStash(sessionName);",
-        "",
-        "transport backoff keeps each accepted input with its generation — reuse",
-        "toEqual",
-      ],
-      [
-        "busy-transfer",
-        "session-dispatcher",
-        "this.transferToLive(name, live, notifiedChats);",
-        "return;",
-        "moved input keeps a consumer — live",
-        "toHaveLength",
-      ],
-      [
-        "busy-wake",
-        "session-dispatcher",
-        "this.wakeStreamingSessionIfDeliverable(name);",
-        "",
-        "moved input keeps a consumer — live",
-        "toBeNull",
-      ],
-      [
-        "snapshot-target",
-        "session-dispatcher",
-        "const resolved = this.resolveStashedName(name, message);",
-        "const resolved = name;",
-        "stopped waiter restores only the saved generation — reuse unstamped",
-        "toEqual",
-      ],
-      ["bot-boot", "bot", "releaseDebounce();", "", "stages live bot input before ACK", "toEqual"],
-      [
-        "bot-defer",
-        "bot",
-        ": prompt, supplement, defer),",
-        ": prompt, supplement),",
-        "stages live bot input before ACK",
-        "toHaveBeenCalled",
-      ],
-      [
-        "accept",
-        "prompt-subscription",
-        "            this.acceptPrompt(sessionName, msg);",
-        "",
-        "debounce — timer before boot",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "reject",
-        "prompt-subscription",
-        "await this.rejectPrompt(sessionName, saved, msg, key, error, presence, true);",
-        "",
-        "debounce — capacity",
-        "toHaveLength",
-      ],
-      [
-        "page-wrap",
-        "work-pause",
-        "return drainReleasedWork(run, lane, expiry);",
-        "return;",
-        "reaches release 101",
-        "toEqual",
-      ],
-      ["page-busy", "work-pause", "if (lane?.busy(name)) continue;", "", "reaches release 101", "toEqual"],
-      [
-        "restart-order",
-        "session-dispatcher",
-        "of this.capacityBlockedRestarts) {",
-        "of [...this.capacityBlockedRestarts].reverse()) {",
-        "one background slot, paused=false",
-        "toEqual",
-      ],
-      [
-        "restart-pause",
-        "session-dispatcher",
-        "if (isWorkPaused(sessionKeyForWork(name))) continue;",
-        "if (isWorkPaused(sessionKeyForWork(name))) break;",
-        "one background slot, paused=true",
-        "toEqual",
-      ],
-      [
-        "stage",
-        "prompt-subscription",
-        "const target = stageDebounce(sessionKeyForWork(sessionName), key, bound);",
-        "const target = {sessionKey: sessionKeyForWork(sessionName), createdAt: Date.now()};",
-        "debounce — lost host",
-        "toEqual",
-      ],
-      [
-        "leader-obsolete",
-        "session-dispatcher",
-        "retryLeader,\n        onRuntimeRegistered:",
-        "onRuntimeRegistered:",
-        "successor after the PR read — obsolete",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "ordinary-auto",
-        "start-admission-inbox",
-        "...(target ? { sessionCreatedAt: target.createdAt } : {}),",
-        "...(target ? { coldStart: true } : {}),",
-        "through broker planning — ordinary inbox",
-        "toHaveBeenCalled",
-      ],
-      [
-        "ordinary-manual",
-        "start-admission-inbox",
-        "...(target ? { sessionCreatedAt: target.createdAt } : {}),",
-        "...(target ? { coldStart: true } : {}),",
-        "through broker planning — ordinary manual",
-        "toHaveBeenCalled",
-      ],
-      [
-        "broker-timer",
-        "prompt-subscription",
-        "batch[recoveryTarget] = target;",
-        // The batch may already carry the binding captured at intake.
-        "delete batch[recoveryTarget];",
-        "through broker planning — timer",
-        "toHaveBeenCalled",
-      ],
-      [
-        "broker-inbox",
-        "prompt-subscription",
-        'if (typeof item.metadata.sessionCreatedAt === "number")',
-        "if (false)",
-        "through broker planning — inbox",
-        "toHaveBeenCalled",
-      ],
-      [
-        "agent-target",
-        "prompt-subscription",
-        "              ...(prompt._workOriginal?.agentId ? { agentId: prompt._workOriginal.agentId } : {}),\n",
-        "",
-        "never starts for an agent changed after its claim — afterClaim",
-        "toEqual",
-      ],
-      [
-        "agent-generator",
-        "delivery-queue",
-        "(!target.agentId || target.agentId === queueAgentOf(session))",
-        "true",
-        "stays out of a live runtime of another agent — generator — other-agent",
-        "toContain",
-      ],
-      [
-        "agent-transfer",
-        "session-dispatcher",
-        "(!target.agentId || target.agentId === queueAgentOf(live))",
-        "true",
-        "stays out of a live runtime of another agent — transferToLive — other-agent",
-        "toContain",
-      ],
-      [
-        "release-expiry",
-        "session-dispatcher",
-        "    if (this.expireReleasedCredentialWait(sessionName, prompt)) return;\n",
-        "",
-        "B25 a released credential wait keeps its deadline — offset 1 ms — available",
-        "toContain",
-      ],
-      [
-        "release-grace-review",
-        "session-dispatcher",
-        "    const admitted = this.graceBase(sessionName, atom);",
-        "    const admitted = atom.credentialAdmittedAt;",
-        "release grace keep an authenticated review",
-        "toBeTrue",
-      ],
-      [
-        "report-key",
-        "session-dispatcher",
-        "      sessionKey: batch.sessionKey,\n",
-        "",
-        "COR-N3 a released wait without a recorded agent gives its report back — unnamed",
-        "toEqual",
-      ],
-      [
-        "retry-leader",
-        "session-dispatcher",
-        "        const first = owned[0];",
-        "        const first = stash[0];",
-        "fails before registering retries for the current owner — foreignFirst",
-        "toEqual",
-      ],
-      [
-        "pause-epoch",
-        "work-pause",
-        "        const prior = atom.restoredRestartEpoch;\n        if (prior && prior !== epoch)\n          atom.earlierRestartEpochs = [...new Set([...(atom.earlierRestartEpochs ?? []), prior])];\n        atom.restoredRestartEpoch = epoch;",
-        "      atom.restoredRestartEpoch ??= epoch;",
-        "COR-B1 a wait restored by two restarts and paused gives each restart's report back once at expiry — alone",
-        "toEqual",
-      ],
-      [
-        "pause-record",
-        "work-pause",
-        "...credentialHold(opts.original ?? prompt._workOriginal),",
-        "...credentialHold(prompt._workOriginal ?? opts.original),",
-        "COR-B1 a second pause keeps the atom's own confirmation — cleared",
-        "toBe",
-      ],
-      [
-        "rename-agent",
-        "prompt-subscription",
-        "if (current && name && name !== sessionName && owner && current.agentId === owner) {",
-        "if (current && name && name !== sessionName && owner) {",
-        "a renamed session's wake follows it only with the same agent — other-agent",
-        "toBe",
-      ],
-      [
-        "gone-owner",
-        "session-dispatcher",
-        "      if (owner && !currentOwner) return;\n",
-        "",
-        "a transport restart whose session is gone after the backoff starts nothing — deleted",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "b24-removed-select",
-        "work-pause",
-        "  if (available && !available(expected)) return false;\n",
-        "",
-        "N5 a released credential wait held for another agent expires at its deadline — removed",
-        "toEqual",
-      ],
-      [
-        "b24-removed-report",
-        "session-dispatcher",
-        "!configStore.getConfig().agents[owner.agentId]",
-        "false",
-        "N5 a released credential wait held for another agent expires at its deadline — removed",
-        "toEqual",
-      ],
-      [
-        "b25-cross-bind",
-        "session-dispatcher",
-        "      releasedTarget.expired = () => this.releasedWaitDue(sessionName, released);",
-        "      void released;",
-        "B25 a released credential wait that crosses its deadline before the start never runs — planning — offset 1 ms",
-        "not.toContain",
-      ],
-      [
-        "pause-sibling",
-        "session-dispatcher",
-        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
-        "",
-        "COR-N3 a released wait expiring beside a paused input that owes its restart keeps the report — owes",
-        "toEqual",
-      ],
-      [
-        "b25-task-settle",
-        "session-dispatcher",
-        "        if (settleDue()) continue;\n",
-        "",
-        "B25 a released wait deferred behind a task never starts past its deadline — beforeRelease",
-        "toHaveLength",
-      ],
-      [
-        "b25-task-refused",
-        "session-dispatcher",
-        "            queued[0] === start &&\n            settleDue()",
-        "            queued[0] === start &&\n            false",
-        "B25 a released wait deferred behind a task never starts past its deadline — duringStart",
-        "toBe(",
-      ],
-      [
-        "b25-task-grace",
-        "session-dispatcher",
-        "      if (prompt._workOriginal?.credentialDeadline !== undefined) delete prompt._workOriginal.credentialAdmittedAt;\n",
-        "",
-        "B25 a released wait deferred behind a task never starts past its deadline — beforeRelease",
-        "toBe(",
-      ],
-      [
-        "b25-first-pull",
-        "delivery-queue",
-        "  if (judgeFirstPull && session.pendingMessages.length)\n    session.pendingMessages = judgeFirstPull(session.pendingMessages);\n",
-        "",
-        "B25 the first pull judges a released wait queued with the start — unconfirmed",
-        "toBe(",
-      ],
-      [
-        "b25-first-pull-wiring",
-        "session-dispatcher",
-        "        judgeFirstPull: (messages) => this.readyForTransfer(sessionName, messages),\n",
-        "",
-        "the dispatcher hands the start its first-pull judgment",
-        "toBeDefined",
-      ],
-      [
-        "b1-atom-grace",
-        "delivery-queue",
-        "      ? { credentialAdmittedAt: prompt._workOriginal.credentialAdmittedAt }\n",
-        "      ? {}\n",
-        "B25 the first pull judges a released wait queued with the start — confirmed",
-        "toBe(",
-      ],
-      [
-        "n3-first-pull-wait-id",
-        "session-dispatcher",
-        "      if (held.pendingId) m.pendingId = held.pendingId;\n",
-        "",
-        "B25 the first pull judges a released wait queued with the start — unconfirmed",
-        "toHaveLength",
-      ],
-      [
-        "b1-first-pull-owed",
-        "session-dispatcher",
-        '      if (!m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId ?? "" };\n',
-        "",
-        "B25 the first pull judges a released wait queued with the start — graceOver",
-        "toEqual",
-      ],
-      [
-        "b25-new-wait-record",
-        "session-launcher",
-        "      if (message.launchPrompt?._workOriginal) delete message.launchPrompt._workOriginal.credentialAdmittedAt;\n",
-        "",
-        "a new credential wait clears the confirmation the released prompt carried",
-        "toBeUndefined",
-      ],
-      [
-        "n1-unnamed-first-pull",
-        "session-dispatcher",
-        '      if (!m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId ?? "" };\n',
-        "      if (held.agentId && !m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId };\n",
-        "B25 the first pull judges a released wait queued with the start — unnamed",
-        "toEqual",
-      ],
-      [
-        "n2-paused-sibling-first-pull",
-        "session-dispatcher",
-        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
-        "",
-        "B25 the first pull judges a released wait queued with the start — pausedSiblingOwesFirst",
-        "toEqual",
-      ],
-      [
-        "n3-accepted-key-first-pull",
-        "session-dispatcher",
-        "      const accepted = m.launchPrompt?.[recoveryTarget]?.sessionKey;\n",
-        "      const accepted = sessionKeyForWork(name);\n",
-        "B25 the first pull judges a released wait queued with the start — nameMoved",
-        "toEqual",
-      ],
-      [
-        "cdx-b26-3-two-pauses",
-        "session-dispatcher",
-        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
-        "",
-        "keeps a restart's report while another paused input of the session owes it, through two independent pauses",
-        "toEqual",
-      ],
-      [
-        "cdx-b25-second-restart",
-        "session-dispatcher",
-        "          const message = withoutStartConfirmation(stashed);\n",
-        "          const message = stashed;\n",
-        "a second restart never lends the first start's confirmation — unconfirmed",
-        "toBeUndefined",
-      ],
-      [
-        "n3-paused-generation",
-        "work-pause",
-        "      JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at\n      WHERE i.session_key=? AND i.state='waiting'`)\n",
-        "      WHERE i.session_key=? AND i.state='waiting'`)\n",
-        "a paused input of the earlier generation keeps a restart's report only while it can be released",
-        "toEqual",
-      ],
-      [
-        "n2-confirming-process-stamp",
-        "work-pause",
-        "          credentialAdmittedIn: from.credentialAdmittedIn ?? confirmingProcess,\n",
-        "          credentialAdmittedIn: from.credentialAdmittedIn,\n",
-        "a paused record keeps its start confirmation only in the confirming process",
-        "toBeFalse",
-      ],
-      [
-        "n2-foreign-process-compare",
-        "work-pause",
-        "  if (held?.credentialAdmittedAt !== undefined && held.credentialAdmittedIn !== confirmingProcess) {\n",
-        "  if (held?.credentialAdmittedAt !== undefined && !held.credentialAdmittedIn) {\n",
-        "a paused record keeps its start confirmation only in the process after a restart",
-        "toBeTrue",
-      ],
-      [
-        "cdx-b26-3-order-b",
-        "delivery-queue",
-        "            registerRestartHandoff(session.sessionKey, input.pendingId, epoch);\n",
-        "            void epoch;\n",
-        "a released input the provider took keeps its restart's report from a later sibling expiry — acknowledged",
-        "toEqual",
-      ],
-      [
-        "b1-folded-part",
-        "delivery-queue",
-        "        for (const input of [message, ...(message.foldedFrom ?? [])]) {\n",
-        "        for (const input of [message]) {\n",
-        "a released input folded under a newer carrier keeps its restart's report once the provider took the turn — acknowledged",
-        "toEqual",
-      ],
-      [
-        "b-own-epochs",
-        "delivery-queue",
-        "          for (const epoch of restartEpochsOfInput(input))\n",
-        "          for (const epoch of [message, ...(message.foldedFrom ?? [])].flatMap(restartEpochsOfInput))\n",
-        "two released inputs in one turn each keep their own restart's report — acknowledged",
-        "toEqual",
-      ],
-      [
-        "b-host-ack",
-        "host-event-loop",
-        "        acknowledgeRestartHandoffs(streaming);\n",
-        "",
-        "a released carrier keeps its restart's report and a fresh part takes none — acknowledged",
-        "toEqual",
-      ],
-      [
-        "a-judged-id",
-        "session-dispatcher",
-        "          .filter((m) => !restartInputIds(m).some((id) => judgedIds.has(id)))\n",
-        "",
-        "B26.3 keeps the earlier restart an ordinary input was restored for when a later one restores it again — alone",
-        "toEqual",
-      ],
-      [
-        "n2-settle-throws",
-        "session-dispatcher",
-        "          } finally {\n            if (!settled) queued.unshift(start);\n          }\n",
-        "          } catch (error) {\n            throw error;\n          }\n          if (!settled) queued.unshift(start);\n",
-        "a released wait settled by the deferred queue gives back the restart it owes — settleThrows",
-        "toEqual",
-      ],
-      [
-        "n1-dispatcher",
-        "session-dispatcher",
-        "    if (\n      releasedRestartEpochsInFlight(sessionKey, new Set(judged.flatMap(restartInputIds))).includes(restart.restartEpoch)\n    )\n      return;\n",
-        "",
-        "in its handover keeps a sibling's restart report on the dispatcher's give-back — sibling",
-        "toEqual",
-      ],
-      [
-        "n1-self",
-        "work-pause",
-        "    release.pendingId && judged.has(release.pendingId) ? [] : release.epochs,\n",
-        "    release.epochs,\n",
-        "in its handover keeps a sibling's restart report on the dispatcher's give-back — self",
-        "toEqual",
-      ],
-      [
-        "b1-first-pull",
-        "session-dispatcher",
-        "      if (held?.pendingId && judgedIds.has(held.pendingId)) return [];\n",
-        "",
-        "due at its deferred start's first pull gives back the restart it owes — atFirstPull",
-        "toEqual",
-      ],
-      [
-        "n2-pause-read",
-        "session-dispatcher",
-        "          if (restartMessages || isWorkPaused(sessionKeyForWork(sessionName))) return false;\n          queued.shift();\n",
-        "          if (restartMessages) return false;\n          queued.shift();\n          if (isWorkPaused(sessionKeyForWork(sessionName))) return false;\n",
-        "settled by the deferred queue gives back the restart it owes — pauseReadThrows",
-        "toEqual",
-      ],
-      [
-        "cor-n3-boot-read",
-        "daemon-restart-resume",
-        '        log.error("Could not give an expired hold\'s earlier restart report back", { ...logContext, error });\n',
-        '        log.error("Could not give an expired hold\'s earlier restart report back", { ...logContext, error });\n        throw error;\n',
-        "B2, readFails",
-        "toBe",
-      ],
-      [
-        "a-deferred-prompt",
-        "session-dispatcher",
-        "      return held?.restartEpochs ?? [];\n",
-        "      return [];\n",
-        "deferred behind a task keeps an earlier restart's report — boot",
-        "toBe",
-      ],
-      [
-        "a-deferred-timer",
-        "session-dispatcher",
-        "    if (this.deferredRestartEpochsOwed(sessionKey, judged).includes(restart.restartEpoch)) return;\n",
-        "",
-        "deferred behind a task keeps an earlier restart's report — timer",
-        "toEqual",
-      ],
-      [
-        "a-deferred-self",
-        "session-dispatcher",
-        "          queued.shift();\n          let settled = false;\n",
-        "          let settled = false;\n",
-        "deferred behind a task keeps an earlier restart's report — exclusiveToW",
-        "toBe",
-      ],
-      [
-        "a-deferred-generation",
-        "session-dispatcher",
-        "      if (target?.sessionKey !== sessionKey || target.createdAt !== generation) return [];\n",
-        "      if (target?.sessionKey !== sessionKey) return [];\n",
-        "deferred behind a task keeps an earlier restart's report — otherGeneration",
-        "toBe",
-      ],
-      [
-        "a-deferred-key",
-        "session-dispatcher",
-        "      if (target?.sessionKey !== sessionKey || target.createdAt !== generation) return [];\n",
-        "      if (target?.createdAt !== generation) return [];\n",
-        "deferred behind a task keeps an earlier restart's report — otherKey",
-        "toBe",
-      ],
-      [
-        "b2-boot-wiring",
-        "restart-boot",
-        "        liveRestartEpochsOwed: input.liveRestartEpochsOwed,\n",
-        "",
-        "B2, stash",
-        "toEqual",
-      ],
-      [
-        "b2-stash",
-        "session-dispatcher",
-        "    const queued = [...(this.stashedMessages.get(name) ?? []), ...(live && !live.done ? live.pendingMessages : [])];\n",
-        "    const queued = [...(live && !live.done ? live.pendingMessages : [])];\n",
-        "B2, stash",
-        "toEqual",
-      ],
-      [
-        "b2-live",
-        "session-dispatcher",
-        "    const queued = [...(this.stashedMessages.get(name) ?? []), ...(live && !live.done ? live.pendingMessages : [])];\n",
-        "    const queued = [...(this.stashedMessages.get(name) ?? [])];\n",
-        "B2, live",
-        "toEqual",
-      ],
-      [
-        "b2-deferred",
-        "session-dispatcher",
-        "          .filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey)\n          .flatMap(restartEpochsOwedBy);\n",
-        "          .filter(() => false)\n          .flatMap(restartEpochsOwedBy);\n",
-        "B2, deferred",
-        "toEqual",
-      ],
-      [
-        "b2-foreign",
-        "session-dispatcher",
-        "queued.filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey).flatMap(restartEpochsOwedBy)",
-        "queued.flatMap(restartEpochsOwedBy)",
-        "B2, foreign",
-        "toEqual",
-      ],
-      [
-        "n1-boot",
-        "daemon-restart-resume",
-        "        ...releasedRestartEpochsInFlight(sessionKey),\n",
-        "",
-        "N1, releasing",
-        "toEqual",
-      ],
-      [
-        "n1-register",
-        "work-pause",
-        "          inFlight.set(token, { ...(pendingId ? { pendingId } : {}), epochs: [...owed] }),\n",
-        "          inFlight,\n",
-        "N1, releasing",
-        "toEqual",
-      ],
-      ["n1-forget", "work-pause", "        inFlight?.delete(token);\n", "", "N1, released", "toEqual"],
-      [
-        "cdx-b26-3-order-a",
-        "daemon-restart-resume",
-        "        ...(deps.liveRestartEpochsOwed?.(sessionKey) ?? []),\n",
-        "",
-        "a boot keeps an earlier restart's report a released input in memory still owes — in memory",
-        "toBe",
-      ],
-      [
-        "cdx-b26-3-boot",
-        "daemon-restart-resume",
-        "        ...pausedRestartEpochsOwed(sessionKey),\n",
-        "",
-        "pausedSiblingOwes",
-        "toEqual",
-      ],
-      [
-        "cdx-b26-3-timer",
-        "session-dispatcher",
-        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
-        "",
-        "the credential timer keeps a restart's report another paused input owes — S expires",
-        "toEqual",
-      ],
-      [
-        "cor-n2a-snapshot-atom-confirmation",
-        "session-dispatcher",
-        "  const { credentialAdmittedAt: _admitted, ...rest } = message;\n",
-        "  const rest = message;\n",
-        "a second restart never lends the first start's confirmation — unconfirmed",
-        "toBeUndefined",
-      ],
-      [
-        "cor-n2a-snapshot-record-confirmation",
-        "session-dispatcher",
-        "  if (record?.credentialAdmittedAt === undefined) return rest;\n",
-        "  return rest;\n",
-        "a second restart never lends the first start's confirmation — unconfirmed",
-        "toBeUndefined",
-      ],
-      [
-        "cor-n1-paused-record-restart",
-        "work-pause",
-        "    const prompt = withoutForeignConfirmation(JSON.parse(row.payload) as RuntimeLaunchPrompt);\n",
-        "    const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;\n",
-        "a paused record keeps its start confirmation only in the process after a restart",
-        "toBeTrue",
-      ],
-      [
-        "n1-launcher-first-pull",
-        "session-launcher",
-        "      judgeFirstPull: options.judgeFirstPull,\n",
-        "",
-        "the launcher hands the first-pull judgment to the request builder",
-        "toBe(",
-      ],
-      [
-        "b25-own-survivor",
-        "session-dispatcher",
-        "...(live && !live.done ? live.pendingMessages : []).filter((m) => !removed.has(m)),",
-        "...(live && !live.done ? live.pendingMessages : []),",
-        "B25 the first pull judges a released wait queued with the start — unconfirmed",
-        "toEqual",
-      ],
-      [
-        "n8-ordinary-epochs",
-        "work-pause",
-        "    return from?.restartEpochs?.length ? { restartEpochs: [...from.restartEpochs] } : {};",
-        "    return {};",
-        "COR-N3 a released wait expiring beside a paused input that owes its restart keeps the report — ordinary",
-        "toEqual",
-      ],
-      [
-        "n8-published-epoch",
-        "work-pause",
-        "      epoch ? [epoch] : [],",
-        "      [],",
-        "an ordinary input published by a restart and moved into a pause keeps the restart it owes",
-        "toEqual",
-      ],
-      [
-        "expiry-wiring",
-        "bot",
-        "      releasedWaitExpiry: {\n        due: (name, prompt) => this.sessionDispatcher.releasedWaitDue(name, prompt),\n        settle: (name, prompt, key) => this.sessionDispatcher.settleReleasedWait(name, prompt, key),\n        agentAvailable: (agentId) => this.sessionDispatcher.releasedAgentAvailable(agentId),\n      },\n",
-        "",
-        "the daemon wires the released-wait rule of the dispatcher into the prompt intake",
-        "toBeDefined",
-      ],
-      [
-        "n5-select",
-        "work-pause",
-        "      if (\n        expiry &&\n",
-        "      if (\n        false &&\n        expiry &&\n",
-        "N5 a released credential wait held for another agent expires at its deadline — other-agent",
-        "toEqual",
-      ],
-      [
-        "n5-report",
-        "session-dispatcher",
-        "(restart.agentId && owner.agentId !== restart.agentId)",
-        "false",
-        "N5 a released credential wait held for another agent expires at its deadline — other-agent",
-        "toEqual",
-      ],
-      [
-        "n5-accept",
-        "work-pause",
-        'settled ? "accepted" : "waiting"',
-        '"waiting"',
-        "N5 a released credential wait held for another agent expires at its deadline — other-agent",
-        "toEqual",
-      ],
-      [
-        "broker-release",
-        "prompt-subscription",
-        "[recoveryTarget]: {\n              sessionKey,\n              createdAt,\n              ...(prompt._workOriginal?.agentId ? { agentId: prompt._workOriginal.agentId } : {}),\n            },",
-        "",
-        "through broker planning — release",
-        "toHaveBeenCalled",
-      ],
-      [
-        "preset",
-        "session-dispatcher",
-        "error instanceof UnusableAgentModelPresetError",
-        "false",
-        "through broker planning — preset",
-        "toEqual",
-      ],
-      [
-        "defer",
-        "prompt-subscription",
-        "deferred = true;",
-        "deferred = false;",
-        "debounce — overlapping boot",
-        "toHaveBeenCalled",
-      ],
-      [
-        "admit",
-        "prompt-subscription",
-        "markDebounceAttempt(receipts, true, sessionName);",
-        "",
-        "debounce — overlapping boot",
-        "toHaveBeenCalled",
-      ],
-      [
-        "boot",
-        "debounce-store",
-        `: "state='waiting'";`,
-        `: "state IN ('waiting','attempting')";`,
-        "debounce — timer before boot",
-        "waiting",
-      ],
-      [
-        "transfer-owner",
-        "prompt-subscription",
-        "const saved = deferred",
-        "const saved = false",
-        "once — boot — inbox first",
-        "Received: 2",
-      ],
-      [
-        "transfer-name",
-        "debounce-store",
-        "if (!ownsWaitingDebounce(receipt, name))",
-        "if (false)",
-        "once — rename — release first",
-        "Received: 2",
-      ],
-      [
-        "recreated",
-        "start-admission-resume",
-        "session?.createdAt !== envelope.sessionCreatedAt",
-        "false",
-        "once — recreate — inbox first",
-        "main/",
-      ],
-      [
-        "claim-name",
-        "start-admission-resume",
-        "current.sessionName === (payload?.sessionName ?? envelope.sessionName)",
-        "true",
-        "once — rename in lane — inbox first",
-        "main/",
-      ],
-      [
-        "successor-transfer",
-        "session-launcher",
-        "scheduleWorkSuccessors(dbSessionKey, successors, undefined, session.createdAt);",
-        "",
-        "abandons a prepared request if the original name moves",
-        "toEqual",
-      ],
-      [
-        "successor-drain",
-        "session-launcher",
-        "drainPendingStarts(failedTransfer);",
-        "",
-        "abandons a prepared request if the original name moves",
-        "toHaveBeenCalledTimes",
-      ],
-      [
-        "successor-hold",
-        "session-launcher",
-        "drainPendingStarts(failedTransfer);",
-        "drainPendingStarts();",
-        "COR-N10 rolls back a failed successor transfer — maintenance",
-        "toBe",
-      ],
-      [
-        "successor-retry",
-        "session-dispatcher",
-        "this.retrySuccessorTransfers();\n    const idleEvicted",
-        "const idleEvicted",
-        "COR-N10 rolls back a failed successor transfer — maintenance",
-        "toBe",
-      ],
-      [
-        "successor-stop",
-        "session-dispatcher",
-        "this.retrySuccessorTransfers();\n    this.captureCredentialDeadlines();",
-        "this.captureCredentialDeadlines();",
-        "COR-N10 rolls back a failed successor transfer — shutdown",
-        "toBe",
-      ],
-      [
-        "successor-generation",
-        "session-dispatcher",
-        "batch.messages, batch.attempted, batch.createdAt",
-        "batch.messages, batch.attempted",
-        "COR-N10 rolls back a failed successor transfer — recreated",
-        "toEqual",
-      ],
-      [
-        "order",
-        "session-launcher",
-        "held.push(message);",
-        "held.unshift(message);",
-        "native steering — reserve",
-        "earlier",
-      ],
-      [
-        "steer",
-        "session-dispatcher",
-        "await startForPrompt(false);",
-        "await startForPrompt(true);",
-        "native steering — full",
-        "toBe",
-      ],
-      [
-        "reserve",
-        "session-dispatcher",
-        " && !prompt._daemonRestartResume && !prompt._resumeStashedMessages)",
-        ")",
-        "refuses inherited slot for _daemonRestartResume",
-        "toBe",
-      ],
-      [
-        "background",
-        "session-dispatcher",
-        "return used < this.getBackgroundStartLimit();",
-        "return true;",
-        "interactive capacity — arrival during backoff",
-        "toEqual",
-      ],
-      [
-        "capacity",
-        "session-dispatcher",
-        "if (options.deferStashOnCapacity)",
-        "if (true)",
-        "refuses inherited slot for _resumeStashedMessages",
-        "toBe",
-      ],
-      [
-        "blocked",
-        "session-dispatcher",
-        "this.capacityBlockedRestarts.set(sessionName, options.retryLeader);",
-        "",
-        "interactive capacity — immediate credential rotation",
-        "main",
-      ],
-      [
-        "leader",
-        "session-dispatcher",
-        "retryLeader,\n        onRuntimeRegistered:",
-        "onRuntimeRegistered:",
-        "successor after the PR read — expired",
-        "toHaveBeenCalledTimes",
-      ],
-      ["registered", "session-dispatcher", "!registered &&", "", "before registration — registered", "toBe"],
-      [
-        "retry-once",
-        "session-dispatcher",
-        "!this.retriedRestartInputs.has(first) &&",
-        "",
-        "before registration — persistent",
-        "toBe",
-      ],
-      [
-        "status-pages",
-        "codex-mcp-isolation",
-        "retried = true;",
-        "retried = false;",
-        "single status retry across different pages",
-        "page2",
-      ],
-      [
-        "symlink",
-        "codex-profile-recovery",
-        "import { lstatSync }",
-        "import { statSync as lstatSync }",
-        "before probing — symlink",
-        "toBe",
-      ],
-      ["empty", "codex-profile-recovery", "file.size > 0 &&", "", "before probing — empty", "toBe"],
-      [
-        "equal",
-        "codex-profile-recovery",
-        "Math.floor(file.mtimeMs) > failedAt",
-        "Math.floor(file.mtimeMs) >= failedAt",
-        "before probing — equal timestamp",
-        "toBe",
-      ],
-      ["unwrap", "session-dispatcher", guard, "", "recovers a real broker planning rejection", "waiting"],
-      [
-        "unconditional",
-        "session-dispatcher",
-        guard,
-        guard.replace("recoverable && ", ""),
-        "preserves the original broker error",
-        "RuntimePlanningFailure",
-      ],
-      ["note", "session-dispatcher", note, "if (prompt._workReceipt) " + note, "debounce — released note", "carrier"],
-      ["rename", "session-dispatcher", "this.detachStaleDebounce(sessionName);", "", "debounce — reused name", "later"],
-      [
-        "timer",
-        "prompt-subscription",
-        sweep,
-        "for (const receipt of [] as string[]) {",
-        "debounce — transfer timer",
-        "toHaveLength",
-      ],
-      ["page", "prompt-subscription", "cursor: this.releaseCursor,", "", "reaches release 101", "100"],
-      ["generation", "debounce-store", generation, "", "debounce — renamed before flush", "toHaveBeenCalled"],
-    ] as const;
-    for (const [label, source, before, after, filter, evidence] of cases) {
-      const baseDir = (name: string) => (name === "bot" ? join(import.meta.dir, "..") : import.meta.dir);
-      const read = (name: string) => Bun.file(join(baseDir(name), name + ".ts")).text();
-      const original = await read(source);
-      if (original.split(before).length !== 2)
-        throw new Error(`Recovery control ${label} needs one match in ${source}.ts for ${JSON.stringify(before)}`);
-      const suite = label.startsWith("writer-")
-        ? "host-event-loop.reset-failure"
-        : label === "busy-reschedule"
-          ? "credential-wait"
-          : label === "cdx-b26-3-boot" ||
-              label.startsWith("b2-") ||
-              label.startsWith("mixed-restart-") ||
-              ["n1-boot", "n1-register", "n1-forget", "cor-n3-boot-read"].includes(label)
-            ? "update-recovery"
-            : label === "a-judged-id"
-              ? "session-dispatcher"
-              : label.startsWith("page")
-                ? "prompt-subscription"
-                : source.startsWith("codex-")
-                  ? source
-                  : "credential-wait-dispatcher";
-      const bridge =
-        label === "epoch-spent" || label === "renamed-live"
-          ? "bot"
-          : label === "cdx-b26-3-boot" || label === "n1-boot" || label === "cor-n3-boot-read"
-            ? "restart-boot"
-            : label === "snapshot-stash" || label === "cold-boot"
-              ? "daemon-restart-resume"
-              : label === "restart-prepare-attempt" ||
-                  label === "prepared-attempt" ||
-                  label === "n3-paused-generation" ||
-                  label === "n1-self"
-                ? "session-dispatcher"
-                : label === "paused-atomic"
-                  ? "delivery-queue"
-                  : source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
-                    ? "session-dispatcher"
-                    : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
-                      ? "prompt-subscription"
-                      : undefined;
-      // A pause-store mutation must also reach the consumer under test.
-      const bridges =
-        label === "reassigned-publication"
-          ? ["restart-boot"]
-          : label === "restored-owner"
-            ? ["delivery-queue"]
-            : label === "cold-restore" || label === "cold-boot-replay" || label === "split-target"
-              ? ["session-dispatcher"]
-              : label === "split-live-target"
-                ? ["delivery-queue"]
-                : label === "live-receipt"
-                  ? ["session-dispatcher", "session-launcher"]
-                  : label.startsWith("reassigned-") && source === "work-pause"
-                    ? ["session-dispatcher", "prompt-subscription"]
-                    : source === "host-event-loop"
-                      ? ["session-dispatcher", "session-launcher"]
-                      : label === "n1-register" || label === "n1-forget"
-                        ? // The boot reads the in-flight releases through the mutated work-pause.
-                          ["restart-boot", "daemon-restart-resume"]
-                        : bridge
-                          ? [bridge]
-                          : [];
-      // Mirror just the path under test outside src. All other imports point at the
-      // same real modules so spies, error identities and fixture state stay shared.
-      const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));
-      const copy = (name: string, text: string) => {
-        const linked = text.replace(
-          /(from |import\(|import |mock\.module\()"(\.\.?\/[^"]+)"/g,
-          (_match, prefix, path) => {
-            const absolute = join(baseDir(name), path);
-            if (absolute === join(baseDir(source), source + ".js"))
-              return prefix + JSON.stringify("./" + source + ".js");
-            for (const link of bridges) {
-              if (absolute === join(baseDir(link), link + ".js")) return prefix + JSON.stringify("./" + link + ".js");
-            }
-            return prefix + JSON.stringify(absolute);
-          },
-        );
-        writeFileSync(join(dir, name + ".ts"), linked);
-      };
-      try {
-        for (const link of bridges) copy(link, await read(link));
-        copy("case.test", await read(suite + ".test"));
-        for (const restored of [false, true]) {
-          copy(source, restored ? original : original.replace(before, after));
-          check(dir, join(dir, "case.test.ts"), label, filter, evidence, restored);
-        }
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    }
-    if (failures.length) throw new AggregateError(failures, "Recovery controls failed");
-  }, 600000);
-}

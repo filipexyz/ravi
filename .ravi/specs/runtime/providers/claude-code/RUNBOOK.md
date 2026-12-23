@@ -11,6 +11,9 @@
 
 ## Common Checks
 
+- A visible answer may precede the terminal event. A stream that ends or fails while foreground work is still unconfirmed produces a non-recoverable failure. Inspect the task's terminal evidence before retrying manually. Automatic replay could duplicate work.
+- For an idle timeout while a parent result is held, compare task progress and activity times with the registered agent's launch. Only matching tool and message frames add activity through this path. Never infer permission from activity.
+
 - Session id should persist on `turn.complete`.
 - Fork should only happen when parent provider state belongs to the same provider.
 - Hooks should not be attached when capabilities say unsupported.

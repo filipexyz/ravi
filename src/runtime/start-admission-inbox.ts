@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   findLocalInboxItemByDedupeKey,
   upsertLocalInboxItem,
@@ -98,17 +97,6 @@ export function commitRestartLedgerReceipts(inputs: readonly RestartLedgerInput[
   return recordLocalInboxSystemEvents(events);
 }
 
-export function runtimeStartReceiptKey(
-  sessionName: string,
-  prompt: RuntimeLaunchPrompt,
-  transportIdentity: string,
-): string {
-  const digest = createHash("sha256")
-    .update(JSON.stringify([sessionName, transportIdentity, prompt]))
-    .digest("hex");
-  return `runtime-start:${digest}`;
-}
-
 export function findRejectedRuntimeStart(key: string) {
   return findLocalInboxItemByDedupeKey(key);
 }
@@ -161,7 +149,9 @@ export function preserveRejectedRuntimeStart(input: {
       ...(target ? { sessionCreatedAt: target.createdAt } : {}),
       ...(target === null ? { coldStart: true } : {}),
       sessionName: input.sessionName,
-      prompt: input.prompt,
+      // A retained wake has one source of truth. A closed receipt cannot
+      // be resurrected from an inbox snapshot or a manual retry.
+      prompt: input.prompt._nativeWakeId ? { ...input.prompt, prompt: "" } : input.prompt,
       ...(input.capacity ? { capacity: input.capacity } : {}),
       ...(input.waitingForBootstrap ? { waitingForBootstrap: input.waitingForBootstrap } : {}),
       ...(input.bootstrapTransfer ? { bootstrapReceipt: input.bootstrapTransfer.receipt } : {}),

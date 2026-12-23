@@ -69,6 +69,11 @@ it("keeps the recovery controls on their own shard and runs every host command o
   const commands = (name: string) => collectScriptInvocations(name, pkg.scripts, files);
   const host = commands("test:runtime-host");
   const recovery = commands("test:shard-2");
+  const controls = commands("test:shard-7");
+  expect(controls).toHaveLength(1);
+  expect(controls[0]!.filters).toEqual(["src/runtime/recovery-controls.test.ts"]);
+  expect(controls[0]!.supervised).toBe(true);
+  expect(host.at(-1)!.filters).toEqual(controls[0]!.filters);
   // Use the parsed filters. The command description is truncated for diagnostics.
   expect(recovery).toHaveLength(2);
   expect(recovery[0]!.filters).toContain("src/runtime/disk-guard.test.ts");

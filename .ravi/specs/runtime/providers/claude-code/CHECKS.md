@@ -2,6 +2,23 @@
 
 ## Required Tests
 
+- Hold a successful result with a registered agent and a Monitor in both completion orders. Exercise a necessary Read through the original policies. Keep parent and unrelated callbacks blocked. Check the Monitor deadline once per target, ignore a stale run and extra answer, then resume exactly once on the original session. A held permission decision must be denied after termination.
+- Check interrupt, abort, close, unexpected EOF, read failure, failed and stopped notifications, and a terminal patch without a richer notification. Distinguish the parent response from the task status. Close the provider before its watcher and require one confirmed wake. These cases use doubles. The real mapping between hook agent identifiers and task IDs requires native confirmation.
+- In the provider double, withhold task progress and stream events for more than two idle windows. Send a linked agent tool call, its result and text. Require only activity signals at those times, no tool or child content, and one parent completion. Include missing, foreign and finished launch IDs while a second agent keeps the turn open.
+- In the adapter double, resume the same task during a held result with the original parent missing or finished, with and without a late terminal from the old run. Ignore stale, duplicate and unrelated starts. Hold a hook and a permission callback across replacement. Require both old decisions to be denied, fresh checks on the new registration and a single parent completion after its terminal. Verify actual event ordering separately on the pinned CLI.
+- Start a hook decision and a permission decision separately before the parent result. Replace the run during the hold. Reject the old decision, prevent a foreign call from reaching policy and require a fresh policy check for the successor. Independently remove each entry and return guard in CI (`agent-entry-hook`, `agent-return-hook`, `agent-entry-permission`, `agent-return-permission`).
+- In disposable CI, remove the ordered resume branch (`agent-resume`), remove the registration identity check (`agent-decision`) and accept output linked to a foreign launch (`agent-activity`) independently. Require the respective assertions on the new run, the old decision and the pulse times to fail, then pass after restoration.
+- In isolated native verification, record the actual Monitor task type and compare the agent task ID with both permission callback identifiers. Compare the launch `tool_use_id` with `parent_tool_use_id` on child tool calls, results and messages over a full idle window. On resume, capture the order of starts, terminal events and pending decisions, whether the task ID persists, the ordering of both run IDs and whether the parent is still active. Keep these observations separate from the two required retirement and concurrent resume checks.
+
+- In `claude-provider.test.ts`, replay a start without run or tool-use ids and a false terminal through five subsequent queries. Expect one registration, no premature loss and only the original reader's result. This is a simulated sequence, not evidence of its frequency in the native CLI.
+- A foreground terminal patch replaced before enrichment MUST keep its foreground status through the provider adapter. Verify both runs in order and keep the separate post-yield test.
+
+- In `claude-provider.test.ts`, hold a Monitor stream open across the next prompt. The prompt resumes the same session before the hold releases. Exactly one detached terminal signal crosses the boundary, and neither the autonomous answer nor an extra result reaches the host. Keep the leading-notification and spontaneous-turn tests green. These are SDK doubles, not an external process probe.
+- With a held task and a live successor in `claude-provider.test.ts`, session abort reaches both controllers. A local abort leaves the successor active. After both readers exit, session abort reaches neither. Abort during query creation must reach the new controller. After abort and before any terminal, assert explicit denial on the default hook, the wrapped policy and the permission callback. The same host hook and permission callback work before the first result and on the successor. Check callback counts and return values before and after termination. These are expected regression signals. Record executed mutations separately. The SDK is simulated. Concurrent transcript writes, billing and hook enforcement inside a real provider process require a separate isolated run.
+- In `claude-provider.test.ts`, pause the host at the turn result and observe a detached finish. Read the autonomous answer and result before releasing the notification. Check foreground EOF and read failure with a confirmed patch and an unfinished task. Breaking out early must close the query exactly once.
+- Hold both a pre-tool decision and an SDK permission callback across a terminal. Their late allows must become denials. Replacing the explicit pre-tool denial with a stop flag alone fails the expected decision on the default guard and on wrapped hooks. `host-hooks.test.ts` compares the two spec server instances.
+- In `native-task-watch.test.ts`, check Monitor and background Bash caps separately. A foreground Bash timeout schedules no background timer. An ambient start without a deadline registers neither pending work nor a timer.
+- In `claude-provider.test.ts`, hold five streams across six prompts. Expect only the oldest to close early and the remaining four to deliver once. In `native-task-watch.test.ts`, check that capacity preserves confirmed patches, cancels timers and ignores replaced registrations.
 - SSH and NATS spawn factories strip both SDK encodings of local plugin paths
   and setting sources, preserving following model/effort/output arguments;
   verify with `bun test src/remote-spawn.test.ts src/remote-spawn-nats.test.ts`.
@@ -54,7 +71,7 @@
 - User tool-result maps to `tool.completed`.
 - Success result maps to `turn.complete` with session state and usage.
 - Non-success result maps to recoverable `turn.failed`.
-- Query exception maps to recoverable `turn.failed`.
+- A query exception before the result maps to recoverable `turn.failed`. With a held result require one non-recoverable failure and preserve the diagnostic cause.
 - `setModel` updates active query when possible and always affects next query.
 - A live provider session snapshots the current Ravi env for every query: a
   rotated `RAVI_CONTEXT_KEY` appears on the next turn, removed managed values do

@@ -3,7 +3,7 @@ import { parsePrRef, prCiStateSignature, type PrCiState } from "../hooks/gh-pr-c
 import { listDecisions } from "../decisions/store.js";
 import { HANDOFF_KINDS, type HandoffKind, listHandoffs } from "../handoffs/store.js";
 import { DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS } from "../runtime/background-work.js";
-import { BACKGROUND_TASK_LOST_EVENT } from "../runtime/restart-background-tasks.js";
+import { OPEN_NATIVE_TASK_SQL } from "../runtime/restart-background-tasks.js";
 import type { TurnOrigin } from "../runtime/turn-provenance.js";
 import { dbGetSetting, getDb } from "../router/router-db.js";
 import type { SessionTurnRecord } from "../session-trace/types.js";
@@ -278,13 +278,8 @@ export function findThreadBackgroundTask(
     SELECT json_extract(s.payload_json, '$.taskId') AS task_id, s.timestamp AS started_at FROM session_events s
     WHERE s.session_key = ? AND s.event_type = 'background_task.started' AND s.timestamp >= ?
       AND json_extract(s.payload_json, '$.taskId') IS NOT NULL
-      AND NOT EXISTS (
-        SELECT 1 FROM session_events e
-        WHERE e.session_key = s.session_key
-          AND e.event_type IN ('background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
-          AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
-      )
-    ORDER BY s.timestamp DESC LIMIT 1
+      AND ${OPEN_NATIVE_TASK_SQL}
+    ORDER BY s.timestamp DESC, s.id DESC LIMIT 1
   `)
     .get(childSessionKey, now - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS) as
     | { task_id: unknown; started_at: number }
@@ -337,13 +332,8 @@ function readOpenBackgroundTasks(since: number): { session_key: string; task_id:
     FROM session_events s
     WHERE s.event_type = 'background_task.started' AND s.timestamp >= ?
       AND json_extract(s.payload_json, '$.taskId') IS NOT NULL
-      AND NOT EXISTS (
-        SELECT 1 FROM session_events e
-        WHERE e.session_key = s.session_key
-          AND e.event_type IN ('background_task.finished', '${BACKGROUND_TASK_LOST_EVENT}')
-          AND json_extract(e.payload_json, '$.taskId') = json_extract(s.payload_json, '$.taskId')
-      )
-    ORDER BY s.timestamp ASC
+      AND ${OPEN_NATIVE_TASK_SQL}
+    ORDER BY s.timestamp ASC, s.id ASC
   `)
     .all(since) as { session_key: string; task_id: unknown; started_at: number }[];
 }

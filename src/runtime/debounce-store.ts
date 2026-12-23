@@ -3,7 +3,7 @@ import { ensureLocalInboxSchema } from "../inbox/local-db.js";
 import { RecoveryTargetChanged } from "./start-admission.js";
 import { configStore } from "../config-store.js";
 import { startAgentId } from "../threads/child-agent.js";
-import { recoveryTarget, releasedInput, type RuntimeLaunchPrompt } from "./message-types.js";
+import { recoveryTarget, releasedInput, resolveNativeWake, type RuntimeLaunchPrompt } from "./message-types.js";
 
 // A timer can outlive SESSION_PROMPTS. Keep the receipt separate from
 // work_pause_inputs so the release sweep cannot race the live timer.
@@ -31,7 +31,7 @@ export function stageDebounce(sessionKey: string, receipt: string, prompt: Runti
     RETURNING session_key AS sessionKey,session_created_at AS createdAt`)
     .get(
       receipt,
-      JSON.stringify(prompt),
+      JSON.stringify(prompt._nativeWakeId ? { ...prompt, prompt: "" } : prompt),
       Date.now(),
       sessionKey,
       expected?.sessionKey ?? null,
@@ -45,6 +45,8 @@ export function stageDebounce(sessionKey: string, receipt: string, prompt: Runti
 
 // Only before handoff. After a provider accepts input, a rename must never cause replay.
 export function assertRecoveryTarget(prompt: RuntimeLaunchPrompt, name: string, liveKey?: string): void {
+  const resolve = prompt[resolveNativeWake];
+  if (resolve && resolve() !== name) throw new RecoveryTargetChanged();
   const target = prompt[recoveryTarget];
   if (!target) return;
   // An ordinary pause cannot grant a fallback. A host-bound release can keep
@@ -81,14 +83,24 @@ export function attachDebounceNote(
   name: string,
   note: string | undefined,
   joined: RuntimeLaunchPrompt,
+  saveNotes?: () => void,
 ): void {
   const db = getDb();
   db.transaction(() => {
     if (!ownsWaitingDebounce(carrier, name)) throw new Error("Debounce target changed");
+    saveNotes?.();
     const changed = db
       .query(`UPDATE runtime_debounce_inputs SET payload=?,updated_at=?
       WHERE receipt=? AND state='waiting'`)
-      .run(JSON.stringify({ ...joined, _workReceipt: undefined }), Date.now(), carrier).changes;
+      .run(
+        JSON.stringify({
+          ...joined,
+          ...(saveNotes ? { prompt: "", commands: undefined } : {}),
+          _workReceipt: undefined,
+        }),
+        Date.now(),
+        carrier,
+      ).changes;
     if (!changed) throw new Error("Debounce carrier no longer waiting");
     // A note replayed from pause already has a durable receipt in the release queue.
     if (!note) return;

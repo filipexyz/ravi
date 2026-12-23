@@ -1,8 +1,13 @@
+import {
+  admittedWakeDestination,
+  backgroundWakePreparationError,
+  boundTaskPublisher,
+} from "./background-task-target.js";
 import { getUnexpiredSession } from "../router/sessions.js";
 import { matchesRestoredOwner, queueAgentOf, restoredRestartEpochs, restartEpochsOwedBy } from "./host-session.js";
 import { completeRuntimeCredentialAttempt } from "./credential-store.js";
 import { logRef } from "../channels/log-ref.js";
-import { resolveRetainedStartTarget } from "./start-admission-resume.js";
+import { manualNativeWakeValid, resolveRetainedStartTarget } from "./start-admission-resume.js";
 import type { DeferredPromptDelivery } from "./prompt-subscription.js";
 import { activeQuotaWindow, beginQuotaEpisode } from "./credential-episode.js";
 import {
@@ -43,6 +48,7 @@ import {
   boundNotes,
   heldNoteId,
   recoveryTarget,
+  resolveNativeWake,
   releasedInput,
   type BootstrapInput,
   CancelledBootstrapInput,
@@ -52,6 +58,7 @@ import {
   assertThreadAttentionSession,
 } from "./message-types.js";
 import {
+  orderRecoveredInputs,
   mergeRuntimeSteeringCohort,
   owedRestartAtoms,
   restartInputIds,
@@ -143,7 +150,6 @@ import {
   returnRestartTaskReport,
   takeRestartTaskReport,
 } from "./restart-background-tasks.js";
-import { publishSessionPrompt } from "../omni/session-stream.js";
 import {
   CREDENTIAL_ADMISSION_GRACE_MS,
   RETAINED_REQUEST_TTL_MS,
@@ -546,7 +552,12 @@ export class RuntimeSessionDispatcher {
           await this.restartStashedSession(sessionName, "runtime_credential_available");
           return "started";
         } catch (error) {
-          if (error instanceof RecoveryTargetChanged) return "target_changed";
+          if (error instanceof RecoveryTargetChanged) {
+            // Preparation may have outlived the last valid wake. Do not
+            // rearm an empty wait. A rename still has work to reconcile.
+            this.expireBeforeTransfer(sessionName);
+            return this.stashedMessages.has(sessionName) ? "target_changed" : "started";
+          }
           if (error instanceof ReviewResumeDeferred) return "review_deferred";
           if (error instanceof RuntimeStartCapacityError) return "capacity_full";
           throw error;
@@ -632,7 +643,13 @@ export class RuntimeSessionDispatcher {
     const queue = this.stashedMessages.get(name);
     if (!queue?.length) return false;
     // Publish the filtered queue only after all local writes succeed.
-    const filter = () => queue.filter((atom) => !retainChangedOwner(atom));
+    // A returned report is still reserved after the subscription ACK. Give it
+    // back before generic owner retention can remove the only in-memory copy.
+    const filter = () =>
+      queue.filter((atom) => {
+        if (atom.launchPrompt?._backgroundTask?.originSessionKey && this.invalidHeldWake(name, atom)) return false;
+        return !retainChangedOwner(atom);
+      });
     const kept = queue.length > 1 ? getDb().transaction(filter).immediate() : filter();
     if (kept.length === queue.length) return false;
     if (kept.length) this.stashedMessages.set(name, kept);
@@ -652,19 +669,69 @@ export class RuntimeSessionDispatcher {
     this.reconcileCredentialHolds(this.credentialWaiter.has(name) ? name : undefined);
   }
 
+  private beforeInitialPull(name: string, pending?: RuntimeUserMessage[]) {
+    // The timer may already have transferred a held input to the initial queue.
+    // Check that copy as well, before the generator takes any turn.
+    if (pending) {
+      for (let i = pending.length - 1; i >= 0; i--) {
+        if (this.invalidHeldWake(name, pending[i]!)) pending.splice(i, 1);
+      }
+    }
+    return this.expireBeforeTransfer(name);
+  }
+
   // A new arrival can beat the next timer, and provider preparation can cross
   // the deadline. Only inputs actually held for credentials carry this clock.
-  private expireBeforeTransfer(name: string, notifiedChats?: Set<string>): void {
+  private expireBeforeTransfer(name: string, notifiedChats?: Set<string>): undefined | (() => void) {
     this.retainReassignedStash(name);
     const messages = this.stashedMessages.get(name);
     if (!messages?.length) return;
-    const kept = this.readyForTransfer(name, messages, notifiedChats);
-    if (kept === messages) return;
-    if (kept.length) this.stashedMessages.set(name, kept);
-    else {
+    const ready = this.readyForTransfer(name, messages, notifiedChats);
+    // The subscription ACK only transferred custody to the stash. Apply B29
+    // before either queue takes it, not after the first pull marks it delivered.
+    const kept = this.checkStashedReports(name, ready);
+    if (!kept.length) {
       this.stashedMessages.delete(name);
       this.credentialWaiter.cancel(name);
+      return;
     }
+    if (kept !== messages) this.stashedMessages.set(name, kept);
+    // Only the generator knows whether it deferred a different generation.
+    return () => this.credentialWaiter.cancel(name);
+  }
+
+  private checkStashedReports(name: string, messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
+    if (!messages.some((m) => m.launchPrompt?._backgroundTask?.originSessionKey)) return messages;
+    return messages.filter(({ launchPrompt }) => {
+      const wake = launchPrompt?._backgroundTask;
+      if (!wake?.originSessionKey || getUnexpiredSession(wake.originSessionKey)) return true;
+      this.giveBackRestartReport(name, wake);
+      return false;
+    });
+  }
+
+  // The restart envelope may describe a sibling. Resolve each held notice
+  // independently, even when the parent session itself has not changed.
+  private invalidHeldWake(name: string, message: RuntimeUserMessage): boolean {
+    const prompt = message.launchPrompt;
+    const resolve = prompt?.[resolveNativeWake];
+    // A sibling can join during cold start, after the waiter assigned its deadlines.
+    // The binding still applies even when this input has no expiry clock.
+    if (!resolve && !message.restartNativeWake && !prompt?._backgroundTask && prompt?._nativeWakeId === undefined)
+      return false;
+    if (resolve?.()) return false;
+    // A replacement can keep the key and agent but invalidate the generation.
+    // A consumed receipt cannot be redelivered to return this claim for us.
+    if (prompt?._backgroundTask?.originSessionKey) this.giveBackRestartReport(name, prompt._backgroundTask);
+    recordRuntimeTraceEvent({
+      sessionKey: prompt?.[recoveryTarget]?.sessionKey ?? sessionKeyForWork(name),
+      sessionName: name,
+      eventGroup: "dispatch",
+      eventType: "dispatch.bound_input_dropped",
+      status: "cancelled",
+      payloadJson: { pendingId: message.pendingId, reason: "native_wake_invalidated" },
+    });
+    return true;
   }
 
   /**
@@ -726,7 +793,9 @@ export class RuntimeSessionDispatcher {
     // The name may have changed owners after reconciliation while the
     // provider prepared its first pull. A pause belongs to the input owner.
     const pauses = new Map<string, boolean>();
+    const invalid = new Set(messages.filter((m) => this.invalidHeldWake(name, m)));
     const expired = messages.filter((m) => {
+      if (invalid.has(m)) return false;
       // One deadline everywhere (B26.1): the one captured by the wait, else four hours from a held input's queue time.
       const deadline =
         m.credentialDeadline ??
@@ -747,7 +816,7 @@ export class RuntimeSessionDispatcher {
       if (!pauses.has(key)) pauses.set(key, isWorkPaused(key));
       return !pauses.get(key);
     });
-    if (!expired.length) return messages;
+    if (!expired.length) return invalid.size ? messages.filter((m) => !invalid.has(m)) : messages;
     // A released wait dropped at the first pull is settled as its release would settle it: the notice carries the
     // wait's own ID (N3 of c4f0ee1) and the restarts it owes go back for the session it was accepted for (B1 of
     // c4f0ee1, as settleReleasedWait).
@@ -761,7 +830,7 @@ export class RuntimeSessionDispatcher {
       if (!accepted) continue;
       if (!m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId ?? "" };
     }
-    const removed = new Set(expired);
+    const removed = new Set([...invalid, ...expired]);
     const kept = messages.filter((m) => !removed.has(m));
     const live = this.streamingSessions.get(name);
     // The live restore paths prune the restart messages they rebuilt, not the stash: a stashed sibling that still owes
@@ -920,7 +989,7 @@ export class RuntimeSessionDispatcher {
       );
     });
     if (!owned.length) return 0;
-    appendLiveRuntimeMessages(live, owned);
+    appendToRuntimeQueue(live, owned, "waiter");
     // The origin's own runtime took a returned restart report: its claim counts as delivered (security N2).
     markRestartReportWakesAdmitted(name, live, owned);
     const taken = new Set(owned);
@@ -1103,6 +1172,10 @@ export class RuntimeSessionDispatcher {
     // An authenticated review keeps its own deadline: no restart grace applies to it (B28): see `reviews` above.
     for (const message of held) {
       if (!credentialHold && !reviews.has(message)) continue;
+      if (this.invalidHeldWake(sessionName, message)) {
+        removed.add(message);
+        continue;
+      }
       if (paused || removed.has(message) || !matchesRestoredOwner(message, owner)) continue;
       // A credential hold expires by the clock at its original deadline, never later.
       // A held atom without its queued time (legacy) still expires by the wait's start (N4).
@@ -1235,9 +1308,9 @@ export class RuntimeSessionDispatcher {
     // ID must not run twice. Only refusals proven before any send give the report
     // back, so a redelivery or the next boot's native recovery wakes it (N2).
     let uncertain = false;
-    const base = this.options.publishBackgroundWake ?? publishSessionPrompt;
+    const base = boundTaskPublisher(owner, sessionName, this.options.publishBackgroundWake);
     const ownerAgent = owner.agentId;
-    void deliverBackgroundWake({
+    return deliverBackgroundWake({
       sessionName,
       prompt: buildRestartLostBackgroundTasksPrompt({ tasks, reason: "o pedido retomado venceu antes de rodar" }),
       meta: {
@@ -1249,9 +1322,18 @@ export class RuntimeSessionDispatcher {
       },
       // Every attempt rechecks that the name still belongs to the same key and agent (B29).
       publish: async (name, payload, options) => {
-        const current = getUnexpiredSession(sessionKey);
-        if (!current || current.name !== name || current.agentId !== ownerAgent)
-          throw Object.assign(new Error("Restart task report destination changed"), { mayHaveRun: false });
+        try {
+          const current = getUnexpiredSession(sessionKey);
+          if (
+            !current ||
+            current.name !== name ||
+            current.agentId !== ownerAgent ||
+            current.createdAt !== owner.createdAt
+          )
+            throw new Error("Restart task report destination changed");
+        } catch (cause) {
+          throw backgroundWakePreparationError(cause);
+        }
         await base(name, payload, options);
       },
       ...(this.options.backgroundWakeRetryDelaysMs ? { retryDelaysMs: this.options.backgroundWakeRetryDelaysMs } : {}),
@@ -1300,6 +1382,7 @@ export class RuntimeSessionDispatcher {
     if (
       owner &&
       origin &&
+      (!prompt[resolveNativeWake] || prompt[resolveNativeWake]() === sessionName) &&
       origin.name === sessionName &&
       owner.sessionKey === wake.originSessionKey &&
       (!wake.originAgentId || owner.agentId === wake.originAgentId) &&
@@ -1309,21 +1392,21 @@ export class RuntimeSessionDispatcher {
     )
       return false;
     log.warn("Refusing a restart task report for a session that changed owner", { sessionName });
-    if (wake.originRestartEpoch)
-      try {
-        // The origin and task IDs come from the wake: only a matching persisted claim is undone.
-        if (
-          !returnRestartTaskReport({
-            sessionKey: wake.originSessionKey,
-            restartEpoch: wake.originRestartEpoch,
-            taskIds: wake.taskIds,
-          })
-        )
-          log.warn("No matching restart claim to give back for a refused report", { sessionName });
-      } catch (error) {
-        log.error("Could not give a refused restart task report back", { sessionName, error });
-      }
+    this.giveBackRestartReport(sessionName, wake);
     return true;
+  }
+
+  private giveBackRestartReport(sessionName: string, wake: NonNullable<RuntimeLaunchPrompt["_backgroundTask"]>): void {
+    if (!wake.originSessionKey || !wake.originRestartEpoch) return;
+    // A storage failure with no durable retry must abort the queue filter.
+    if (
+      !returnRestartTaskReport({
+        sessionKey: wake.originSessionKey,
+        restartEpoch: wake.originRestartEpoch,
+        taskIds: wake.taskIds,
+      })
+    )
+      log.warn("No matching restart claim to give back for a refused report", { sessionName });
   }
 
   /**
@@ -1783,6 +1866,14 @@ export class RuntimeSessionDispatcher {
       // session is unexpired with the same agent, and dropped otherwise.
       const owner = currentQueueOwner(sessionName);
       for (const message of messages) {
+        // Shutdown can see the reassignment before another arrival or queue pull.
+        try {
+          if (message.launchPrompt?._backgroundTask?.originSessionKey && this.invalidHeldWake(sessionName, message))
+            continue;
+        } catch (error) {
+          retentionFailures.push(error);
+          continue;
+        }
         let named = sessionName;
         if (!matchesRestoredOwner(message, owner)) {
           const target = message.restoredFor!;
@@ -1814,7 +1905,15 @@ export class RuntimeSessionDispatcher {
     // A carried input may have been consumed after the successor was composed.
     // Filter under the resolved session key, before cloning for persistence.
     for (const [snapshot, owned] of stashedByOwner) {
+      const prior = snapshot.pendingMessages.length;
       appendRestartPendingMessages(snapshot, owedRestartAtoms(snapshot.sessionKey, owned).map(cloneRuntimeUserMessage));
+      const live = this.streamingSessions.get(snapshot.sessionName);
+      if (
+        live &&
+        live.sessionKey === snapshot.sessionKey &&
+        owned.some((m) => m.launchPrompt?._nativeWakeId !== undefined)
+      )
+        orderRecoveredInputs(live, snapshot.pendingMessages, prior);
     }
 
     for (const [sessionName, state] of this.debounceStates) {
@@ -1868,6 +1967,8 @@ export class RuntimeSessionDispatcher {
           const message = withoutStartConfirmation(stashed);
           const target = message.launchPrompt?.[recoveryTarget];
           if (target) message.restartTarget = target;
+          const proof = message.launchPrompt?.[resolveNativeWake]?.proof;
+          if (proof) message.restartNativeWake = proof;
           const binding = message.launchPrompt?.[bootstrapBinding];
           if (!binding) return message;
           const { original, receipt, dependency } = binding;
@@ -3408,7 +3509,7 @@ export class RuntimeSessionDispatcher {
           ? this.readyForTransfer(sessionName, daemonRestartMessages)
           : [createQueuedRuntimeUserMessage(prompt)];
         if (!queuedMessages.length) return;
-        appendLiveRuntimeMessages(existing, queuedMessages);
+        appendToRuntimeQueue(existing, queuedMessages);
         updateRuntimeLiveState(sessionName, {
           activity: "thinking",
           summary: existing.turnActive ? `queued ${existing.pendingMessages.length}` : "prompt queued",
@@ -3984,6 +4085,19 @@ export class RuntimeSessionDispatcher {
     let dependency: string | undefined;
     let heldFirst = false;
     let rejected = false;
+    const rejectNotice = (message: RuntimeUserMessage) => {
+      // A queued notice cannot veto a different interrupted turn. Keep the
+      // veto for the turn's own inputs and snapshots without reliable IDs.
+      const { turnActive, currentTurnPendingIds } = readSnapshotMetadata();
+      const independent =
+        turnActive === true &&
+        Array.isArray(currentTurnPendingIds) &&
+        currentTurnPendingIds.length > 0 &&
+        currentTurnPendingIds.every((id) => typeof id === "string" && id.length > 0) &&
+        !!message.pendingId &&
+        !restartInputIds(message).some(wasInterrupted);
+      if (!independent) rejected = true;
+    };
     const pendingMessages: RuntimeUserMessage[] = [];
     const savedName = saved.some((m) => m.restartTarget)
       ? dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.sessionName
@@ -4008,6 +4122,9 @@ export class RuntimeSessionDispatcher {
       });
     })) {
       const target = message.restartTarget;
+      const launch = message.launchPrompt;
+      const proof = message.restartNativeWake;
+      const notice = proof || launch?._nativeWakeId !== undefined || launch?._backgroundTask;
       if (savedName && savedName !== sessionName) {
         // Never move a sibling with missing identity or frozen admission.
         if (
@@ -4031,12 +4148,33 @@ export class RuntimeSessionDispatcher {
           !message.launchPrompt ||
           target.sessionKey !== sessionKey ||
           current?.createdAt !== target.createdAt ||
-          (current.name ?? current.sessionKey) !== sessionName ||
-          (message.credentialDeadline !== undefined &&
-            message.credentialDeadline <= (this.options.now?.() ?? Date.now()) &&
-            !isWorkPaused(sessionKey))
+          (current.name ?? current.sessionKey) !== sessionName
         ) {
           rejected = true;
+          continue;
+        }
+        if (
+          message.credentialDeadline !== undefined &&
+          message.credentialDeadline <= (this.options.now?.() ?? Date.now()) &&
+          !isWorkPaused(sessionKey)
+        ) {
+          if (notice) {
+            // Expiry never authorizes delivery. Even an unproven notice must
+            // not veto an unrelated turn identified by the local snapshot.
+            const reason =
+              proof && proof.id === message.launchPrompt._nativeWakeId
+                ? "native_wake_expired"
+                : "native_wake_invalidated";
+            recordRuntimeTraceEvent({
+              sessionKey,
+              sessionName,
+              eventGroup: "dispatch",
+              eventType: "dispatch.bound_input_dropped",
+              status: "cancelled",
+              payloadJson: { pendingId: message.pendingId, reason },
+            });
+            rejectNotice(message);
+          } else rejected = true;
           continue;
         }
         message.launchPrompt[recoveryTarget] = target;
@@ -4064,6 +4202,29 @@ export class RuntimeSessionDispatcher {
               readSnapshotMetadata().currentTurnHandedOff,
             ),
           };
+        }
+      }
+      // Rebuild the host-only check before choosing a launch envelope. A restored
+      // sibling cannot rely on another input's relationship or on an emptied outbox.
+      if (notice) {
+        if (
+          launch &&
+          proof &&
+          proof.id === launch._nativeWakeId &&
+          target?.sessionKey === sessionKey &&
+          proof.binding?.recipient?.sessionKey === sessionKey &&
+          proof.binding.owner?.sessionKey
+        ) {
+          const resolve = () => {
+            const { binding, manual } = proof;
+            if (manual && !manualNativeWakeValid(manual.item, manual.key)) return;
+            return admittedWakeDestination(binding);
+          };
+          launch[resolveNativeWake] = Object.assign(resolve, { proof });
+        }
+        if (this.invalidHeldWake(sessionName, message)) {
+          rejectNotice(message);
+          continue;
         }
       }
       if (retainChangedOwner(message)) {
@@ -4367,6 +4528,14 @@ export class RuntimeSessionDispatcher {
     if (restart) this.assertRestartRuntime(sessionName, prompt);
     this.pendingStartSessions.add(sessionName);
     let reserved = false;
+    let registered = false;
+    const rearmSurvivors = () => {
+      if (!options.deferStashOnCapacity) return false;
+      const change = this.refreshRestartNotices(sessionName, { retryLeader: options.retryLeader });
+      if (!change) return false;
+      if (this.stashedMessages.has(sessionName)) this.capacityBlockedRestarts.set(sessionName, change.retryLeader);
+      return true;
+    };
     const expired: RuntimeUserMessage[] = [];
     const leaveReviewAttempts: Array<() => void> = [];
     try {
@@ -4379,6 +4548,8 @@ export class RuntimeSessionDispatcher {
       // reserveRuntimeSessionStart acquired the slot. Withdrawal or a new
       // owner during the await must return it through the same finally.
       if (restart && !restartDestinationMatches(sessionName, prompt)) return void this.refusedRestarts.add(restart);
+      // Release the reservation and let survivors obtain their own lane.
+      if (rearmSurvivors()) return;
       assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
       // The reservation belongs to the wake, not to any individual input in the stash.
       const rebuildForOwner = (messages: RuntimeUserMessage[]) => {
@@ -4543,17 +4714,38 @@ export class RuntimeSessionDispatcher {
         instanceId: this.options.instanceId,
         streamingSessions: this.streamingSessions,
         stashedMessages: this.stashedMessages,
-        beforeStashPull: () => this.expireBeforeTransfer(sessionName),
+        beforeStashPull: (pending) => this.beforeInitialPull(sessionName, pending),
         judgeFirstPull: (messages) => this.readyForTransfer(sessionName, messages),
         holdPausedRecovery: (key) => this.holdPausedRecovery(sessionName, prompt, key),
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
+        assertRestartNotices: () => {
+          if (!options.deferStashOnCapacity) return;
+          // The last input selected the route. A different notice may have
+          // lost its binding during that lookup. Prune it in the refusal path.
+          for (const input of this.stashedMessages.get(sessionName) ?? []) {
+            const resolve = input.launchPrompt?.[resolveNativeWake];
+            if (resolve && !resolve()) throw new RecoveryTargetChanged();
+          }
+        },
         onRuntimeRegistered: () => {
-          // The runtime is registered with the start's inputs in its queue: a returned report it carries is
-          // admitted by its origin only now, not at the check before the launch (security N1, B29).
-          const registered = this.streamingSessions.get(sessionName);
-          if (registered) markRestartReportWakesAdmitted(sessionName, registered, registered.pendingMessages);
+          registered = true;
+          const live = this.streamingSessions.get(sessionName);
+          if (live) {
+            live.pendingMessages = live.pendingMessages.filter((message) => {
+              const input = message.launchPrompt;
+              return (
+                !input?._backgroundTask?.originSessionKey || !this.refuseForeignRestartReport(sessionName, input, live)
+              );
+            });
+            markRestartReportWakesAdmitted(sessionName, live, live.pendingMessages);
+          }
           options.onRuntimeRegistered?.();
+        },
+        onTargetRefusedBeforeProvider: () => {
+          // The provisional consumer is gone. Its reservation still fences the
+          // stash until finally releases it and drains the surviving inputs.
+          rearmSurvivors();
         },
         deferAbandonment: (id, reason) => this.pendingAbandonments.set(id, reason),
         drainPendingStarts: (failedTransfer) => {
@@ -4573,6 +4765,10 @@ export class RuntimeSessionDispatcher {
         },
         crashRecovery: this.options.crashRecovery,
       });
+    } catch (error) {
+      // Both immediate and capacity-deferred launches can await a route plan.
+      // Only a proven refusal before registration can release the survivors here.
+      if (!(error instanceof RecoveryTargetChanged) || registered || !rearmSurvivors()) throw error;
     } finally {
       for (const leave of leaveReviewAttempts) leave();
       this.inFlightStartPrompts.delete(sessionName);
@@ -4974,6 +5170,37 @@ export class RuntimeSessionDispatcher {
     return resolved.sessionName;
   }
 
+  // A notice can lose its binding after backoff or while a slot is reserved.
+  // Remove just that input before its envelope can veto unrelated work.
+  private refreshRestartNotices(
+    name: string,
+    { reconciled, retryLeader }: { reconciled?: boolean; retryLeader?: RuntimeUserMessage } = {},
+  ): { retryLeader?: RuntimeUserMessage } | undefined {
+    const queue = this.stashedMessages.get(name);
+    if (
+      !queue?.some(
+        (m) =>
+          m.launchPrompt?.[resolveNativeWake] ||
+          m.restartNativeWake ||
+          m.launchPrompt?._backgroundTask ||
+          m.launchPrompt?._nativeWakeId !== undefined,
+      )
+    )
+      return undefined;
+    const kept = queue.filter((m) => !this.invalidHeldWake(name, m));
+    if (kept.length !== queue.length) {
+      if (kept.length) this.stashedMessages.set(name, kept);
+      else this.stashedMessages.delete(name);
+    }
+    if (!reconciled) this.reconcileTransportStash(name);
+    if (this.stashedMessages.get(name) === queue) return undefined;
+    // Only this filter can prove the failed leader itself lost its binding.
+    // Its retry ends here. Surviving work competes for a fresh start. A moved
+    // or replaced queue must still pass the original leader check.
+    if (retryLeader && queue[0] === retryLeader && kept[0] !== retryLeader) return {};
+    return { retryLeader };
+  }
+
   private reconcileTransportStash(name: string): void {
     const queue = this.stashedMessages.get(name);
     if (!queue?.length) return;
@@ -5005,6 +5232,7 @@ export class RuntimeSessionDispatcher {
       cutToolName?: string;
     } = {},
   ): Promise<void> {
+    if (reason !== "runtime_credential_available") this.refreshRestartNotices(sessionName);
     this.retainReassignedStash(sessionName);
     const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);
     if (current) this.stashedMessages.set(sessionName, current);
@@ -5153,6 +5381,7 @@ export class RuntimeSessionDispatcher {
 
       this.retainReassignedStash(sessionName);
       this.reconcileTransportStash(sessionName);
+      this.refreshRestartNotices(sessionName, { reconciled: true });
       const liveAfterBackoff = this.streamingSessions.get(sessionName);
       if (liveAfterBackoff && !liveAfterBackoff.done) {
         // Someone else won the race while we slept. Never start a second
@@ -5281,7 +5510,7 @@ export class RuntimeSessionDispatcher {
   }
 
   private drainBlockedRestarts(): void {
-    for (const [name, retryLeader] of this.capacityBlockedRestarts) {
+    for (const [name, scheduledLeader] of this.capacityBlockedRestarts) {
       if (
         this.streamingSessions.has(name) ||
         this.credentialWaiter.has(name) ||
@@ -5293,6 +5522,9 @@ export class RuntimeSessionDispatcher {
       if (this.pendingStartSessions.has(name) || this.startingSessions.has(name) || this.startReservations.has(name))
         continue;
       if (isWorkPaused(sessionKeyForWork(name))) continue;
+      const change = this.refreshRestartNotices(name, { retryLeader: scheduledLeader });
+      const retryLeader = change ? change.retryLeader : scheduledLeader;
+      if (scheduledLeader !== retryLeader) this.capacityBlockedRestarts.set(name, retryLeader);
       this.retainReassignedStash(name);
       const stash = this.stashedMessages.get(name)?.filter(isCurrentBootstrapInput) ?? [];
       // The start's envelope comes only from the current owner's inputs; another owner's stay in the stash (SEG-N1).
@@ -5430,6 +5662,7 @@ export class RuntimeSessionDispatcher {
         idleEvicted.push(sessionName);
         if (decision.lostNativeTasks.length > 0) {
           this.reportLostBackgroundTasks(
+            session,
             sessionName,
             buildBackgroundTaskLostPrompt({
               tasks: decision.lostNativeTasks,
@@ -5494,12 +5727,21 @@ export class RuntimeSessionDispatcher {
     return { idleEvicted, stuckReleased, orphanTasks, timedOutStarts };
   }
 
-  private reportLostBackgroundTasks(sessionName: string, prompt: string, taskIds: string[]): void {
+  private reportLostBackgroundTasks(
+    session: RuntimeHostStreamingSession,
+    sessionName: string,
+    prompt: string,
+    taskIds: string[],
+  ): void {
+    if (!session.backgroundTaskOwner) {
+      log.error("Missing owner for expired native tasks", { sessionName, taskIds });
+      return;
+    }
     void deliverBackgroundWake({
       sessionName,
       prompt,
       meta: { kind: "native_task_lost", taskIds },
-      ...(this.options.publishBackgroundWake ? { publish: this.options.publishBackgroundWake } : {}),
+      publish: boundTaskPublisher(session.backgroundTaskOwner, sessionName, this.options.publishBackgroundWake),
       onAttemptFailed: ({ error, attempt, willRetry }) => {
         log.error("Could not report lost background tasks; the session owes an answer", {
           sessionName,
@@ -6216,7 +6458,9 @@ export class RuntimeSessionDispatcher {
       ? this.readyForTransfer(sessionName, daemonRestartMessages)
       : [createQueuedRuntimeUserMessage(prompt)];
     if (!queuedMessages.length) return;
-    appendLiveRuntimeMessages(existing, queuedMessages);
+    if (prompt._backgroundTask?.originSessionKey && this.refuseForeignRestartReport(sessionName, prompt, existing))
+      return;
+    appendToRuntimeQueue(existing, queuedMessages);
     // Now in the origin's live queue: a returned report's claim can no longer be given back (security N1, B29).
     markRestartReportWakesAdmitted(sessionName, existing, queuedMessages);
     updateRuntimeLiveState(sessionName, {
@@ -6744,6 +6988,8 @@ function getDebounceCompatibilityKey(prompt: RuntimeLaunchPrompt): string {
     deliveryClass,
     source: prompt.source ? getMessageTargetKey(prompt.source) : "",
     approvalSource: prompt._approvalSource ? getMessageTargetKey(prompt._approvalSource) : "",
+    // Each native receipt must retain its own destination check through planning.
+    nativeWakeId: prompt._nativeWakeId,
     // The batch runs under the last message's actor, so it never mixes senders.
     actor: runtimeTurnActorKey(prompt) ?? "",
   });
@@ -6800,9 +7046,17 @@ export function stashPromptForStartingSession(
   return queued;
 }
 
-// A pause can collect a successor as soon as it enters the live queue.
-function appendLiveRuntimeMessages(live: RuntimeHostStreamingSession, messages: RuntimeUserMessage[]): void {
+function appendToRuntimeQueue(
+  live: RuntimeHostStreamingSession,
+  messages: RuntimeUserMessage[],
+  source: "waiter" | "arrival" = "arrival",
+): void {
+  const prior = live.pendingMessages.length;
   appendUniqueRuntimeMessages(live.pendingMessages, bindQueueOwner(live, messages));
+  // A deadline on an ordinary restart receipt does not grant precedence over
+  // a fresh input. Only the waiter or a restored native batch needs ordering.
+  if (source === "arrival" && !messages.some((m) => m.restartNativeWake)) return;
+  orderRecoveredInputs(live, live.pendingMessages, prior, source);
 }
 
 export function appendUniqueRuntimeMessages(
@@ -7084,6 +7338,8 @@ function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessag
     }
     const target = message.launchPrompt[recoveryTarget];
     if (target) cloned.launchPrompt[recoveryTarget] = target;
+    const wake = message.launchPrompt[resolveNativeWake];
+    if (wake) cloned.launchPrompt[resolveNativeWake] = wake;
     const binding = message.launchPrompt[bootstrapBinding];
     if (binding) cloned.launchPrompt[bootstrapBinding] = binding;
     if (message.launchPrompt[retainedSupplement]) cloned.launchPrompt[retainedSupplement] = true;

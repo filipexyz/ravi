@@ -6,6 +6,7 @@ import {
   claimLocalInboxItem,
   peekLocalInboxItem,
   latestLocalInboxEventIsClaim,
+  listLocalInboxEvents,
   listLocalInboxItemsBySourceType,
   markLocalInboxItem,
   type LocalInboxItem,
@@ -13,7 +14,13 @@ import {
 } from "../inbox/local-db.js";
 import { logger } from "../utils/logger.js";
 import { isBoundToSessionName, type RuntimeLaunchPrompt } from "./message-types.js";
-import { RecoveryTargetChanged, RuntimePlanningFailure, isRetryableStartRefusal } from "./start-admission.js";
+import { settleClosedNativeWake } from "./background-task-target.js";
+import {
+  manualRetainedReceipt,
+  RecoveryTargetChanged,
+  RuntimePlanningFailure,
+  isRetryableStartRefusal,
+} from "./start-admission.js";
 import { notifyRetainedRequestExpired, RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import { classifyRuntimeSessionStartLane } from "./session-pool.js";
 
@@ -163,7 +170,7 @@ export function claimRetainedStart(
       getDb()
         .query(`INSERT INTO work_pause_inputs(receipt,session_key,session_created_at,payload,state,admitted)
         VALUES(?,?,?,?,'waiting',0)`)
-        .run("manual-retained:" + itemId, saved.sessionKey, saved.sessionCreatedAt, JSON.stringify(saved.prompt));
+        .run(manualRetainedReceipt(itemId), saved.sessionKey, saved.sessionCreatedAt, JSON.stringify(saved.prompt));
     },
     // A rename can race the lane wait or the SQLite write lock. Let the next pass resolve the new name.
     canClaim: () => {
@@ -289,17 +296,30 @@ export function classifyRetainedStart(
   return { ...base, outcome: "resumed" };
 }
 
+// A manual transfer closes the inbox item before admission. Its claim
+// can override an earlier turn, never a later turn or the original TTL.
+export function manualNativeWakeValid(itemId: string, key: string): boolean {
+  const item = peekLocalInboxItem(itemId);
+  if (!item || item.dedupeKey !== key || !["done", "assigned", "seen"].includes(item.status)) return false;
+  const events = listLocalInboxEvents(itemId);
+  const claim = events.reverse().find((e) => e.eventType === "resume_requeue_claimed");
+  if (!claim || events.some((e) => e.eventType === "archived" || e.eventType === "dismissed")) return false;
+  if (claim.payload.forced === true) item.metadata = { ...item.metadata, forcedTransferAt: claim.createdAt };
+  return classifyRetainedStart(item, Date.now()).outcome === "resumed";
+}
+
 function closeRetainedStart(
   item: LocalInboxItem,
   status: "done" | "archived",
   outcome: RetainedStartOutcome,
   extra = {},
 ) {
-  markLocalInboxItem(item.id, status, {
+  const closed = markLocalInboxItem(item.id, status, {
     preserveAbandonment: true,
     eventType: `resume_${outcome}`,
     payload: { status, outcome, ...extra },
   });
+  settleClosedNativeWake(closed);
 }
 
 /** Retained and live inputs share the prompt classifier. Session-name guards still apply at launch. */

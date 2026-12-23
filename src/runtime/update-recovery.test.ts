@@ -1,3 +1,4 @@
+import { readNativeWake as readReportReceipt } from "./background-task-target.js";
 import { commitRestartLedgerReceipts } from "./start-admission-inbox.js";
 import * as launcher from "./session-launcher.js";
 import { configStore } from "../config-store.js";
@@ -51,7 +52,7 @@ import {
   dbUpsertDaemonRestartEpoch,
 } from "../router/router-db.js";
 import { publishSessionPromptWithRetry, SessionPromptPublishTimeoutError } from "../omni/session-stream.js";
-import { getSessionByName, renameSessionName, getOrCreateSession } from "../router/sessions.js";
+import { getSession, getSessionByName, renameSessionName, getOrCreateSession } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import {
   createRuntimeBootEpoch,
@@ -612,9 +613,18 @@ describe("planned update through SQLite snapshot, ledger, delivery and dispatche
       {
         now: Date.now,
         listOpenTasks: () => [
-          { sessionKey, sessionName, agentId: "dev", taskId: "local", description: null, startedAt: Date.now() - 1000 },
+          {
+            sessionKey,
+            sessionName,
+            agentId: "dev",
+            taskId: "local",
+            description: null,
+            sessionCreatedAt: getSession(sessionKey)!.createdAt,
+            runId: null,
+            startedAt: Date.now() - 1000,
+          },
         ],
-        resolveSessionName: () => sessionName,
+        resolveSession: () => getSession(sessionKey),
         publish: async (name) => {
           wakes.push(name);
         },
@@ -796,7 +806,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
         eventType: "background_task.started",
         eventGroup: "session",
         timestamp: now - (opts.taskAge ?? 10000),
-        payloadJson: { taskId: "lost", description: "fixture" },
+        payloadJson: { sessionCreatedAt: getSession(sessionKey)?.createdAt, taskId: "lost", description: "fixture" },
       });
     const names: string[] = [];
     const events: string[] = [];
@@ -850,7 +860,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           const prompt = payload as unknown as RuntimeLaunchPrompt;
           const resume = prompt._daemonRestartResume;
           events.push(
-            payload._backgroundTask
+            payload._nativeWakeId
               ? "task"
               : resume?.noticeOnly
                 ? "notice"
@@ -858,7 +868,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                   ? "verify"
                   : "queue",
           );
-          if (!payload._backgroundTask && !opts.ackOnly) await f.publish(name, prompt);
+          if (!payload._nativeWakeId && !opts.ackOnly) await f.publish(name, prompt);
           if (opts.approval && !opts.ackOnly) {
             const cold = new RuntimeSessionDispatcher({
               instanceId: "cold",
@@ -1037,7 +1047,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           eventType: "background_task.started",
           eventGroup: "session",
           timestamp: at,
-          payloadJson: { taskId: id },
+          payloadJson: { sessionCreatedAt: getSession(sessionKey)?.createdAt, taskId: id },
         });
       }
       function reports() {
@@ -1343,14 +1353,14 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             onPublish: async (name, _id, payload, confirm) => {
               if (name !== sessionName) return;
               const m = payload?._daemonRestartResume;
-              calls.push(payload?._backgroundTask ? "task" : m?.noticeOnly ? "notice" : "queue");
+              calls.push(payload?._nativeWakeId ? "task" : m?.noticeOnly ? "notice" : "queue");
               // The separate notice waits in transport while the session expires.
               if (mode === "expire" && m?.noticeOnly)
                 getDb()
                   .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
                   .run(Date.now(), sessionKey);
               // The transport accepts the queue, then the session expires before the consumer runs.
-              if (mode === "expireAfterQueue" && m && !m.noticeOnly && !payload?._backgroundTask) {
+              if (mode === "expireAfterQueue" && m && !m.noticeOnly && !payload?._nativeWakeId) {
                 confirm?.();
                 getDb()
                   .query("UPDATE sessions SET ephemeral=1,expires_at=? WHERE session_key=?")
@@ -1411,7 +1421,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             ordinaryResume: true,
             onPublish: async (name, id, payload, confirm) => {
               const m = payload?._daemonRestartResume;
-              if (!m || payload?._backgroundTask || name === "other") return;
+              if (!m || payload?._nativeWakeId || name === "other") return;
               calls.push(`${name}/${m.noticeOnly ? "notice" : "queue"}/${id ?? "-"}`);
               // The first notice is refused before reaching the transport.
               if (m.noticeOnly && ++notices === 1)
@@ -1491,7 +1501,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               ...(pausedSibling ? { taskAge: 150 * 60_000 } : {}),
               onPublish: async (name, _id, payload) => {
                 if (name !== sessionName) return;
-                calls.push(payload?._backgroundTask ? "task" : "queue");
+                calls.push(payload?._nativeWakeId ? "task" : "queue");
               },
             });
             const P = "agent:dev:test:relay-sender";
@@ -1555,7 +1565,12 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                 eventType: "background_task.lost",
                 eventGroup: "session",
                 timestamp: pausedSibling ? s.now - 2 * 60 * 60_000 : s.now - 5_000,
-                payloadJson: { taskId: "lost", restartEpoch: "old-0", reason: "reported_by_restart_turn" },
+                payloadJson: {
+                  taskId: "lost",
+                  sessionCreatedAt: getSession(sessionKey)!.createdAt,
+                  restartEpoch: "old-0",
+                  reason: "reported_by_restart_turn",
+                },
               });
             dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
             dbRecordDaemonRestartSessionSnapshot({
@@ -1599,7 +1614,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                 getConfigModel: () => "test",
                 now: () => sDeadline,
                 publishBackgroundWake: async (_name, data) => {
-                  wakes.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+                  wakes.push(readReportReceipt(data._nativeWakeId)?.prompt._backgroundTask?.taskIds);
                 },
               });
               try {
@@ -1723,7 +1738,12 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               eventType: "background_task.lost",
               eventGroup: "session",
               timestamp: s.now - 2 * 60 * 60_000,
-              payloadJson: { taskId: "lost", restartEpoch: "old-0", reason: "reported_by_restart_turn" },
+              payloadJson: {
+                taskId: "lost",
+                sessionCreatedAt: getSession(sessionKey)!.createdAt,
+                restartEpoch: "old-0",
+                reason: "reported_by_restart_turn",
+              },
             });
             dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
             dbRecordDaemonRestartSessionSnapshot({
@@ -1809,7 +1829,12 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               eventType: "background_task.lost",
               eventGroup: "session",
               timestamp: s.now - 2 * 60 * 60_000,
-              payloadJson: { taskId: "lost", restartEpoch: "old-0", reason: "reported_by_restart_turn" },
+              payloadJson: {
+                taskId: "lost",
+                sessionCreatedAt: getSession(sessionKey)!.createdAt,
+                restartEpoch: "old-0",
+                reason: "reported_by_restart_turn",
+              },
             });
             dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
             dbRecordDaemonRestartSessionSnapshot({
@@ -3238,7 +3263,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           eventType: "background_task.started",
           eventGroup: "session",
           timestamp: s.now - 2000,
-          payloadJson: { taskId: "peer-task" },
+          payloadJson: { sessionCreatedAt: getSession(peerKey)?.createdAt, taskId: "peer-task" },
         });
         if (mode === "snapshot" || mode === "callerTransfer" || mode === "callerExpiry") ordinarySnapshot(s.now);
         await s.boot(caller ? "caller" : "other");
@@ -3741,7 +3766,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             eventType: "background_task.started",
             eventGroup: "session",
             timestamp: s.now - 2000,
-            payloadJson: { taskId: "independent" },
+            payloadJson: { sessionCreatedAt: getSession(peerKey)?.createdAt, taskId: "independent" },
           });
           if (!expired) {
             // Keep B in the deferred cohort, then finish its attempt before the lease expires.
@@ -4050,7 +4075,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           eventType: "background_task.started",
           eventGroup: "session",
           timestamp: s.now - 100,
-          payloadJson: { taskId: "expired" },
+          payloadJson: { sessionCreatedAt: getSession(peerKey)?.createdAt, taskId: "expired" },
         });
         await s.boot("other");
         expect(seen.includes("peer")).toBe(false);
@@ -4095,7 +4120,7 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
             eventType: "background_task.started",
             eventGroup: "session",
             timestamp: s.now + 1,
-            payloadJson: { taskId: "new" },
+            payloadJson: { sessionCreatedAt: getSession(sessionKey)?.createdAt, taskId: "new" },
           });
           await s.boot("other");
         },

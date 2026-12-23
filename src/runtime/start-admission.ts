@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { RuntimeLaunchPrompt } from "./message-types.js";
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 
@@ -59,4 +61,25 @@ export class RuntimeStartCapacityError extends Error {
     super(`Runtime start refused: ${capacity.reason} (${capacity.active + capacity.reserved}/${capacity.max} slots)`);
     this.name = "RuntimeStartCapacityError";
   }
+}
+
+export function runtimeStartReceiptKey(
+  sessionName: string,
+  prompt: RuntimeLaunchPrompt,
+  transportIdentity: string,
+): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([sessionName, transportIdentity, prompt]))
+    .digest("hex");
+  return `runtime-start:${digest}`;
+}
+
+const manualPrefix = "manual-retained:";
+
+export function manualRetainedReceipt(itemId: string): string {
+  return manualPrefix + itemId;
+}
+
+export function manualRetainedItem(receipt?: string): string | undefined {
+  return receipt?.startsWith(manualPrefix) ? receipt.slice(manualPrefix.length) : undefined;
 }

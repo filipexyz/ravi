@@ -22,6 +22,11 @@ import {
   recordMcpServerProbe,
   setMcpConfigChangedEmitterForTests,
 } from "../mcp/registry-db.js";
+import {
+  claimRuntimeModelBrokerPlan,
+  planRuntimeModelBrokerRoute,
+  readRuntimeModelBrokerPlan,
+} from "./model-broker-planning.js";
 import { registerModelBroker, unregisterModelBroker } from "./model-broker-registry.js";
 import type { ModelBrokerAttemptFeedback, ModelBrokerResolveRequest } from "./model-broker.js";
 import type {
@@ -607,10 +612,20 @@ describe("runtime request durable attempt preparation", () => {
     stateDir = null;
   });
 
-  it.each(["restored retry expires before preparation", "bootstrap cancellation"])(
-    "reserves a fresh broker turn for the successor after %s",
-    async (phase) => {
+  for (const phase of [
+    "restored retry expires before preparation",
+    "bootstrap cancellation",
+    "claimed build failure",
+    "claimed reconfiguration failure",
+  ] as const) {
+    const title = phase.startsWith("claimed")
+      ? "records rejected feedback without masking " + phase
+      : "reserves a fresh broker turn for the successor after " + phase;
+    it(title, async () => {
       const cancel = phase === "bootstrap cancellation";
+      const failBuild = phase === "claimed build failure";
+      const failRotation = phase === "claimed reconfiguration failure";
+      const failure = new Error("provider preparation rejected");
       let feedbackState: unknown;
       let prepared = false;
       const brokerId = "capacity-expiry-builder-test";
@@ -652,6 +667,7 @@ describe("runtime request durable attempt preparation", () => {
             abandoned: built?.runtimeCredentialAttempt?.modelBrokerAttemptTerminal,
           };
           reported.push(input);
+          if (failBuild || failRotation) throw new Error("broker feedback failed");
           return { recorded: true, nextAction: "retain" };
         },
       }));
@@ -676,20 +692,39 @@ describe("runtime request durable attempt preparation", () => {
         modelBroker: { protocols: ["openai-responses"], principalIsolation: "uid" },
       };
       let built: Awaited<ReturnType<typeof buildRuntimeStartRequest>> | undefined;
+      const agent: AgentConfig = {
+        ...traceAgent(stateDir!),
+        defaults: { modelBroker: { brokerId, profileRef: "test", required: true } },
+      };
+      let preparations = 0;
       try {
-        built = await buildRuntimeStartRequest({
+        // Claim the initial route for build failure. For rotation, expire the
+        // first attempt and give the successor its own preflighted route.
+        const plan =
+          failBuild || failRotation
+            ? await planRuntimeModelBrokerRoute({
+                agent,
+                sessionKey: TRACE_SESSION_KEY,
+                turnId: "claimed-turn",
+              })
+            : undefined;
+        if (failRotation) streamingSession.pendingMessages[1]!.launchPrompt!._modelBrokerTurnId = plan!.turnId;
+        const build = buildRuntimeStartRequest({
+          modelBrokerPlanClaim: failBuild ? claimRuntimeModelBrokerPlan(plan!) : undefined,
           runId: "run-expired-capacity-builder",
           sessionName: TRACE_SESSION_NAME,
           prompt: retry.launchPrompt!,
           session: traceSession(stateDir!),
-          agent: {
-            ...traceAgent(stateDir!),
-            defaults: { modelBroker: { brokerId, profileRef: "test", required: true } },
-          },
+          agent,
           runtimeProviderId: TRACE_PROVIDER_ID,
           runtimeProvider: {
             id: TRACE_PROVIDER_ID,
             getCapabilities: () => capabilities,
+            prepareSession: () => {
+              preparations++;
+              if (failBuild || (failRotation && preparations === 2)) throw failure;
+              return {};
+            },
             startSession: () => emptyRuntimeSession(),
           },
           runtimeCapabilities: capabilities,
@@ -723,6 +758,32 @@ describe("runtime request durable attempt preparation", () => {
             built!.runtimeCredentialAttempt!.modelBrokerAttemptTerminal = true;
           },
         });
+        if (plan) {
+          if (failBuild) {
+            expect(await build.catch((error) => error)).toBe(failure);
+          } else {
+            built = await build;
+            expect(await built.runtimeRequest.prompt.next().catch((error) => error)).toBe(failure);
+          }
+          expect(preparations).toBe(failBuild ? 1 : 2);
+          expect(readRuntimeModelBrokerPlan(plan)).toBeUndefined();
+          const reason = failBuild ? "runtime_request_build_failed" : "provider_reconfiguration_failed";
+          expect(reported).toMatchObject([
+            { attemptId: plan.lease.attemptId, outcome: "abandoned", failureKind: reason },
+          ]);
+          const abandonmentEvents = listSessionEventsForTest(TRACE_SESSION_KEY)
+            .filter((event) => event.eventType === "dispatch.broker_abandonment_failed")
+            .map((event) => event.payloadJson);
+          expect(abandonmentEvents).toEqual([
+            expect.objectContaining({
+              reason,
+              cause: "broker feedback failed",
+              context: { operation: "report abandoned plan" },
+            }),
+          ]);
+          return;
+        }
+        built = await build;
         const yielded = await built.runtimeRequest.prompt.next();
         expect(yielded.value?.message.content).toBe("successor");
         expect(resolved).toHaveLength(2);
@@ -751,8 +812,8 @@ describe("runtime request durable attempt preparation", () => {
         if (previousRuntimeId === undefined) delete process.env.RAVI_RUNTIME_ID;
         else process.env.RAVI_RUNTIME_ID = previousRuntimeId;
       }
-    },
-  );
+    });
+  }
 
   it("prepares the turn's MCP facades and traces the host and gateway servers it declares", async () => {
     const sessionCwd = stateDir!;

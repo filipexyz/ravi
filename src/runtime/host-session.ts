@@ -101,6 +101,7 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   /** Trusted restart snapshot only. The transport never supplies queue atoms. */
   bootstrapInput?: BootstrapInput;
   /** Trusted snapshot fields. Transport prompts cannot specify these. */
+  restartNativeWake?: import("./background-task-target.js").NativeWakeProof;
   restartTarget?: { sessionKey: string; createdAt: number };
   /** Host binding of the queue, independent of the prompt's requested agent. */
   queueOwner?: { sessionKey: string; createdAt: number; agentId: string; executorId: string };
@@ -172,6 +173,8 @@ export interface RuntimeHostStreamingSession {
   /** Sticky wake-up flag for queue releases that happen between generator loops */
   pendingWake: boolean;
   /** Queue of messages - stays in queue until turn completes without interrupt */
+  /** The generator has already taken the initial stash ahead of the launch input. */
+  stashPulled?: boolean;
   pendingMessages: RuntimeUserMessage[];
   /** Immutable reply source for the current physical provider turn. Set only when that turn starts. */
   currentSource?: RuntimeMessageTarget;
@@ -371,6 +374,7 @@ export interface RuntimeHostStreamingSession {
    * finished. A session with an entry here is not idle: evicting it would kill
    * the task with the provider process and lose the completion.
    */
+  backgroundTaskOwner?: { sessionKey: string; agentId: string; createdAt: number };
   pendingBackgroundTasks?: Map<string, NativeBackgroundTask>;
   /**
    * Background outcomes whose wake the durable prompt queue has not accepted

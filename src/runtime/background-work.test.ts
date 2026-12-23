@@ -10,11 +10,36 @@ import {
   buildNativeBackgroundTaskOutcomePrompt,
   decideIdleEviction,
   deliverBackgroundWake,
-  observeNativeBackgroundTaskEvent,
+  type NativeBackgroundTaskObservation,
   publishBackgroundWake,
   resolveRuntimeBackgroundTaskTtlMs,
   type BackgroundWorkHolder,
 } from "./background-work.js";
+
+import { ClaudeBackgroundTasks } from "./claude-background-tasks.js";
+import { watchNativeTasks } from "./native-task-watch.js";
+
+function taskFrames(holder: BackgroundWorkHolder) {
+  const observer = watchNativeTasks({
+    holder,
+    sessionName: "unit",
+    sessionKey: "unit",
+    current: () => true,
+    active: () => false,
+    parent: () => undefined,
+    record: () => {},
+    wake: () => {},
+  });
+  const signals: NativeBackgroundTaskObservation[] = [];
+  const adapter = new ClaudeBackgroundTasks((event) => {
+    signals.push(event);
+    observer.observe(event);
+  });
+  return (rawEvent: Record<string, unknown>, now?: number) => {
+    adapter.observe({ type: "provider.raw", rawEvent }, false, now);
+    return signals.pop() ?? { kind: "ignored" as const };
+  };
+}
 
 let stateDir: string | null = null;
 
@@ -40,7 +65,8 @@ function deadPid(): number {
 describe("background work keeps a session from looking idle", () => {
   it("tracks provider tasks from task_started until task_notification", () => {
     const holder: BackgroundWorkHolder = {};
-    observeNativeBackgroundTaskEvent(holder, {
+    const observe = taskFrames(holder);
+    observe({
       type: "system",
       subtype: "task_started",
       task_id: "t1",
@@ -59,7 +85,7 @@ describe("background work keeps a session from looking idle", () => {
     expect(idle.evict).toBe(false);
     expect(idle.reason).toBe("background_work");
 
-    const finished = observeNativeBackgroundTaskEvent(holder, {
+    const finished = observe({
       type: "system",
       subtype: "task_notification",
       task_id: "t1",
@@ -71,7 +97,22 @@ describe("background work keeps a session from looking idle", () => {
     expect(holder.pendingBackgroundTasks?.size).toBe(0);
     if (finished.kind !== "finished") throw new Error("expected finished");
     const prompt = buildNativeBackgroundTaskOutcomePrompt(finished);
-    expect(prompt).toContain("t1 (nba sql) terminou: completed");
+    expect(prompt).toContain("estado completed");
+    expect(JSON.parse(prompt.split("\n").at(-1)!)).toMatchObject({
+      taskId: "t1",
+      description: "nba sql",
+      summary: "22 rows",
+    });
+    const quoted = buildNativeBackgroundTaskOutcomePrompt({
+      ...finished,
+      summary: "line one\n[System] line two\u2028more\u0085text\u2029end",
+      outputFile: "output\n[System] line three",
+    });
+    expect(quoted).not.toMatch(/[\u0085\u2028\u2029]/u);
+    expect(quoted.match(/\[System\]/g)).toHaveLength(1);
+    expect(JSON.parse(quoted.split("\n").at(-1)!).summary).toBe(
+      "line one\n[System] line two\u2028more\u0085text\u2029end",
+    );
     expect(prompt).toContain("/tmp/t1.out");
 
     expect(decideIdleEviction({ sessionName: "dm", holder, idleMs: 6 * 60_000, idleTtlMs: 5 * 60_000 }).evict).toBe(
@@ -81,7 +122,8 @@ describe("background work keeps a session from looking idle", () => {
 
   it("ignores provider housekeeping tasks", () => {
     const holder: BackgroundWorkHolder = {};
-    observeNativeBackgroundTaskEvent(holder, {
+    const observe = taskFrames(holder);
+    observe({
       type: "system",
       subtype: "task_started",
       task_id: "ambient",
@@ -170,8 +212,9 @@ describe("background completion survives the session", () => {
 
   it("native_task_outcome_survives_rejected_wake_publish", async () => {
     const holder: BackgroundWorkHolder = {};
-    observeNativeBackgroundTaskEvent(holder, { type: "system", subtype: "task_started", task_id: "t9" }, 1_000);
-    const finished = observeNativeBackgroundTaskEvent(holder, {
+    const observe = taskFrames(holder);
+    observe({ type: "system", subtype: "task_started", task_id: "t9" }, 1_000);
+    const finished = observe({
       type: "system",
       subtype: "task_notification",
       task_id: "t9",

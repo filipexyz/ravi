@@ -51,6 +51,7 @@ The Claude Code provider adapts the current default cloud execution bridge into 
 - Host session hooks: supported.
 - Plugins: supported.
 - Spec server: supported through MCP attachment.
+- Each query MUST get a distinct in-process spec server transport, even while the preceding query is still draining. Preserve the session's spec state and registered name.
 - Registered MCP servers: native tools `mcp__<server>__<tool>` through
   in-process gateway facades (`mcp`, Claude Facade). Servers from `.mcp.json`,
   plugins, user or managed settings and claude.ai connectors do not load.
@@ -68,8 +69,21 @@ The Claude Code provider adapts the current default cloud execution bridge into 
 - User tool-result block -> `tool.completed`
 - Successful result -> `turn.complete`, except the result of a turn Claude Code opens by itself for a queued task notification before the prompt: a successful result that arrives after a `system/task_notification` and before any content of the prompt, with every usage counter at zero, MUST NOT complete the prompt; the adapter keeps reading until the prompt's own result. (Incident of 25/11: on resume after an interrupt that stopped a subagent, completing on that result dropped the real reply.)
 - Non-success result -> `turn.failed`
-- Query exception -> recoverable `turn.failed`
-- Stream end without a terminal result -> recoverable `turn.failed` (desired contract; current code must be audited when this path is changed)
+- With a host task subscription, retire the query at a successful parent result only when all unfinished tasks are known to be passive readers (`monitor`, `local_bash` or an untyped start linked by tool-use ID to Monitor or Bash). A confirmed terminal patch may finish enrichment on that reader. A deadline, an empty snapshot or an unknown task type cannot authorize handoff.
+- Keep a successful parent result in the foreground while a registered `local_agent` or any other unclassified task still needs a terminal signal. Hold the next prompt and keep the original turn context. Only an unfinished registered agent identified by the hook’s `agent_id` or the permission callback’s `agentID` matching its task ID may reach the existing tool policies during this interval. Recheck after each asynchronous decision. No additional permission is granted. When the last such task settles, release the original result once and retire only the remaining passive work. Ignore extra replies and results. A task that finishes after the parent result needs its own after-response delivery, even during this wait.
+- During that hold, project normalized tool starts, tool results and assistant messages as content-free activity when their `parent_tool_use_id` matches the launch tool of an unfinished registered agent. Ignore missing, unrelated and completed launch IDs for this signal. The link is only evidence of activity. It cannot authorize a tool or complete the turn.
+- Interrupt, session abort and close cancel the held result. EOF or a read error with unconfirmed foreground work cannot report success or trigger an automatic retry. The parent result never proves an agent succeeded.
+- The tail MUST NOT forward model output, tools or another turn result. Close the retired query on its last terminal signal or handle shutdown, independently of the active query.
+- Retain at most four background readers per session in addition to the active query. On overflow, retire the oldest reader, flush its confirmed outcomes, report loss of observation for each remaining registration and close that query. Keep the foreground prompt moving.
+- The session abort MUST reach every live query, including a retired reader. Each query owns its abort controller and unregisters on reader exit. Closing or aborting one query MUST leave the next query usable. After the terminal, block tool use before forwarding any existing hook or requesting host permission. Keep the successor’s hooks and permission callback active.
+- After termination or cancellation the unconditional PreToolUse hook and all wrapped PreToolUse policies MUST explicitly return `permissionDecision: "deny"`, including for subagents. Already running tasks may report their outcomes. Any further tool use requires a live turn. Check both before and after waiting for a host decision. Reject a retired PermissionRequest and canUseTool callback as well. The pre-tool decision must stand on its own when canUseTool is skipped.
+- Correlate Monitor `timeout_ms` and explicitly backgrounded Bash `timeout` by tool-use id. A foreground timeout does not declare a second deadline after automatic backgrounding. A matching `task_notification` carries status and optional output. A terminal `task_updated` patch stops the deadline immediately and settles after at most 250 ms of waiting for richer evidence or on stream end. Unregistered notifications on resume MUST NOT start a second wake. Apply the leading notification guard as before.
+- A task start with neither run id nor tool-use id MUST NOT displace a previous registration of that task id on this handle, even across successive queries. Time of arrival is not evidence of a distinct run. A reused task id without either identifier cannot be distinguished from replay and is ignored. A new handle has its own registration history.
+- Within a query a later ordered run id replaces the earlier registration even if its terminal has not arrived. When a task has resumed, require the current run id on its terminal. Drain pending task signals before yielding the turn terminal to the host. Flush confirmed patches before reporting a foreground stream error or unexpected EOF. A consumer returning early MUST close the active query once, without closing a transferred reader.
+- While holding a result, accept a new task only from a live registered parent. An existing task from this query may resume with a strictly later run ID even if its original parent is missing or finished. An outstanding hook or permission decision belongs to one registration. Discard it if that registration ends or is replaced before the decision returns. A new run must pass the original policies again.
+- Cap a declared Monitor timeout at 1,800,000 ms and a declared background Bash timeout at 7,200,000 ms. Ignore `skip_transcript` starts. An `ambient` start only registers if its tool declared a deadline. Never infer one from a provider default.
+- Query exception before a parent result -> recoverable `turn.failed`
+- Stream end before a parent result -> recoverable `turn.failed`
 
 ## Skill Visibility
 
@@ -161,10 +175,10 @@ The Claude Code provider adapts the current default cloud execution bridge into 
   host can reach the daemon through loopback or forward unrelated host secrets.
   Derivation MUST use the listener's port precedence (an explicitly empty HTTP
   port disables the listener) and trimmed HTTP/webhook host selection.
-- A successful result MUST produce `turn.complete` with session id and usage.
+- A successful result MUST produce one `turn.complete` with session id and usage once the foreground task requirement above is met.
 - A non-success result MUST produce `turn.failed`.
-- A query exception MUST become recoverable `turn.failed`, not an unhandled event-loop error.
-- A provider stream that ends without a terminal result MUST become recoverable `turn.failed`.
+- A query exception MUST produce a single `turn.failed` with a sanitized cause. It is recoverable only before a successful parent result.
+- An unexpected stream end MUST produce a single `turn.failed`. A held parent result makes this failure non-recoverable.
 - `setModel` MUST update current and subsequent turns; if native live switch fails, the next query MUST still use the requested model.
 - Claude native `forkSession` MUST NOT be treated as arbitrary prompt-history fork unless the SDK exposes a tested cursor that maps to Ravi prompt atoms.
 

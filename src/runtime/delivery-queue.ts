@@ -49,6 +49,7 @@ import {
 import {
   bootstrapBinding,
   recoveryTarget,
+  resolveNativeWake,
   releasedInput,
   boundNotes,
   heldNoteId,
@@ -1196,7 +1197,7 @@ export interface RuntimeMessageGeneratorOptions {
   sessionName: string;
   session: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
-  beforeStashPull?: () => void;
+  beforeStashPull?: (pending?: RuntimeUserMessage[]) => undefined | (() => void);
   /**
    * Judges the inputs already queued at the runtime's first pull (the start's own input included) by the host's
    * credential deadline; returns the ones that may still run (B25 of 52cfd84).
@@ -1216,7 +1217,7 @@ export interface RuntimeMessageGeneratorOptions {
   onCapacityRetryCancelled?: (input: { deliverableMessages: RuntimeUserMessage[] }) => void | Promise<void>;
   onBootstrapCancelled?: (
     attemptId: string,
-    reason: CancelledBootstrapInput["reason"] | "bound_notes_changed",
+    reason: CancelledBootstrapInput["reason"] | "bound_notes_changed" | "native_wake_invalidated",
   ) => void | Promise<void>;
   onSteeringFold?: (older: RuntimeUserMessage[]) => void | Promise<void>;
   beforeTurnStart?: (input: { deliverableMessages: RuntimeUserMessage[]; combinedPrompt: string }) => void;
@@ -1589,6 +1590,41 @@ export function isCurrentBootstrapInput(message: Pick<RuntimeUserMessage, "launc
   return !bootstrapInputRejection(message);
 }
 
+function isNativeNotice(message: RuntimeUserMessage): boolean {
+  return !!message.restartNativeWake || message.launchPrompt?._nativeWakeId !== undefined;
+}
+
+// Only merge the newly appended suffix. Both groups keep their internal order,
+// including ties from the same clock tick. Never move an input across a taken turn.
+export function orderRecoveredInputs(
+  live: RuntimeHostStreamingSession,
+  pending: RuntimeUserMessage[],
+  prior: number,
+  source: "waiter" | "arrival" = "waiter",
+): void {
+  if (!prior || prior === pending.length || live.stashPulled || live.turnActive || live.currentTurnPendingIds?.length)
+    return;
+  const incoming = pending.slice(prior);
+  // Ordinary credential waits keep the original timer prepend. A restored
+  // steering input follows admission order even when its saved clock is older.
+  if (!incoming.some(isNativeNotice)) {
+    if (incoming.some((m) => m.credentialDeadline !== undefined)) pending.unshift(...pending.splice(prior));
+    return;
+  }
+  const current = pending.splice(0, prior);
+  pending.length = 0;
+  let i = 0;
+  for (const message of incoming) {
+    // Only a notice can precede an already admitted input on live restore.
+    // An ordinary sibling stays behind the live queue even in a mixed batch.
+    const followLive = source === "arrival" && !isNativeNotice(message);
+    while (i < current.length && (followLive || (current[i]!.queuedAt ?? Infinity) < (message.queuedAt ?? 0)))
+      pending.push(current[i++]!);
+    pending.push(message);
+  }
+  pending.push(...current.slice(i));
+}
+
 /**
  * A returned restart task report counts as delivered only once it is in its origin's own runtime queue (live, taken
  * from a stash, or the first input of its cold start): until then a failure or a refused copy can still give it back
@@ -1633,7 +1669,7 @@ export async function* createRuntimeMessageGenerator({
   transformTurnPrompt,
   traceTurnStart,
 }: RuntimeMessageGeneratorOptions): AsyncGenerator<RuntimePromptMessage> {
-  beforeStashPull?.();
+  const drained = beforeStashPull?.(session.pendingMessages);
   const stashed = stashedMessages.get(sessionName);
   if (stashed && stashed.length > 0) {
     log.info("Re-injecting stashed messages", { sessionName, count: stashed.length });
@@ -1655,12 +1691,20 @@ export async function* createRuntimeMessageGenerator({
       deferred.push(message);
       return false;
     });
-    // A recovery stash can hold a retained turn next to the group that folded the same input: it is sent once.
-    for (const message of withoutRepeatedRestartInputs(owned).reverse())
-      session.pendingMessages.unshift({ ...message });
+    const entering = withoutRepeatedRestartInputs(owned);
+    if (entering.some(isNativeNotice)) {
+      const prior = session.pendingMessages.length;
+      for (const message of entering) session.pendingMessages.push({ ...message });
+      orderRecoveredInputs(session, session.pendingMessages, prior);
+    } else {
+      for (const message of entering.reverse()) session.pendingMessages.unshift({ ...message });
+    }
     markRestartReportWakesAdmitted(sessionName, session, owned);
     if (deferred.length) stashedMessages.set(sessionName, deferred);
-    else stashedMessages.delete(sessionName);
+    else {
+      stashedMessages.delete(sessionName);
+      drained?.();
+    }
   }
   // The first pull judges the start's own queued inputs too: a released credential wait whose deadline passed after the
   // last start check never reaches the provider (B25 of 52cfd84, Codex).
@@ -1668,6 +1712,20 @@ export async function* createRuntimeMessageGenerator({
     session.pendingMessages = judgeFirstPull(session.pendingMessages);
 
   bindQueueOwner(session, session.pendingMessages);
+  session.stashPulled = true;
+  const lostNotice = (message: RuntimeUserMessage): boolean => {
+    const resolve = message.launchPrompt?.[resolveNativeWake];
+    if (!resolve || resolve()) return false;
+    recordRuntimeTraceEvent({
+      sessionKey: session.sessionKey,
+      sessionName,
+      eventGroup: "dispatch",
+      eventType: "dispatch.bound_input_dropped",
+      status: "cancelled",
+      payloadJson: { pendingId: message.pendingId, reason: "native_wake_invalidated" },
+    });
+    return true;
+  };
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
     const reason = bootstrapInputRejection(message);
     if (!reason) return true;
@@ -1773,6 +1831,9 @@ export async function* createRuntimeMessageGenerator({
       replacements.clear();
       continue;
     }
+    // A notice can wait behind several turns after the initial stash pull.
+    if (session.pendingMessages.some((m) => m.launchPrompt?.[resolveNativeWake]))
+      session.pendingMessages = session.pendingMessages.filter((m) => !lostNotice(m));
     // Prune before priority, task barriers and opening a thread in beforeTurnStart.
     if (session.pendingMessages.some((message) => message.launchPrompt?.[bootstrapBinding])) {
       session.pendingMessages = session.pendingMessages.filter(keepCurrentInput);
@@ -2129,16 +2190,23 @@ export async function* createRuntimeMessageGenerator({
         session.pendingMessages = applyRestartReplacements(session.pendingMessages, restartTaken);
         cancelled = "restart_input_already_delivered";
       }
-      const notesChanged = !cancelled && deliverable.some((message) => message.refreshBoundNotes?.(message));
-      if (cancelled || notesChanged) {
+      // Preparation may have awaited I/O. Cancel that attempt, remove just
+      // invalid notices and let survivors prepare their own fresh prompt.
+      const lost = cancelled ? [] : deliverable.filter(lostNotice);
+      if (lost.length) session.pendingMessages = session.pendingMessages.filter((m) => !lost.includes(m));
+      const notesChanged =
+        !cancelled && !lost.length && deliverable.some((message) => message.refreshBoundNotes?.(message));
+      if (cancelled || notesChanged || lost.length) {
+        const reason = cancelled ?? (lost.length ? "native_wake_invalidated" : "bound_notes_changed");
         // An invalid supplement is terminal. A changed note set leaves the
         // carrier queued for fresh preparation, never yield the stale attempt.
         if (cancelled && !restartTaken.size) discardRetryCohort();
-        settlePromptTransform(sessionName, promptTransform, "release", cancelled ?? "notes changed");
+        settlePromptTransform(sessionName, promptTransform, "release", reason);
+        if (lost.length) endTurn();
         if (session.currentCrashRecoveryAttemptId) {
           if (!onBootstrapCancelled) return;
           const attemptId = session.currentCrashRecoveryAttemptId;
-          await onBootstrapCancelled(attemptId, cancelled ?? "bound_notes_changed");
+          await onBootstrapCancelled(attemptId, reason);
           if (session.currentCrashRecoveryAttemptId && session.currentCrashRecoveryAttemptId !== attemptId) return;
           session.currentCrashRecoveryAttemptId = undefined;
         }

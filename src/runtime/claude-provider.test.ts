@@ -13,6 +13,7 @@ let nextMessages: any[] = [];
 let queryCalls: Array<{ prompt: unknown; options: Record<string, unknown> }> = [];
 let querySetModelCalls: Array<string | undefined> = [];
 let queryCloseCalls = 0;
+let onQueryCreated: (() => void) | undefined;
 let queryGate: Promise<void> | null = null;
 let releaseQueryGate: (() => void) | null = null;
 
@@ -27,6 +28,7 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
   }),
   query: (input: { prompt: unknown; options: Record<string, unknown> }) => {
     queryCalls.push(input);
+    onQueryCreated?.();
     const messages = [...nextMessages];
     return {
       interrupt: async () => {},
@@ -42,7 +44,7 @@ mock.module("@anthropic-ai/claude-agent-sdk", () => ({
           await queryGate;
         }
         for (const message of messages) {
-          yield message;
+          yield await (typeof message === "function" ? message() : message);
         }
       },
     };
@@ -113,6 +115,7 @@ describe("createClaudeRuntimeProvider", () => {
     queryCalls = [];
     querySetModelCalls = [];
     queryCloseCalls = 0;
+    onQueryCreated = undefined;
     queryGate = null;
     releaseQueryGate = null;
     if (tempDir) {
@@ -513,6 +516,919 @@ describe("createClaudeRuntimeProvider", () => {
     expect(findEventsByType(events, "turn.complete")).toEqual([
       expect.objectContaining({ providerSessionId: "claude-session-recovered" }),
     ]);
+  });
+
+  function heldFrame() {
+    let send!: (frame: unknown) => void;
+    const frame = new Promise<unknown>((resolve) => {
+      send = resolve;
+    });
+    return { frame, send };
+  }
+
+  const terminalDeny = {
+    continue: false,
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: "Turn already ended",
+    },
+  };
+
+  it("forwards a session abort during query creation before the listener is registered", async () => {
+    const abortController = new AbortController();
+    onQueryCreated = () => abortController.abort();
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "first" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+        { abortController },
+      ),
+    );
+    await collectEvents(session.events);
+    expect(queryCalls).toHaveLength(1);
+    expect((queryCalls[0]!.options.abortController as AbortController).signal.aborted).toBe(true);
+    await session.close?.();
+  });
+
+  it("keeps an anonymous registration with its original reader across resumed queries", async () => {
+    const held = heldFrame();
+    const start = { type: "system", subtype: "task_started", task_id: "same", task_type: "local_bash" };
+    const reply = { type: "assistant", message: { content: [{ type: "text", text: "reply" }] } };
+    const done = { type: "system", subtype: "task_notification", task_id: "same", status: "completed" };
+    const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          for (let i = 0; i < 6; i++) {
+            nextMessages =
+              i === 0 ? [reply, start, result, held.frame] : [reply, start, { ...done, status: "failed" }, result];
+            yield {
+              type: "user" as const,
+              message: { role: "user" as const, content: String(i) },
+              session_id: "",
+              parent_tool_use_id: null,
+            };
+          }
+        })(),
+      ),
+    );
+    const observed: string[] = [];
+    session.observeBackgroundTasks!((signal) =>
+      observed.push(signal.kind === "finished" ? signal.status : signal.kind),
+    );
+    try {
+      const events = await collectEvents(session.events);
+      expect(findEventsByType(events, "turn.complete")).toHaveLength(6);
+      expect(observed).toEqual(["started"]);
+      held.send(done);
+      await waitFor(() => observed.length === 2);
+      expect(observed).toEqual(["started", "completed"]);
+    } finally {
+      held.send(done);
+      await session.close?.();
+    }
+  });
+
+  it("retains four retired queries and closes only the oldest while the next prompt runs", async () => {
+    const frames = Array.from({ length: 5 }, () => heldFrame());
+    const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          for (let i = 0; i <= frames.length; i++) {
+            nextMessages =
+              i === frames.length
+                ? [result]
+                : [
+                    { type: "system", subtype: "task_started", task_id: String(i), task_type: "local_bash" },
+                    result,
+                    frames[i]!.frame,
+                  ];
+            yield {
+              type: "user" as const,
+              message: { role: "user" as const, content: String(i) },
+              session_id: "",
+              parent_tool_use_id: null,
+            };
+          }
+        })(),
+      ),
+    );
+    const outcomes: string[] = [];
+    session.observeBackgroundTasks!(({ kind, task }) => {
+      if (kind !== "started") outcomes.push(kind + "-" + task.taskId);
+    });
+    try {
+      const events = await collectEvents(session.events);
+      expect(findEventsByType(events, "turn.complete")).toHaveLength(6);
+      expect(queryCloseCalls).toBe(1);
+      expect(outcomes).toEqual(["lost-0"]);
+      expect(queryCalls.map(({ options }) => (options.abortController as AbortController).signal.aborted)).toEqual([
+        true,
+        false,
+        false,
+        false,
+        false,
+        false,
+      ]);
+      for (const [i, frame] of frames.entries()) {
+        frame.send({ type: "system", subtype: "task_notification", task_id: String(i), status: "completed" });
+      }
+      await waitFor(() => queryCloseCalls === 5);
+      expect(outcomes.sort()).toEqual(["finished-1", "finished-2", "finished-3", "finished-4", "lost-0"]);
+    } finally {
+      for (const frame of frames) frame.send(result);
+      await session.close?.();
+    }
+  });
+
+  for (const action of ["abort session", "abort retired query", "finish task"] as const) {
+    it(`isolates hooks and permissions across two live queries: ${action}`, async () => {
+      const parent = new AbortController();
+      const hook = mock(async (value: string) => ({ value }));
+      const pending = heldFrame();
+      const policy = mock(async (value: string) => {
+        if (value === "pending") await pending.frame;
+        return { continue: true };
+      });
+      const permit = mock(async (name: string) => {
+        if (name === "pending") await pending.frame;
+        return { behavior: "allow" as const };
+      });
+      const first = heldFrame();
+      const tail = heldFrame();
+      const second = heldFrame();
+      const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
+      const done = { type: "system", subtype: "task_notification", task_id: "watch", status: "completed" };
+      nextMessages = [
+        { type: "system", subtype: "task_started", task_id: "watch", task_type: "monitor" },
+        first.frame,
+        tail.frame,
+      ];
+      const session = createClaudeRuntimeProvider().startSession(
+        makeStartRequest(
+          (async function* () {
+            for (const content of ["first", "next"]) {
+              yield {
+                type: "user" as const,
+                message: { role: "user" as const, content },
+                session_id: "",
+                parent_tool_use_id: null,
+              };
+              nextMessages = [second.frame];
+            }
+          })(),
+          {
+            abortController: parent,
+            hooks: {
+              PostToolUse: [{ hooks: [hook] }],
+              PreToolUse: [{ hooks: [policy] }],
+              PermissionRequest: [{ hooks: [policy] }],
+            },
+            canUseTool: permit,
+          },
+        ),
+      );
+      session.observeBackgroundTasks!(() => {});
+      const events = collectEvents(session.events);
+      const options = (i: number) =>
+        queryCalls[i]!.options as {
+          abortController: AbortController;
+          hooks: Record<string, { hooks: ((value: string) => unknown)[] }[]>;
+          canUseTool: (name: string, input: object) => Promise<unknown>;
+        };
+      try {
+        await waitFor(() => queryCalls.length === 1);
+        const old = options(0);
+        const oldHook = old.hooks.PostToolUse[0]!.hooks[0]!;
+        expect(await oldHook("first")).toEqual({ value: "first" });
+        expect(await old.canUseTool("Read", {})).toMatchObject({ behavior: "allow" });
+        const oldPolicy = old.hooks.PreToolUse[1]!.hooks[0]!;
+        expect(await old.hooks.PreToolUse[0]!.hooks[0]!("first")).toEqual({});
+        expect(await oldPolicy("first")).toEqual({ continue: true });
+        const pendingHook = oldPolicy("pending");
+        const pendingPermission = old.canUseTool("pending", {});
+        first.send(result);
+        await waitFor(() => queryCalls.length === 2);
+        const active = options(1);
+        expect(active.abortController.signal.aborted).toBe(false);
+        expect(old.abortController.signal.aborted).toBe(false);
+        pending.send(null);
+        expect(await pendingHook).toEqual(terminalDeny);
+        expect(await pendingPermission).toEqual({ behavior: "deny", message: "Turn already ended" });
+        expect(await old.hooks.PreToolUse[0]!.hooks[0]!("late")).toEqual(terminalDeny);
+        expect(await oldPolicy("late")).toEqual(terminalDeny);
+        expect(await old.hooks.PermissionRequest[0]!.hooks[0]!("late")).toMatchObject({
+          hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny" } },
+        });
+        expect(policy).toHaveBeenCalledTimes(2);
+        expect(await oldHook("late")).toEqual({ continue: false });
+        expect(await old.canUseTool("Read", {})).toEqual({ behavior: "deny", message: "Turn already ended" });
+        expect(hook).toHaveBeenCalledTimes(1);
+        expect(permit).toHaveBeenCalledTimes(2);
+        if (action === "abort retired query") old.abortController.abort();
+        if (action === "finish task") {
+          tail.send(done);
+          await waitFor(() => queryCloseCalls === 1);
+        }
+        expect(parent.signal.aborted).toBe(false);
+        expect(active.abortController.signal.aborted).toBe(false);
+        expect(await active.hooks.PreToolUse[1]!.hooks[0]!("next")).toEqual({ continue: true });
+        expect(policy).toHaveBeenCalledTimes(3);
+        expect(await active.hooks.PostToolUse[0]!.hooks[0]!("next")).toEqual({ value: "next" });
+        expect(await active.canUseTool("Read", {})).toMatchObject({ behavior: "allow" });
+        expect(hook).toHaveBeenCalledTimes(2);
+        expect(permit).toHaveBeenCalledTimes(3);
+        if (action === "finish task") {
+          // Both normal and detached readers must release their parent listeners.
+          second.send(result);
+          await events;
+          parent.abort();
+          expect(old.abortController.signal.aborted).toBe(false);
+          expect(active.abortController.signal.aborted).toBe(false);
+        } else {
+          parent.abort();
+          expect(old.abortController.signal.aborted).toBe(true);
+          expect(active.abortController.signal.aborted).toBe(true);
+          // The second query has not emitted its terminal. Only abort guards it.
+          expect(await active.hooks.PreToolUse[0]!.hooks[0]!("cancelled")).toEqual(terminalDeny);
+          expect(await active.hooks.PreToolUse[1]!.hooks[0]!("cancelled")).toEqual(terminalDeny);
+          expect(await active.canUseTool("Read", {})).toMatchObject({ behavior: "deny" });
+          expect(policy).toHaveBeenCalledTimes(3);
+          expect(permit).toHaveBeenCalledTimes(3);
+        }
+      } finally {
+        pending.send(null);
+        first.send(result);
+        tail.send(done);
+        second.send(result);
+        await events;
+        await session.close?.();
+      }
+    });
+  }
+
+  function observedTurn(overrides: Partial<RuntimeStartRequest> = {}) {
+    const signals: Array<{ kind: string; detached?: boolean; status?: string }> = [];
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "watch" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+        overrides,
+      ),
+    );
+    session.observeBackgroundTasks!((signal) => signals.push(signal));
+    return { session, signals };
+  }
+
+  const started = { type: "system", subtype: "task_started", task_id: "watch", task_type: "monitor" };
+  const confirmed = { type: "system", subtype: "task_updated", task_id: "watch", patch: { status: "completed" } };
+
+  const worker = {
+    type: "system",
+    subtype: "task_started",
+    task_id: "agent",
+    task_type: "local_agent",
+    run_id: "01",
+    is_backgrounded: true,
+  };
+  const parentResult = { type: "result", subtype: "success", session_id: "original", usage: zeroUsage };
+  const notify = (id: string, status = "completed") => ({
+    type: "system",
+    subtype: "task_notification",
+    task_id: id,
+    status,
+  });
+  function workerOptions() {
+    return queryCalls[0]!.options as {
+      hooks: { PreToolUse: Array<{ hooks: Array<(input: { agent_id?: string }) => Promise<unknown>> }> };
+      canUseTool(name: string, input: object, options: { agentID?: string }): Promise<unknown>;
+    };
+  }
+
+  for (const order of ["agent first", "monitor first"] as const) {
+    it(`holds the parent result for a tool-using worker in a mixed queue — ${order}`, async () => {
+      const { watchNativeTasks } = await import("./native-task-watch.js");
+      const records: string[] = [];
+      const wakes: string[] = [];
+      let deadline!: () => void;
+      const watch = watchNativeTasks({
+        holder: {},
+        sessionName: "child",
+        sessionKey: "child",
+        current: () => true,
+        active: () => true,
+        parent: () => "parent",
+        wake: (name, _prompt, meta) => wakes.push(name + "/" + meta.kind + "/" + meta.taskIds[0]),
+        record: (signal) => records.push(signal.kind + "/" + signal.task.taskId),
+        schedule: (f) => {
+          deadline = f;
+          return setTimeout(() => {}, 60000);
+        },
+      });
+      const permit = mock(async () => ({ behavior: "allow" as const }));
+      const policy = mock(async () => ({ continue: true }));
+      const gates = [heldFrame(), heldFrame()];
+      let waiting = 0;
+      const monitor = {
+        type: "system",
+        subtype: "task_started",
+        task_id: "monitor",
+        tool_use_id: "m",
+        task_type: "monitor",
+      };
+      const starts = order === "agent first" ? [worker, monitor] : [monitor, worker];
+      nextMessages = [
+        {
+          type: "assistant",
+          message: { content: [{ type: "tool_use", id: "m", name: "Monitor", input: { timeout_ms: 500 } }] },
+        },
+        ...starts,
+        parentResult,
+        { type: "assistant", message: { content: [{ type: "text", text: "unexpected reply" }] } },
+        { ...parentResult, session_id: "unexpected" },
+        { ...notify("agent"), run_id: "00" },
+        { ...worker, task_id: "unregistered" },
+        ...gates.map((g) => () => {
+          waiting++;
+          return g.frame;
+        }),
+        notify("monitor"),
+      ];
+      const handle = createClaudeRuntimeProvider().startSession(
+        makeStartRequest(
+          (async function* () {
+            for (const content of ["first", "second"]) {
+              yield {
+                type: "user" as const,
+                message: { role: "user" as const, content },
+                session_id: "",
+                parent_tool_use_id: null,
+              };
+              nextMessages = [parentResult];
+            }
+          })(),
+          { canUseTool: permit, hooks: { PreToolUse: [{ hooks: [policy] }] } },
+        ),
+      );
+      handle.observeBackgroundTasks!(watch.observe);
+      const collected = collectEvents(handle.events);
+      try {
+        await waitFor(() => waiting === 1);
+        expect(queryCalls).toHaveLength(1);
+        const opts = workerOptions();
+        const guard = opts.hooks.PreToolUse[0]!.hooks[0]!;
+        const agent = { agent_id: "agent" };
+        expect(await guard({})).toEqual(terminalDeny);
+        expect(await guard({ agent_id: "unregistered" })).toEqual(terminalDeny);
+        expect(await guard(agent)).toEqual({});
+        expect(await opts.hooks.PreToolUse[1]!.hooks[0]!({})).toEqual(terminalDeny);
+        expect(await opts.hooks.PreToolUse[1]!.hooks[0]!(agent)).toEqual({ continue: true });
+        expect(policy).toHaveBeenCalledTimes(1);
+        expect(await opts.canUseTool("Read", {}, { agentID: "agent" })).toMatchObject({ behavior: "allow" });
+        expect(await opts.canUseTool("Read", {}, { agentID: "other" })).toMatchObject({ behavior: "deny" });
+        expect(permit).toHaveBeenCalledTimes(1);
+        deadline();
+        deadline();
+        expect(wakes).toEqual(["child/native_task_overdue/monitor", "parent/native_task_overdue/monitor"]);
+        const first = order === "agent first" ? "agent" : "monitor";
+        const last = order === "agent first" ? "monitor" : "agent";
+        gates[0]!.send(notify(first));
+        await waitFor(() => waiting === 2);
+        if (first === "agent") await waitFor(() => queryCalls.length === 2);
+        else expect(queryCalls).toHaveLength(1);
+        expect(await guard(agent)).toEqual(first === "agent" ? terminalDeny : {});
+        gates[1]!.send(notify(last));
+        const output = await collected;
+        await waitFor(() => wakes.length === 4);
+        expect(queryCalls[1]!.options.resume).toBe("original");
+        expect(findEventsByType(output, "turn.complete")).toHaveLength(2);
+        expect(findEventsByType(output, "assistant.message")).toEqual([]);
+        expect(records.filter((x) => x.startsWith("finished"))).toEqual(["finished/" + first, "finished/" + last]);
+        expect(wakes.slice(2)).toEqual(["child/native_task_finished/" + first, "child/native_task_finished/" + last]);
+        expect(await guard(agent)).toEqual(terminalDeny);
+        expect(await opts.canUseTool("Read", {}, { agentID: "agent" })).toMatchObject({ behavior: "deny" });
+        expect(permit).toHaveBeenCalledTimes(1);
+        expect(queryCloseCalls).toBe(1);
+      } finally {
+        for (const g of gates) g.send(notify("agent"));
+        await handle.close?.();
+        watch.close();
+      }
+    });
+  }
+
+  for (const ending of ["interrupt", "abort", "close", "EOF", "read failure", "failed", "stopped", "patch"] as const) {
+    it(`keeps the agent in the foreground until evidence or cancellation — ${ending}`, async () => {
+      const blocked = heldFrame();
+      const permission = heldFrame();
+      const parent = new AbortController();
+      let waiting = false;
+      nextMessages = [
+        worker,
+        parentResult,
+        () => {
+          waiting = true;
+          return blocked.frame;
+        },
+      ];
+      const signals: string[] = [];
+      const handle = createClaudeRuntimeProvider().startSession(
+        makeStartRequest(
+          (async function* () {
+            yield {
+              type: "user" as const,
+              message: { role: "user" as const, content: "first" },
+              session_id: "",
+              parent_tool_use_id: null,
+            };
+          })(),
+          {
+            abortController: parent,
+            canUseTool: async () => {
+              await permission.frame;
+              return { behavior: "allow" as const };
+            },
+          },
+        ),
+      );
+      handle.observeBackgroundTasks!((s) => signals.push(s.kind === "finished" ? s.status : s.kind));
+      const collected = collectEvents(handle.events);
+      try {
+        await waitFor(() => waiting);
+        const opts = workerOptions();
+        const pending = opts.canUseTool("Read", {}, { agentID: "agent" });
+        if (ending === "interrupt") await handle.interrupt?.();
+        else if (ending === "close") await handle.close?.();
+        else if (ending === "abort") parent.abort();
+        else if (ending === "read failure") blocked.send(Promise.reject(new Error("read failed")));
+        else if (ending === "EOF") blocked.send({ type: "system", subtype: "status" });
+        else if (ending === "patch") blocked.send({ ...confirmed, task_id: "agent", patch: { status: "failed" } });
+        else blocked.send(notify("agent", ending));
+        const output = await collected;
+        permission.send(null);
+        expect(await pending).toMatchObject({ behavior: "deny" });
+        expect(await opts.hooks.PreToolUse[0]!.hooks[0]!({ agent_id: "agent" })).toEqual(terminalDeny);
+        const completed = ending === "failed" || ending === "stopped" || ending === "patch";
+        const terminals = output.filter((e) => e.type.startsWith("turn."));
+        expect(terminals.map((e) => e.type)).toEqual([
+          completed
+            ? "turn.complete"
+            : ending === "EOF" || ending === "read failure"
+              ? "turn.failed"
+              : "turn.interrupted",
+        ]);
+        if (ending === "read failure")
+          expect(terminals[0]).toMatchObject({
+            recoverable: false,
+            error: "read failed",
+            rawEvent: { cause: "read failed" },
+          });
+        if (ending === "EOF") expect(terminals[0]).toMatchObject({ recoverable: false });
+        if (ending === "patch") await waitFor(() => signals.length === 3);
+        expect(signals).toEqual(
+          ending === "patch" ? ["started", "settling", "failed"] : completed ? ["started", ending] : ["started"],
+        );
+      } finally {
+        permission.send(null);
+        blocked.send(notify("agent"));
+        await handle.close?.();
+      }
+    });
+  }
+
+  it("preserves a confirmed patch when the provider closes before its watcher", async () => {
+    const { watchNativeTasks } = await import("./native-task-watch.js");
+    const tail = heldFrame();
+    const wakes: string[] = [];
+    const watch = watchNativeTasks({
+      holder: {},
+      sessionName: "child",
+      sessionKey: "child",
+      current: () => true,
+      active: () => true,
+      parent: () => undefined,
+      record: () => {},
+      wake: (_name, _prompt, meta) => wakes.push(meta.kind),
+    });
+    nextMessages = [started, confirmed, parentResult, tail.frame];
+    const { session } = observedTurn();
+    session.observeBackgroundTasks!(watch.observe);
+    try {
+      await collectEvents(session.events);
+      await session.close?.();
+      watch.close();
+      expect(wakes).toEqual(["native_task_finished"]);
+    } finally {
+      tail.send(notify("watch"));
+      await session.close?.();
+      watch.close();
+    }
+    expect(wakes).toHaveLength(1);
+  });
+
+  for (const parent of ["absent", "finished"] as const) {
+    for (const late of [false, true]) {
+      it(`pins held decisions to the agent run — parent ${parent}, late terminal ${late}`, async () => {
+        const before = heldFrame();
+        const after = heldFrame();
+        const policy = heldFrame();
+        let stage = 0;
+        const owner = parent === "finished" ? { parent_task_id: "owner" } : {};
+        const original = { ...worker, ...owner, tool_use_id: "launch1" };
+        const resumed = { ...original, run_id: "02", tool_use_id: "launch2" };
+        nextMessages = [
+          ...(parent === "finished" ? [{ ...worker, task_id: "owner" }] : []),
+          original,
+          parentResult,
+          ...(parent === "finished" ? [notify("owner")] : []),
+          () => {
+            stage = 1;
+            return before.frame;
+          },
+          original,
+          resumed,
+          { ...resumed, task_id: "foreign" },
+          ...(late ? [{ ...notify("agent"), run_id: "01" }] : []),
+          () => {
+            stage = 2;
+            return after.frame;
+          },
+        ];
+        const hook = mock(async () => {
+          await policy.frame;
+          return { continue: true };
+        });
+        const permit = mock(async () => {
+          await policy.frame;
+          return { behavior: "allow" as const };
+        });
+        const { session, signals } = observedTurn({ hooks: { PreToolUse: [{ hooks: [hook] }] }, canUseTool: permit });
+        const collected = collectEvents(session.events);
+        try {
+          await waitFor(() => stage === 1);
+          const opts = workerOptions();
+          const callHook = opts.hooks.PreToolUse[1]!.hooks[0]!;
+          const oldHook = callHook({ agent_id: "agent" });
+          const oldPermit = opts.canUseTool("Read", {}, { agentID: "agent" });
+          expect(hook).toHaveBeenCalledTimes(1);
+          expect(permit).toHaveBeenCalledTimes(1);
+          before.send(resumed);
+          await waitFor(() => stage === 2);
+          expect(signals.at(-1)).toMatchObject({ kind: "started", task: { taskId: "agent", runId: "02" } });
+          policy.send(null);
+          expect(await oldHook).toEqual(terminalDeny);
+          expect(await oldPermit).toMatchObject({ behavior: "deny" });
+          expect(await callHook({ agent_id: "foreign" })).toEqual(terminalDeny);
+          expect(await callHook({ agent_id: "agent" })).toEqual({ continue: true });
+          expect(await opts.canUseTool("Read", {}, { agentID: "agent" })).toMatchObject({ behavior: "allow" });
+          expect(hook).toHaveBeenCalledTimes(2);
+          expect(permit).toHaveBeenCalledTimes(2);
+          after.send({ ...notify("agent"), run_id: "02" });
+          const output = await collected;
+          expect(findEventsByType(output, "turn.complete")).toHaveLength(1);
+          expect(findEventsByType(output, "turn.failed")).toHaveLength(0);
+          expect(signals).toMatchObject([
+            ...(parent === "finished" ? [{ kind: "started", task: { taskId: "owner" } }] : []),
+            { kind: "started", task: { taskId: "agent", runId: "01" } },
+            ...(parent === "finished" ? [{ kind: "finished", task: { taskId: "owner" } }] : []),
+            { kind: "started", task: { taskId: "agent", runId: "02" } },
+            { kind: "finished", task: { taskId: "agent", runId: "02" }, detached: true },
+          ]);
+          expect(await callHook({ agent_id: "agent" })).toEqual(terminalDeny);
+        } finally {
+          policy.send(null);
+          before.send(resumed);
+          after.send({ ...notify("agent"), run_id: "02" });
+          await session.close?.();
+        }
+      });
+    }
+  }
+
+  for (const callback of ["hook", "permission"] as const) {
+    it(`rechecks a pending ${callback} started before the parent result when the agent resumes`, async () => {
+      const beforeResult = heldFrame();
+      const afterResume = heldFrame();
+      const decision = heldFrame();
+      let stage = 0;
+      nextMessages = [
+        { ...worker, tool_use_id: "launch1" },
+        () => {
+          stage = 1;
+          return beforeResult.frame;
+        },
+        { ...worker, run_id: "02", tool_use_id: "launch2" },
+        () => {
+          stage = 2;
+          return afterResume.frame;
+        },
+      ];
+      const hook = mock(async () => {
+        await decision.frame;
+        return { continue: true };
+      });
+      const permit = mock(async () => {
+        await decision.frame;
+        return { behavior: "allow" as const };
+      });
+      const agentPolicy = callback === "hook" ? hook : permit;
+      const { session, signals } = observedTurn({ hooks: { PreToolUse: [{ hooks: [hook] }] }, canUseTool: permit });
+      const collected = collectEvents(session.events);
+      try {
+        await waitFor(() => stage === 1);
+        const options = workerOptions();
+        const input = { path: "synthetic.txt" };
+        const ask = (id: string) =>
+          callback === "hook"
+            ? options.hooks.PreToolUse[1]!.hooks[0]!({ agent_id: id })
+            : options.canUseTool("Read", input, { agentID: id });
+        const pending = ask("agent");
+        expect(agentPolicy.mock.calls).toHaveLength(1);
+        beforeResult.send(parentResult);
+        await waitFor(() => stage === 2);
+        expect(signals[1]).toMatchObject({ kind: "started", task: { taskId: "agent", runId: "02" } });
+        decision.send(null);
+        const denial = callback === "hook" ? terminalDeny : { behavior: "deny", message: "Turn already ended" };
+        expect(await pending).toEqual(denial);
+        expect(await ask("foreign")).toEqual(denial);
+        expect(agentPolicy).toHaveBeenCalledTimes(1);
+        expect(await ask("agent")).toEqual(
+          callback === "hook" ? { continue: true } : { behavior: "allow", updatedInput: { path: "synthetic.txt" } },
+        );
+        expect(agentPolicy).toHaveBeenCalledTimes(2);
+        afterResume.send({ ...notify("agent"), run_id: "02" });
+        expect(findEventsByType(await collected, "turn.complete")).toHaveLength(1);
+      } finally {
+        decision.send(null);
+        beforeResult.send(parentResult);
+        afterResume.send({ ...notify("agent"), run_id: "02" });
+        await session.close?.();
+      }
+    });
+  }
+
+  it("keeps a held turn live across idle windows using only linked agent output", async () => {
+    const { isModelOutputEvent, resolveProviderTurnInactivityDeadline } = await import("./turn-liveness.js");
+    let clock = 0;
+    const frame =
+      (at: number, parent: string | null, block: object, type = "assistant") =>
+      () => {
+        clock = at;
+        return { type, parent_tool_use_id: parent, message: { role: type, content: [block] } };
+      };
+    const text = { type: "text", text: "private child output" };
+    nextMessages = [
+      { ...worker, tool_use_id: "launch" },
+      { ...worker, task_id: "other", tool_use_id: "second" },
+      parentResult,
+      frame(5, null, text),
+      frame(10, "unknown", text),
+      frame(35, "launch", { type: "tool_use", id: "tool", name: "Read", input: { path: "private" } }),
+      frame(70, "launch", { type: "tool_result", tool_use_id: "tool", content: "private result" }, "user"),
+      frame(105, "launch", text),
+      notify("agent"),
+      frame(110, "launch", text),
+      notify("other"),
+    ];
+    const { session } = observedTurn();
+    const seen: RuntimeEvent[] = [];
+    const pulses: number[] = [];
+    try {
+      for await (const event of session.events) {
+        if (event.type === "provider.activity") {
+          expect(isModelOutputEvent(event)).toBeTrue();
+          expect(event).toEqual({ type: "provider.activity" });
+          pulses.push(clock);
+        }
+        seen.push(event);
+      }
+    } finally {
+      await session.close?.();
+    }
+    const { timeoutMs } = resolveProviderTurnInactivityDeadline({ modelOutputSeen: true, idleTimeoutMs: 50 });
+    expect(clock).toBeGreaterThan(2 * timeoutMs);
+    expect(pulses).toEqual([35, 70, 105]);
+    let last = 0;
+    for (const at of [...pulses, clock]) {
+      expect(at - last).toBeLessThan(timeoutMs);
+      last = at;
+    }
+    expect(seen.filter((event) => event.type === "turn.complete")).toHaveLength(1);
+    expect(
+      seen.filter((event) =>
+        ["assistant.message", "tool.started", "tool.completed", "turn.failed"].includes(event.type),
+      ),
+    ).toEqual([]);
+    expect(JSON.stringify(seen)).not.toContain("private");
+  });
+
+  it("keeps a nested agent in front after its parent finishes and preserves a host refusal", async () => {
+    const gate = heldFrame();
+    let waiting = false;
+    nextMessages = [
+      worker,
+      parentResult,
+      { ...worker, task_id: "nested", parent_task_id: worker.task_id },
+      notify("agent"),
+      () => {
+        waiting = true;
+        return gate.frame;
+      },
+    ];
+    const calls: string[] = [];
+    const handle = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "parent" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+        {
+          canUseTool: async (name) => {
+            calls.push(name);
+            return { behavior: "deny", reason: "host refusal" };
+          },
+        },
+      ),
+    );
+    const finished: string[] = [];
+    handle.observeBackgroundTasks!((s) => {
+      if (s.kind === "finished") finished.push(s.task.taskId + "/" + s.status);
+    });
+    const output = collectEvents(handle.events);
+    try {
+      await waitFor(() => waiting);
+      const opts = workerOptions();
+      expect(await opts.hooks.PreToolUse[0]!.hooks[0]!({ agent_id: "agent" })).toEqual(terminalDeny);
+      expect(await opts.canUseTool("Read", {}, { agentID: "nested" })).toMatchObject({
+        behavior: "deny",
+        message: "host refusal",
+      });
+      expect(calls).toEqual(["Read"]);
+      gate.send(notify("nested", "failed"));
+      expect(findEventsByType(await output, "turn.complete")).toHaveLength(1);
+      expect(finished).toEqual(["agent/completed", "nested/failed"]);
+      expect(await opts.hooks.PreToolUse[0]!.hooks[0]!({ agent_id: "nested" })).toEqual(terminalDeny);
+    } finally {
+      gate.send(notify("nested", "failed"));
+      await handle.close?.();
+    }
+  });
+
+  it("keeps a replaced foreground patch attached while the second run is pending", async () => {
+    nextMessages = [
+      { type: "assistant", message: { content: [{ type: "text", text: "reply" }] } },
+      { ...started, run_id: "01" },
+      { ...confirmed, run_id: "01" },
+      { ...started, run_id: "02" },
+      { type: "system", subtype: "task_notification", task_id: "watch", run_id: "02", status: "completed" },
+      { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage },
+    ];
+    const { session, signals } = observedTurn();
+    try {
+      await collectEvents(session.events);
+      expect(signals.map((s) => s.kind)).toEqual(["started", "settling", "finished", "started", "finished"]);
+      expect(signals[2]).toMatchObject({ detached: false, task: { runId: "01" } });
+      expect(signals[4]).toMatchObject({ detached: false, task: { runId: "02" } });
+    } finally {
+      await session.close?.();
+    }
+  });
+
+  for (const ending of ["EOF", "read failure"]) {
+    it(`flushes a confirmed patch before yielding foreground ${ending}`, async () => {
+      nextMessages = [started, confirmed, { ...started, task_id: "pending" }];
+      if (ending === "read failure")
+        nextMessages.push(() => {
+          throw new Error("read failed");
+        });
+      const { session, signals } = observedTurn();
+      let failed = false;
+      for await (const event of session.events) {
+        if (event.type !== "turn.failed") continue;
+        failed = true;
+        expect(signals.map((s) => s.kind)).toEqual(["started", "settling", "started", "finished"]);
+        expect(signals[3]).toMatchObject({ detached: true, status: "completed" });
+      }
+      expect(failed).toBe(true);
+      await session.close?.();
+    });
+  }
+
+  it("drains the task while the host still holds the terminal yield", async () => {
+    const tail = heldFrame();
+    nextMessages = [started, confirmed, { type: "result", subtype: "success", usage: zeroUsage }, tail.frame];
+    const { session, signals } = observedTurn();
+    let held = false;
+    try {
+      for await (const event of session.events) {
+        if (event.type !== "turn.complete") continue;
+        held = true;
+        tail.send({
+          type: "system",
+          subtype: "task_notification",
+          task_id: "watch",
+          status: "completed",
+          summary: "rich",
+        });
+        await waitFor(() => signals.some((signal) => signal.kind === "finished"));
+        expect(signals[2]).toMatchObject({ kind: "finished", detached: true, summary: "rich" });
+      }
+      expect(held).toBe(true);
+      expect(queryCloseCalls).toBe(1);
+    } finally {
+      tail.send(null);
+      await session.close?.();
+    }
+  });
+
+  it("closes the SDK query once when the host stops reading an active stream", async () => {
+    nextMessages = [started, { type: "result", subtype: "success", usage: zeroUsage }];
+    const { session } = observedTurn();
+    for await (const event of session.events) {
+      if (event.type === "provider.raw") break;
+    }
+    expect(queryCloseCalls).toBe(1);
+    await session.close?.();
+    expect(queryCloseCalls).toBe(1);
+  });
+
+  it("releases the prompt queue before a Monitor exits and forwards only its terminal signal", async () => {
+    let consumedAutonomousTurn = false;
+    let finish!: (msg: unknown) => void;
+    const gate = new Promise((resolve) => {
+      finish = resolve;
+    });
+    const result = { type: "result", subtype: "success", session_id: "same-session", usage: zeroUsage };
+    nextMessages = [
+      {
+        type: "assistant",
+        message: { content: [{ type: "tool_use", id: "tool", name: "Monitor", input: { timeout_ms: 300000 } }] },
+      },
+      { type: "system", subtype: "task_started", tool_use_id: "tool", task_id: "a" },
+      result,
+      { type: "assistant", message: { content: [{ type: "text", text: "spurious" }] } },
+      result,
+      () => {
+        consumedAutonomousTurn = true;
+        return gate;
+      },
+    ];
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          for (const content of ["start", "queued"]) {
+            yield {
+              type: "user" as const,
+              message: { role: "user" as const, content },
+              session_id: "",
+              parent_tool_use_id: null,
+            };
+            nextMessages = [{ type: "assistant", message: { content: [{ type: "text", text: "reply" }] } }, result];
+          }
+        })(),
+      ),
+    );
+    const signals: unknown[] = [];
+    session.observeBackgroundTasks!((signal) => signals.push(signal));
+    const events = collectEvents(session.events);
+    try {
+      await waitFor(() => queryCalls.length === 2 && consumedAutonomousTurn);
+      expect(queryCalls[1]?.options.resume).toBe("same-session");
+      const preTool = (queryCalls[0]!.options.hooks as { PreToolUse: { hooks: Array<() => Promise<unknown>> }[] })
+        .PreToolUse;
+      expect(await preTool[0]!.hooks[0]!()).toEqual(terminalDeny);
+      expect(queryCalls[0]!.options.abortController).not.toBe(queryCalls[1]!.options.abortController);
+      expect(queryCloseCalls).toBe(0);
+      expect(signals).toHaveLength(1);
+    } finally {
+      finish({ type: "system", subtype: "task_notification", task_id: "a", status: "completed", summary: "ok" });
+    }
+    await waitFor(() => signals.length === 2);
+    expect(signals[1]).toMatchObject({ kind: "finished", detached: true, status: "completed", summary: "ok" });
+    const output = await events;
+    expect(findEventsByType(output, "turn.complete")).toHaveLength(2);
+    expect(findEventsByType(output, "assistant.message").map((event) => event.text)).toEqual(["reply"]);
+    expect(queryCloseCalls).toBe(1);
+    await session.close?.();
+    expect(queryCloseCalls).toBe(1);
   });
 
   it("drops the turn Claude Code starts by itself after the prompt's result and runs the next prompt", async () => {
@@ -1235,6 +2151,7 @@ describe("registered-only MCP loading", () => {
     nextMessages = [];
     queryCalls = [];
     queryCloseCalls = 0;
+    onQueryCreated = undefined;
     queryGate = null;
     releaseQueryGate = null;
   });

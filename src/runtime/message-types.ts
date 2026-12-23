@@ -232,6 +232,8 @@ export const retainedSupplement = Symbol("retainedSupplement");
 
 /** Host-only. A recovered input may run only in the generation recorded before buffering. */
 export const recoveryTarget = Symbol("recoveryTarget");
+/** Host-only. Recheck a native receipt across asynchronous start preparation. */
+export const resolveNativeWake = Symbol("resolveNativeWake");
 /** The pause reader and host snapshot clones restore this binding. Transport JSON cannot supply the symbol. */
 export const releasedInput = Symbol("releasedInput");
 export type ReleasedInput = {
@@ -272,6 +274,9 @@ export interface PromptMessage {
    * deadline passes outside the start's grace (B25 of b3b94e5). Local only, never serialized.
    */
   [recoveryTarget]?: { sessionKey: string; createdAt: number; agentId?: string; expired?: () => boolean };
+  [resolveNativeWake]?: (() => string | undefined) & {
+    proof?: import("./background-task-target.js").NativeWakeProof;
+  };
   [releasedInput]?: ReleasedInput;
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
@@ -364,13 +369,8 @@ export interface PromptMessage {
    * A wake the runtime itself sends when a native background task of the session finished or was lost
    * (`publishBackgroundWake`). No person wrote it: its turn is `background`, never `unknown`.
    */
-  _backgroundTask?: {
-    kind: "native_task_finished" | "native_task_lost";
-    taskIds: string[];
-    originSessionKey?: string;
-    originAgentId?: string;
-    originRestartEpoch?: string;
-  };
+  _backgroundTask?: import("./background-work.js").BackgroundWakeMeta;
+  _nativeWakeId?: string;
   /**
    * The wake the jobs runner sends when a detached job of the session ended (`defaultNotifySession`). No person
    * wrote it: its turn is `background`, never `unknown`.
