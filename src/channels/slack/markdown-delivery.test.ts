@@ -235,3 +235,15 @@ describe("updateSlackMarkdown", () => {
     });
   });
 });
+
+it("posts the entire inline URL once after invalid_blocks and on legacy delivery", async () => {
+  const url = "https://example.test/connect/" + "a".repeat(43);
+  const prefix = "x".repeat(3459);
+  const text = `${prefix} ${url}`;
+  const client = fakeClient();
+  client.postMessage.mockRejectedValueOnce(new SlackApiError("chat.postMessage", "invalid_blocks"));
+  await postSlackMarkdown(client as never, { channel: "C123", markdown: text });
+  await postSlackMrkdwn(client as never, { channel: "C123", text });
+  expect(client.postMessage.mock.calls[0]?.[0].blocks).toEqual([{ type: "markdown", text }]);
+  expect(client.postMessage.mock.calls.slice(1).map(([input]) => input.text)).toEqual([prefix, url, prefix, url]);
+});
