@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { collectScriptInvocations, listRepoFiles } from "./test-discovery.js";
 import { isDocsFastPathDiff } from "./docs-fast-path.js";
 import { resolve } from "node:path";
 
@@ -60,6 +61,20 @@ it("`bun run test` is exactly the union of the CI shards", () => {
   const segments = shardScripts.flatMap((name) => pkg.scripts[name]!.split(" && "));
   for (const name of shardScripts) expect(pkg.scripts[name]!.trim()).not.toBe("");
   expect(new Set(segments).size).toBe(segments.length);
+});
+
+it("keeps the recovery controls on their own shard and runs every host command once", () => {
+  const files = listRepoFiles(root);
+  const commands = (name: string) => collectScriptInvocations(name, pkg.scripts, files).map((test) => test.command);
+  const host = commands("test:runtime-host");
+  const recovery = commands("test:shard-2");
+  // Disk checks and the 13-file process containing the mutant/restored pairs. No CLI loop after them.
+  expect(recovery).toHaveLength(2);
+  expect(recovery[0]).toContain("src/runtime/disk-guard.test.ts");
+  expect(recovery[1]).toContain("src/runtime/credential-wait-dispatcher.test.ts");
+  expect(recovery).toEqual(host.slice(0, 2));
+  const all = shardScripts.flatMap(commands);
+  expect(all.filter((command) => host.includes(command)).sort()).toEqual(host.sort());
 });
 
 it("CI runs every shard exactly once", () => {
