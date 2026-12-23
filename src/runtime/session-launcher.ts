@@ -103,6 +103,8 @@ export interface StartRuntimeSessionOptions {
   safeEmit: RuntimeSafeEmit;
   /** From registration onward, even a later exception cannot prove no handoff occurred. */
   onRuntimeRegistered?(): void;
+  /** Check the other queued notices after a route lookup, before committing its claim. */
+  assertRestartNotices?(): void;
   /** Only the launcher can certify a binding refusal before invoking the provider. */
   onTargetRefusedBeforeProvider?(): void;
   deferAbandonment?(attemptId: string, reason: string): void;
@@ -301,6 +303,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     // A broker cache miss can yield after identity resolution. An attention
     // receipt still belongs to the exact parent and executor captured upstream.
     assertRecoveryTarget(prompt, sessionName, sessionIdentity.dbSessionKey);
+    if (modelBrokerPlanClaim) options.assertRestartNotices?.();
     if (isThreadAttentionPrompt(prompt)) resolveRuntimeSessionIdentity({ sessionName, prompt });
     resolvedSession = resolveRuntimeSession({
       sessionName,
