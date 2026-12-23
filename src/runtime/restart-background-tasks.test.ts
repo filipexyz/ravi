@@ -389,6 +389,23 @@ describe("giving a restart task report back needs the claim it undoes (security 
     );
   };
 
+  it.each(["expired", "replaced"] as const)(
+    "records an accepted turn after expiry only for its own generation — %s",
+    async (mode) => {
+      task("background_task.started", "t1", bootStartedAt - 60_000, sessionKey, "held", "run-1");
+      getDb()
+        .query("UPDATE sessions SET ephemeral=1, expires_at=1, created_at=created_at+? WHERE session_key=?")
+        .run(mode === "replaced" ? 1 : 0, sessionKey);
+      const deps = createStoreLostBackgroundTaskDeps(publish);
+      expect((await recover()).woken).toEqual([]);
+      expect(count(BACKGROUND_TASK_LOST_EVENT)).toBe(0);
+      for (let attempt = 0; attempt < 2; attempt++)
+        reportRestartTasks(deps, bootStartedAt, sessionKey, "main", "restart_test", sessionName, new Set());
+      expect(count(BACKGROUND_TASK_LOST_EVENT)).toBe(mode === "expired" ? 1 : 0);
+      expect(publish).not.toHaveBeenCalled();
+    },
+  );
+
   it("does not return an earlier generation's report after the same agent reuses the session key", () => {
     attribute();
     expect(count(BACKGROUND_TASK_LOST_EVENT)).toBe(1);
@@ -513,7 +530,12 @@ describe("reopening an earlier restart's report when its hold expired at a later
       eventType: BACKGROUND_TASK_LOST_EVENT,
       eventGroup: "session",
       timestamp: bootStartedAt - 1,
-      payloadJson: { taskId: "t1", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+      payloadJson: {
+        taskId: "t1",
+        sessionCreatedAt: getSession(sessionKey)!.createdAt,
+        restartEpoch: epoch,
+        reason: "reported_by_restart_turn",
+      },
     });
 
   it.each(["reopens", "decided", "current"] as const)("%s", async (mode) => {

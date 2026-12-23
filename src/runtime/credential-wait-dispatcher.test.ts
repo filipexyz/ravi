@@ -11888,6 +11888,8 @@ describe("recovery admission under contention", () => {
               isTerminalTaskSession: () => false,
               resolveSource: () => undefined,
               publish: async (_name, payload) => {
+                // As in restart-boot, bind the destination at publication.
+                payload._daemonRestartResume!.destinationAgentId = snapshot.agentId;
                 sent.push(payload);
               },
             },
@@ -11985,6 +11987,7 @@ describe("recovery admission under contention", () => {
               sessionKey: SESSION_KEY,
               mode: "pending_only",
             });
+            resume._daemonRestartResume!.destinationAgentId = "main";
             const second = liveIntake(next);
             await second.send(resume);
             expect(next.streamingSessions.get("main")).toBe(live);
@@ -12071,6 +12074,7 @@ describe("recovery admission under contention", () => {
             sessionKey: SESSION_KEY,
             mode: "pending_only",
           });
+          resume._daemonRestartResume!.destinationAgentId = "main";
           const second = liveIntake(next);
           await second.send(resume);
           expect(next.streamingSessions.get("main")).toBe(live);
@@ -12645,7 +12649,8 @@ describe("recovery admission under contention", () => {
           reason: "test",
           mode: "pending_only",
         });
-        const restored = next["prepareDaemonRestartResumePrompt"]("main", resume, null);
+        resume._daemonRestartResume!.destinationAgentId = "main";
+        const restored = next["prepareDaemonRestartResumePrompt"]("main", resume, getSessionByName("main") ?? null);
         expect(restored?.messages.map((m) => m.pendingId) ?? []).toEqual(proof === "valid" ? [notice.pendingId] : []);
         const drops = listSessionEventsForTest(SESSION_KEY).filter(
           (e) => e.eventType === "dispatch.bound_input_dropped",

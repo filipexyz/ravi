@@ -1554,7 +1554,12 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
                 eventType: "background_task.lost",
                 eventGroup: "session",
                 timestamp: pausedSibling ? s.now - 2 * 60 * 60_000 : s.now - 5_000,
-                payloadJson: { taskId: "lost", restartEpoch: "old-0", reason: "reported_by_restart_turn" },
+                payloadJson: {
+                  taskId: "lost",
+                  sessionCreatedAt: getSession(sessionKey)!.createdAt,
+                  restartEpoch: "old-0",
+                  reason: "reported_by_restart_turn",
+                },
               });
             dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
             dbRecordDaemonRestartSessionSnapshot({
@@ -1722,7 +1727,12 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               eventType: "background_task.lost",
               eventGroup: "session",
               timestamp: s.now - 2 * 60 * 60_000,
-              payloadJson: { taskId: "lost", restartEpoch: "old-0", reason: "reported_by_restart_turn" },
+              payloadJson: {
+                taskId: "lost",
+                sessionCreatedAt: getSession(sessionKey)!.createdAt,
+                restartEpoch: "old-0",
+                reason: "reported_by_restart_turn",
+              },
             });
             dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
             dbRecordDaemonRestartSessionSnapshot({
@@ -1808,7 +1818,12 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
               eventType: "background_task.lost",
               eventGroup: "session",
               timestamp: s.now - 2 * 60 * 60_000,
-              payloadJson: { taskId: "lost", restartEpoch: "old-0", reason: "reported_by_restart_turn" },
+              payloadJson: {
+                taskId: "lost",
+                sessionCreatedAt: getSession(sessionKey)!.createdAt,
+                restartEpoch: "old-0",
+                reason: "reported_by_restart_turn",
+              },
             });
             dbUpsertDaemonRestartEpoch({ restartEpoch: "new-1", reason: "manual" });
             dbRecordDaemonRestartSessionSnapshot({

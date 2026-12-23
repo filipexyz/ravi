@@ -61,6 +61,10 @@ export interface OpenBackgroundTask {
   runId: string | null;
 }
 
+function matchesTaskGeneration(task: OpenBackgroundTask, createdAt: number): boolean {
+  return task.sessionCreatedAt === null ? createdAt <= task.startedAt : createdAt === task.sessionCreatedAt;
+}
+
 export interface LostBackgroundTaskOutcome {
   /** Session names woken with a lost-task notice. */
   woken: string[];
@@ -216,8 +220,8 @@ export function reportRestartTasks(
   journalName: string,
   retained: ReadonlySet<string>,
 ) {
-  // Historical attribution survives pruning. A different live owner never
-  // inherits a previous owner's report or its authority to wake.
+  // This ACK records an already accepted turn. Expiry or pruning cannot undo
+  // acceptance. Only a new wake needs a live destination (resolveSession).
   const owner = getSession(sessionKey);
   if (!agentId || (owner && owner.agentId !== agentId)) return;
   // The turn already lost every input before this receipt: the tasks stay open for native recovery (B26).
@@ -227,7 +231,9 @@ export function reportRestartTasks(
     .listOpenTasks({ since: bootStartedAt - DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS, before: bootStartedAt, sessionKey })
     .filter(
       (task) =>
-        task.agentId === agentId && !retained.has(task.taskId) && (!owner || deps.resolveSession(task) !== null),
+        task.agentId === agentId &&
+        !retained.has(task.taskId) &&
+        (!owner || matchesTaskGeneration(task, owner.createdAt)),
     );
   if (tasks.length)
     deps.markReported({ tasks, sessionName, restartEpoch, at: deps.now(), reason: "reported_by_restart_turn" });
@@ -279,12 +285,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
       const session = getUnexpiredSession(task.sessionKey);
       if (!session?.name) return null;
       if (task.agentId && session.agentId && session.agentId !== task.agentId) return null;
-      if (
-        task.sessionCreatedAt === null
-          ? session.createdAt > task.startedAt
-          : session.createdAt !== task.sessionCreatedAt
-      )
-        return null;
+      if (!matchesTaskGeneration(task, session.createdAt)) return null;
       return session;
     },
     markReported({ tasks, sessionName, restartEpoch, at, reason = "daemon_restart" }) {
