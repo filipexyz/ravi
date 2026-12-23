@@ -1999,7 +1999,9 @@ describe("admission follows execution identity through asynchronous boundaries",
     applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
     await subscription["drainReleased"]();
     await subscription["drainReleased"]();
-    expect(starts.mock.calls.map((call) => call[1].prompt)).toEqual(["saved contact"]);
+    const { buildSessionSurfaceHint } = await import("../runtime/session-surface-hint.js");
+    const expected = `${buildSessionSurfaceHint(person)}\nsaved contact`;
+    expect(starts.mock.calls.map((call) => call[1].prompt)).toEqual([expected]);
   });
 
   it("retains an initially unverified visible wake across recovery until proof arrives", async () => {
