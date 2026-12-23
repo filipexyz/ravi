@@ -557,6 +557,17 @@ export class RuntimeSessionDispatcher {
     this.reconcileCredentialHolds(this.credentialWaiter.has(name) ? name : undefined);
   }
 
+  private beforeInitialPull(name: string, pending?: RuntimeUserMessage[]) {
+    // The timer may already have transferred a held input to the initial queue.
+    // Check that copy as well, before the generator takes any turn.
+    if (pending) {
+      for (let i = pending.length - 1; i >= 0; i--) {
+        if (this.invalidHeldWake(name, pending[i]!)) pending.splice(i, 1);
+      }
+    }
+    return this.expireBeforeTransfer(name);
+  }
+
   // A new arrival can beat the next timer, and provider preparation can cross
   // the deadline. Only inputs actually held for credentials carry this clock.
   private expireBeforeTransfer(name: string, notifiedChats?: Set<string>): undefined | (() => void) {
@@ -3546,7 +3557,7 @@ export class RuntimeSessionDispatcher {
         instanceId: this.options.instanceId,
         streamingSessions: this.streamingSessions,
         stashedMessages: this.stashedMessages,
-        beforeStashPull: () => this.expireBeforeTransfer(sessionName),
+        beforeStashPull: (pending) => this.beforeInitialPull(sessionName, pending),
         holdPausedRecovery: (key) => this.holdPausedRecovery(sessionName, prompt, key),
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,

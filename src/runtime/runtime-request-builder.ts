@@ -341,7 +341,7 @@ export interface RuntimeStartRequestBuildOptions {
   approvalSource?: RuntimeMessageTarget;
   streamingSession: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
-  beforeStashPull?: () => undefined | (() => void);
+  beforeStashPull?: (pending?: RuntimeUserMessage[]) => undefined | (() => void);
   restartNotices?: RuntimeRestartNotices;
   defaultRuntimeProviderId: RuntimeProviderId;
   crashRecovery: RuntimeCrashRecoveryCoordinator;

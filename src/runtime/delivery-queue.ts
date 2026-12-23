@@ -1143,7 +1143,7 @@ export interface RuntimeMessageGeneratorOptions {
   sessionName: string;
   session: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
-  beforeStashPull?: () => undefined | (() => void);
+  beforeStashPull?: (pending?: RuntimeUserMessage[]) => undefined | (() => void);
   /** Notices of restarts that cut a turn, waiting for the first delivered turn of the cut surface. */
   restartNotices?: RuntimeRestartNotices;
   capacityRetryRuntime?: {
@@ -1547,7 +1547,7 @@ export async function* createRuntimeMessageGenerator({
   transformTurnPrompt,
   traceTurnStart,
 }: RuntimeMessageGeneratorOptions): AsyncGenerator<RuntimePromptMessage> {
-  const drained = beforeStashPull?.();
+  const drained = beforeStashPull?.(session.pendingMessages);
   session.stashPulled = true;
   const stashed = stashedMessages.get(sessionName);
   if (stashed && stashed.length > 0) {

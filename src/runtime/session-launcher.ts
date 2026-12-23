@@ -97,7 +97,7 @@ export interface StartRuntimeSessionOptions {
   instanceId: string;
   streamingSessions: Map<string, RuntimeHostStreamingSession>;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
-  beforeStashPull?: () => undefined | (() => void);
+  beforeStashPull?: (pending?: RuntimeUserMessage[]) => undefined | (() => void);
   /** Notices of restarts that cut a turn; the new runtime's generator delivers and consumes them. */
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;

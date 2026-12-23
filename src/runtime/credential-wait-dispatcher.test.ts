@@ -3976,7 +3976,7 @@ async function drainGenerator(
   sessionName: string,
   session: RuntimeHostStreamingSession,
   stashedMessages: launcher.StartRuntimeSessionOptions["stashedMessages"],
-  beforeStashPull?: () => undefined | (() => void),
+  beforeStashPull?: (pending?: RuntimeUserMessage[]) => undefined | (() => void),
   ids?: string[],
 ) {
   let left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
@@ -3985,7 +3985,7 @@ async function drainGenerator(
     session,
     stashedMessages,
     beforeStashPull: () => {
-      const drained = beforeStashPull?.();
+      const drained = beforeStashPull?.(session.pendingMessages);
       left = session.pendingMessages.length + (stashedMessages.get(sessionName)?.length ?? 0);
       return drained;
     },
@@ -3998,6 +3998,8 @@ async function drainGenerator(
       turns.push(result.value.message.content);
       ids?.push(...session.currentTurnPendingIds);
       left -= session.currentTurnPendingIds.length;
+      // The host ends generation before releasing the next after_response input.
+      session.turnActive = false;
       session.onTurnComplete?.();
     }
     return turns.join("\n");
@@ -8062,7 +8064,7 @@ describe("recovery admission under contention", () => {
     }
   }
 
-  for (const order of ["timer", "generator"] as const) {
+  for (const order of ["timer", "generator", "between"] as const) {
     for (const links of ["open", "first", "second", "both"] as const) {
       it(`B6 occupied queue — ${order} first — ${links}`, async () => {
         const credential = exhaustedClaudeCredential();
@@ -8082,6 +8084,8 @@ describe("recovery admission under contention", () => {
           await publish("pair-M");
           expect(live.pendingMessages).toHaveLength(1);
           const last = live.pendingMessages[0]!.pendingId!;
+          // A child can close after the timer handed work to the live queue but before its first pull.
+          if (order === "between") expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
           if (links === "first" || links === "both") close("pair-A");
           if (links === "second" || links === "both") close("pair-B");
           if (order === "timer") expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
@@ -10800,7 +10804,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "arrival-expiry",
         "session-dispatcher",
-        "beforeStashPull: () => this.expireBeforeTransfer(sessionName),",
+        "beforeStashPull: (pending) => this.beforeInitialPull(sessionName, pending),",
         "",
         "arrival beats credential timer — offset 0 ms",
         "toEqual",
@@ -11253,7 +11257,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));
       const copy = (name: string, text: string) => {
         const linked = text.replace(
-          /(from |import\(|import |mock\.module\()"(\.\.?\/[^"]+)"/g,
+          /(from |import\(\s*|import |mock\.module\()"(\.\.?\/[^"]+)"/g,
           (_match, prefix, path) => {
             const absolute = join(baseDir(name), path);
             if (absolute === join(baseDir(source), source + ".js"))
