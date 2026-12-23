@@ -72,6 +72,7 @@ export interface LostBackgroundTaskOutcome {
 }
 
 export interface LostBackgroundTaskDeps {
+  retryPendingReturns?(): void;
   /** Open tasks whose start is in `[since, before)`. */
   listOpenTasks(input: { since: number; before: number; sessionKey?: string }): OpenBackgroundTask[];
   /** The live session name for a key; null when the session is gone or owned by another agent. */
@@ -122,6 +123,7 @@ export async function recoverLostBackgroundTasks(
 ): Promise<LostBackgroundTaskOutcome> {
   const outcome: LostBackgroundTaskOutcome = { woken: [], skipped: [] };
   const windowMs = input.windowMs ?? DEFAULT_RUNTIME_BACKGROUND_TASK_TTL_MS;
+  deps.retryPendingReturns?.();
   const tasks = deps.listOpenTasks({ since: input.bootStartedAt - windowMs, before: input.bootStartedAt });
   // A task may have aged out of this boot's query while waiting for an earlier
   // notice. Only include starts eligible at the original cutoff, once per ID.
@@ -243,6 +245,7 @@ export function reportRestartTasks(
 export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublisher): LostBackgroundTaskDeps {
   return {
     now: Date.now,
+    retryPendingReturns,
     publish,
     listOpenTasks({ since, before, sessionKey }) {
       const rows = getDb()
@@ -393,47 +396,81 @@ export function takeRestartTaskReport(input: {
   })();
 }
 
-/**
- * Undo a claim whose wake was refused on every attempt before any send: drop the
- * release marker and the restart turn's report of these tasks, so the next boot's
- * native recovery (or a redelivered envelope) wakes the session for them.
- */
-export function returnRestartTaskReport(input: {
-  sessionKey: string;
-  restartEpoch: string;
-  taskIds: string[];
-}): boolean {
+type RestartClaim = { sessionKey: string; restartEpoch: string; taskIds: string[] };
+
+// A released marker alone is never evidence of failed delivery. Only the owner
+// returning the exact unadmitted claim can schedule a retry.
+export function returnRestartTaskReport(input: RestartClaim): boolean {
+  try {
+    return settleRestartClaim(input, "return");
+  } catch (error) {
+    log.error("Could not return restart report immediately", { sessionKey: input.sessionKey, error });
+    // A failed delete rolled back both the loss and the marker. Recheck the
+    // claim in a fresh transaction. If this write also fails, retain custody.
+    return settleRestartClaim(input, "defer");
+  }
+}
+
+export function markRestartTaskReportDelivered(input: RestartClaim): boolean {
+  return settleRestartClaim(input, "deliver");
+}
+
+function retryPendingReturns(): void {
+  const rows = getDb()
+    .prepare("SELECT session_key, payload_json FROM session_events WHERE event_type = ? AND status = 'return_pending'")
+    .all(RESTART_TASK_REPORT_RELEASED_EVENT) as Array<{ session_key: string; payload_json: string }>;
+  for (const row of rows) {
+    try {
+      const { restartEpoch, taskIds } = JSON.parse(row.payload_json);
+      if (typeof restartEpoch !== "string" || !Array.isArray(taskIds) || !taskIds.every((id) => typeof id === "string"))
+        continue;
+      settleRestartClaim({ sessionKey: row.session_key, restartEpoch, taskIds }, "retry");
+    } catch (error) {
+      // The marker remains pending. Other owners can still recover this boot.
+      log.error("Could not retry pending restart report return", { sessionKey: row.session_key, error });
+    }
+  }
+}
+
+function settleRestartClaim(input: RestartClaim, action: "return" | "retry" | "deliver" | "defer"): boolean {
   const db = getDb();
   return db.transaction(() => {
-    // Only a claim this key actually made for this epoch, with exactly these tasks, is undone. The task IDs and
-    // the origin come from the wake, so they must match the persisted release marker before anything is deleted.
+    // A delivered marker is final. An intervening admission also cancels a
+    // deferred return, and a boot retry cannot release a fresh claim.
     const markers = db
       .prepare(
-        `SELECT json_extract(payload_json, '$.taskIds') AS task_ids FROM session_events
-          WHERE session_key = ? AND event_type = ? AND status = 'released'
+        `SELECT id, status, json_extract(payload_json, '$.taskIds') AS task_ids FROM session_events
+          WHERE session_key = ? AND event_type = ? AND status IN ('released', 'return_pending')
             AND json_extract(payload_json, '$.restartEpoch') = ?`,
       )
       .all(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch) as Array<{
+      id: number;
+      status: string;
       task_ids: string | null;
     }>;
     const wanted = [...new Set(input.taskIds)].sort();
-    const claimed = markers.some((marker) => {
+    const match = markers.find((marker) => {
+      if (action === "retry" && marker.status !== "return_pending") return false;
       let ids: unknown;
       try {
         ids = JSON.parse(marker.task_ids ?? "null");
       } catch {
-        // no-cause: An unreadable release marker proves no claim of these tasks, so nothing is undone.
+        // no-cause: An unreadable release marker proves no claim of these tasks.
         return false;
       }
       if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return false;
       const own = [...new Set(ids as string[])].sort();
       return own.length === wanted.length && own.every((id, index) => id === wanted[index]);
     });
-    if (!claimed) return false;
-    db.prepare(
-      `DELETE FROM session_events WHERE session_key = ? AND event_type = ?
-         AND json_extract(payload_json, '$.restartEpoch') = ?`,
-    ).run(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch);
+    if (!match) return false;
+    if (action === "deliver" || action === "defer") {
+      const status = action === "deliver" ? "delivered" : "return_pending";
+      if (db.prepare("UPDATE session_events SET status = ? WHERE id = ?").run(status, match.id).changes !== 1)
+        throw new Error("Restart report status not recorded");
+      return true;
+    }
+    if (db.prepare("DELETE FROM session_events WHERE id = ?").run(match.id).changes !== 1)
+      throw new Error("Restart report claim not removed");
     const remove = db.prepare(
       `DELETE FROM session_events WHERE session_key = ? AND event_type = ?
          AND json_extract(payload_json, '$.restartEpoch') = ?
@@ -471,48 +508,5 @@ export function reopenRestartReports(input: {
         .run(input.sessionKey, BACKGROUND_TASK_LOST_EVENT, restartEpoch).changes;
     }
     return reopened;
-  })();
-}
-
-/**
- * The wake that carried a claimed report was delivered: the claim stays as the epoch's decision, but can no longer
- * be given back. A later copy of the same wake (a forged one, or a redelivery after a rename) then undoes nothing
- * (security N1).
- */
-export function markRestartTaskReportDelivered(input: {
-  sessionKey: string;
-  restartEpoch: string;
-  taskIds: string[];
-}): boolean {
-  // Only the claim of exactly these tasks is marked, with the same rule as `returnRestartTaskReport`: a wake that
-  // names other tasks (or none) leaves the claim returnable (security N1, c60927a).
-  const db = getDb();
-  return db.transaction(() => {
-    const markers = db
-      .prepare(
-        `SELECT id, json_extract(payload_json, '$.taskIds') AS task_ids FROM session_events
-          WHERE session_key = ? AND event_type = ? AND status = 'released'
-            AND json_extract(payload_json, '$.restartEpoch') = ?`,
-      )
-      .all(input.sessionKey, RESTART_TASK_REPORT_RELEASED_EVENT, input.restartEpoch) as Array<{
-      id: number;
-      task_ids: string | null;
-    }>;
-    const wanted = [...new Set(input.taskIds)].sort();
-    const match = markers.find((marker) => {
-      let ids: unknown;
-      try {
-        ids = JSON.parse(marker.task_ids ?? "null");
-      } catch {
-        // no-cause: An unreadable release marker is not the claim of these tasks, so it stays as it is.
-        return false;
-      }
-      if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return false;
-      const own = [...new Set(ids as string[])].sort();
-      return own.length === wanted.length && own.every((id, index) => id === wanted[index]);
-    });
-    if (!match) return false;
-    db.prepare(`UPDATE session_events SET status = 'delivered' WHERE id = ?`).run(match.id);
-    return true;
   })();
 }

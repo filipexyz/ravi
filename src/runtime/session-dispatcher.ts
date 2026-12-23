@@ -1398,19 +1398,15 @@ export class RuntimeSessionDispatcher {
 
   private giveBackRestartReport(sessionName: string, wake: NonNullable<RuntimeLaunchPrompt["_backgroundTask"]>): void {
     if (!wake.originSessionKey || !wake.originRestartEpoch) return;
-    try {
-      // The origin and task IDs come from the wake: only a matching persisted claim is undone.
-      if (
-        !returnRestartTaskReport({
-          sessionKey: wake.originSessionKey,
-          restartEpoch: wake.originRestartEpoch,
-          taskIds: wake.taskIds,
-        })
-      )
-        log.warn("No matching restart claim to give back for a refused report", { sessionName });
-    } catch (error) {
-      log.error("Could not give a refused restart task report back", { sessionName, error });
-    }
+    // A storage failure with no durable retry must abort the queue filter.
+    if (
+      !returnRestartTaskReport({
+        sessionKey: wake.originSessionKey,
+        restartEpoch: wake.originRestartEpoch,
+        taskIds: wake.taskIds,
+      })
+    )
+      log.warn("No matching restart claim to give back for a refused report", { sessionName });
   }
 
   /**
@@ -1871,8 +1867,13 @@ export class RuntimeSessionDispatcher {
       const owner = currentQueueOwner(sessionName);
       for (const message of messages) {
         // Shutdown can see the reassignment before another arrival or queue pull.
-        if (message.launchPrompt?._backgroundTask?.originSessionKey && this.invalidHeldWake(sessionName, message))
+        try {
+          if (message.launchPrompt?._backgroundTask?.originSessionKey && this.invalidHeldWake(sessionName, message))
+            continue;
+        } catch (error) {
+          retentionFailures.push(error);
           continue;
+        }
         let named = sessionName;
         if (!matchesRestoredOwner(message, owner)) {
           const target = message.restoredFor!;

@@ -9779,6 +9779,76 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
   }
 
   for (const route of ["arrival", "snapshot"] as const) {
+    it.each(["marker", "loss", "bothWrites"] as const)(
+      `B29 retries a failed report return after ACK on ${route} — %s`,
+      async (fault) => {
+        await withTaskSession("ravi-report-write-", async ({ sessionName }) => {
+          const sessionKey = `agent:main:test:${sessionName}`;
+          const restartEpoch = "held-report";
+          const report = acceptedReport(sessionKey, sessionName, restartEpoch);
+          const wires: Record<string, unknown>[] = [];
+          const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+            backgroundWakeRetryDelaysMs: [],
+            publishBackgroundWake: async (_name, data) => {
+              wires.push(data);
+            },
+          });
+          await dispatcher["releaseDroppedRestart"](sessionName, { restartEpoch, sessionKey });
+          dispatcher.pendingStartSessions.add(sessionName);
+          expect(await consumeReportWire(dispatcher, sessionName, wires[0]!)).toBe(1);
+          dispatcher.pendingStartSessions.delete(sessionName);
+          expect(readReportReceipt(wires[0]!._nativeWakeId)).toBeUndefined();
+          const held = dispatcher.stashedMessages.get(sessionName);
+          expect(held).toHaveLength(1);
+          const db = getDb();
+          db.query("UPDATE sessions SET agent_id='other' WHERE session_key=?").run(sessionKey);
+          dbUpsertDaemonRestartEpoch({ restartEpoch: "later", reason: "test", createdAt: Date.now() });
+          const drop = () => {
+            if (route === "arrival") dispatcher["reconcileBeforeArrival"](sessionName);
+            else dispatcher.recordDaemonRestartSnapshot({ restartEpoch: "later", reason: "test" });
+          };
+          const publish = mock(async () => {});
+          const boot = (epoch: string) =>
+            recoverLostBackgroundTasks(
+              { restartEpoch: epoch, bootStartedAt: Date.now() + 1, reason: "test" },
+              createStoreLostBackgroundTaskDeps(publish),
+            );
+          const event = fault === "marker" ? "background_task.restart_report_released" : "background_task.lost";
+          db.exec(`CREATE TEMP TRIGGER fail_return BEFORE DELETE ON session_events WHEN OLD.event_type='${event}'
+            BEGIN SELECT RAISE(ABORT, 'fixture delete refused'); END`);
+          try {
+            if (fault === "bothWrites") {
+              db.exec(`CREATE TEMP TRIGGER fail_defer BEFORE UPDATE ON session_events WHEN NEW.status='return_pending'
+                BEGIN SELECT RAISE(ABORT, 'fixture defer refused'); END`);
+              expect(drop).toThrow();
+              expect(dispatcher.stashedMessages.get(sessionName)).toBe(held);
+              expect(held).toHaveLength(1);
+              expect(report()).toEqual({ claims: ["released"], lost: 1, open: [] });
+              db.exec("DROP TRIGGER fail_defer");
+            }
+            drop();
+            if (route === "arrival") expect(dispatcher.stashedMessages.has(sessionName)).toBeFalse();
+            else expect(dbGetDaemonRestartPendingMessages("later", sessionKey)).toHaveLength(0);
+            expect(report()).toEqual({ claims: ["return_pending"], lost: 1, open: [] });
+            expect(await consumeReportWire(dispatcher, sessionName, wires[0]!)).toBe(0);
+            // Only the original owner is eligible. A second failed write must leave the obligation intact.
+            db.query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(sessionKey);
+            expect((await boot("blocked")).woken).toEqual([]);
+            expect(report()).toEqual({ claims: ["return_pending"], lost: 1, open: [] });
+          } finally {
+            db.exec("DROP TRIGGER IF EXISTS fail_return; DROP TRIGGER IF EXISTS fail_defer");
+          }
+          expect((await boot("retry")).woken).toEqual([sessionName]);
+          expect(report()).toEqual({ claims: [], lost: 0, open: [] });
+          expect((await boot("again")).woken).toEqual([]);
+          expect(publish).toHaveBeenCalledTimes(1);
+          expect(wires).toHaveLength(1);
+        });
+      },
+    );
+  }
+
+  for (const route of ["arrival", "snapshot"] as const) {
     it.each(["generation", "agent"] as const)(
       `B29 returns the held report before reassignment on ${route} — %s`,
       async (change) => {

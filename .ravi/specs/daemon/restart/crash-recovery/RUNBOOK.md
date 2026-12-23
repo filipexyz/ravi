@@ -73,6 +73,8 @@ Inspect and dry-run must never create a claim.
 
 Compare the original task start, the restart ACK and the queue admission separately. A report without a session generation cannot be returned by matching its loss time. A consumed receipt can still have a released claim while its notice waits for admission. Check for a changed binding or session expiry before the queue took the notice. A returned claim makes the original start eligible for normal recovery under its own identity. Check each attempt separately. A failed owner read after reservation or a failed outbox insert precedes transport. Neither rules out an earlier send. Never replay a delivered claim.
 
+A `return_pending` release marker means the original deletion rolled back. The next native recovery pass retries the exact return before looking for open starts. Check the original key, epoch, task IDs and current generation. A second failure keeps the marker. If even the pending write fails, the queue filter fails or shutdown reports a retention error. Restore storage before retrying. A process exit with no successful write can still lose the in-memory copy. Do not manually release ordinary or delivered claims.
+
 ## Development Validation
 
 ```bash

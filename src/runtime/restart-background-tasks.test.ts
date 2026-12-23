@@ -475,6 +475,40 @@ describe("giving a restart task report back needs the claim it undoes (security 
     ).toEqual([]);
   });
 
+  it.each(["released", "return_pending", "delivered"] as const)(
+    "B29 retries only an exact pending return and respects intervening admission — %s",
+    async (state) => {
+      attribute();
+      const claim = { sessionKey, restartEpoch: "restart_test", taskIds: ["t1"] };
+      expect(
+        takeRestartTaskReport({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          restartEpoch: claim.restartEpoch,
+          at: bootStartedAt,
+        }),
+      ).toHaveLength(1);
+      getDb().exec(`CREATE TEMP TRIGGER block_loss BEFORE DELETE ON session_events WHEN OLD.event_type='background_task.lost'
+        BEGIN SELECT RAISE(ABORT, 'fixture loss retained'); END`);
+      try {
+        expect(returnRestartTaskReport({ ...claim, taskIds: ["t2"] })).toBeFalse();
+        if (state !== "released") {
+          expect(returnRestartTaskReport(claim)).toBeTrue();
+          expect(markRestartTaskReportDelivered({ ...claim, taskIds: ["t2"] })).toBeFalse();
+          if (state === "delivered") expect(markRestartTaskReportDelivered(claim)).toBeTrue();
+        }
+      } finally {
+        getDb().exec("DROP TRIGGER block_loss");
+      }
+      const retry = state === "return_pending";
+      expect((await recover()).woken).toEqual(retry ? [sessionName] : []);
+      expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(retry ? 0 : 1);
+      expect((await recover()).woken).toEqual([]);
+      expect(publish).toHaveBeenCalledTimes(retry ? 1 : 0);
+    },
+  );
+
   it.each([
     "forged",
     "otherTasks",
