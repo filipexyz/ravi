@@ -8250,6 +8250,9 @@ describe("recovery admission under contention", () => {
         dispatcher.stashedMessages.delete("main");
         dispatcher.credentialWaiter.cancel("main");
         const original = queue.map((m) => m.pendingId!);
+        // Compatible notices already present at selection form a single turn.
+        // Only the queued case adds siblings after the first handoff.
+        const later = phase === "queued" ? queue.splice(1) : [];
         const live = generatorSession(SESSION_KEY, queue);
         const prepared: string[] = [];
         const cancelled: string[] = [];
@@ -8259,7 +8262,7 @@ describe("recovery admission under contention", () => {
           stashedMessages: dispatcher.stashedMessages,
           traceTurnStart: async ({ deliverableMessages }) => {
             prepared.push(...deliverableMessages.map((m) => m.pendingId!));
-            if (phase === "preparing" && prepared.length === 1) {
+            if (phase === "preparing" && prepared.length === original.length) {
               close("pair-A");
               live.currentCrashRecoveryAttemptId = "preparing-a";
             }
@@ -8273,16 +8276,23 @@ describe("recovery admission under contention", () => {
           (_, i) => !((phase === "preparing" && i === 0) || (phase === "queued" && i === 1)),
         );
         try {
-          for (const id of expected) {
+          const batches = phase === "queued" ? [expected.slice(0, 1), expected.slice(1)] : [expected];
+          for (const batch of batches) {
             const result = await generator.next();
-            expect(live.currentTurnPendingIds).toEqual([id]);
-            expect(result.value.message.content).toContain(["pair-A", "pair-B", "pair-R"][original.indexOf(id)]!);
+            expect(live.currentTurnPendingIds).toEqual(batch);
+            const marks = batch.map((id) => ["pair-A", "pair-B", "pair-R"][original.indexOf(id)]!);
+            expect([...(result.value.message.content.match(/pair-[ABR]/g) ?? [])]).toEqual(marks);
             acknowledgeRestartHandoffs(live);
-            if (phase === "queued" && id === original[0]) close("pair-B");
+            if (later.length) {
+              live.pendingMessages.push(...later.splice(0));
+              close("pair-B");
+            }
             live.turnActive = false;
             live.onTurnComplete?.();
           }
-          expect(prepared).toEqual(phase === "queued" ? expected : original);
+          // The interrupted preparation contained all three. Its replacement
+          // contains just B and R. A late invalid sibling never enters preparation.
+          expect(prepared).toEqual(phase === "preparing" ? [...original, ...expected] : expected);
           expect(cancelled).toEqual(phase === "preparing" ? ["preparing-a", "native_wake_invalidated"] : []);
           const drops = listSessionEventsForTest(SESSION_KEY).filter(
             (e) => e.eventType === "dispatch.bound_input_dropped",
