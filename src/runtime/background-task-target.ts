@@ -93,7 +93,8 @@ export function boundTaskPublisher(
       );
     } catch (cause) {
       // This attempt never reached the transport. An earlier attempt can still be uncertain.
-      throw Object.assign(new Error("Could not prepare background task wake", { cause }), { mayHaveRun: false });
+      const message = cause instanceof Error ? cause.message : "Could not prepare background task wake";
+      throw Object.assign(new Error(message, { cause }), { mayHaveRun: false });
     }
     await publish(destination, notice(frozen.id), options);
   };
