@@ -81,6 +81,8 @@
 
 ## Background Tasks Across Restarts
 
+- Check that both deadline messages carry an escaped task ID on a single JSON line. Fire the deadline timer after a terminal patch and let the grace period expire during an active turn. Expect one outcome and no duplicate from a later notification. Check an unbound notice at intake and on readmission without dispatching its text.
+
 - `native-task-watch.test.ts` checks that capacity loss wakes only the current owner once and that confirmed outcomes win. `background-work.test.ts` checks a single JSON data line across NEL and Unicode line separators. Mutation expectations describe the assertions. Only report a mutation as executed with an actual failing run.
 - `native-task-watch.test.ts` checks 600 s and 300 s declarations, duplicate starts, a terminal patch racing the deadline, silence, late completion, overlapping tasks, replaced handles and equal ids in different sessions. Removing the pending identity check, clearing on silence, or dropping the parent notice must fail.
 - In `restart-background-tasks.test.ts`, a reused task id stays open after an earlier finish or loss in the same millisecond. A later finish or loss in that millisecond closes it. Check individual, batch, first boot and repeat boot. Either timestamp-only comparison must fail. A delayed terminal for an older run must leave only its replacement open, and boot must report the replacement once. Run the blocked-wait reconciler before and at the six-hour failure threshold. Expect one reminder for a recent open task, none for a terminal or expired task. The reminder clock does not extend task lifetime. A real thread binding rejects both the queued parent receipt and its retry after closure.

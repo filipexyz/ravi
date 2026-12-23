@@ -503,9 +503,8 @@ export class RuntimePromptSubscription {
   ): Promise<"accepted" | "superseded"> {
     if (!saved._backgroundTask && saved._nativeWakeId === undefined) return this.admitAndRun(name, saved, run);
     const id = saved._nativeWakeId;
-    if (!id) return "superseded";
     const wake = readNativeWake(id);
-    if (!wake) return "superseded";
+    if (!id || !wake) return "superseded";
     if (wake.name !== name) throw new RecoveryTargetChanged();
     const manual = manualRetainedItem(receipt);
     const guard = nativeWakeGuard(id, runtimeStartReceiptKey(id, wake.prompt, id), manual);

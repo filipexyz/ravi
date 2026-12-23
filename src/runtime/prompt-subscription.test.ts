@@ -539,6 +539,18 @@ describe("RuntimePromptSubscription", () => {
     expect(h.delivered).toEqual([]);
   });
 
+  it("acknowledges an unbound legacy native notice without dispatching its text", async () => {
+    const msg = makePromptMessage("ravi.session.main.prompt", {
+      prompt: "unbound notice",
+      _backgroundTask: { kind: "native_task_finished", taskIds: ["old"] },
+    });
+    consumedMessages.push(msg);
+    const handle = mock(async () => {});
+    subscriptionForLease(() => true, handle).subscribe();
+    await waitUntil(() => msg.ack.mock.calls.length === 1);
+    expect(handle).not.toHaveBeenCalled();
+  });
+
   it("discards a legacy saved native notice without a receipt", async () => {
     const h = await retainParentWake();
     const saved = readNativeWake(h.id)!.prompt;

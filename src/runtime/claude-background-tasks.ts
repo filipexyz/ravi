@@ -7,6 +7,7 @@ import type { RuntimeEvent } from "./types.js";
 
 /** One query owns exactly the tasks it saw start. Never adopt a replay on resume. */
 export class ClaudeBackgroundTasks {
+  private readonly launchTools = new Map<string, string>();
   private readonly timeouts = new Map<string, number>();
   private readonly open = new Map<string, NativeBackgroundTask>();
   private readonly latest = new Map<string, { runId?: string; toolUseId?: string; resumed: boolean }>();
@@ -24,9 +25,38 @@ export class ClaudeBackgroundTasks {
     return this.open.size > 0;
   }
 
+  // A terminal patch is sufficient to release the turn. Its richer outcome
+  // can still arrive on the read-only tail. Unknown task types stay in front.
+  get needsForeground(): boolean {
+    for (const task of this.open.values()) {
+      if (this.patches.has(task.taskId)) continue;
+      if (task.taskType === "local_bash" || task.taskType === "monitor") continue;
+      const tool = task.toolUseId && this.launchTools.get(task.toolUseId);
+      if (!task.taskType && (tool === "Monitor" || tool === "Bash")) continue;
+      return true;
+    }
+    return false;
+  }
+
+  activeAgent(id?: string): boolean {
+    if (!id || this.patches.has(id)) return false;
+    const task = this.open.get(id);
+    return (
+      task?.taskType === "local_agent" ||
+      Boolean(task && !task.taskType && task.toolUseId && this.launchTools.get(task.toolUseId) === "Agent")
+    );
+  }
+
+  belongsToForeground(event: RuntimeEvent): boolean {
+    if (event.type !== "provider.raw" || event.rawEvent.subtype !== "task_started") return true;
+    const parent = event.rawEvent.parent_task_id;
+    return typeof parent === "string" && this.activeAgent(parent);
+  }
+
   observe(event: RuntimeEvent, detached: boolean, now = Date.now()): void {
     if (!detached && event.type === "tool.started") {
       const { id, name, input } = event.toolUse;
+      if (name === "Bash" || name === "Monitor" || name === "Agent") this.launchTools.set(id, name);
       const args = input as Record<string, unknown> | undefined;
       const timeout =
         name === "Monitor"
@@ -99,7 +129,9 @@ export class ClaudeBackgroundTasks {
       // Prefer the rich notification. A terminal patch is itself proof even if
       // the notification never arrives. A missing level snapshot is not.
       this.emit({ kind: "settling", task, status });
-      const timer = setTimeout(() => this.finish(task, status, detached), 250);
+      // No rich notification reached the live turn. Enqueue the fallback
+      // after the response even when the parent is still active.
+      const timer = setTimeout(() => this.finish(task, status, true), 250);
       timer.unref?.();
       this.patches.set(taskId, { timer, status, detached });
     }

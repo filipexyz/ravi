@@ -8535,136 +8535,183 @@ describe("recovery admission under contention", () => {
 
   for (const capacity of ["immediate", "deferred"]) {
     for (const order of ["RA", "AR", "A"]) {
-      it(`B7 provider restart — replan ${capacity} — ${order}`, async () => {
-        const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
-        const broker = await import("./model-broker.js");
-        const registry = await import("./model-broker-registry.js");
-        const priorRuntime = process.env.RAVI_RUNTIME_ID;
-        const brokerId = "restart-test";
-        const turnId = "restart_turn";
-        const { publish, close } = await nativePublisher(dispatcher);
-        let plans = 0;
-        const refused = mock(async () => ({ recorded: true as const, nextAction: "retain" as const }));
-        registry.registerModelBroker(brokerId, () => ({
-          id: brokerId,
-          reportAttempt: refused,
-          async resolveRoute(input) {
-            plans++;
-            if (plans === 2) {
-              await Promise.resolve();
-              expect(dispatcher.streamingSessions.has("main")).toBeFalse();
-              expect(dispatcher.startReservations.has("main")).toBeTrue();
-              close("pair-A");
-            }
-            return {
-              version: 1,
-              brokerId,
-              leaseId: "lease_" + plans,
-              attemptId: "attempt_" + plans,
-              turnId: input.turnId,
-              runtimeId: input.runtimeId,
-              runtimeProvider: "pi",
-              model: "openai/gpt-test",
-              routeRevision: "route_a",
-              compatibilityRevision: "compat_a",
-              expiresAt: Date.now() + 60_000,
-              transport: {
-                scheme: "local-http-forwarder-v1",
-                protocol: "openai-completions",
-                origin: "http://127.0.0.1:43123",
-                path: "/v1/chat/completions",
-                publicHeaders: {},
-              },
-            };
-          },
-        }));
-        try {
-          const send = (token: string) => publish("pair-" + token, token === "A");
-          dispatcher.pendingStartSessions.add("main");
-          await send(order[0]!);
-          dispatcher.pendingStartSessions.delete("main");
-          const recovery = dispatcher as unknown as { waitForTransportRestartBackoff(ms: number): Promise<void> };
-          let original: RuntimeUserMessage[] = [];
-          spyOn(recovery, "waitForTransportRestartBackoff").mockImplementation(async () => {
-            if (order[1]) await send(order[1]);
-            original = [...dispatcher.stashedMessages.get("main")!];
-            expect(original).toHaveLength(order.length);
-            process.env.RAVI_RUNTIME_ID = "runtime_test";
-            spyOn(broker, "resolveRequiredRuntimeModelBrokerSelection").mockReturnValue({
-              brokerId,
-              profileRef: "test",
-              required: true,
-            });
-            const plan = await modelBrokerPlanning.planRuntimeModelBrokerRoute({
-              agent: { id: "main" },
-              sessionKey: SESSION_KEY,
-              turnId,
-            });
-            // Move the cached route inside the minimum remaining lifetime before claim.
-            plan!.lease.expiresAt = Date.now() + 29_000;
-            original.at(-1)!.launchPrompt!._modelBrokerTurnId = turnId;
-            if (capacity === "deferred") dispatcher.startReservations.add("busy");
+      for (const scenario of ["replan", "feedback rejected", "resolution error"] as const) {
+        const generic = scenario === "resolution error";
+        if (generic && order !== "AR") continue;
+        it(`B7 provider restart — ${scenario} ${capacity} — ${order}`, async () => {
+          const { RecoveryTargetChanged } = await import("./start-admission.js");
+          const resolutionError = new Error("ordinary resolution error");
+          const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+          const broker = await import("./model-broker.js");
+          const registry = await import("./model-broker-registry.js");
+          const priorRuntime = process.env.RAVI_RUNTIME_ID;
+          const brokerId = "restart-test";
+          const turnId = "restart_turn";
+          const { publish, close } = await nativePublisher(dispatcher);
+          let plans = 0;
+          const refused = mock(async () => {
+            if (scenario !== "replan") throw new Error("feedback unavailable (503)");
+            return { recorded: true as const, nextAction: "retain" as const };
           });
-          const ids: string[] = [];
-          const texts: string[] = [];
-          const realLaunch = launcher.startRuntimeSession;
-          const prepare = spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async () => {
-            throw new Error("Unexpected provider preparation");
-          });
-          let first = true;
-          const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
-            if (first) {
-              first = false;
-              return realLaunch(options);
-            }
-            expect(options.prompt.prompt).not.toContain("pair-A");
-            options.onRuntimeRegistered?.();
-            const body = await drainGenerator(
-              "main",
-              generatorSession(SESSION_KEY, []),
-              dispatcher.stashedMessages,
-              options.beforeStashPull,
-              ids,
+          registry.registerModelBroker(brokerId, () => ({
+            id: brokerId,
+            reportAttempt: refused,
+            async resolveRoute(input) {
+              plans++;
+              if (plans === 2) {
+                await Promise.resolve();
+                expect(dispatcher.streamingSessions.has("main")).toBeFalse();
+                expect(dispatcher.startReservations.has("main")).toBeTrue();
+                if (!generic) close("pair-A");
+              }
+              return {
+                version: 1,
+                brokerId,
+                leaseId: "lease_" + plans,
+                attemptId: "attempt_" + plans,
+                turnId: input.turnId,
+                runtimeId: input.runtimeId,
+                runtimeProvider: "pi",
+                model: "openai/gpt-test",
+                routeRevision: "route_a",
+                compatibilityRevision: "compat_a",
+                expiresAt: Date.now() + 60_000,
+                transport: {
+                  scheme: "local-http-forwarder-v1",
+                  protocol: "openai-completions",
+                  origin: "http://127.0.0.1:43123",
+                  path: "/v1/chat/completions",
+                  publicHeaders: {},
+                },
+              };
+            },
+          }));
+          try {
+            const send = (token: string) => publish("pair-" + token, token === "A");
+            dispatcher.pendingStartSessions.add("main");
+            await send(order[0]!);
+            dispatcher.pendingStartSessions.delete("main");
+            const recovery = dispatcher as unknown as { waitForTransportRestartBackoff(ms: number): Promise<void> };
+            let original: RuntimeUserMessage[] = [];
+            spyOn(recovery, "waitForTransportRestartBackoff").mockImplementation(async () => {
+              if (order[1]) await send(order[1]);
+              original = [...dispatcher.stashedMessages.get("main")!];
+              expect(original).toHaveLength(order.length);
+              process.env.RAVI_RUNTIME_ID = "runtime_test";
+              spyOn(broker, "resolveRequiredRuntimeModelBrokerSelection").mockReturnValue({
+                brokerId,
+                profileRef: "test",
+                required: true,
+              });
+              const plan = await modelBrokerPlanning.planRuntimeModelBrokerRoute({
+                agent: { id: "main" },
+                sessionKey: SESSION_KEY,
+                turnId,
+              });
+              // Move the cached route inside the minimum remaining lifetime before claim.
+              plan!.lease.expiresAt = Date.now() + 29_000;
+              original.at(-1)!.launchPrompt!._modelBrokerTurnId = turnId;
+              if (capacity === "deferred") dispatcher.startReservations.add("busy");
+            });
+            const ids: string[] = [];
+            const texts: string[] = [];
+            const realLaunch = launcher.startRuntimeSession;
+            const prepare = spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async () => {
+              throw new Error("Unexpected provider preparation");
+            });
+            const failures: unknown[] = [];
+            let first = true;
+            const launch = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+              if (first) {
+                first = false;
+                if (generic)
+                  options.assertRestartNotices = () => {
+                    throw resolutionError;
+                  };
+                try {
+                  return await realLaunch(options);
+                } catch (error) {
+                  failures.push(error);
+                  throw error;
+                }
+              }
+              if (generic) throw resolutionError;
+              expect(options.prompt.prompt).not.toContain("pair-A");
+              options.onRuntimeRegistered?.();
+              const body = await drainGenerator(
+                "main",
+                generatorSession(SESSION_KEY, []),
+                dispatcher.stashedMessages,
+                options.beforeStashPull,
+                ids,
+              );
+              texts.push(...(body.match(/pair-[AR]/g) ?? []));
+            });
+            const errors: unknown[] = [];
+            await dispatcher["restartStashedSession"]("main", "provider_transport_failure").catch((error) =>
+              errors.push(error),
             );
-            texts.push(...(body.match(/pair-[AR]/g) ?? []));
-          });
-          const errors: unknown[] = [];
-          await dispatcher["restartStashedSession"]("main", "provider_transport_failure").catch((error) =>
-            errors.push(error),
-          );
-          if (capacity === "deferred") {
-            expect(dispatcher["capacityBlockedRestarts"].has("main")).toBeTrue();
-            dispatcher.startReservations.delete("busy");
-            dispatcher.drainPendingStarts();
+            if (capacity === "deferred") {
+              expect(dispatcher["capacityBlockedRestarts"].has("main")).toBeTrue();
+              dispatcher.startReservations.delete("busy");
+              dispatcher.drainPendingStarts();
+            }
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(plans).toBe(2);
+            expect(refused).toHaveBeenCalledTimes(1);
+            expect(prepare).not.toHaveBeenCalled();
+            expect(failures).toHaveLength(1);
+            if (generic) expect(failures[0]).toBe(resolutionError);
+            else expect(failures[0]).toBeInstanceOf(RecoveryTargetChanged);
+            const reports = listSessionEventsForTest(SESSION_KEY).filter(
+              (e) => e.eventType === "dispatch.broker_abandonment_failed",
+            );
+            expect(reports.map((e) => e.payloadJson)).toEqual(
+              scenario === "replan" ? [] : [{ failureKind: "provider_resolution_failed" }],
+            );
+            if (generic) {
+              const deferred = capacity === "deferred";
+              expect(errors).toEqual(deferred ? [] : [resolutionError]);
+              expect(dispatcher["retriedRestartInputs"].has(original[0]!)).toBe(deferred);
+              for (let i = 0; i < 2; i++) {
+                dispatcher.drainPendingStarts();
+                await new Promise((resolve) => setTimeout(resolve, 0));
+              }
+              expect(launch).toHaveBeenCalledTimes(deferred ? 2 : 1);
+              expect(ids).toEqual([]);
+              expect(dispatcher.stashedMessages.get("main")).toEqual(original);
+              expect(dispatcher.startReservations.size).toBe(0);
+              expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
+              return;
+            }
+            expect(errors).toEqual([]);
+            expect(ids).toEqual(order === "A" ? [] : [original[order.indexOf("R")]!.pendingId!]);
+            for (let i = 0; i < 2; i++) {
+              dispatcher.drainPendingStarts();
+              await new Promise((resolve) => setTimeout(resolve, 0));
+            }
+            expect(ids).toEqual(order === "A" ? [] : [original[order.indexOf("R")]!.pendingId!]);
+            expect(texts).toEqual(order === "A" ? [] : ["pair-R"]);
+            expect(launch).toHaveBeenCalledTimes(order.length);
+            expect(dispatcher.startReservations.size).toBe(0);
+            expect(original.some((m) => dispatcher["retriedRestartInputs"].has(m))).toBeFalse();
+            expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
+            expect(dispatcher.stashedMessages.size).toBe(0);
+            const drops = listSessionEventsForTest(SESSION_KEY).filter(
+              (e) => e.eventType === "dispatch.bound_input_dropped",
+            );
+            expect(drops.map((e) => e.payloadJson)).toEqual([
+              { pendingId: original[order.indexOf("A")]!.pendingId!, reason: "native_wake_invalidated" },
+            ]);
+          } finally {
+            dispatcher.shutdownAll();
+            registry.unregisterModelBroker(brokerId);
+            modelBrokerPlanning.resetRuntimeModelBrokerPlansForTests();
+            if (priorRuntime === undefined) delete process.env.RAVI_RUNTIME_ID;
+            else process.env.RAVI_RUNTIME_ID = priorRuntime;
           }
-          await new Promise((resolve) => setTimeout(resolve, 0));
-          expect(errors).toEqual([]);
-          expect(plans).toBe(2);
-          expect(refused).toHaveBeenCalledTimes(1);
-          expect(prepare).not.toHaveBeenCalled();
-          expect(ids).toEqual(order === "A" ? [] : [original[order.indexOf("R")]!.pendingId!]);
-          dispatcher.drainPendingStarts();
-          await new Promise((resolve) => setTimeout(resolve, 0));
-          expect(texts).toEqual(order === "A" ? [] : ["pair-R"]);
-          expect(launch).toHaveBeenCalledTimes(order.length);
-          expect(dispatcher.startReservations.size).toBe(0);
-          expect(original.some((m) => dispatcher["retriedRestartInputs"].has(m))).toBeFalse();
-          expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
-          expect(dispatcher.stashedMessages.size).toBe(0);
-          const drops = listSessionEventsForTest(SESSION_KEY).filter(
-            (e) => e.eventType === "dispatch.bound_input_dropped",
-          );
-          expect(drops.map((e) => e.payloadJson)).toEqual([
-            { pendingId: original[order.indexOf("A")]!.pendingId!, reason: "native_wake_invalidated" },
-          ]);
-        } finally {
-          dispatcher.shutdownAll();
-          registry.unregisterModelBroker(brokerId);
-          modelBrokerPlanning.resetRuntimeModelBrokerPlansForTests();
-          if (priorRuntime === undefined) delete process.env.RAVI_RUNTIME_ID;
-          else process.env.RAVI_RUNTIME_ID = priorRuntime;
-        }
-      });
+        });
+      }
     }
   }
 
@@ -10838,13 +10885,24 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "COR-N1 native retry leader — saturated",
         "toEqual",
       ],
+      ...(["immediate", "deferred"] as const).map(
+        (capacity) =>
+          [
+            "notice-feedback-" + capacity,
+            "session-launcher",
+            'await reportAbandonedPlan(modelBrokerPlanClaim, "provider_resolution_failed");',
+            'await abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");',
+            "B7 provider restart — feedback rejected " + capacity + " — AR",
+            "error: expect(received).toBeInstanceOf",
+          ] as const,
+      ),
       [
         "notice-replan-sibling",
         "session-launcher",
         "if (modelBrokerPlanClaim) options.assertRestartNotices?.();",
         "",
         "B7 provider restart — replan immediate — AR",
-        "toEqual",
+        "error: expect(received).toHaveBeenCalledTimes",
       ],
       [
         "notice-expiry-proof",

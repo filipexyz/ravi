@@ -41,7 +41,8 @@ import { toStrongestCompatibleRuntimeEffort } from "./effort.js";
 import { buildPluginSkillVisibilitySnapshot, emptySkillVisibilitySnapshot } from "./skill-visibility.js";
 import { ClaudeBackgroundTasks } from "./claude-background-tasks.js";
 import type { NativeBackgroundTaskObservation } from "./background-work.js";
-import { createRuntimeTerminalEventTracker } from "./terminality.js";
+import { errorDiagnostic } from "../utils/error-diagnostic.js";
+import { createRuntimeTerminalEventTracker, type RuntimeFailedTerminalInput } from "./terminality.js";
 import { materializeRuntimeModelBroker } from "./model-broker-materializer.js";
 import { SANITIZED_ENV_VARS } from "../hooks/sanitize-bash.js";
 import { logger } from "../utils/logger.js";
@@ -201,6 +202,8 @@ export function createClaudeRuntimeProvider(): ClaudeRuntimeProvider {
       const tails = new Map<Query, () => void>();
       let observeTask: ((signal: NativeBackgroundTaskObservation) => void) | undefined;
       let activeQuery: Query | null = null;
+      let closed = false;
+      let cancelForeground: (() => void) | undefined;
       let currentModel = request.model;
 
       return {
@@ -212,22 +215,30 @@ export function createClaudeRuntimeProvider(): ClaudeRuntimeProvider {
         events: runClaudeTurns(request, {
           tails,
           taskListener: () => observeTask,
+          closed: () => closed,
           initialResumeSessionId: resumeSessionId,
           skillVisibility,
           getModel: () => currentModel,
-          setActiveQuery: (queryResult) => {
+          setActiveQuery: (queryResult, cancel) => {
+            cancelForeground = cancel;
             activeQuery = queryResult;
           },
           releaseActiveQuery: (queryResult, close) => {
             if (activeQuery !== queryResult) return;
             activeQuery = null;
+            cancelForeground = undefined;
             if (close) queryResult.close();
           },
         }),
         interrupt: async () => {
-          await activeQuery?.interrupt();
+          const interrupted = activeQuery?.interrupt();
+          cancelForeground?.();
+          await interrupted;
         },
         close: async () => {
+          closed = true;
+          cancelForeground?.();
+          cancelForeground = undefined;
           const queryResult = activeQuery;
           activeQuery = null;
           observeTask = undefined;
@@ -281,7 +292,7 @@ function retiredHookResult(event: string) {
 
 // A retired query can report existing work but cannot initiate new tools.
 // Check both sides of every await: a host decision can outlive the turn.
-function isolateQueryHooks(options: Options, ended: () => boolean) {
+function isolateQueryHooks(options: Options, ended: (agentId?: string) => boolean) {
   const hooks = { ...options.hooks };
   for (const key of Object.keys(hooks) as Array<keyof typeof hooks>) {
     hooks[key] = hooks[key]?.map((matcher) => ({
@@ -289,16 +300,17 @@ function isolateQueryHooks(options: Options, ended: () => boolean) {
       hooks: matcher.hooks.map(
         (hook): HookCallback =>
           async (...args) => {
-            if (ended()) return retiredHookResult(key);
+            const agentId = args[0]?.agent_id;
+            if (ended(agentId)) return retiredHookResult(key);
             const result = await hook(...args);
-            return ended() ? retiredHookResult(key) : result;
+            return ended(agentId) ? retiredHookResult(key) : result;
           },
       ),
     }));
   }
   // This explicit decision applies even when the SDK skips canUseTool.
   hooks.PreToolUse = [
-    { hooks: [async () => (ended() ? retiredHookResult("PreToolUse") : {})] },
+    { hooks: [async (input) => (ended(input?.agent_id) ? retiredHookResult("PreToolUse") : {})] },
     ...(hooks.PreToolUse ?? []),
   ];
   options.hooks = hooks;
@@ -306,10 +318,36 @@ function isolateQueryHooks(options: Options, ended: () => boolean) {
   if (permit) {
     options.canUseTool = async (...args) => {
       const denied = { behavior: "deny" as const, message: ENDED_TURN };
-      if (ended()) return denied;
+      const agentId = args[2]?.agentID;
+      if (ended(agentId)) return denied;
       const result = await permit(...args);
-      return ended() ? denied : result;
+      return ended(agentId) ? denied : result;
     };
+  }
+}
+
+function buildClaudeStreamFailure(cause: unknown, held: boolean): RuntimeFailedTerminalInput {
+  const diagnostic = errorDiagnostic(cause, { provider: "claude", operation: "read query stream" });
+  return {
+    error: diagnostic.cause,
+    recoverable: !held,
+    rawEvent: { type: "stream.error", ...diagnostic },
+  };
+}
+
+// A query can remain silent while a worker is waiting on a tool. Interrupt
+// the host wait even when the transport has not yet returned from next().
+async function readForeground(events: AsyncGenerator<RuntimeEvent>, signal: AbortSignal) {
+  if (signal.aborted) return { done: true as const };
+  let stop!: () => void;
+  const cancelled = new Promise<{ done: true }>((resolve) => {
+    stop = () => resolve({ done: true });
+    signal.addEventListener("abort", stop, { once: true });
+  });
+  try {
+    return await Promise.race([cancelled, events.next()]);
+  } finally {
+    signal.removeEventListener("abort", stop);
   }
 }
 
@@ -320,11 +358,12 @@ async function* runClaudeTurns(
   input: RuntimeStartRequest,
   runtime: {
     tails: Map<Query, () => void>;
+    closed(): boolean;
     taskListener(): ((signal: NativeBackgroundTaskObservation) => void) | undefined;
     initialResumeSessionId?: string;
     skillVisibility?: RuntimeSkillVisibilitySnapshot;
     getModel(): string;
-    setActiveQuery(queryResult: Query): void;
+    setActiveQuery(queryResult: Query, cancel: () => void): void;
     releaseActiveQuery(queryResult: Query, close: boolean): void;
   },
 ): AsyncGenerator<RuntimeEvent> {
@@ -333,7 +372,7 @@ async function* runClaudeTurns(
   const registeredTaskIds = new Set<string>();
 
   for await (const message of input.prompt) {
-    if (input.abortController.signal.aborted) {
+    if (runtime.closed() || input.abortController.signal.aborted) {
       break;
     }
 
@@ -377,19 +416,33 @@ async function* runClaudeTurns(
     const parentSignal = input.abortController.signal;
     const release = () => parentSignal.removeEventListener("abort", abortQuery);
     queryOptions.abortController = localAbort;
+    let held: Extract<RuntimeEvent, { type: "turn.complete" }> | undefined;
     if (runtime.taskListener()) {
-      isolateQueryHooks(queryOptions, () => terminalTracker.terminalEmitted || localAbort.signal.aborted);
+      // The parent has answered, but the host still owns the foreground.
+      // Only an identified, unfinished agent can reach the existing policies.
+      isolateQueryHooks(
+        queryOptions,
+        (id) =>
+          terminalTracker.terminalEmitted ||
+          runtime.closed() ||
+          localAbort.signal.aborted ||
+          (!!held && !tasks.activeAgent(id)),
+      );
     }
     const queryResult = query({ prompt, options: queryOptions });
     parentSignal.addEventListener("abort", abortQuery, { once: true });
     if (parentSignal.aborted) abortQuery();
-    runtime.setActiveQuery(queryResult);
+    runtime.setActiveQuery(queryResult, () => {
+      if (held) abortQuery();
+    });
 
     let detached = false;
     let exhausted = false;
     const tasks = new ClaudeBackgroundTasks((signal) => {
       runtime.taskListener()?.(
-        terminalTracker.terminalEmitted && signal.kind === "finished" ? { ...signal, detached: true } : signal,
+        (held || terminalTracker.terminalEmitted) && signal.kind === "finished"
+          ? { ...signal, detached: true }
+          : signal,
       );
       if (!tasks.pending && runtime.tails.delete(queryResult)) queryResult.close();
     }, registeredTaskIds);
@@ -398,7 +451,7 @@ async function* runClaudeTurns(
       const events = normalizeClaudeEvents(queryResult, Date.now, {
         declaredMcpServers: Object.keys(queryOptions.mcpServers ?? {}),
         onMcpServersReported: (report) => {
-          if (detached) return;
+          if (detached || held) return;
           try {
             input.gatewayMcpServers?.reportRuntimeServers?.(report);
           } catch (error) {
@@ -408,13 +461,14 @@ async function* runClaudeTurns(
       });
       try {
         for (;;) {
-          const next = await events.next();
+          const next = held ? await readForeground(events, localAbort.signal) : await events.next();
+          if (held && localAbort.signal.aborted) break;
           if (next.done) {
             exhausted = true;
             break;
           }
-          const event = next.value;
-          if (!terminalTracker.terminalEmitted && leadingNotificationTurn.shouldSkip(event)) {
+          let event = next.value;
+          if (!held && !terminalTracker.terminalEmitted && leadingNotificationTurn.shouldSkip(event)) {
             // Claude Code drained a task notification it had queued (a subagent
             // stopped by the interrupt that preceded this resume) as a turn of
             // its own before the prompt. That turn's result is not this
@@ -426,7 +480,26 @@ async function* runClaudeTurns(
             continue;
           }
           if (terminalTracker.terminalEmitted) continue;
-          if (runtime.taskListener()) tasks.observe(event, false);
+          // A held parent can still have a registered agent spawning work.
+          // Do not adopt unrelated starts from an autonomous follow-up.
+          if (runtime.taskListener() && (!held || tasks.belongsToForeground(event))) tasks.observe(event, false);
+          if (held) {
+            // Keep observing nested tasks, but never forward another answer
+            // from this query or let a second result replace the parent's.
+            if (tasks.needsForeground) {
+              if (
+                event.type === "provider.activity" ||
+                (event.type === "provider.raw" && event.rawEvent.subtype === "task_progress")
+              ) {
+                yield { type: "provider.activity" };
+              }
+              continue;
+            }
+            event = held;
+          } else if (event.type === "turn.complete" && tasks.needsForeground) {
+            held = event;
+            continue;
+          }
           if (!terminalTracker.accept(event)) {
             continue;
           }
@@ -437,7 +510,7 @@ async function* runClaudeTurns(
             }
             useForkSession = false;
           }
-          if (terminalTracker.terminalEmitted && tasks.pending && runtime.taskListener()) {
+          if (terminalTracker.terminalEmitted && tasks.pending && !tasks.needsForeground && runtime.taskListener()) {
             // Pull the next host prompt now. Only the registered tasks can
             // signal from the tail, never text, tools, usage or another result.
             // Hand off before yielding. The host can hold the terminal event
@@ -477,7 +550,7 @@ async function* runClaudeTurns(
             })().catch((error) => claudeLog.warn("Task stream closed", { error }));
           }
           yield event;
-          if (detached) break;
+          if (detached || held || (terminalTracker.terminalEmitted && tasks.needsForeground)) break;
         }
       } finally {
         // Flush before synthesizing a terminal on EOF or read failure. A
@@ -485,7 +558,7 @@ async function* runClaudeTurns(
         if (!detached) tasks.flushPatches();
       }
       if (!terminalTracker.terminalEmitted) {
-        const terminal = input.abortController.signal.aborted
+        const terminal = localAbort.signal.aborted
           ? terminalTracker.interrupt({
               rawEvent: {
                 type: "stream.ended",
@@ -493,8 +566,10 @@ async function* runClaudeTurns(
               },
             })
           : terminalTracker.fail({
-              error: "Runtime provider stream ended without a terminal event",
-              recoverable: true,
+              error: held
+                ? "Provider stream ended with unfinished foreground tasks"
+                : "Runtime provider stream ended without a terminal event",
+              recoverable: !held,
               rawEvent: {
                 type: "stream.ended",
                 reason: "missing_terminal_event",
@@ -505,17 +580,14 @@ async function* runClaudeTurns(
         }
       }
     } catch (error) {
-      const terminal = input.abortController.signal.aborted
+      const terminal = localAbort.signal.aborted
         ? terminalTracker.interrupt({
             rawEvent: {
               type: "stream.error",
               reason: "abort",
             },
           })
-        : terminalTracker.fail({
-            error: error instanceof Error ? error.message : String(error),
-            recoverable: true,
-          });
+        : terminalTracker.fail(buildClaudeStreamFailure(error, Boolean(held)));
       if (terminal) {
         yield terminal;
       }
@@ -523,6 +595,7 @@ async function* runClaudeTurns(
       if (!detached) release();
       runtime.releaseActiveQuery(queryResult, !detached && !exhausted);
     }
+    if (runtime.closed() || parentSignal.aborted) break;
   }
 }
 

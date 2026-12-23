@@ -2,6 +2,9 @@
 
 ## Required Tests
 
+- Hold a successful result with a registered agent and a Monitor in both completion orders. Exercise a necessary Read through the original policies. Keep parent and unrelated callbacks blocked. Check the Monitor deadline once per target, ignore a stale run and extra answer, then resume exactly once on the original session. A held permission decision must be denied after termination.
+- Check interrupt, abort, close, unexpected EOF, read failure, failed and stopped notifications, and a terminal patch without a richer notification. Distinguish the parent response from the task status. Close the provider before its watcher and require one confirmed wake. These cases use doubles. The real mapping between hook agent identifiers and task IDs requires native confirmation.
+
 - In `claude-provider.test.ts`, replay a start without run or tool-use ids and a false terminal through five subsequent queries. Expect one registration, no premature loss and only the original reader's result. This is a simulated sequence, not evidence of its frequency in the native CLI.
 - A foreground terminal patch replaced before enrichment MUST keep its foreground status through the provider adapter. Verify both runs in order and keep the separate post-yield test.
 
@@ -63,7 +66,7 @@
 - User tool-result maps to `tool.completed`.
 - Success result maps to `turn.complete` with session state and usage.
 - Non-success result maps to recoverable `turn.failed`.
-- Query exception maps to recoverable `turn.failed`.
+- A query exception before the result maps to recoverable `turn.failed`. With a held result require one non-recoverable failure and preserve the diagnostic cause.
 - `setModel` updates active query when possible and always affects next query.
 - A live provider session snapshots the current Ravi env for every query: a
   rotated `RAVI_CONTEXT_KEY` appears on the next turn, removed managed values do

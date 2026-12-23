@@ -4091,13 +4091,6 @@
       "count": 1
     },
     {
-      "id": "src/runtime/claude-provider.ts:c87f1bef17e8b8a309a993be",
-      "file": "src/runtime/claude-provider.ts",
-      "boundary": "runtime-chat",
-      "rule": "surface-bypasses-constructor",
-      "count": 1
-    },
-    {
       "id": "src/runtime/claude-provider.ts:c8db2d688d57db26d5cf0203",
       "file": "src/runtime/claude-provider.ts",
       "boundary": "runtime-chat",
@@ -4620,13 +4613,6 @@
       "file": "src/runtime/session-dispatcher.ts",
       "boundary": "sessions",
       "rule": "surface-bypasses-constructor",
-      "count": 1
-    },
-    {
-      "id": "src/runtime/session-launcher.ts:b2b5af4abe30227be3718ff2",
-      "file": "src/runtime/session-launcher.ts",
-      "boundary": "sessions",
-      "rule": "rejection-without-binding",
       "count": 1
     },
     {
@@ -5548,7 +5534,7 @@
     }
   ],
   "totals": {
-    "violations": 829,
+    "violations": 827,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5613,7 +5599,7 @@
       "src/prox/calls": 5,
       "src/reference": 1,
       "src/router": 24,
-      "src/runtime": 94,
+      "src/runtime": 92,
       "src/sandbox": 3,
       "src/sdk/gateway": 9,
       "src/sdk/gateway/streaming": 6,

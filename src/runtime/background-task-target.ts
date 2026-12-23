@@ -96,7 +96,10 @@ export function boundTaskPublisher(
 // Read only the server-side envelope. No transport-supplied text, destination,
 // source, work control or continuation is allowed to accompany this receipt.
 export function readNativeWake(id: unknown) {
-  if (typeof id !== "string") return;
+  if (typeof id !== "string" || !id) {
+    log.info("Discarding native task notice without a receipt", { reason: "native_wake_unbound" });
+    return;
+  }
   const row = getDb()
     .query(
       "SELECT binding,payload FROM native_task_wakes WHERE id=? AND (expires_at IS NULL OR expires_at>?) AND payload IS NOT NULL",
