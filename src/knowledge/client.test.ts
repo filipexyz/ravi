@@ -1,6 +1,10 @@
 import { installRefreshLockProbe } from "../test/cloud-auth-state.js";
 import { describe, expect, it } from "bun:test";
 import { isCloudAuthError } from "../cloud-auth/errors.js";
+import { FetchTimeoutError } from "../utils/paths.js";
+import { toKnowledgeContractError } from "./errors.js";
+import { renderContractError } from "../cli/agent-contract.js";
+import { resetUncertainRefreshForTests } from "../cloud-auth/refresh-uncertain.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import { decodeExecContextHeader, EXEC_CONTEXT_HEADER } from "../link/connector-turn.js";
 import {
@@ -209,5 +213,101 @@ describe("knowledge client", () => {
     const error = await capture(client!.digest({}, OPERATOR_TURN));
     expect(isCloudAuthError(error) && error.code).toBe("AUTH_EXPIRED");
     expect(refreshes).toBe(1);
+  });
+});
+
+describe("a wait that ended on a Knowledge request", () => {
+  const timingOut = () => {
+    throw new FetchTimeoutError(30_000);
+  };
+
+  it("counts as an unreachable Console for a search (nothing ran), so local results may answer", async () => {
+    const console = fakeConsole(timingOut);
+    const client = await openKnowledgeClient({ readCredentials: () => credentials(), fetch: console.fetch });
+
+    const error = await capture(client!.search({ query: "x" }, OPERATOR_TURN));
+
+    expect(isCloudAuthError(error) && error.code).toBe("CONSOLE_REQUEST_TIMEOUT");
+    expect(isConsoleUnavailable(error)).toBe(true);
+  });
+
+  it("does not count as unreachable for a proposal (a write that may have been received): the uncertain write is reported as it is", async () => {
+    const console = fakeConsole(timingOut);
+    const client = await openKnowledgeClient({ readCredentials: () => credentials(), fetch: console.fetch });
+
+    const error = await capture(client!.createProposal({ kind: "note" } as never, OPERATOR_TURN));
+
+    expect(error).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: false });
+    expect(isConsoleUnavailable(error)).toBe(false);
+    const contract = toKnowledgeContractError("knowledge propose", error);
+    expect(contract.code).toBe("CONSOLE_REQUEST_TIMEOUT");
+    expect(contract.envelope().error).toMatchObject({ transient: true, mayHaveRun: true, retryable: false });
+  });
+});
+
+function captureStderr(run: () => void): string {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    run();
+  } finally {
+    console.error = original;
+  }
+  return lines.join("\n");
+}
+
+describe("a login renewal that did not finish after a refused Knowledge request", () => {
+  function refusedThenSlowRenewal() {
+    return fakeConsole((call) => {
+      if (call.path === "/api/cli/auth/refresh") throw new FetchTimeoutError(30_000);
+      return json({ error: { code: "AUTH_EXPIRED", message: "expired" } }, 401);
+    });
+  }
+
+  it("is not an unreachable Console, for a proposal or a search: it keeps the words of the renewal and ravi login", async () => {
+    try {
+      for (const run of [
+        (client: NonNullable<Awaited<ReturnType<typeof openKnowledgeClient>>>) =>
+          client.createProposal({ kind: "note" } as never, OPERATOR_TURN),
+        (client: NonNullable<Awaited<ReturnType<typeof openKnowledgeClient>>>) =>
+          client.search({ query: "x" }, OPERATOR_TURN),
+      ]) {
+        resetUncertainRefreshForTests();
+        const console = refusedThenSlowRenewal();
+        const client = await openKnowledgeClient({
+          readCredentials: () => credentials({ refreshToken: "refresh-timeout" }),
+          fetch: console.fetch,
+        });
+
+        const error = await capture(run(client!));
+
+        expect(error).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", purpose: "login_refresh" });
+        expect(isConsoleUnavailable(error)).toBe(false);
+        const contract = toKnowledgeContractError("knowledge propose", error);
+        expect(contract.code).toBe("CONSOLE_REQUEST_TIMEOUT");
+        expect(contract.code).not.toBe("KNOWLEDGE_CONSOLE_UNAVAILABLE");
+        expect(String(contract.envelope().error.suggestedAction)).toContain("ravi login");
+        // What the person reads in the terminal, not only the envelope: the next step (`ravi login`) and no "retry".
+        const shown = captureStderr(() => renderContractError(contract, false));
+        expect(shown).toContain("ravi login");
+        expect(shown).not.toContain("retry the command");
+        // A wait for a new login is not "a temporary failure": it lasts until the owner approves one.
+        expect(shown).not.toContain("transient");
+        // The same saved login asking again does not send the renewal a second time: same words, one renewal in all.
+        const again = await capture(run(client!));
+        expect(again).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", purpose: "login_refresh", deferred: true });
+        expect(console.calls.filter((call) => call.path === "/api/cli/auth/refresh")).toHaveLength(1);
+        const shownAgain = captureStderr(() =>
+          renderContractError(toKnowledgeContractError("knowledge propose", again), false),
+        );
+        expect(shownAgain).toContain("ravi login");
+        expect(shownAgain).not.toContain("retry the command");
+      }
+    } finally {
+      resetUncertainRefreshForTests();
+    }
   });
 });

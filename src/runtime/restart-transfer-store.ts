@@ -30,7 +30,7 @@ export function removeRestartTransfer(identity: string): void {
   rmSync(join(directory(), filename(identity)), { force: true });
 }
 
-export function loadRestartTransfers(): [string, string][] {
+export function loadRestartTransfers(): [string, string, ...string[]][] {
   const dir = directory();
   let files: string[];
   try {
@@ -39,20 +39,20 @@ export function loadRestartTransfers(): [string, string][] {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
-  const transfers: [string, string][] = [];
+  const transfers: [string, string, ...string[]][] = [];
   for (const file of files) {
     if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
     const identity = readFileSync(join(dir, file), "utf8");
     const pair: unknown = JSON.parse(identity);
     if (
       !Array.isArray(pair) ||
-      pair.length !== 2 ||
+      pair.length < 2 ||
       !pair.every((s) => typeof s === "string" && s.length > 0) ||
       JSON.stringify(pair) !== identity ||
       filename(identity) !== file
     )
       throw new Error("Invalid pending restart transfer");
-    transfers.push([pair[0], pair[1]]);
+    transfers.push([pair[0], pair[1], ...pair.slice(2)]);
   }
   return transfers;
 }

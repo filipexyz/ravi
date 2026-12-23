@@ -1,3 +1,4 @@
+import { UPDATE_EPOCH_ENV } from "./planned-update.js";
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -134,6 +135,7 @@ describe("daemon boot pins RAVI_STATE_DIR after the .env loader", () => {
       "readFileSync",
       "log",
       "anchorStateDirEnv",
+      "UPDATE_EPOCH_ENV",
       body,
     );
     const fixture = { env: { ...env }, cwd: () => "/ws/daemon" };
@@ -147,9 +149,14 @@ describe("daemon boot pins RAVI_STATE_DIR after the .env loader", () => {
       () => dotEnv ?? "",
       { info() {} },
       anchorStateDirEnv,
+      UPDATE_EPOCH_ENV,
     );
     return fixture.env;
   }
+
+  it("does not take a supervisor launch epoch from the daemon environment file", () => {
+    expect(boot({}, "RAVI_UPDATE_RESTART_EPOCH=stale\n")[UPDATE_EPOCH_ENV]).toBeUndefined();
+  });
 
   it("a relative RAVI_STATE_DIR from the state dir .env ends absolute against the daemon cwd", () => {
     const env = boot({ RAVI_STATE_DIR: "state" }, "RAVI_STATE_DIR=other\nFOO=bar\n");

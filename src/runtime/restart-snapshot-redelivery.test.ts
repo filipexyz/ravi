@@ -14,6 +14,7 @@ import {
   getDb,
 } from "../router/router-db.js";
 import { getOrCreateSession, resolveSession } from "../router/sessions.js";
+import type { SessionEntry } from "../router/types.js";
 import { acknowledgeRestartHandoffs, registerRestartHandoff, settleRestartHandoffs } from "./restart-handoff.js";
 import { runRuntimeEventLoop } from "./host-event-loop.js";
 import * as inbox from "./start-admission-inbox.js";
@@ -61,16 +62,18 @@ function queueWithoutRuntime(dispatcher: RuntimeSessionDispatcher, kind: Kind, s
   }
 }
 
+// The dispatcher passes the stored session, as in production: a restored input stamped for
+// its owner only hydrates for that owner.
 function hydrate(dispatcher: RuntimeSessionDispatcher, sessionName: string, payload: RuntimeLaunchPrompt) {
   return (
     dispatcher as unknown as {
       prepareDaemonRestartResumePrompt(
         requestedSessionName: string,
         prompt: RuntimeLaunchPrompt,
-        sessionEntry: null,
+        sessionEntry: SessionEntry | null,
       ): { prompt: RuntimeLaunchPrompt; messages: RuntimeUserMessage[] } | null;
     }
-  ).prepareDaemonRestartResumePrompt(sessionName, payload, null);
+  ).prepareDaemonRestartResumePrompt(sessionName, payload, resolveSession(sessionName));
 }
 
 // The first test pays the state-database bootstrap; under load it can pass bun's 5 s default.

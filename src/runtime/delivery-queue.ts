@@ -1,7 +1,9 @@
 import { acceptsRunInput, commitRestartContacts, restartContactConsumed } from "../automation/run-admission.js";
 import { transferBootstrapNotes } from "./start-admission-inbox.js";
+import { markRestartTaskReportDelivered } from "./restart-background-tasks.js";
 import {
   claimRestartHandoffs,
+  registerRestartHandoff,
   isRestartHandoffHeldBy,
   isRestartHandoffTaken,
   isRestartInputConsumed,
@@ -30,7 +32,9 @@ import { SESSION_CLONE_SEED_CONTEXT_KIND } from "../sessions/clone-seed-turn.js"
 import { logger } from "../utils/logger.js";
 import {
   getReplayablePendingRuntimeMessages,
+  matchesRestoredOwner,
   markUnhandedAfterFailure,
+  restartEpochsOfInput,
   type RuntimeHostStreamingSession,
   type RuntimeMessageTarget,
   type RuntimeUserMessage,
@@ -153,7 +157,21 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
           replay: false,
         }
       : {}),
-    queuedAt: Date.now(),
+    // A paused input released later keeps the time it first queued (B25).
+    queuedAt: prompt._workOriginal?.queuedAt ?? Date.now(),
+    // A released credential wait keeps its deadline and the restarts it owes: waiting again counts from them (B25).
+    ...(prompt._workOriginal?.credentialDeadline !== undefined
+      ? { credentialHeld: true as const, credentialDeadline: prompt._workOriginal.credentialDeadline }
+      : {}),
+    // A start confirmed before the deadline keeps its grace on the start's own atom too, so its first pull judges it
+    // as the release did (B1 of c4f0ee1).
+    ...(prompt._workOriginal?.credentialDeadline !== undefined &&
+    prompt._workOriginal.credentialAdmittedAt !== undefined
+      ? { credentialAdmittedAt: prompt._workOriginal.credentialAdmittedAt }
+      : {}),
+    ...(prompt._workOriginal?.restartEpochs?.length
+      ? { earlierRestartEpochs: [...prompt._workOriginal.restartEpochs] }
+      : {}),
   };
 }
 
@@ -168,6 +186,8 @@ export type RuntimeTurnAuthorityEnvelope = Pick<
   | "_cron"
   | "_jobId"
   | "_cronRunId"
+  | "_cronReplyExpected"
+  | "_cronReplyMissing"
   | "_cronAuthority"
   | "_trigger"
   | "_triggerId"
@@ -199,6 +219,8 @@ export function pickRuntimeTurnAuthorityEnvelope(
     envelope._cron = prompt._cron;
     if (prompt._jobId) envelope._jobId = prompt._jobId;
     if (prompt._cronRunId) envelope._cronRunId = prompt._cronRunId;
+    if (prompt._cronReplyExpected) envelope._cronReplyExpected = true;
+    if (prompt._cronReplyMissing) envelope._cronReplyMissing = true;
     if (prompt._cronAuthority) envelope._cronAuthority = { ...prompt._cronAuthority };
   }
   if (prompt._trigger) {
@@ -234,6 +256,7 @@ export function hasIsolatedRuntimeTurnEnvelope(
     | undefined,
 ): boolean {
   return (
+    prompt?._daemonRestartResume?.updateContinuation === true ||
     prompt?._taskAssigneeInput !== undefined ||
     prompt?._taskAssignmentId !== undefined ||
     prompt?._channelBackend !== undefined ||
@@ -739,17 +762,21 @@ export function getDeliverableRuntimeMessages(
     if (!activeTaskByExemption.has(key)) activeTaskByExemption.set(key, dbHasActiveTaskForSession(name, exempt));
     return activeTaskByExemption.get(key) ?? false;
   };
-  const releasable = throughFirstSupplement(sessionName, session.pendingMessages, hasTask).filter((message) =>
-    canReleaseRuntimeDeliveryBarrier(
-      sessionName,
-      session,
-      message.deliveryBarrier ?? DEFAULT_DELIVERY_BARRIER,
-      message.taskBarrierTaskId,
-      hasTask(sessionName, message.taskBarrierTaskId),
-    ),
+  const releasable = throughFirstSupplement(sessionName, session.pendingMessages, hasTask).filter(
+    (message) =>
+      matchesRestoredOwner(message, session) &&
+      canReleaseRuntimeDeliveryBarrier(
+        sessionName,
+        session,
+        message.deliveryBarrier ?? DEFAULT_DELIVERY_BARRIER,
+        message.taskBarrierTaskId,
+        hasTask(sessionName, message.taskBarrierTaskId),
+      ),
   );
-  const deliverable = prioritizeHumanRuntimeMessages(releasable);
-  if (deliverable[0]?.retainedSupplement) return deliverable.slice(0, 1);
+  const prioritized = prioritizeHumanRuntimeMessages(releasable);
+  if (prioritized[0]?.retainedSupplement) return prioritized.slice(0, 1);
+  const boundary = prioritized.findIndex((message) => message.updateCohortEpoch !== prioritized[0]?.updateCohortEpoch);
+  const deliverable = boundary < 0 ? prioritized : prioritized.slice(0, boundary);
   const reports = getCompatibleProgressReports(deliverable);
   if (reports.length > 1) return reports;
   // These envelopes bind authority to one logical turn. Never let adjacent
@@ -1056,27 +1083,32 @@ export function shouldInterruptRuntimeForIncoming(
   return { interrupt: true, reason: "response" };
 }
 
-export function turnHasOpenApprovalRequest(sessionName: string, session: RuntimeHostStreamingSession): boolean {
-  return turnOpenApprovalRequestTypes(sessionName, session).length > 0;
+export function turnHasOpenApprovalRequest(
+  sessionName: string,
+  session: RuntimeHostStreamingSession,
+  onUnreadable = false,
+): boolean {
+  const types = turnOpenApprovalRequestTypes(sessionName, session);
+  return types === null ? onUnreadable : types.length > 0;
 }
 
 /** The types of the requests still waiting for a person under this turn's credential; none when it has none. */
 function turnOpenApprovalRequestTypes(
   sessionName: string,
   session: RuntimeHostStreamingSession,
-): ApprovalRequestType[] {
+): ApprovalRequestType[] | null {
   const key = session.currentRuntimeContextKey;
   if (!key) return [];
   let contextId: string | undefined;
   try {
     contextId = dbGetContextByKey(key)?.contextId;
-    if (!contextId) return [];
+    if (!contextId) return null;
     return openApprovalRequestTypesForCaller(contextId, Date.now());
   } catch (error) {
     // Reading state must not hold a person's message: keep the old behavior.
     // The context id names the credential without exposing its key.
     log.warn("Could not read open approvals for the turn", { sessionName, contextId: contextId ?? null, error });
-    return [];
+    return null;
   }
 }
 
@@ -1095,7 +1127,7 @@ export const PENDING_QUESTION_HOLD_NOTICE =
  * can no longer be read.
  */
 export function pendingApprovalHoldNotice(sessionName: string, session: RuntimeHostStreamingSession): string {
-  const types = turnOpenApprovalRequestTypes(sessionName, session);
+  const types = turnOpenApprovalRequestTypes(sessionName, session) ?? [];
   return types.length > 0 && types.every((type) => type === "elicitation")
     ? PENDING_QUESTION_HOLD_NOTICE
     : PENDING_APPROVAL_HOLD_NOTICE;
@@ -1153,6 +1185,11 @@ export interface RuntimeMessageGeneratorOptions {
   session: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
   beforeStashPull?: () => void;
+  /**
+   * Judges the inputs already queued at the runtime's first pull (the start's own input included) by the host's
+   * credential deadline; returns the ones that may still run (B25 of 52cfd84).
+   */
+  judgeFirstPull?: (messages: RuntimeUserMessage[]) => RuntimeUserMessage[];
   /** Notices of restarts that cut a turn, waiting for the first delivered turn of the cut surface. */
   restartNotices?: RuntimeRestartNotices;
   capacityRetryRuntime?: {
@@ -1540,11 +1577,39 @@ export function isCurrentBootstrapInput(message: Pick<RuntimeUserMessage, "launc
   return !bootstrapInputRejection(message);
 }
 
+/**
+ * A returned restart task report counts as delivered only once it is in its origin's own runtime queue (live, taken
+ * from a stash, or the first input of its cold start): until then a failure or a refused copy can still give it back
+ * (security N1 and N2, B29).
+ */
+export function markRestartReportWakesAdmitted(
+  sessionName: string,
+  session: { sessionKey?: string; agentId?: string },
+  stashed: RuntimeUserMessage[],
+): void {
+  for (const message of stashed) {
+    const wake = message.launchPrompt?._backgroundTask;
+    if (!wake?.originSessionKey || !wake.originRestartEpoch) continue;
+    if (wake.originSessionKey !== session.sessionKey) continue;
+    if (wake.originAgentId && wake.originAgentId !== session.agentId) continue;
+    try {
+      markRestartTaskReportDelivered({
+        sessionKey: wake.originSessionKey,
+        restartEpoch: wake.originRestartEpoch,
+        taskIds: wake.taskIds ?? [],
+      });
+    } catch (error) {
+      log.error("Could not mark a stashed restart task report delivered", { sessionName, error });
+    }
+  }
+}
+
 export async function* createRuntimeMessageGenerator({
   sessionName,
   session,
   stashedMessages,
   beforeStashPull,
+  judgeFirstPull,
   restartNotices,
   capacityRetryRuntime,
   onCapacityRetryExhausted,
@@ -1560,21 +1625,35 @@ export async function* createRuntimeMessageGenerator({
   const stashed = stashedMessages.get(sessionName);
   if (stashed && stashed.length > 0) {
     log.info("Re-injecting stashed messages", { sessionName, count: stashed.length });
-    // The envelope only proves the identity of the launching input. A
-    // credential waiter may still own other atoms under this reused name.
+    // Only this owner's inputs are taken: an input restored for another owner of the name stays (restoredFor). The
+    // envelope only proves the identity of the launching input. A credential waiter may still own other atoms under
+    // this reused name.
     const current = stashed.some((m) => m.launchPrompt?.[recoveryTarget]) ? getSession(session.sessionKey) : undefined;
     const deferred: RuntimeUserMessage[] = [];
     const owned = stashed.filter((message) => {
       const target = message.launchPrompt?.[recoveryTarget];
-      if (!target || (target.sessionKey === session.sessionKey && target.createdAt === current?.createdAt)) return true;
+      if (
+        matchesRestoredOwner(message, session) &&
+        (!target ||
+          (target.sessionKey === session.sessionKey &&
+            target.createdAt === current?.createdAt &&
+            (!target.agentId || target.agentId === session.agentId)))
+      )
+        return true;
       deferred.push(message);
       return false;
     });
+    // A recovery stash can hold a retained turn next to the group that folded the same input: it is sent once.
     for (const message of withoutRepeatedRestartInputs(owned).reverse())
       session.pendingMessages.unshift({ ...message });
+    markRestartReportWakesAdmitted(sessionName, session, owned);
     if (deferred.length) stashedMessages.set(sessionName, deferred);
     else stashedMessages.delete(sessionName);
   }
+  // The first pull judges the start's own queued inputs too: a released credential wait whose deadline passed after the
+  // last start check never reaches the provider (B25 of 52cfd84, Codex).
+  if (judgeFirstPull && session.pendingMessages.length)
+    session.pendingMessages = judgeFirstPull(session.pendingMessages);
 
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
     const reason = restartContactConsumed(message, session.sessionKey ?? sessionName)
@@ -2148,6 +2227,18 @@ export async function* createRuntimeMessageGenerator({
       // The ledger receipts of the restored atoms of this turn, folded ones included, are written when the
       // provider acknowledges the turn (`acknowledgeRestartHandoffs`), never here: a stop before that must
       // restore them again, and nothing written here can fail the handoff or be left behind by it.
+      // A released input from the pause carries the restarts it owes under a new delivery ID that no restore
+      // registered: list them now, so the provider's acknowledgement of this turn writes their receipts too and a
+      // sibling that expires later does not give back a report whose input ran (CDX-B26.3 of 0f649a8, order B).
+      // The released input may be the carrier or a part folded under a newer one (B1 of 91e182e): each input is
+      // listed under its own delivery ID with the epochs it owes itself.
+      for (const message of deliverable) {
+        for (const input of [message, ...(message.foldedFrom ?? [])]) {
+          if (!input.pendingId || !input.launchPrompt?._workOriginal) continue;
+          for (const epoch of restartEpochsOfInput(input))
+            registerRestartHandoff(session.sessionKey, input.pendingId, epoch);
+        }
+      }
       session.restartReceiptPendingIds = deliverable.flatMap(restartInputIds);
       session.restartReceiptAttempt = restartAttempt;
       session.restartTurnTaken = false;

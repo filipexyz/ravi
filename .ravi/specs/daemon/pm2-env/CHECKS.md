@@ -2,7 +2,7 @@
 
 ## Checks
 
-- `bun test src/pm2-env-allowlist.test.ts src/pm2-env-allowlist-spec.test.ts` MUST pass (the second also runs in `test:docs`). Their named cases prove:
+- `python3 scripts/supervise-tests.py bun test src/pm2-env-allowlist.test.ts src/pm2-env-allowlist-spec.test.ts` MUST pass (the second also runs in `test:docs`). Their named cases prove:
   - "keeps only the allowed names": a credential name, a shell-only key, an unlisted `RAVI_*` and a lower-case or empty
     locale name are dropped; every allowed name and an `LC_*` category are kept.
   - "an override cannot bring a value back": the test excludes its synthetic file, shell and override values under
@@ -28,6 +28,11 @@
     a supervised standby started with `--force` while the old daemon is still registered.
     After removing the path and recreating the registration, the server certificate must be rejected.
     The managed runtime launcher job requires PM2 and OpenSSL and runs this file on Linux and on pull request macOS runners.
+  - In the disposable launcher job, each of the two private PM2 fixtures must clean up on normal completion.
+    Interrupt a Bun client with SIGKILL after its app signals readiness. Record the manager and app PIDs, their groups
+    and the private socket identity. A failed stop and a false success with both processes still alive must leave the
+    same home usable for a late write. Confirm both exits and removal after the owner successfully stops that instance.
+    A killed owner cannot remove its fixture through the supervisor. The initial diagnostic identifies the retained home.
   - The parity test checks the installation-only name separately from the generic caller list.
 - `bun test src/update-preflight.test.ts` MUST pass, including "the update supervisor keeps the caller's environment;
   only its own pm2 calls get the PM2 list". With different CA paths under the caller and target directories,

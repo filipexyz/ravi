@@ -143,7 +143,8 @@ async function authenticate(
   const { me, credentials: fresh } = await getMeWithAutoRefresh({
     client: consoleClient,
     credentials,
-    write: (c: CloudCredentials) => write(c),
+    // The options (the check a renewal asks the store to run inside its lock) go through to the store's writer.
+    write: (c: CloudCredentials, env, options) => write(c, env, options),
     // A dead session is forgotten without promoting another stored user.
     delete: remove,
   });

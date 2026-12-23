@@ -278,10 +278,6 @@
       "count": 2,
       "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
     },
-    "cli/commands/daemon.ts::readRestartReason": {
-      "count": 2,
-      "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"
-    },
     "cli/commands/daemon.ts::resolveExistingFile": {
       "count": 2,
       "reason": "`ravi daemon` maintenance reads from the install layout (PM2, bundle, restart reason, env file); no path argument names a file to read"

@@ -4,7 +4,7 @@ import { CliExpectedError } from "../cli/expected-error.js";
 import { canAccessSession, canModifySession, getScopeContext, isScopeEnforced } from "../permissions/scope.js";
 import { assertNoUserOverlayAutomationWrite } from "../permissions/user-overlay-automation.js";
 import { resolveSession } from "../router/sessions.js";
-import { hasRuntimeInvocationContext } from "../cli/context.js";
+import { getContext, hasRuntimeInvocationContext } from "../cli/context.js";
 import { readSpawnedAutomationPrincipal } from "../runtime/turn-origin.js";
 import {
   dbFindChat,
@@ -15,8 +15,8 @@ import {
   dbListSessionChatSubscriptions,
   getDb,
 } from "../router/router-db.js";
-import { acknowledgeHandoffsForDecision, type Handoff } from "../handoffs/store.js";
-import { publishHandoffEvent } from "../handoffs/events.js";
+import { acknowledgeHandoffsForDecision, type Handoff, openHandoff } from "../handoffs/store.js";
+import { publishHandoffEvent, publishOpenedHandoff } from "../handoffs/events.js";
 import { findContactsByTag } from "../contacts.js";
 import { OWNER_CONTACT_TAG } from "../knowledge/owner.js";
 import {
@@ -245,7 +245,12 @@ export function decisionAnswererRole(decision: Decision): DecisionAnswererRole {
   return notDecisionAnswerer(decision);
 }
 
-export async function askDecision(origin: DecisionOrigin, input: DecisionAsk) {
+export async function askDecision(
+  origin: DecisionOrigin,
+  input: DecisionAsk,
+  /** Runs in the same write, after the question is recorded: what it throws rolls the question back. */
+  inSameWrite?: (decision: Decision) => void,
+) {
   // A task keeps its own decision projection; structured choices are a thread question's (card v2) for now.
   if (origin.type === "task" && input.choice)
     throw new DecisionError("DECISION_INVALID_ASK", "A task decision takes no structured choice in this version.", {
@@ -254,7 +259,9 @@ export async function askDecision(origin: DecisionOrigin, input: DecisionAsk) {
   const result = decisionWrite(() => {
     validateDecisionMutation(origin, "ask");
     if (origin.type === "task") return decideTask(origin.id, { ...input, ...actor() });
-    return askDecisionRecord(origin, { ...input, ...actor() });
+    const recorded = askDecisionRecord(origin, { ...input, ...actor() });
+    inSameWrite?.(recorded.decision);
+    return recorded;
   });
   if ("event" in result) await emitTaskEvent(result.task, result.event);
   return { decision: getDecision(result.decision.id)!, created: result.created };
@@ -962,6 +969,108 @@ export function decisionKeyForWait(ref: string | null | undefined): string {
   return slug || "default";
 }
 
+/** The exact shape of a decision id: the key a `--ref` turns into when it names a decision. */
+const DECISION_ID_KEY = /^dec_[0-9a-f]{32}$/;
+
+/**
+ * What the `--ref` of a decision wait records. A ref whose key is not a decision id is a plain key, as before.
+ * A ref whose key IS a decision id names that decision explicitly (never inferred from text): it never opens a
+ * second decision keyed by another decision's id (Console #220, 22/12: the parent asked `dec_c36bc…` on the
+ * thread, the thread waited with `--ref dec_c36bc…` and opened `dec_97707…` with that id as key).
+ *
+ * - An open decision of this same thread that one of this thread's own waits recorded: the wait asks it again,
+ *   with its key, so the same decision is updated (and kept) instead of duplicated.
+ * - An open decision of this thread asked another way (`decisions ask` from the parent): refused with
+ *   `DECISION_ALREADY_OPEN`. Its answer already reaches this thread and it already holds the thread open; a wait
+ *   on it would let this thread's later reports retire a question this thread did not ask.
+ * - Anything else (answered, retired, another thread's, missing): refused with `DECISION_REF_NOT_OPEN`, one text
+ *   for all, so the refusal does not tell whether a decision of another thread exists.
+ */
+export function resolveDecisionWaitRef(
+  childSessionKey: string,
+  ref: string | null | undefined,
+  knownOrigin?: DecisionOrigin,
+): { key: string; decisionId: string | null } {
+  const key = decisionKeyForWait(ref);
+  // A plain key needs nothing else: the origin is resolved only when the ref names a decision, so a report whose
+  // thread cannot record a decision keeps today's path (the wait opens with `decisionError`).
+  if (!DECISION_ID_KEY.test(key)) return { key, decisionId: null };
+  const origin = knownOrigin ?? resolveDecisionOrigin(undefined, childSessionKey);
+  const named = getDecision(key);
+  if (named && named.origin.type === origin.type && named.origin.id === origin.id && named.status === "open") {
+    const ownWait = getDb()
+      .query("SELECT 1 FROM session_handoffs WHERE decision_id = ? AND child_session_key = ? LIMIT 1")
+      .get(named.id, childSessionKey);
+    if (ownWait) return { key: named.key, decisionId: named.id };
+    throw new DecisionError(
+      "DECISION_ALREADY_OPEN",
+      `Decision ${named.id} is already open on this thread and its answer comes back here; a wait does not ask it again.`,
+      {
+        exitCode: 2,
+        suggestedAction:
+          "Report without --awaiting decision (the open decision keeps the thread open), or use a --ref that is not a decision id to ask a different question.",
+      },
+    );
+  }
+  throw new DecisionError(
+    "DECISION_REF_NOT_OPEN",
+    `--ref names ${key}, which is not an open decision of this thread.`,
+    {
+      exitCode: 2,
+      suggestedAction:
+        "Read the decision with ravi decisions show, or use a --ref that is not a decision id to ask a new question.",
+    },
+  );
+}
+
+/**
+ * `handoff-ack <wait> --redundant-with <decision>`: the parent closes a decision wait whose question another
+ * decision of the SAME thread already carries. The runtime proves only the structure (both are decisions of this
+ * thread, the wait's is still open, the other is open or answered); that they ask the same thing is the parent's
+ * claim, recorded as such. Nothing is answered and nothing is sent to the thread: the wait's decision is retired
+ * (`acknowledged`) with the fixed reason `redundant with <id>`, and the other decision is untouched. Runs inside the
+ * write that closes the wait.
+ */
+export function assertRedundantDecisionWait(
+  wait: { kind: string; decisionId: string | null; parentSessionKey: string },
+  otherId: string,
+): { waitDecisionId: string; otherDecisionId: string } {
+  // Only the wait's parent claims that two of its thread's questions are the same (#1529 review B2): reaching the parent
+  // session (a grant to modify it) is not being it. The identity is the session key of the issued context only: an environment fallback (RAVI_SESSION_*) or a call without an issued context (the
+  // terminal on the default credential has no session) never stands in, so there is no operator exception. Checked
+  // first, so a caller that is not the parent learns nothing else.
+  const callerKey = getContext()?.context?.sessionKey;
+  if (!callerKey || callerKey !== wait.parentSessionKey)
+    throw new DecisionError(
+      "DECISION_REDUNDANT_NOT_PARENT",
+      "--redundant-with is the parent session's claim: only the session this thread reports to can close its wait as redundant.",
+      { exitCode: 1, suggestedAction: "Run it from the parent session, or ask the parent to." },
+    );
+  const other = otherId.trim();
+  const invalid = () =>
+    new DecisionError(
+      "DECISION_REDUNDANT_REF_INVALID",
+      "--redundant-with must name another open or answered decision of the same thread as this decision wait.",
+      {
+        exitCode: 2,
+        suggestedAction: "List the thread's decisions with ravi decisions list --thread <session> --all.",
+      },
+    );
+  if (wait.kind !== "decision" || !wait.decisionId) throw invalid();
+  const own = getDecision(wait.decisionId);
+  if (!own || own.status !== "open") throw invalid();
+  if (!DECISION_ID_KEY.test(other) || other === own.id) throw invalid();
+  const named = getDecision(other);
+  if (
+    !named ||
+    named.origin.type !== own.origin.type ||
+    named.origin.id !== own.origin.id ||
+    (named.status !== "open" && named.status !== "answered")
+  )
+    throw invalid();
+  return { waitDecisionId: own.id, otherDecisionId: named.id };
+}
+
 /**
  * `sessions report --awaiting decision` from a thread: record the question as a decision of that thread, owned
  * by the installation's owner (the single `permission-owner` contact) when there is exactly one. Asked again
@@ -971,19 +1080,32 @@ export async function askDecisionForWait(
   childSessionKey: string,
   ref: string | null | undefined,
   question: string,
-  deps: { ownerContactIds?: () => string[]; choice?: DecisionChoice | null } = {},
+  deps: {
+    ownerContactIds?: () => string[];
+    choice?: DecisionChoice | null;
+    /** Runs in the write that records the question (see `recordDecisionWait`). */
+    inSameWrite?: (decision: Decision) => void;
+  } = {},
 ): Promise<Decision> {
   const origin = resolveDecisionOrigin(undefined, childSessionKey);
+  // Checked again here, at the write: a decision answered or asked between the report's check and this call is
+  // refused, and the report keeps its wait without a decision (`decisionError`).
+  const { key, decisionId } = resolveDecisionWaitRef(childSessionKey, ref, origin);
   const owners = [...new Set((deps.ownerContactIds ?? defaultOwnerContactIds)())];
   const owner =
     owners.length === 1 ? { ownerType: "human" as const, ownerId: owners[0]! } : { ownerType: "unassigned" as const };
-  const { decision } = await askDecision(origin, {
-    key: decisionKeyForWait(ref),
-    ask: question,
-    choice: ownerConfirmsEveryOption(deps.choice ?? null),
-    blocks: true,
-    ...owner,
-  });
+  const { decision } = await askDecision(
+    origin,
+    {
+      key,
+      ...(decisionId ? { expectDecisionId: decisionId } : {}),
+      ask: question,
+      choice: ownerConfirmsEveryOption(deps.choice ?? null),
+      blocks: true,
+      ...owner,
+    },
+    deps.inSameWrite,
+  );
   return decision;
 }
 
@@ -1009,9 +1131,55 @@ export async function askDecisionForSettledWait(
   childSessionKey: string,
   ref: string | null | undefined,
   settled: { text: string; choice: DecisionChoice | null },
-  deps: { ownerContactIds?: () => string[] } = {},
+  deps: { ownerContactIds?: () => string[]; inSameWrite?: (decision: Decision) => void } = {},
 ): Promise<Decision> {
   return askDecisionForWait(childSessionKey, ref, settled.text, { ...deps, choice: settled.choice });
+}
+
+/** The wait's write failed (`cause`): the question it was recorded with was rolled back with it, nothing changed. */
+export class DecisionWaitNotRecorded extends Error {
+  /** The wait's own code (`HANDOFF_REPLACED_CONCURRENTLY` when a newer wait took its place). */
+  readonly code: string;
+  constructor(readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "DecisionWaitNotRecorded";
+    const code = (cause as { code?: unknown } | null)?.code;
+    this.code = typeof code === "string" ? code : "HANDOFF_NOT_RECORDED";
+  }
+}
+
+/**
+ * `sessions report --awaiting decision`, once the report is published: the question (a decision of the thread) and its
+ * wait are written in ONE transaction (#1529 review B1). A report that started before another report of the same thread
+ * opened a newer wait is refused there (`HANDOFF_REPLACED_CONCURRENTLY`, from `wait.observedOpen`), and its question,
+ * which may have been about to update the newer wait's decision under the same key, is rolled back with it: the newer
+ * wait and its decision stay exactly as they were (text, revision, history, deliveries). Errors:
+ * - `DecisionWaitNotRecorded` when the wait's write failed: nothing was written, the caller returns `handoffError`.
+ * - anything else (a `DecisionError` of the question, refused before the wait): nothing was written either, and the
+ *   caller may still record the wait without a decision (`decisionError`), under the same `observedOpen` guard.
+ */
+export async function recordDecisionWait(
+  wait: Omit<Parameters<typeof openHandoff>[0], "decisionId">,
+  settled: { text: string; choice: DecisionChoice | null },
+  deps: { ownerContactIds?: () => string[] } = {},
+): Promise<Handoff> {
+  let opened: ReturnType<typeof openHandoff> | null = null;
+  let waitStarted = false;
+  try {
+    await askDecisionForSettledWait(wait.childSessionKey, wait.ref, settled, {
+      ...deps,
+      inSameWrite: (decision) => {
+        waitStarted = true;
+        opened = openHandoff({ ...wait, decisionId: decision.id });
+      },
+    });
+  } catch (error) {
+    if (waitStarted) throw new DecisionWaitNotRecorded(error);
+    throw error;
+  }
+  // A child session's decision is always a thread decision, so the wait was written; never reached otherwise.
+  if (!opened) throw new DecisionWaitNotRecorded(new Error("The question was not recorded as a thread decision."));
+  return publishOpenedHandoff(opened, wait.now);
 }
 
 function defaultOwnerContactIds(): string[] {

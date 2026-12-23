@@ -132,7 +132,7 @@ normative: false
 ## Empty Pool Hold
 
 - `bun test src/runtime/credential-wait-dispatcher.test.ts`: an exhausted pool keeps the new message, tells the chat the outage and that the message waits (no label), and the waiter's own pool read resumes the held session after the credential's health is reset, without a restart.
-- `bun test src/runtime/credential-wait.test.ts src/runtime/session-launcher-credential-hold.test.ts`: the hold resumes only with a usable credential, ends when nothing is held or another start owns the session, never holds automation turns, and schedules rechecks without sending chat notices.
+- `bun test src/runtime/credential-wait.test.ts src/runtime/session-launcher-credential-hold.test.ts`: the hold resumes only with a usable credential, ends when nothing is held or another start owns the session, never holds automation turns, and schedules rechecks without sending chat notices. A failed reconciliation at the start of a recheck keeps the wait and schedules the next recheck (`keeps the wait and schedules the next recheck when reconciling the held inputs throws`).
 - `src/runtime/credential-wait-dispatcher.test.ts` covers reservation contention, failed delivery, restart, action changes, recovery and isolation. `src/channels/runtime-events.test.ts` checks the failed terminal survives suppression. `src/runtime/session-trace.test.ts` checks normal answers, recovery and renewed failure.
 - `bun test src/runtime/credential-unavailable.test.ts src/runtime/public-failure.test.ts`: the outage kind, since and next reset; chat text without labels.
 - `bun test src/cli/commands/doctor.test.ts -t buildRuntimeCredentialPoolsCheck`: an empty provider pool fails `runtime.credential_pools` with labels, reasons and the first reset.

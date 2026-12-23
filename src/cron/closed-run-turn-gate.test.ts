@@ -306,6 +306,7 @@ async function scenario(mode: Mode, options: { stashAfterClose?: boolean } = {})
           isTerminalTaskSession: () => false,
           resolveSource: () => undefined,
           publish: async (n, p) => {
+            p._daemonRestartResume!.destinationAgentId = "main";
             replayed.push(p as never);
             const next = createDispatcher();
             next.startStreamingSession = (async (sn: string, sp: Record<string, unknown>) => {
@@ -423,6 +424,7 @@ function deliver(snapshot: ReturnType<typeof capture>[number], dispatcher: Runti
       isTerminalTaskSession: () => false,
       resolveSource: () => undefined,
       publish: async (name, prompt) => {
+        prompt._daemonRestartResume!.destinationAgentId = "main";
         await dispatcher.handlePrompt(name, prompt);
       },
     },
@@ -534,6 +536,7 @@ describe("admission follows execution identity through asynchronous boundaries",
       expect((await deliver(snapshot, dispatcher)).status).toBe("skipped_closed_run");
       // Simulate a wake already in transit, then independently inject the original atoms past intake.
       const wake = buildDaemonRestartResumePrompt({ restartEpoch, reason, sessionKey, mode: "continue" });
+      wake._daemonRestartResume!.destinationAgentId = "main";
       await dispatcher.handlePromptImmediate(sessionName, wake);
       const pending = dbGetDaemonRestartPendingMessages(restartEpoch, sessionKey) as ReturnType<typeof jobNotice>[];
       for (const atom of pending) {
@@ -1739,6 +1742,54 @@ describe("admission follows execution identity through asynchronous boundaries",
     expect(starts).not.toHaveBeenCalled();
   });
 
+  it("planned restart keeps the excluded input out of a paused transfer through retry and ACK", async () => {
+    const { run, wake, dispatch, events, contact, dispatcher, subscription, snapshot } = await mixedContactWake(
+      "planned-paused-retry",
+      false,
+      [],
+      true,
+      false,
+      { includeProducerInput: true },
+    );
+    const { applyWorkControl } = await import("../runtime/work-pause.js");
+    const { getDb } = await import("../router/router-db.js");
+    const { loadRestartTransfers } = await import("../runtime/restart-transfer-store.js");
+    const key = run.childSessionKey;
+    const db = getDb();
+    const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+    const inputs = dbGetDaemonRestartPendingMessages(snapshot.restartEpoch, key) as ReturnType<typeof jobNotice>[];
+    const excluded = inputs.find((atom) => atom.launchPrompt?.prompt === "producer input")!.pendingId!;
+    const restart = { ...wake._daemonRestartResume!, updateCohortIds: [], excludePendingIds: [excluded] };
+    expect(restart.destinationAgentId).toBe("main");
+    await closeChildRun(run, null);
+    applyWorkControl(key, "owner", "pause", "!pause");
+    await dispatch({ ...wake, _daemonRestartResume: { ...restart, destinationAgentId: "other" } }, 11);
+    await dispatch({ ...wake, _daemonRestartResume: { ...restart, reservationOwner: "other" } }, 12);
+    expect(db.query("SELECT 1 FROM work_pause_snapshots WHERE session_key=?").get(key)).toBeNull();
+    expect(events).toEqual(["ack", "ack"]);
+    db.exec(`CREATE TEMP TRIGGER fail_planned BEFORE INSERT ON work_pause_inputs
+      WHEN json_extract(NEW.payload,'$.savedRestartContact') IS NOT NULL
+      BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
+    try {
+      await dispatch({ ...wake, _daemonRestartResume: restart });
+    } finally {
+      db.exec("DROP TRIGGER fail_planned");
+    }
+    expect(events).toEqual(["ack", "ack"]);
+    expect(loadRestartTransfers()).toContainEqual([snapshot.restartEpoch, key, "main", excluded]);
+    subscription.retryPendingRestarts();
+    expect(events).toEqual(["ack", "ack", "ack"]);
+    expect(loadRestartTransfers()).toEqual([]);
+    expect(
+      db
+        .query(`SELECT json_extract(payload,'$.savedRestartContact.pendingId') AS id
+      FROM work_pause_inputs WHERE session_key=? AND state='waiting'`)
+        .all(key),
+    ).toEqual([{ id: contact.pendingId }]);
+    expect(starts).not.toHaveBeenCalled();
+    expect(getChildRun(run.id)?.status).toBe("closed");
+  });
+
   it("B5 verifies the paused wake and retries a failed transfer before acknowledging", async () => {
     const { run, wake, dispatch, events, contact, dispatcher, subscription } = await mixedContactWake("paused-retry");
     const { applyWorkControl } = await import("../runtime/work-pause.js");
@@ -1826,6 +1877,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         mode: "pending_only",
       });
       applyWorkControl(key, "owner", "pause", "!pause");
+      wake._daemonRestartResume!.destinationAgentId = "main";
       expect(holdPausedInput(key, wake)).toBe(true);
       // Checking the claim itself also catches a transfer of an empty snapshot.
       expect(

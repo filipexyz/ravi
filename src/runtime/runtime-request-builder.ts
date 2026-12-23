@@ -342,6 +342,7 @@ export interface RuntimeStartRequestBuildOptions {
   streamingSession: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
   beforeStashPull?: () => void;
+  judgeFirstPull?: (messages: RuntimeUserMessage[]) => RuntimeUserMessage[];
   restartNotices?: RuntimeRestartNotices;
   defaultRuntimeProviderId: RuntimeProviderId;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
@@ -521,6 +522,7 @@ export function resolveRuntimePromptSource(
   prompt: RuntimeLaunchPrompt,
   session: SessionEntry,
 ): RuntimeMessageTarget | undefined {
+  if (prompt._cronReplyMissing) return undefined;
   if (isSessionRelayTurn(prompt)) {
     // Session-relay operator/HTTP/app send is a session destination.
     // Leftover lastChannel/lastTo and the origin chat binding are not inbound.
@@ -1305,6 +1307,11 @@ async function buildRuntimeStartRequestInternal(
             ...(input.deliverableMessages.some((message) => message.launchPrompt?._daemonRestartResume)
               ? { [RESTART_RESUME_ATTEMPT_METADATA_KEY]: true }
               : {}),
+            ...(input.deliverableMessages.length === 1 &&
+            firstMessage?.launchPrompt?._daemonRestartResume?.updateContinuation === true &&
+            !firstMessage.launchPrompt._daemonRestartResume.noticeOnly
+              ? { updateContinuation: true }
+              : {}),
             // The authority this turn acts with beyond its source (relay narrowing,
             // message context): a restart resume restores it and never more.
             [RESTART_TURN_AUTHORITY_METADATA_KEY]: captureRestartTurnAuthority(streamingSession.currentTurnAuthority),
@@ -1369,6 +1376,7 @@ async function buildRuntimeStartRequestInternal(
     session: streamingSession,
     stashedMessages,
     beforeStashPull: options.beforeStashPull,
+    judgeFirstPull: options.judgeFirstPull,
     restartNotices: options.restartNotices,
     onCapacityRetryExhausted: options.onCapacityRetryExhausted,
     onCapacityRetryCancelled: options.onCapacityRetryCancelled,
@@ -1434,14 +1442,17 @@ async function buildRuntimeStartRequestInternal(
       const queuedTurnPrompt = findRuntimeTurnPrompt(input.deliverableMessages);
       // A trigger's owner goes only with the one fire it was published with.
       let turnPrompt = withoutSharedTriggerAuthority(queuedTurnPrompt ?? prompt, input.deliverableMessages.length);
-      const turnSource = queuedTurnPrompt ? resolveRuntimePromptSource(turnPrompt, session) : resolvedSource;
+      const turnSource =
+        queuedTurnPrompt || turnPrompt._cronReplyMissing
+          ? resolveRuntimePromptSource(turnPrompt, session)
+          : resolvedSource;
       streamingSession.currentSource = turnSource ? { ...turnSource } : undefined;
       const replyResolution = resolveSessionOutputTargetPreserving({
         sessionKey: dbSessionKey,
         fallback: streamingSession.currentSource,
         // CLI-only turns stay on the waiting CLI. Other session-relay continues
         // rebind the existing primary/default output so replies reach the chat.
-        allowDefaultOutput: !turnPrompt._cliDestination,
+        allowDefaultOutput: !turnPrompt._cliDestination && !turnPrompt._cronReplyMissing,
         previous: streamingSession.lastBoundReplyTarget ?? streamingSession.currentReplyTarget,
       });
       // A turn that lends its trigger's owner's authority (in the session the

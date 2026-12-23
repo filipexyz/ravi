@@ -18,3 +18,18 @@ export function chosenThreadChildAgentId(sessionKey: string): string | null {
     .get(sessionKey) as { child_agent_id: string | null } | undefined;
   return row?.child_agent_id ?? null;
 }
+
+/**
+ * The agent a start of this session runs as, with the runtime's own precedence: a thread child that runs as the agent
+ * it was asked for keeps it, else the agent the prompt names, else the session's. A paused input records and is
+ * checked against this agent, never against one the start would not use (SEG-N1 of 52cfd84).
+ */
+export function startAgentId(
+  sessionKey: string,
+  sessionAgentId: string | null | undefined,
+  promptAgentId: string | undefined,
+): string | undefined {
+  const chosen = chosenThreadChildAgentId(sessionKey);
+  if (chosen && sessionAgentId === chosen) return chosen;
+  return promptAgentId ?? sessionAgentId ?? undefined;
+}

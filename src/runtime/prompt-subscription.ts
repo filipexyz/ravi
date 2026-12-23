@@ -38,10 +38,12 @@ import { admitTaskDispatch } from "../tasks/dispatch-admission.js";
 import { admitDecisionAnswer } from "../decisions/delivery.js";
 import { admitReviewBootstrap } from "../channels/slack/thread-review-admission.js";
 import { admitThreadAttention } from "../channels/slack/thread-attention-admission.js";
+import { admitThreadWaitBlocked } from "../threads/wait-blocked-admission.js";
 import {
   PendingRestartTransfer,
   completeWorkStop,
   drainReleasedWork,
+  type ReleasedWaitExpiry,
   holdPausedInput,
   sessionKeyForWork,
   workInputRecorded,
@@ -105,6 +107,8 @@ export interface RuntimePromptSubscriptionOptions {
   markConsumerReady(): void;
   stopPausedWork?(keys: string[]): void;
   retryPausedSuccessors?(): void;
+  /** The deadline rule for a released credential wait held for an agent the session no longer runs (N5 of b3b94e5). */
+  releasedWaitExpiry?: ReleasedWaitExpiry;
   /** `receipt` is the local admission receipt; `supplement` binds a retained note to its bootstrap. */
   handlePrompt(
     sessionName: string,
@@ -241,6 +245,7 @@ export class RuntimePromptSubscription {
               prompt = JSON.parse(raw) as RuntimeLaunchPrompt;
               delete prompt._workReceipt;
               delete prompt._workRetry;
+              delete prompt._workOriginal;
             } catch (err) {
               log.error("Failed to parse session prompt", {
                 error: err,
@@ -356,11 +361,11 @@ export class RuntimePromptSubscription {
   }
 
   recoverPendingRestarts(): void {
-    for (const [epoch, key] of loadRestartTransfers()) {
-      const identity = JSON.stringify([epoch, key]);
+    for (const [epoch, key, ...scope] of loadRestartTransfers()) {
+      const identity = JSON.stringify([epoch, key, ...scope]);
       if (!this.pendingRestarts.has(identity))
         this.pendingRestarts.set(identity, {
-          pending: new PendingRestartTransfer(epoch, key, undefined),
+          pending: new PendingRestartTransfer(epoch, key, undefined, scope),
           deliveries: new Set(),
           saved: true,
         });
@@ -430,7 +435,13 @@ export class RuntimePromptSubscription {
           this.options.handlePrompt(name, {
             ...accepted,
             ...(prompt._workRetry ? { _workRetry: prompt._workRetry } : {}),
-            [recoveryTarget]: { sessionKey, createdAt },
+            // The claim checked the agent, but admission awaits before the start: every start check refuses
+            // another agent too, and the input waits for its own one (B24, SEG-N1 of 80a90e0).
+            [recoveryTarget]: {
+              sessionKey,
+              createdAt,
+              ...(prompt._workOriginal?.agentId ? { agentId: prompt._workOriginal.agentId } : {}),
+            },
           });
         if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
         else if (admitted) await run(prompt);
@@ -451,6 +462,7 @@ export class RuntimePromptSubscription {
         },
         canClaim: (name) => this.options.isRunning() && this.options.canAcceptPrompt(name),
       },
+      this.options.releasedWaitExpiry,
     ).catch((error) => log.error("Held work dispatch failed", { error }));
   }
 
@@ -599,7 +611,7 @@ export class RuntimePromptSubscription {
     void dispatch;
   }
 
-  /** The same admission owners as live intake (thread attention, task, decision), then the session itself. */
+  /** The same admission owners as live intake (thread attention, blocked-wait reminder, task, decision), then the session itself. */
   private async admitAndRun(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
@@ -607,6 +619,7 @@ export class RuntimePromptSubscription {
   ): Promise<"accepted" | "superseded"> {
     if (
       !(await admitThreadAttention(sessionName, prompt, run)) &&
+      !(await admitThreadWaitBlocked(sessionName, prompt, run)) &&
       !(await admitTaskDispatch(sessionName, prompt, run)) &&
       !(await admitDecisionAnswer(sessionName, prompt, run))
     ) {
@@ -826,7 +839,10 @@ export class RuntimePromptSubscription {
     if (wake?.sessionKey && !wake.noticeOnly) {
       const current = getSession(wake.sessionKey);
       const name = current?.name ?? current?.sessionKey;
-      if (current && name && name !== sessionName) {
+      // The wake's destination agent must be the persisted session's agent: the redirected wake keeps it, or the
+      // dispatcher refuses a wake that names no destination (daemon/restart/crash-recovery).
+      const owner = wake.destinationAgentId ?? wake.reservationOwner;
+      if (current && name && name !== sessionName && owner && current.agentId === owner) {
         const snapshot = dbGetDaemonRestartSessionSnapshot(wake.restartEpoch, wake.sessionKey);
         if (
           snapshot?.sessionName === sessionName &&
@@ -854,6 +870,12 @@ export class RuntimePromptSubscription {
             sessionKey: current.sessionKey,
             mode: "pending_only",
           });
+          prompt._daemonRestartResume = {
+            ...wake,
+            ...prompt._daemonRestartResume!,
+            destinationAgentId: owner,
+            updateContinuation: undefined,
+          };
           presence = promptPresence(prompt);
         }
       }
@@ -1107,7 +1129,7 @@ export class RuntimePromptSubscription {
     intakeTarget?: ReturnType<typeof captureStartTarget>,
   ): Promise<void> {
     if (error instanceof PendingRestartTransfer) {
-      const identity = JSON.stringify([error.epoch, error.key]);
+      const identity = JSON.stringify([error.epoch, error.key, ...error.scope]);
       const group = this.pendingRestarts.get(identity);
       if (group) group.deliveries.add(msg);
       else {

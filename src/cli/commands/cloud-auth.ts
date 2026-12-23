@@ -6,6 +6,7 @@ import {
   consoleInstallationId,
   getMeWithAutoRefresh,
   normalizeConsoleUrl,
+  RENEWAL_NOT_WRITTEN,
   refreshCredentialsForStore,
 } from "../../cloud-auth/client.js";
 import {
@@ -13,16 +14,27 @@ import {
   cloudAuthErrorFromUnknown,
   isCloudAuthError,
   isRetryableCloudAuthError,
+  LocalLoginStoreError,
 } from "../../cloud-auth/errors.js";
 import { readOrCreateInstallationKey } from "../../cloud-auth/installation-key.js";
 import { redactCloudAuthPayload } from "../../cloud-auth/redaction.js";
 import {
   deleteCloudCredentials,
+  deleteCloudCredentialsIfHolding,
+  deleteCloudCredentialsOfLogout,
+  isSameLoginLineage,
+  removeUnreadableLoginOnLogout,
   persistMeIntoCredentials,
   readCloudCredentials,
+  readSelectedCloudAuthUserIdStrict,
+  readCloudCredentialsForUser,
+  type SavedLoginsSnapshot,
   shouldPersistHydratedIdentity,
+  readCloudCredentialsWithSnapshot,
   toSafeCloudAuthSession,
+  WRITE_NOT_STORED,
   writeCloudCredentials,
+  type WriteCloudCredentialsOptions,
 } from "../../cloud-auth/storage.js";
 import type {
   CloudCredentials,
@@ -30,7 +42,7 @@ import type {
   ConsoleMeResponse,
   DeviceAuthorizationResponse,
 } from "../../cloud-auth/types.js";
-import { DEFAULT_CONSOLE_URL } from "../../cloud-auth/types.js";
+import { DEFAULT_CONSOLE_URL, LEGACY_CLOUD_AUTH_USER_ID } from "../../cloud-auth/types.js";
 import { completeVerificationUri } from "../../cloud-auth/verification-uri.js";
 import { openExternal } from "../../link/open-external.js";
 import {
@@ -109,6 +121,13 @@ export interface StartCloudLoginDeps extends CloudAuthCommandDeps {
   resume?: CloudLoginResume;
 }
 
+/** Whether the saved active login belongs to a different Console account than the one just stored. */
+export function isAnotherActiveAccount(active: CloudCredentials | null, stored: CloudCredentials): boolean {
+  const activeId = active?.user?.id;
+  const storedId = stored.user?.id;
+  return Boolean(activeId && storedId && activeId !== storedId);
+}
+
 /**
  * Start a Console device login without blocking on it: the approval link
  * comes back at once and `complete()` waits for the approval. `ravi login`
@@ -161,6 +180,12 @@ export async function startCloudLogin(
     const hydrated = await hydrateLoginIdentity(client, credentials);
     deps.acceptCredentials?.(hydrated);
     write(hydrated);
+    // A login that was stored without becoming the active one (another account is active: a chat approval for a lost
+    // account) must not choose the project default the ACTIVE account's agents will fall back to.
+    const activeNow = (deps.readCredentials ?? readCloudCredentials)();
+    if (isAnotherActiveAccount(activeNow, hydrated)) {
+      return { credentials: hydrated, auth: safeAuthConfig(config, deviceAuth) };
+    }
     await seedInstallConsoleScopeDefaultFromVisibleProjects(
       { consoleUrl: hydrated.consoleUrl, credentials: hydrated },
       {
@@ -230,7 +255,19 @@ export async function runWhoami(options: CloudWhoamiOptions = {}, deps: CloudAut
   });
   const hydrated = persistMeIntoCredentials(result.credentials, result.me);
   if (shouldPersistHydratedIdentity(result.credentials, hydrated)) {
-    write(hydrated);
+    // The identity is saved only while the active login is still THIS one (the one read at the start, or its renewal), decided
+    // under the store lock before anything is stored: a login another terminal made the active one meanwhile (another account,
+    // or a new login of the same one) keeps the selection and its slot, and a selection that cannot be read stores nothing.
+    write(hydrated, process.env, {
+      continues: {
+        refreshTokens: [credentials.refreshToken, result.credentials.refreshToken],
+        ...(credentials.loginId ? { loginId: credentials.loginId } : {}),
+      },
+      writeIf: (active, context) =>
+        !context.readFailed &&
+        active !== null &&
+        (isSameLoginLineage(active, credentials) || isSameLoginLineage(active, result.credentials)),
+    });
   }
   const session = mergeMeIntoSession(hydrated, result.me);
   const payload = { success: true, authenticated: true, session };
@@ -238,30 +275,79 @@ export async function runWhoami(options: CloudWhoamiOptions = {}, deps: CloudAut
   return payload;
 }
 
+/** The slot a logout's renewal would take holds another login: it is not written over (see `runLogout`). */
+class SlotTakenByAnotherLogin extends Error {
+  constructor() {
+    super("The saved login in this slot is not the one being logged out; the renewal was not written.");
+  }
+}
+
 export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAuthCommandDeps = {}) {
   const read = deps.readCredentials ?? readCloudCredentials;
   const del = deps.deleteCredentials ?? deleteCloudCredentials;
-  const write = deps.writeCredentials ?? writeCloudCredentials;
+  // What is saved when the logout begins, taken before its login is read: a login saved before `loginId` existed has no name
+  // its renewal could carry, so the removal later tells a renewal (a saved login with no name that is new or changed since
+  // now) from another account saved before this version (unchanged). The snapshot is taken in one step with the login, under the
+  // store lock: without the lock the logout stops here (a stand-in reader given by a test is the only path with no snapshot, and
+  // it counts everything as new).
+  let savedBefore: SavedLoginsSnapshot | undefined;
   let credentials: CloudCredentials | null;
   try {
-    credentials = read();
+    if (deps.readCredentials) {
+      credentials = read();
+    } else {
+      // The login and the snapshot are read in one step under the store lock: a renewal being saved by another process is seen
+      // whole (before it or after it), never half done.
+      const readOnce = readCloudCredentialsWithSnapshot();
+      credentials = readOnce.credentials;
+      savedBefore = readOnce.before;
+    }
   } catch (error) {
     const cloudError = cloudAuthErrorFromUnknown(error);
-    if (cloudError.code !== "CREDENTIALS_INVALID") {
+    // A selection that exists and cannot be read is not "invalid credentials": nothing is removed on that evidence, the
+    // command stops with the error that says what to do (the code is the catalog's, the class is the mark).
+    if (cloudError.code !== "CREDENTIALS_INVALID" || cloudError instanceof LocalLoginStoreError) {
       throw cloudError;
     }
-    del();
+    // With nothing selected the login that could not be read is the legacy one (the logout reaches it): the removal that is
+    // told must be of that file, not of nothing.
+    let keptValid = false;
+    if (deps.deleteCredentials) {
+      del();
+    } else {
+      // One decision under the store lock (see `removeUnreadableLoginOnLogout`): nothing that reads now is removed, and with nothing
+      // selected only the copy that cannot be read goes. When nothing could be removed the command says so (the error stays).
+      const removal = removeUnreadableLoginOnLogout();
+      if (removal === "readable-now") {
+        throw new CloudAuthError(
+          "SERVER_UNAVAILABLE",
+          "The saved login changed while it was being logged out; nothing was removed. Run `ravi logout` again.",
+          { retryable: true, cause: cloudError },
+        );
+      }
+      if (removal === "nothing-removed") throw cloudError;
+      // The copy that could not be read is gone, but another copy of the same login is still saved (or the secret store could not
+      // be asked): this machine is not logged out, and a script that reads only the exit code must not take it for a logout that worked.
+      keptValid = removal === "removed-kept-valid";
+    }
     const payload = {
-      success: true,
-      loggedOut: true,
+      success: !keptValid,
+      loggedOut: !keptValid,
       consoleUrl: normalizeConsoleUrl(options.console ?? DEFAULT_CONSOLE_URL),
       revoked: false,
+      localRemoval: keptValid ? ("incomplete" as const) : ("removed" as const),
+      ...(keptValid ? { incompleteReason: "valid-kept" as const } : {}),
       revokeError: toSafeCloudLogoutError(cloudError),
     };
     printPayload(payload, options.json, () => {
-      console.log("Invalid Ravi Cloud credentials were removed locally.");
+      console.log(
+        keptValid
+          ? "Local removal incomplete: a saved login that could not be read was removed, but the logout cannot confirm that no other copy of this login is left (one is still saved, or the secret store could not be asked). Run `ravi logout` again to log it out."
+          : "Invalid Ravi Cloud credentials were removed locally.",
+      );
       console.log(`Console revoke did not complete: ${cloudError.code}`);
     });
+    if (keptValid) process.exitCode = 1;
     return payload;
   }
 
@@ -270,6 +356,8 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       success: true,
       loggedOut: false,
       consoleUrl: normalizeConsoleUrl(options.console ?? DEFAULT_CONSOLE_URL),
+      revoked: false,
+      localRemoval: "none-found" as const,
     };
     printPayload(payload, options.json, () => {
       console.log("No Ravi Cloud CLI credentials are stored locally.");
@@ -278,9 +366,71 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
   }
 
   const client = deps.client ?? new ConsoleApiClient({ consoleUrl: credentials.consoleUrl });
+  const readToken = credentials.refreshToken;
+  const loggedOut = credentials;
+  // A renewal made only so the logout can be sent never takes the active login from another account that became active while
+  // the request was out: its login is written (and removed right after) and the pointer stays where the person put it.
+  const write =
+    deps.writeCredentials ??
+    ((renewed: CloudCredentials, env?: NodeJS.ProcessEnv, writeOptions?: WriteCloudCredentialsOptions) => {
+      try {
+        const answer: unknown = writeCloudCredentials(renewed, env, {
+          ...writeOptions,
+          // The renewal is written only over its own login: the slot it would take holds a login of someone else (another
+          // login with no id took the single legacy slot meanwhile) and that login is never overwritten by a logout.
+          validate: () => {
+            writeOptions?.validate?.();
+            const slot = renewed.user?.id?.trim() || LEGACY_CLOUD_AUTH_USER_ID;
+            const holder = readCloudCredentialsForUser(slot, env);
+            if (holder) {
+              if (!isSameLoginLineage(holder, loggedOut)) throw new SlotTakenByAnotherLogin();
+              return;
+            }
+            // A slot that reads as nothing is empty or refused (a cancelled prompt, a refused lookup of the secret store). When
+            // the selection names it, a login lives there that this command cannot confirm is its own: it is never written over.
+            let selected: string | null;
+            try {
+              selected = readSelectedCloudAuthUserIdStrict(env);
+            } catch {
+              // no-cause: a selection that cannot be read leaves the occupant unconfirmed, and nothing is written over it.
+              throw new SlotTakenByAnotherLogin();
+            }
+            if (selected === slot) throw new SlotTakenByAnotherLogin();
+          },
+          activateIf: (active, context) => {
+            if (writeOptions?.activateIf && !writeOptions.activateIf(active, context)) return false;
+            // A selection that exists but whose login could not be read (an error, a refused lookup) is not "no active login":
+            // the renewal made for the logout never takes it.
+            if (!active) return context.pointerActiveUserId === null && !context.readFailed;
+            if (active.refreshToken === readToken || active.refreshToken === renewed.refreshToken) return true;
+            return isSameLoginLineage(active, renewed);
+          },
+        });
+        // The store judged the renewal under its lock and stored nothing (the slot holds another login): kept, not stored.
+        return answer === WRITE_NOT_STORED ? RENEWAL_NOT_WRITTEN : undefined;
+      } catch (error) {
+        // Not written: the renewal is kept in this process only so the logout can be sent with it.
+        if (error instanceof SlotTakenByAnotherLogin) return RENEWAL_NOT_WRITTEN;
+        throw error;
+      }
+    });
   let revoked = false;
   let revokeError: ReturnType<typeof toSafeCloudLogoutError> | null = null;
   let logoutCredentials = credentials;
+  // Saved logins this command removed itself before the removal below runs: the refusal of its own renewal removes the login it
+  // refused. That is a removal made here, said as removed, and the empty slot it leaves is no sign that the login moved.
+  const removedByRefusal = new Set<string>();
+  const deleteIfHolding =
+    del === deleteCloudCredentials
+      ? (refreshToken: string) => {
+          const outcome = deleteCloudCredentialsIfHolding(refreshToken);
+          if (outcome === "removed" || outcome === "removed-inactive") removedByRefusal.add(refreshToken);
+          return outcome;
+        }
+      : undefined;
+  let localRemoval: "removed" | "none-found" | "incomplete" = "removed";
+  let incompleteReason: "names-nothing" | "may-be-renewal" | "unconfirmed" | null = null;
+  let unselectedLegacy = false;
   try {
     await client.logout(
       { refreshToken: logoutCredentials.refreshToken, installationId: logoutCredentials.installationId },
@@ -293,8 +443,17 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
         logoutCredentials = await refreshCredentialsForStore({
           client,
           credentials,
+          // Only the login being logged out is "the saved login" for this renewal: another login saved meanwhile (another
+          // account, or one with no id next to ours) is never taken for it, renewed or logged out in its place.
+          read: () => {
+            const saved = read();
+            return saved && isSameLoginLineage(saved, credentials) ? saved : null;
+          },
           write,
           delete: del,
+          ...(deleteIfHolding ? { deleteIfHolding } : {}),
+          // The login is being logged out on purpose: its loss is not news for the owner, and no approval link is made for it.
+          onLoginLost: () => {},
         });
         await client.logout(
           { refreshToken: logoutCredentials.refreshToken, installationId: logoutCredentials.installationId },
@@ -308,20 +467,66 @@ export async function runLogout(options: CloudLogoutOptions = {}, deps: CloudAut
       revokeError = toSafeCloudLogoutError(error);
     }
   } finally {
-    del();
+    // Only the login this command logged out is removed: the one it read and, if a renewal replaced it, the renewed one. A
+    // refusal of the renewal may already have removed it and promoted another saved account; that account is not this
+    // command's to remove. (A stand-in store given by a caller keeps its single removal.)
+    // The removal is decided under one store lock and does not end while a saved login of this account is left: a busy store,
+    // a removal the secret store refuses or a login another process saved meanwhile is a retryable error, never a
+    // "removed" with the login still saved.
+    if (del === deleteCloudCredentials) {
+      const outcome = deleteCloudCredentialsOfLogout({
+        refreshTokens: [credentials.refreshToken, logoutCredentials.refreshToken],
+        userId: logoutCredentials.user?.id ?? credentials.user?.id,
+        userEmail: logoutCredentials.user?.email ?? credentials.user?.email,
+        loginId: logoutCredentials.loginId ?? credentials.loginId,
+        before: savedBefore,
+        removedMeanwhile: [...removedByRefusal],
+      });
+      localRemoval = outcome.ambiguousKept
+        ? "incomplete"
+        : outcome.removed > 0 || removedByRefusal.size > 0
+          ? "removed"
+          : "none-found";
+      incompleteReason = outcome.ambiguousReason;
+      unselectedLegacy = outcome.unselectedLegacy;
+    } else {
+      del();
+    }
   }
 
+  // Two separate facts: the Console session (`revoked`) and the saved login of this machine (`localRemoval`). A login kept because
+  // nothing proves it is the one logged out is said, never counted as removed.
+  // A removal that is not complete is not a success: a script that reads only the exit code must not take a login still saved
+  // for a logout that worked (the text and `localRemoval` say which login was kept).
   const payload = {
-    success: true,
-    loggedOut: true,
+    success: localRemoval !== "incomplete",
+    loggedOut: localRemoval !== "incomplete",
     consoleUrl: credentials.consoleUrl,
     revoked,
+    localRemoval,
+    ...(localRemoval === "incomplete" && incompleteReason ? { incompleteReason } : {}),
+    ...(unselectedLegacy ? { unselectedLogin: true } : {}),
     ...(revokeError ? { revokeError } : {}),
   };
   printPayload(payload, options.json, () => {
-    console.log(`✓ Ravi Cloud credentials removed for ${credentials.consoleUrl}`);
-    if (!revoked && revokeError) console.log(`Console revoke did not complete: ${revokeError.code}`);
+    if (localRemoval === "removed") console.log(`✓ Ravi Cloud credentials removed for ${credentials.consoleUrl}`);
+    else if (localRemoval === "none-found")
+      console.log(`No saved login of this account was left to remove for ${credentials.consoleUrl}`);
+    else
+      console.log(
+        incompleteReason === "unconfirmed"
+          ? "Local removal incomplete: a saved login could not be read, so the logout cannot confirm that nothing of this login is left. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours."
+          : "Local removal incomplete: a saved login that may be this one (renewed by another process, or saved with no name) was kept, or this one moved where the logout could not look, so the logout cannot confirm that nothing of this login is left on this machine. Run `ravi whoami` to see which login is active; run `ravi logout` again only if that login is yours.",
+      );
+    if (unselectedLegacy)
+      console.log(
+        "A login that is still saved on this machine is not selected (it may name no account, or it was never selected again). Run `ravi logout` to log it out, or `ravi login` to sign in again.",
+      );
+    console.log(
+      revoked ? "Console session: revoked" : `Console revoke did not complete: ${revokeError?.code ?? "UNKNOWN"}`,
+    );
   });
+  if (localRemoval === "incomplete") process.exitCode = 1;
   return payload;
 }
 

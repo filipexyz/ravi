@@ -1,12 +1,26 @@
+import { randomUUID } from "node:crypto";
 import { inspectExecutionPlane } from "../isolation/execution-plane.js";
 import { projectPublicIssues } from "../cli/redaction.js";
 import { fetchWithTimeout } from "../utils/paths.js";
 import {
   CloudAuthError,
+  RenewalNotSentError,
+  RenewalNotStoredError,
   type CloudAuthErrorCode,
   classifyConsoleNetworkError,
   normalizeCloudAuthErrorCode,
+  ConsoleRequestInterruptedError,
+  isConsoleRequestInterruptedError,
 } from "./errors.js";
+import {
+  canRememberUncertainRefresh,
+  clearUncertainRefresh,
+  forgetUnstoredRenewal,
+  isRefreshUncertain,
+  recordUncertainRefresh,
+  rememberUnstoredRenewal,
+  unstoredRenewalOf,
+} from "./refresh-uncertain.js";
 import { parseActorBinding } from "./actor-bindings.js";
 import type {
   ActorBinding,
@@ -31,12 +45,53 @@ import type {
 import { DEFAULT_CONSOLE_URL } from "./types.js";
 import { completeVerificationUri } from "./verification-uri.js";
 import { readCloudLastIdentity } from "./last-identity.js";
-import { recordCloudLoginLost } from "./login-lost.js";
+import { clearCloudLoginLostIf, recordCloudLoginLostIf } from "./login-lost.js";
 import { withCloudRefreshLock } from "./refresh-lock.js";
-import { readCloudCredentials } from "./storage.js";
+import {
+  cloudAuthBackendEnumeratesLogins,
+  storeLockOpens,
+  deleteCloudCredentials,
+  deleteCloudCredentialsIfHolding,
+  listCloudAuthUserIds,
+  readCloudCredentials,
+  readCloudCredentialsForUser,
+  type WriteCloudCredentialsOptions,
+  WRITE_NOT_STORED,
+} from "./storage.js";
+import { logger } from "../utils/logger.js";
+
+const log = logger.child("cloud-auth:client");
 import type { TurnLinkFlow } from "../identity-link/turn-link-copy.js";
 
-type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
+/** `timeoutMs` is the deadline of this one call; a fetch without a deadline of its own (a test double) ignores it. */
+type FetchLike = (
+  url: string,
+  init?: RequestInit,
+  timeoutMs?: number,
+  bodyDeadline?: "total" | "idle",
+) => Promise<Response>;
+
+/** Per-call limits of one Console request. Omitted fields keep the client defaults (`timeoutMs`: 30 s, no signal). */
+export interface ConsoleRequestLimits {
+  /** Local deadline of this call alone; never changes the deadline of any other call of the client. */
+  timeoutMs?: number;
+  /** The caller's cancel: it ends the wait as `CONSOLE_REQUEST_CANCELLED`, not as a timeout or an outage. */
+  signal?: AbortSignal;
+  /** The request only reads, whatever its verb (a query sent as POST): a wait that ended says nothing ran. */
+  readOnly?: boolean;
+  /**
+   * Repeating this request is safe by its own contract (the login exchange, which reuses its provider token): a timeout
+   * stays retryable. Never the refresh: the Console rotates the refresh token on use, so one that timed out may have
+   * rotated it.
+   */
+  repeatable?: boolean;
+  /**
+   * What the request is for, when the words of an interruption must say so. `login_refresh`: renewing the saved login
+   * after the Console refused the access token. The command that needed it did not run, so a wait that ended says that
+   * (`mayHaveRun: false`) and what to do about the login; the refresh itself is never repeated by the code.
+   */
+  purpose?: "login_refresh";
+}
 
 /** Same name as `ACTOR_CONTACT_HEADER` in `turn-actor.ts`, kept here so this module never loads it eagerly. */
 const ACTOR_CONTACT_HEADER = "x-ravi-actor-contact";
@@ -81,8 +136,8 @@ export class ConsoleApiClient {
     this.consoleUrl = normalizeConsoleUrl(options.consoleUrl ?? DEFAULT_CONSOLE_URL);
     this.fetchImpl =
       options.fetch ??
-      ((url, init) => {
-        return fetchWithTimeout(url, init, options.timeoutMs);
+      ((url, init, timeoutMs, bodyDeadline) => {
+        return fetchWithTimeout(url, init, timeoutMs ?? options.timeoutMs, bodyDeadline);
       });
     this.actorContact =
       options.actorContact ??
@@ -132,12 +187,30 @@ export class ConsoleApiClient {
   }
 
   async exchange(input: CredentialExchangeInput): Promise<CloudCredentials> {
-    const response = await this.requestJson<unknown>("POST", "/api/cli/auth/exchange", input);
+    const response = await this.requestJson<unknown>(
+      "POST",
+      "/api/cli/auth/exchange",
+      input,
+      undefined,
+      {},
+      {
+        repeatable: true,
+      },
+    );
     return credentialsFromConsoleResponse(response, this.consoleUrl, input.installationId);
   }
 
   async refresh(input: CredentialRefreshInput, previous?: CloudCredentials | null): Promise<CloudCredentials> {
-    const response = await this.requestJson<unknown>("POST", "/api/cli/auth/refresh", input);
+    const response = await this.requestJson<unknown>(
+      "POST",
+      "/api/cli/auth/refresh",
+      input,
+      undefined,
+      {},
+      {
+        purpose: "login_refresh",
+      },
+    );
     return credentialsFromConsoleResponse(response, this.consoleUrl, input.installationId, previous);
   }
 
@@ -261,15 +334,31 @@ export class ConsoleApiClient {
   async finalizeArtifactPublish(
     input: ArtifactPublishFinalizeInput,
     accessToken: string,
+    limits: ConsoleRequestLimits = {},
   ): Promise<ArtifactPublishFinalizeResponse> {
-    return this.requestJson<ArtifactPublishFinalizeResponse>("POST", "/api/cli/artifacts/publish", input, accessToken);
+    return this.requestJson<ArtifactPublishFinalizeResponse>(
+      "POST",
+      "/api/cli/artifacts/publish",
+      input,
+      accessToken,
+      {},
+      limits,
+    );
   }
 
   async activatePageSiteRelease(
     input: PageSiteReleaseActivateInput,
     accessToken: string,
+    limits: ConsoleRequestLimits = {},
   ): Promise<PageSiteReleaseActivateResponse> {
-    return this.requestJson<PageSiteReleaseActivateResponse>("POST", "/api/cli/artifacts/publish", input, accessToken);
+    return this.requestJson<PageSiteReleaseActivateResponse>(
+      "POST",
+      "/api/cli/artifacts/publish",
+      input,
+      accessToken,
+      {},
+      limits,
+    );
   }
 
   /**
@@ -290,7 +379,7 @@ export class ConsoleApiClient {
     }
     if (response.status === 304) return null;
     if (response.status === 402) throw await consolePaymentRequiredError(response);
-    const payload = await readJsonBody(response);
+    const payload = await readJsonBodyOfRequest(response, { method: "GET" });
     if (!response.ok) throw mapConsoleError(response.status, payload, response.headers, AUTHORITY_DOCUMENT_PATH);
     const jws = stringValue(objectValue(payload)?.document);
     if (!jws) throw new CloudAuthError("PAYLOAD_INVALID", "Console returned no authority document.");
@@ -308,6 +397,7 @@ export class ConsoleApiClient {
     body?: unknown,
     accessToken?: string,
     extraHeaders: Record<string, string> = {},
+    limits: ConsoleRequestLimits = {},
   ): Promise<T> {
     const headers: Record<string, string> = {
       Accept: "application/json",
@@ -323,17 +413,34 @@ export class ConsoleApiClient {
 
     let response: Response;
     try {
-      response = await this.fetchImpl(`${this.consoleUrl}${path}`, {
-        method,
-        headers,
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      });
+      response = await this.fetchImpl(
+        `${this.consoleUrl}${path}`,
+        {
+          method,
+          headers,
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+          ...(limits.signal ? { signal: limits.signal } : {}),
+        },
+        limits.timeoutMs,
+      );
     } catch (error) {
-      throw classifyConsoleNetworkError(error, inspectExecutionPlane());
+      throw classifyConsoleNetworkError(error, inspectExecutionPlane(), {
+        method,
+        repeatable: limits.repeatable,
+        readOnly: limits.readOnly,
+        purpose: limits.purpose,
+      });
     }
 
     if (response.status === 402) throw await consolePaymentRequiredError(response);
-    const payload = await readJsonBody(response);
+    // The wait covers the body: a 200 whose body stalls ends as the same interruption as a silent Console.
+    const payload = await readJsonBodyOfRequest(response, {
+      method,
+      path,
+      repeatable: limits.repeatable,
+      readOnly: limits.readOnly,
+      purpose: limits.purpose,
+    });
     if (!response.ok) {
       const error = mapConsoleError(response.status, payload, response.headers, path);
       // The person of the turn has no link: start it, so the refusal says what happens next.
@@ -356,16 +463,28 @@ export class ConsoleApiClient {
     if (contactId) headers[ACTOR_CONTACT_HEADER] = contactId;
     let response: Response;
     try {
-      response = await this.fetchImpl(`${this.consoleUrl}${path}`, { method: "GET", headers });
+      // A download keeps arriving for as long as it takes: the deadline of the body is per chunk, not for the whole file.
+      response = await this.fetchImpl(`${this.consoleUrl}${path}`, { method: "GET", headers }, undefined, "idle");
     } catch (error) {
       throw classifyConsoleNetworkError(error, inspectExecutionPlane());
     }
     if (response.status === 402) throw await consolePaymentRequiredError(response);
     if (!response.ok) {
-      throw mapConsoleError(response.status, await readJsonBody(response), response.headers, path);
+      throw mapConsoleError(
+        response.status,
+        await readJsonBodyOfRequest(response, { method: "GET" }),
+        response.headers,
+        path,
+      );
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await response.arrayBuffer());
+    } catch (error) {
+      throw classifyConsoleNetworkError(error, inspectExecutionPlane(), { method: "GET" });
     }
     return {
-      bytes: new Uint8Array(await response.arrayBuffer()),
+      bytes,
       contentType: response.headers.get("content-type"),
     };
   }
@@ -563,6 +682,8 @@ export function credentialsFromConsoleResponse(
       null,
     createdAt: previous?.createdAt ?? now,
     updatedAt: now,
+    // A renewal is the login it renews; a login the Console just accepted is a new one and never copies another's name.
+    ...(previous ? (previous.loginId ? { loginId: previous.loginId } : {}) : { loginId: randomUUID() }),
   };
 }
 
@@ -598,8 +719,23 @@ const ACCESS_TOKEN_REUSE_SKEW_MS = 60_000;
 export interface RefreshCredentialsForStoreInput {
   client: ConsoleApiClient;
   credentials: CloudCredentials;
-  write: (credentials: CloudCredentials) => void;
+  /**
+   * Stores a renewed login. It has the shape of `writeCloudCredentials` (credentials, env, options): a writer that keeps the
+   * store lock MUST pass `options.validate` on to it, which runs inside the lock before anything is stored and throws to
+   * refuse the write. A kept renewal is checked through it, so a logout or another login that lands between the look and the
+   * write is never written over, whatever wrapper sits between this code and the store. A writer that ignores the options
+   * still gets the check just before the write (outside its lock): a declared limit, not the daemon's case. A writer that
+   * chose not to store the renewal answers `RENEWAL_NOT_WRITTEN`; any other return means it was stored.
+   */
+  write: (credentials: CloudCredentials, env?: NodeJS.ProcessEnv, options?: WriteCloudCredentialsOptions) => unknown;
   delete: () => void;
+  /**
+   * Removes the saved login only if it still holds this refresh token, decided inside the store's lock, and says what
+   * happened: removed, replaced (the saved login is another one: nothing removed) or busy (the lock did not come). A refusal of
+   * the renewal removes the refused login through it, whatever function `delete` is. Without it, a `delete` that is the store's
+   * own function gets the same treatment and any other one is called as it is (a stand-in, or a session of its own).
+   */
+  deleteIfHolding?: (refreshToken: string) => "removed" | "removed-inactive" | "replaced" | "busy";
   /**
    * Reads the login as stored right now. Default: the active login of this
    * machine. Under the refresh lock it decides whether another process already
@@ -638,22 +774,90 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
       if (!accessTokenExpiring(stored, now())) return stored;
       base = stored;
     }
+    // This process already renewed this login and the Console rotated the token, but the result could not be stored (the
+    // store lock did not come in its wait). The renewal in hand is stored now, and the token that was rotated away is not
+    // sent again. It is written only over the very login it renews: if another login (another account, a new login, or a
+    // logout) is saved now, the renewal in hand is dropped and nothing is written over it.
+    const unstored = unstoredRenewalOf<CloudCredentials>(base.refreshToken);
+    if (unstored) {
+      const stillPredecessor = (): void => {
+        const saved = read();
+        if (!saved || saved.refreshToken !== base.refreshToken || !sameCloudLogin(saved, unstored)) {
+          throw new PredecessorChanged();
+        }
+      };
+      try {
+        // The check and the write are one step under the store lock (the writer of the store runs the check inside it): a
+        // logout or another login that lands between them is never written over.
+        const written = storeRenewalIf(input, unstored, stillPredecessor, base.refreshToken);
+        // A writer that decided not to store it leaves it kept, and the mark of the consumed token stays.
+        if (written) {
+          forgetUnstoredRenewal(base.refreshToken);
+          clearUncertainRefresh(base.refreshToken);
+        }
+        return unstored;
+      } catch (error) {
+        if (!(error instanceof PredecessorChanged)) {
+          // The same retryable failure as for the first store: the upload waits for the credentials, it did not fail.
+          throw asStoreFailure(error);
+        }
+        forgetUnstoredRenewal(base.refreshToken);
+      }
+    }
+    // An earlier renewal with this same refresh token did not finish and may have rotated it at the Console: it is not
+    // sent again (by any queue, command or process) until the saved login is a different one. Whatever needed the login
+    // stays queued; `ravi login` is the way out.
+    if (isRefreshUncertain(base.refreshToken)) {
+      const held = new ConsoleRequestInterruptedError("timeout", {
+        method: "POST",
+        purpose: "login_refresh",
+        deferred: true,
+        mayHaveRun: false,
+      });
+      // The owner was told when the renewal did not finish; if that record is gone (a failed write), it is made again,
+      // and the same loss keeps its one notice.
+      noteLoginLost(input, held, base, read);
+      throw held;
+    }
+    // A renewal whose mark cannot be written to disk is not sent: a mark held only in this process is a token another process
+    // sends again. (Never the case with the list of the saved logins; only a secret store with a file at its cap.)
+    if (!canRememberUncertainRefresh(process.env, cloudAuthBackendEnumeratesLogins() ? [] : undefined)) {
+      const full = new ConsoleRequestInterruptedError("timeout", {
+        method: "POST",
+        purpose: "login_refresh",
+        deferred: true,
+        mayHaveRun: false,
+      });
+      noteLoginLost(input, full, base, read);
+      throw full;
+    }
+    // The same for a lock that cannot be opened: the renewal is not sent either, because the rotated login could not be stored
+    // and a restart would lose it. Nothing was asked of the Console, so nothing is marked or reported as lost.
+    if (!storeLockOpens(process.env)) throw new RenewalNotSentError();
+    let refreshed: CloudCredentials;
     try {
-      const refreshed = await input.client.refresh(
+      refreshed = await input.client.refresh(
         {
           refreshToken: base.refreshToken,
           installationId: base.installationId,
         },
         base,
       );
-      input.write(refreshed);
-      return refreshed;
     } catch (error) {
       const cloudError = mapRefreshFailure(error);
       const latest = read();
       if (latest && sameCloudLogin(latest, base) && latest.refreshToken !== base.refreshToken) {
-        // A process outside this lock (an older Ravi) rotated it meanwhile: its login is the good one.
+        // A process outside this lock (an older Ravi) rotated it meanwhile: its login is the good one, and nothing
+        // about the token this caller held is remembered or reported.
         return latest;
+      }
+      if (isConsoleRequestInterruptedError(cloudError) && cloudError.purpose === "login_refresh") {
+        const remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
+        // A failed write still holds in this process; another process could send the token. Said, not swallowed.
+        if (!remembered) log.warn("A login renewal did not finish and this could not be remembered on disk");
+        // The saved login is unusable until a new one is approved: that is a lost login for the owner, who is told
+        // once, in the chat, with the approval link (never a terminal-only way out).
+        noteLoginLost(input, cloudError, base, read);
       }
       if (cloudError.code === "AUTH_PENDING") {
         throw new CloudAuthError(
@@ -663,18 +867,203 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
         );
       }
       if (!LOGIN_LOST_CODES.has(cloudError.code)) throw cloudError;
+      // The refused login is removed only if it is still the saved one WHEN the removal runs: decided inside the store lock
+      // (a login saved between the read above and the removal, another account's or a new one of the same, is never the one
+      // removed). A removal another process already did removed nothing here, and nothing is recorded for it.
+      let deleted = false;
+      // The saved login is still the refused one but the store was busy for the whole wait: nothing replaced it, so its loss
+      // is still owed to the owner (the notice must not depend on the removal winning the lock).
+      let stillRefused = false;
       if (!latest || latest.refreshToken === base.refreshToken) {
-        input.delete();
+        const conditional =
+          input.deleteIfHolding ?? (input.delete === deleteCloudCredentials ? deleteCloudCredentialsIfHolding : null);
+        if (conditional) {
+          try {
+            const outcome = conditional(base.refreshToken);
+            deleted = outcome === "removed";
+            stillRefused = outcome === "busy";
+          } catch {
+            // no-cause: the secret store refused to remove the refused login: it is still saved and its loss is still owed to the owner.
+            stillRefused = true;
+          }
+        } else {
+          input.delete();
+          deleted = true;
+        }
       }
       const lost = loginLostError(cloudError);
-      try {
-        (input.onLoginLost ?? recordLoginLostDefault)(lost, base);
-      } catch {
-        // no-cause: the notice record is best effort; the refusal below still reaches the caller with its cause.
+      // The loss is recorded only for a login this refusal really removed, or still holds (a busy store). A late answer for
+      // an account that is no longer the saved one (another account is saved now) removed nothing and recorded nothing: telling the
+      // owner to approve it would be a notice for an account that left.
+      if (deleted || stillRefused) {
+        try {
+          if (input.onLoginLost) input.onLoginLost(lost, base);
+          // A busy store proves nothing about the saved login: the notice is made only if, under the lock that records it, the
+          // saved login is still the refused one (a login of this account saved again during the wait is the good one).
+          else
+            recordLoginLostDefault(
+              lost,
+              base,
+              stillRefused ? () => read()?.refreshToken === base.refreshToken : undefined,
+            );
+        } catch {
+          // no-cause: the notice record is best effort; the refusal below still reaches the caller with its cause.
+        }
       }
       throw lost;
     }
+    // Outside the try: a failure to STORE the renewed login is not a refusal of the Console (it must not delete the login
+    // or record a loss); it reaches the caller as what it is.
+    try {
+      if (
+        input.write(refreshed, process.env, {
+          replacesRefreshToken: base.refreshToken,
+          continues: { refreshTokens: [base.refreshToken], ...(base.loginId ? { loginId: base.loginId } : {}) },
+        }) === RENEWAL_NOT_WRITTEN
+      ) {
+        // The writer did not store it on purpose (the login it renews is not the active one): kept like one that failed to
+        // be stored, so the consumed token is never sent again and the renewal is stored when that login is the saved one.
+        keepUnstoredRenewal(input, base, refreshed, read, now);
+        return refreshed;
+      }
+    } catch (storeFailure) {
+      // The Console already rotated the token it was sent: it is not sent again by anyone, and the renewed login is kept in
+      // this process to be stored by the next try. If this process ends first, the login is lost with an owner notice (the
+      // next holder of the old token is held back and records it). No wait is added and nothing is written without the lock.
+      keepUnstoredRenewal(input, base, refreshed, read, now);
+      throw asStoreFailure(storeFailure);
+    }
+    clearUncertainRefresh(base.refreshToken);
+    return refreshed;
   });
+}
+
+/**
+ * What a writer returns when it decided, on purpose, not to store a renewal (the login it renews is not the active one any
+ * more): the renewal is then kept in this process and remembered like one that could not be stored, never cleared as if
+ * it were saved.
+ */
+export const RENEWAL_NOT_WRITTEN = WRITE_NOT_STORED;
+
+/**
+ * What a failure of the store's writer is, once the Console already accepted the renewal: the upload that waited on it did not
+ * fail, so it keeps its attempt. A native failure of the file (EIO, ENOSPC, EACCES) is as much "could not be saved yet" as a busy
+ * store; only a refusal that names itself (a non-retryable CloudAuthError: the approval no longer applies, the login was
+ * replaced) keeps its own meaning.
+ */
+function asStoreFailure(error: unknown): unknown {
+  if (error instanceof RenewalNotStoredError || error instanceof RenewalNotSentError) return error;
+  if (error instanceof CloudAuthError) return error.retryable ? new RenewalNotStoredError(error) : error;
+  return new RenewalNotStoredError(error);
+}
+
+/** Remembers a renewal that was not stored: the consumed token is held back on disk and the renewal waits in this process. */
+function keepUnstoredRenewal(
+  _input: RefreshCredentialsForStoreInput,
+  base: CloudCredentials,
+  refreshed: CloudCredentials,
+  read: () => CloudCredentials | null,
+  now: () => number,
+): void {
+  // The renewal itself is kept first (in this process, nothing to fail): the mark on disk takes the store lock, and a lock that
+  // cannot be had or opened must not take the rotated login down with it.
+  rememberUnstoredRenewal(base.refreshToken, refreshed);
+  let remembered = false;
+  try {
+    remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
+  } catch (error) {
+    // The lock file cannot be opened: the mark stays in this process only, as when it does not reach the disk.
+    log.warn("A rotated login could not be stored and this could not be remembered on disk", {
+      cause: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
+  if (!remembered) log.warn("A rotated login could not be stored and this could not be remembered on disk");
+}
+
+/** The saved login is no longer the one a kept renewal renews: the renewal is dropped, nothing is written over it. */
+class PredecessorChanged extends Error {
+  constructor() {
+    super("The saved login changed; the kept renewal was dropped.");
+  }
+}
+
+/**
+ * Stores a renewal only while the saved login is still the one it renews. The check is handed to the writer as
+ * `options.validate` (the store runs it inside its lock); it also runs once just before, so a writer that does not forward
+ * the options (a test double, a session of its own) is still checked, outside a lock. Nothing here depends on which
+ * function the writer is.
+ */
+function storeRenewalIf(
+  input: RefreshCredentialsForStoreInput,
+  renewal: CloudCredentials,
+  stillValid: () => void,
+  replacesRefreshToken?: string,
+): boolean {
+  stillValid();
+  return (
+    input.write(renewal, process.env, {
+      validate: stillValid,
+      ...(replacesRefreshToken ? { replacesRefreshToken, continues: { refreshTokens: [replacesRefreshToken] } } : {}),
+    }) !== RENEWAL_NOT_WRITTEN
+  );
+}
+
+/**
+ * Record, for the owner notice, that this login cannot be renewed any more because a renewal did not finish. The record
+ * is the one a refused login leaves (`login-lost.json`), so the daemon sweep tells the owner once with the approval link
+ * and any new login removes it. A login stored meanwhile (the store no longer holds this token) is the good one: the
+ * record is taken back, so a late write never reports a loss over a working login.
+ */
+function noteLoginLost(
+  input: RefreshCredentialsForStoreInput,
+  error: CloudAuthError,
+  credentials: CloudCredentials,
+  read: () => CloudCredentials | null,
+): void {
+  try {
+    // Another account is the saved login now (the operator logged in as someone else while this process still held
+    // the old one): nothing was lost for the owner, and an approval link for the old account would swap the active
+    // one back. Only the interruption below reaches the caller.
+    const saved = read();
+    // No saved login (a logout) or another account's: nothing was lost for the owner here.
+    if (!saved || !sameCloudLogin(saved, credentials)) return;
+    if (input.onLoginLost) {
+      input.onLoginLost(error, credentials);
+      return;
+    }
+    const mine = recordLoginLostDefault(error, credentials);
+    const after = read();
+    // Taken back only if the record is still the one just written (a newer loss of another episode is not ours to remove).
+    if (mine && after && sameCloudLogin(after, credentials) && after.refreshToken !== credentials.refreshToken) {
+      clearCloudLoginLostIf(mine);
+    }
+  } catch {
+    // no-cause: the notice record is best effort; the interruption below still reaches the caller.
+  }
+}
+
+/** The refresh tokens of every saved login (all accounts): the entries of any other token are no longer needed. */
+export function savedRefreshTokens(
+  readActive: () => CloudCredentials | null,
+  enumerates: () => boolean = cloudAuthBackendEnumeratesLogins,
+): string[] | undefined {
+  // A keychain or libsecret keeps logins this list cannot see: with it, nothing is pruned (a hold is never dropped for a
+  // login the list did not show).
+  if (!enumerates()) return undefined;
+  const tokens = new Set<string>();
+  try {
+    const active = readActive();
+    if (active) tokens.add(active.refreshToken);
+    for (const userId of listCloudAuthUserIds()) {
+      const saved = readCloudCredentialsForUser(userId);
+      if (saved) tokens.add(saved.refreshToken);
+    }
+  } catch {
+    // no-cause: a store that cannot be listed keeps every entry (no live list means no pruning).
+    return undefined;
+  }
+  return [...tokens];
 }
 
 function readStoredCredentialsSafely(): CloudCredentials | null {
@@ -720,25 +1109,35 @@ function loginLostError(error: CloudAuthError): CloudAuthError {
   );
 }
 
-function recordLoginLostDefault(error: CloudAuthError, credentials: CloudCredentials): void {
+function recordLoginLostDefault(
+  error: CloudAuthError,
+  credentials: CloudCredentials,
+  stillLost?: () => boolean,
+): string | null {
   // A login stored before its identity was read names no account; the last known one of this Console does.
   const known = credentials.user?.id || credentials.user?.email ? null : readCloudLastIdentity();
   const last = known && known.consoleUrl === credentials.consoleUrl ? known : null;
-  recordCloudLoginLost({
-    code: error.code,
-    reason: error.message,
-    consoleUrl: credentials.consoleUrl ?? null,
-    userId: credentials.user?.id ?? last?.userId ?? null,
-    userEmail: credentials.user?.email ?? last?.userEmail ?? null,
-    organizationName: credentials.organization?.name ?? last?.organizationName ?? null,
-  });
+  return (
+    recordCloudLoginLostIf(
+      {
+        code: error.code,
+        reason: error.message,
+        consoleUrl: credentials.consoleUrl ?? null,
+        userId: credentials.user?.id ?? last?.userId ?? null,
+        userEmail: credentials.user?.email ?? last?.userEmail ?? null,
+        organizationName: credentials.organization?.name ?? last?.organizationName ?? null,
+      },
+      stillLost,
+    )?.id ?? null
+  );
 }
 
 export async function getMeWithAutoRefresh(input: {
   client: ConsoleApiClient;
   credentials: CloudCredentials;
-  write: (credentials: CloudCredentials) => void;
+  write: RefreshCredentialsForStoreInput["write"];
   delete: () => void;
+  deleteIfHolding?: RefreshCredentialsForStoreInput["deleteIfHolding"];
 }): Promise<{ me: ConsoleMeResponse; credentials: CloudCredentials }> {
   try {
     return { me: await input.client.me(input.credentials.accessToken), credentials: input.credentials };
@@ -764,6 +1163,50 @@ function mapRefreshFailure(error: unknown): CloudAuthError {
     return error;
   }
   return new CloudAuthError("SERVER_UNAVAILABLE", `Console refresh failed: ${errorMessage(error)}`, { cause: error });
+}
+
+const LOGOUT_PATH = "/api/cli/auth/logout";
+
+/** What a 401 whose body did not come stands for: the expired access it almost always is (see the catch below). */
+const UNEXPLAINED_401_BODY = { error: { code: "AUTH_EXPIRED" } } as const;
+
+/** Reads a JSON body inside the request's wait: a deadline or a cancel that ends the read is classified like one on the headers. */
+async function readJsonBodyOfRequest(
+  response: Response,
+  request: { method: string; repeatable?: boolean; readOnly?: boolean; purpose?: "login_refresh"; path?: string },
+): Promise<unknown> {
+  try {
+    return await readJsonBody(response);
+  } catch (error) {
+    const interrupted = classifyConsoleNetworkError(error, inspectExecutionPlane(), request);
+    // A failure the Console already answered by status (a 503, a 429) stays that failure when its body is slow or cut:
+    // the status is known, the body is only its explanation. Any other status is an interruption when its body does not come.
+    // The status alone decides for an outage or a throttle (429, 5xx), and for a 401 (below). A 403 is classified by the code
+    // in its body (an expired login renews, any other one does not), so a 403 whose body does not arrive stays an
+    // interruption, which keeps whatever was waiting on the answer.
+    if (
+      !response.ok &&
+      interrupted.code === "CONSOLE_REQUEST_TIMEOUT" &&
+      (response.status === 429 || response.status >= 500)
+    ) {
+      return null;
+    }
+    // A 401 is the Console refusing the access token. Its body only says whether that is an expired login (renew it) or
+    // something else; when the body does not come, the refusal is treated as the expired access it almost always is, so the
+    // renewal runs in the same attempt exactly as if the body had arrived (the renewal itself says whether the login lives).
+    // The work that was refused is neither repeated blindly nor counted against its attempts.
+    // Not for the logout request: logging out never renews the login to be logged out, and a 401 that did not explain itself is
+    // reported as what it is (an interruption), so no renewal or removal starts from it.
+    if (
+      !response.ok &&
+      interrupted.code === "CONSOLE_REQUEST_TIMEOUT" &&
+      response.status === 401 &&
+      request.path !== LOGOUT_PATH
+    ) {
+      return UNEXPLAINED_401_BODY;
+    }
+    throw interrupted;
+  }
 }
 
 async function readJsonBody(response: Response): Promise<unknown> {

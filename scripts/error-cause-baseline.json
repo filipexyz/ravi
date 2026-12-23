@@ -787,21 +787,7 @@
       "count": 3
     },
     {
-      "id": "src/cli/commands/daemon.ts:5c67dde5c37f215d912cdf0d",
-      "file": "src/cli/commands/daemon.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/cli/commands/daemon.ts:618944c2ca2f9fbc08441979",
-      "file": "src/cli/commands/daemon.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/cli/commands/daemon.ts:83e88e29b98541a715ba95c9",
       "file": "src/cli/commands/daemon.ts",
       "boundary": "cli",
       "rule": "catch-without-binding",
@@ -5548,7 +5534,7 @@
     }
   ],
   "totals": {
-    "violations": 829,
+    "violations": 827,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5567,7 +5553,7 @@
       "src/channels/slack": 14,
       "src/ci": 1,
       "src/cli": 32,
-      "src/cli/commands": 138,
+      "src/cli/commands": 136,
       "src/cloud-agents": 30,
       "src/cloud-auth": 11,
       "src/console-scope": 5,
