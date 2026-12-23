@@ -1542,6 +1542,7 @@ export function orderRecoveredInputs(
   live: RuntimeHostStreamingSession,
   pending: RuntimeUserMessage[],
   prior: number,
+  source: "waiter" | "arrival" = "waiter",
 ): void {
   if (!prior || prior === pending.length || live.stashPulled || live.turnActive || live.currentTurnPendingIds?.length)
     return;
@@ -1556,7 +1557,10 @@ export function orderRecoveredInputs(
   pending.length = 0;
   let i = 0;
   for (const message of incoming) {
-    while (i < current.length && (current[i]!.queuedAt ?? Infinity) < (message.queuedAt ?? 0))
+    // Only a notice can precede an already admitted input on live restore.
+    // An ordinary sibling stays behind the live queue even in a mixed batch.
+    const followLive = source === "arrival" && !isNativeNotice(message);
+    while (i < current.length && (followLive || (current[i]!.queuedAt ?? Infinity) < (message.queuedAt ?? 0)))
       pending.push(current[i++]!);
     pending.push(message);
   }

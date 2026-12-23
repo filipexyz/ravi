@@ -3077,6 +3077,19 @@ export class RuntimeSessionDispatcher {
     let dependency: string | undefined;
     let heldFirst = false;
     let rejected = false;
+    const rejectNotice = (message: RuntimeUserMessage) => {
+      // A queued notice cannot veto a different interrupted turn. Keep the
+      // veto for the turn's own inputs and snapshots without reliable IDs.
+      const { turnActive, currentTurnPendingIds } = readSnapshotMetadata();
+      const independent =
+        turnActive === true &&
+        Array.isArray(currentTurnPendingIds) &&
+        currentTurnPendingIds.length > 0 &&
+        currentTurnPendingIds.every((id) => typeof id === "string" && id.length > 0) &&
+        !!message.pendingId &&
+        !restartInputIds(message).some(wasInterrupted);
+      if (!independent) rejected = true;
+    };
     const pendingMessages: RuntimeUserMessage[] = [];
     const savedName = saved.some((m) => m.restartTarget)
       ? dbGetDaemonRestartSessionSnapshot(restartResume.restartEpoch, sessionKey)?.sessionName
@@ -3106,12 +3119,27 @@ export class RuntimeSessionDispatcher {
           !message.launchPrompt ||
           target.sessionKey !== sessionKey ||
           current?.createdAt !== target.createdAt ||
-          (current.name ?? current.sessionKey) !== sessionName ||
-          (message.credentialDeadline !== undefined &&
-            message.credentialDeadline <= (this.options.now?.() ?? Date.now()) &&
-            !isWorkPaused(sessionKey))
+          (current.name ?? current.sessionKey) !== sessionName
         ) {
           rejected = true;
+          continue;
+        }
+        if (
+          message.credentialDeadline !== undefined &&
+          message.credentialDeadline <= (this.options.now?.() ?? Date.now()) &&
+          !isWorkPaused(sessionKey)
+        ) {
+          if (message.restartNativeWake && message.restartNativeWake.id === message.launchPrompt._nativeWakeId) {
+            recordRuntimeTraceEvent({
+              sessionKey,
+              sessionName,
+              eventGroup: "dispatch",
+              eventType: "dispatch.bound_input_dropped",
+              status: "cancelled",
+              payloadJson: { pendingId: message.pendingId, reason: "native_wake_expired" },
+            });
+            rejectNotice(message);
+          } else rejected = true;
           continue;
         }
         message.launchPrompt[recoveryTarget] = target;
@@ -3162,17 +3190,7 @@ export class RuntimeSessionDispatcher {
           launch[resolveNativeWake] = Object.assign(resolve, { proof });
         }
         if (this.invalidHeldWake(sessionName, message)) {
-          // A queued notice cannot veto a different interrupted turn. Keep the
-          // veto for the turn's own inputs and snapshots without reliable IDs.
-          const { turnActive, currentTurnPendingIds } = readSnapshotMetadata();
-          const independent =
-            turnActive === true &&
-            Array.isArray(currentTurnPendingIds) &&
-            currentTurnPendingIds.length > 0 &&
-            currentTurnPendingIds.every((id) => typeof id === "string" && id.length > 0) &&
-            !!message.pendingId &&
-            !restartInputIds(message).some(wasInterrupted);
-          if (!independent) rejected = true;
+          rejectNotice(message);
           continue;
         }
       }
@@ -3447,6 +3465,11 @@ export class RuntimeSessionDispatcher {
   ): Promise<void> {
     this.pendingStartSessions.add(sessionName);
     let reserved = false;
+    let registered = false;
+    const rearmSurvivors = () => {
+      const { retryLeader } = options;
+      if (this.stashedMessages.has(sessionName)) this.capacityBlockedRestarts.set(sessionName, retryLeader);
+    };
     const expired: RuntimeUserMessage[] = [];
     const leaveReviewAttempts: Array<() => void> = [];
     try {
@@ -3458,7 +3481,7 @@ export class RuntimeSessionDispatcher {
       if (options.deferStashOnCapacity && this.refreshRestartNotices(sessionName)) {
         // Release the old reservation. The surviving envelope must obtain its
         // own lane, without spending the retry for an actual launch failure.
-        if (this.stashedMessages.has(sessionName)) this.capacityBlockedRestarts.set(sessionName, undefined);
+        rearmSurvivors();
         return;
       }
       assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
@@ -3574,16 +3597,14 @@ export class RuntimeSessionDispatcher {
         holdPausedRecovery: (key) => this.holdPausedRecovery(sessionName, prompt, key),
         restartNotices: this.restartNotices,
         safeEmit: this.options.safeEmit,
-        onRuntimeRegistered: options.onRuntimeRegistered,
+        onRuntimeRegistered: () => {
+          registered = true;
+          options.onRuntimeRegistered?.();
+        },
         onTargetRefusedBeforeProvider: () => {
           // The provisional consumer is gone. Its reservation still fences the
           // stash until finally releases it and drains the surviving inputs.
-          if (
-            options.deferStashOnCapacity &&
-            this.refreshRestartNotices(sessionName) &&
-            this.stashedMessages.has(sessionName)
-          )
-            this.capacityBlockedRestarts.set(sessionName, undefined);
+          if (options.deferStashOnCapacity && this.refreshRestartNotices(sessionName)) rearmSurvivors();
         },
         deferAbandonment: (id, reason) => this.pendingAbandonments.set(id, reason),
         drainPendingStarts: (failedTransfer) => {
@@ -3603,6 +3624,17 @@ export class RuntimeSessionDispatcher {
         },
         crashRecovery: this.options.crashRecovery,
       });
+    } catch (error) {
+      // Both immediate and capacity-deferred launches can await a route plan.
+      // Only a proven refusal before registration can release the survivors here.
+      if (
+        !(error instanceof RecoveryTargetChanged) ||
+        registered ||
+        !options.deferStashOnCapacity ||
+        !this.refreshRestartNotices(sessionName)
+      )
+        throw error;
+      rearmSurvivors();
     } finally {
       for (const leave of leaveReviewAttempts) leave();
       this.inFlightStartPrompts.delete(sessionName);
@@ -4357,10 +4389,6 @@ export class RuntimeSessionDispatcher {
           registered = true;
         },
       }).catch((error) => {
-        if (error instanceof RecoveryTargetChanged && registered === false && this.refreshRestartNotices(name)) {
-          if (this.stashedMessages.has(name)) this.capacityBlockedRestarts.set(name, undefined);
-          return;
-        }
         // Registration is an irreversible boundary even if the handle has already left.
         // Only retry the same unclaimed input once, on a later release or sweep.
         const first = stash[0];
@@ -5841,7 +5869,7 @@ function appendToRuntimeQueue(
   // A deadline on an ordinary restart receipt does not grant precedence over
   // a fresh input. Only the waiter or a restored native batch needs ordering.
   if (source === "arrival" && !messages.some((m) => m.restartNativeWake)) return;
-  orderRecoveredInputs(live, live.pendingMessages, prior);
+  orderRecoveredInputs(live, live.pendingMessages, prior, source);
 }
 
 export function appendUniqueRuntimeMessages(
