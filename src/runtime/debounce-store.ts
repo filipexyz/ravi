@@ -3,7 +3,7 @@ import { ensureLocalInboxSchema } from "../inbox/local-db.js";
 import { RecoveryTargetChanged } from "./start-admission.js";
 import { configStore } from "../config-store.js";
 import { startAgentId } from "../threads/child-agent.js";
-import { recoveryTarget, type RuntimeLaunchPrompt } from "./message-types.js";
+import { recoveryTarget, releasedInput, type RuntimeLaunchPrompt } from "./message-types.js";
 
 // A timer can outlive SESSION_PROMPTS. Keep the receipt separate from
 // work_pause_inputs so the release sweep cannot race the live timer.
@@ -47,9 +47,21 @@ export function stageDebounce(sessionKey: string, receipt: string, prompt: Runti
 export function assertRecoveryTarget(prompt: RuntimeLaunchPrompt, name: string, liveKey?: string): void {
   const target = prompt[recoveryTarget];
   if (!target) return;
-  // A removed agent is never replaced by the default one, and a released credential wait never starts past its
-  // deadline: the input goes back to waiting and its release judges it again (B24, B25 of b3b94e5).
-  if (target.agentId && !configStore.getConfig().agents[target.agentId]) throw new RecoveryTargetChanged();
+  // An ordinary pause cannot grant a fallback. A host-bound release can keep
+  // the exact executor it already had. The session and start agent must still match below.
+  if (target.agentId) {
+    const config = configStore.getConfig();
+    const owner = prompt[releasedInput]?.owner;
+    if (
+      !config.agents[target.agentId] &&
+      (!owner ||
+        owner.agentId !== target.agentId ||
+        owner.sessionKey !== target.sessionKey ||
+        owner.createdAt !== target.createdAt ||
+        owner.executorId !== config.agents[config.defaultAgent]?.id)
+    )
+      throw new RecoveryTargetChanged();
+  }
   if (target.expired?.()) throw new RecoveryTargetChanged();
   if (liveKey && liveKey !== target.sessionKey) throw new RecoveryTargetChanged();
   const session = getDb()

@@ -36,6 +36,7 @@ import {
   dbDeferUpdateQueue,
   dbGetDaemonRestartResumeDelivery,
   dbCreateAgent,
+  dbGetAgent,
   dbGetContext,
   dbListDeferredUpdateQueues,
   dbListPendingRestartAcks,
@@ -204,7 +205,9 @@ function fixture(
   const now = Date.now();
   const bootEpoch = `boot-${restartEpoch}`;
   const attemptId = `attempt-${restartEpoch}`;
-  getOrCreateSession(sessionKey, "dev", state, { name: sessionName });
+  if (!dbGetAgent("dev")) dbCreateAgent({ id: "dev", cwd: state });
+  configStore.refresh();
+  const owner = getOrCreateSession(sessionKey, "dev", state, { name: sessionName });
   dbUpsertDaemonRestartEpoch({ restartEpoch, reason, createdAt: now });
   createRuntimeBootEpoch({
     bootEpoch,
@@ -280,6 +283,8 @@ function fixture(
   });
   dispatcher.streamingSessions.set(sessionName, {
     sessionKey,
+    sessionCreatedAt: owner.createdAt,
+    sessionAgentId: owner.agentId,
     agentId: "dev",
     queryHandle: { provider: "codex" },
     abortController: new AbortController(),
@@ -309,6 +314,12 @@ function fixture(
     });
   if (options.wait) openHandoff({ childSessionKey: sessionKey, parentSessionKey: "parent", kind: "decision", now });
   const snapshot = dbGetDaemonRestartSessionSnapshot(restartEpoch, sessionKey)!;
+  expect(snapshot?.metadata?.queueOwner).toEqual({
+    sessionKey,
+    createdAt: owner.createdAt,
+    agentId: owner.agentId,
+    executorId: "dev",
+  });
   expect(updateSessionMatches(snapshot)).toBe(true);
   if (options.approval) expect(snapshot.metadata?.updateHold).toBe(true);
   const messages: RuntimeUserMessage[] = [];
@@ -2104,6 +2115,100 @@ describe("boot recovery with real SQLite, controlled clock and local transport",
           start.mockRestore();
         }
       });
+      for (const mode of ["admitted", "withdrawn", "empty"] as const) {
+        it(`AD-N2 rebuilds a reserved restart after ownership changes — ${mode}`, async () => {
+          const { s, queued } = await uncertainQueue();
+          const cold = oneSlot();
+          const meta = queued._daemonRestartResume!;
+          expect(meta.reservationOwner).toBe("dev");
+          const config = configStore.getConfig();
+          const readConfig = spyOn(configStore, "getConfig").mockReturnValue(config);
+          const admission = cold as unknown as {
+            reserveRuntimeSessionStart: (...args: unknown[]) => Promise<boolean>;
+            releaseDroppedOrLeftEmpty: (...args: unknown[]) => void;
+          };
+          const release = spyOn(admission, "releaseDroppedOrLeftEmpty");
+          const reserve = admission.reserveRuntimeSessionStart.bind(cold);
+          const stale = createQueuedRuntimeUserMessage({ prompt: "previous fallback" });
+          stale.queueOwner = {
+            sessionKey,
+            createdAt: getSessionByName(sessionName)!.createdAt,
+            agentId: "dev",
+            executorId: "previous-fallback",
+          };
+          const slot = spyOn(admission, "reserveRuntimeSessionStart").mockImplementation(async (...args) => {
+            const reserved = await reserve(...args);
+            expect(reserved).toBeTrue();
+            const staged = cold.stashedMessages.get(sessionName)!;
+            expect(staged.map((atom) => atom.pendingId)).toEqual([s.f.successor.pendingId]);
+            expect(staged[0]!.launchPrompt?._daemonRestartResume).toBeUndefined();
+            // Model a queue from a previous fallback arriving while the slot is being acquired.
+            // The real dispatcher must remove it without losing the publication on the survivor.
+            if (mode === "empty") {
+              const agents = { ...config.agents };
+              delete agents.dev;
+              readConfig.mockReturnValue({ ...config, agents, defaultAgent: "previous-fallback" });
+            } else {
+              staged.unshift(stale);
+            }
+            if (mode === "withdrawn") {
+              getDb()
+                .query(
+                  "UPDATE daemon_restart_pending_acks SET notice_withdrawn=1 WHERE restart_epoch=? AND session_key=?",
+                )
+                .run(meta.restartEpoch, sessionKey);
+            }
+            return reserved;
+          });
+          const publication = () =>
+            dbListPendingRestartAcks().find(
+              (row) => row.restartEpoch === meta.restartEpoch && row.sessionKey === sessionKey,
+            )!;
+          let acknowledgedAtStart = 0;
+          const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async () => {
+            acknowledgedAtStart = publication().deliveredAt;
+          });
+          try {
+            expect(publication().awaitingConfirmationSince).toBeGreaterThan(0);
+            await cold.handlePromptImmediate(sessionName, queued);
+            expect(slot).toHaveBeenCalledTimes(1);
+            expect(cold.startReservations.size).toBe(0);
+            expect(
+              getDb()
+                .query("SELECT retained_pending_id FROM work_pause_inputs WHERE state='recorded' AND session_key=?")
+                .all(sessionKey),
+            ).toEqual([{ retained_pending_id: mode === "empty" ? s.f.successor.pendingId : stale.pendingId }]);
+            const ack = publication();
+            if (mode === "admitted") {
+              expect(acknowledgedAtStart).toBeGreaterThan(0);
+              expect(ack.deliveredAt).toBe(acknowledgedAtStart);
+              expect(ack.awaitingConfirmationSince).toBeNull();
+              expect(start).toHaveBeenCalledTimes(1);
+              const launched = start.mock.calls[0]![0].prompt;
+              expect(launched._agentId).toBe("dev");
+              expect(launched._daemonRestartResume).toMatchObject(meta);
+              expect(cold.stashedMessages.get(sessionName)?.map((atom) => atom.pendingId)).toEqual([
+                s.f.successor.pendingId,
+              ]);
+            } else {
+              expect(start).not.toHaveBeenCalled();
+              expect(cold.stashedMessages.has(sessionName)).toBeFalse();
+              expect(ack.deliveredAt).toBe(0);
+              if (mode === "withdrawn") expect(ack.publicationWithdrawn).toBe(1);
+              else {
+                expect(release).toHaveBeenCalledTimes(1);
+                expect(release.mock.calls[0]![1]).toMatchObject(meta);
+              }
+            }
+          } finally {
+            start.mockRestore();
+            slot.mockRestore();
+            release.mockRestore();
+            readConfig.mockRestore();
+            cold.shutdownAll();
+          }
+        });
+      }
       it("B23 releases the acquired slot if withdrawal wins during preflight", async () => {
         const { queued } = await uncertainQueue();
         const cold = oneSlot();

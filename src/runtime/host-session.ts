@@ -102,6 +102,12 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   bootstrapInput?: BootstrapInput;
   /** Trusted snapshot fields. Transport prompts cannot specify these. */
   restartTarget?: { sessionKey: string; createdAt: number };
+  /** Host binding of the queue, independent of the prompt's requested agent. */
+  queueOwner?: { sessionKey: string; createdAt: number; agentId: string; executorId: string };
+  /** Durable reference to the exact pause row, including across JSON snapshots. */
+  pauseReceipt?: string;
+  /** Generated recovery context is never a user request to retain. */
+  recoveryNotice?: true;
   /** Stashed before the adapter could pull this input. Cleared at handoff. */
   unhandedAfterFailure?: true;
   credentialDeadline?: number;
@@ -147,6 +153,10 @@ export function runtimeTurnAttemptTerminalEventType(
 export interface RuntimeHostStreamingSession {
   /** Canonical session captured at launch; a reused name cannot rebind this handle. */
   readonly sessionKey: string;
+  /** Launch generation. A handle without this binding cannot contribute to a stop snapshot. */
+  readonly sessionCreatedAt?: number;
+  /** Persisted agent at launch, which can differ from the fallback executor. */
+  readonly sessionAgentId?: string;
   /** Agent config used to start this runtime process. Changing it requires restart. */
   agentId: string;
   /** The runtime query handle */
@@ -426,6 +436,32 @@ export function markUnhandedAfterFailure(
   }
 }
 
+export function bindQueueOwner(
+  session: RuntimeHostStreamingSession,
+  messages: RuntimeUserMessage[],
+): RuntimeUserMessage[] {
+  const { sessionKey, sessionCreatedAt, sessionAgentId, agentId } = session;
+  if (sessionCreatedAt === undefined || !sessionAgentId) return messages;
+  for (const message of messages) {
+    message.queueOwner ??= { sessionKey, createdAt: sessionCreatedAt, agentId: sessionAgentId, executorId: agentId };
+    if (message.foldedFrom) {
+      message.foldedFrom = message.foldedFrom.map((part) => ({
+        ...part,
+        queueOwner: part.queueOwner ?? message.queueOwner,
+      }));
+    }
+  }
+  return messages;
+}
+
+function bindStashedCopies(session: RuntimeHostStreamingSession, messages: RuntimeUserMessage[]) {
+  markUnhandedAfterFailure(
+    session,
+    messages.filter((message) => message.clientMessageId),
+  );
+  return bindQueueOwner(session, messages);
+}
+
 export function stashPendingRuntimeMessages(
   sessionName: string,
   session: RuntimeHostStreamingSession,
@@ -467,40 +503,45 @@ export function stashPendingRuntimeMessages(
 
   const keptTurnIds = keepSupersededTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
   const replayedTurnIds = replaySilentTurn ? new Set(session.currentTurnPendingIds ?? []) : undefined;
-  stashForOwner(stashedMessages, sessionName, session, [
-    ...owedActive,
-    ...replayableMessages.flatMap((message) => {
-      const cloned = cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable || replaySilentTurn);
-      const parts = message.foldedFrom;
-      if (isCurrentTurnMessage(message, replayedTurnIds) && parts?.length) {
-        // The replay budget is each input's, not the group's: an input already re-run once does not run again
-        // because it was folded under a new message, and the group goes back whole only if every input may.
-        const eligible = parts.filter((part) => (part.silentTurnReplays ?? 0) < MAX_SILENT_TURN_REPLAYS);
-        if (eligible.length < parts.length) {
-          return eligible.map((part) => ({
-            ...part,
-            foldedPendingIds: undefined,
-            silentTurnReplays: (part.silentTurnReplays ?? 0) + 1,
-          }));
+  stashForOwner(
+    stashedMessages,
+    sessionName,
+    session,
+    bindStashedCopies(session, [
+      ...owedActive,
+      ...replayableMessages.flatMap((message) => {
+        const cloned = cloneRuntimeMessageForStash(message, reconciliationIds, safety.replayable || replaySilentTurn);
+        const parts = message.foldedFrom;
+        if (isCurrentTurnMessage(message, replayedTurnIds) && parts?.length) {
+          // The replay budget is each input's, not the group's: an input already re-run once does not run again
+          // because it was folded under a new message, and the group goes back whole only if every input may.
+          const eligible = parts.filter((part) => (part.silentTurnReplays ?? 0) < MAX_SILENT_TURN_REPLAYS);
+          if (eligible.length < parts.length) {
+            return eligible.map((part) => ({
+              ...part,
+              foldedPendingIds: undefined,
+              silentTurnReplays: (part.silentTurnReplays ?? 0) + 1,
+            }));
+          }
+          return [
+            {
+              ...cloned,
+              silentTurnReplays: (message.silentTurnReplays ?? 0) + 1,
+              foldedFrom: parts.map((part) => ({ ...part, silentTurnReplays: (part.silentTurnReplays ?? 0) + 1 })),
+            },
+          ];
         }
+        const stashed = isCurrentTurnMessage(message, replayedTurnIds)
+          ? { ...cloned, silentTurnReplays: (message.silentTurnReplays ?? 0) + 1 }
+          : cloned;
+        // The recovered turn runs as its own turn: without the cohort marker an idle restored runtime would
+        // fold a compatible follow-up from the same chat into it.
         return [
-          {
-            ...cloned,
-            silentTurnReplays: (message.silentTurnReplays ?? 0) + 1,
-            foldedFrom: parts.map((part) => ({ ...part, silentTurnReplays: (part.silentTurnReplays ?? 0) + 1 })),
-          },
+          message.pendingId && keptTurnIds?.has(message.pendingId) ? { ...stashed, retainsInputCohort: true } : stashed,
         ];
-      }
-      const stashed = isCurrentTurnMessage(message, replayedTurnIds)
-        ? { ...cloned, silentTurnReplays: (message.silentTurnReplays ?? 0) + 1 }
-        : cloned;
-      // The recovered turn runs as its own turn: without the cohort marker an idle restored runtime would
-      // fold a compatible follow-up from the same chat into it.
-      return [
-        message.pendingId && keptTurnIds?.has(message.pendingId) ? { ...stashed, retainsInputCohort: true } : stashed,
-      ];
-    }),
-  ]);
+      }),
+    ]),
+  );
   return replayableMessages.length + owedActive.length;
 }
 
@@ -545,7 +586,7 @@ export function stashCurrentTurnRuntimeMessages(
     return 0;
   }
 
-  stashForOwner(stashedMessages, sessionName, session, messages);
+  stashForOwner(stashedMessages, sessionName, session, bindStashedCopies(session, messages));
   return messages.length;
 }
 
@@ -596,7 +637,12 @@ function cloneRuntimeMessageForStash(
   };
 }
 
-export type RuntimeQueueOwner = Pick<RuntimeHostStreamingSession, "sessionKey" | "agentId">;
+export type RuntimeQueueOwner = Pick<RuntimeHostStreamingSession, "sessionKey" | "agentId" | "sessionAgentId">;
+
+/** Queue ownership follows the persisted agent. Only a live handle also carries a distinct executor. */
+export function queueAgentOf(owner: Pick<RuntimeQueueOwner, "agentId" | "sessionAgentId">): string {
+  return owner.sessionAgentId ?? owner.agentId;
+}
 
 /** A name can be reused while a previous owner's credential hold is still resident. */
 export function takeOwnedStash(
@@ -618,7 +664,7 @@ function stashForOwner(
   session: RuntimeQueueOwner,
   messages: RuntimeUserMessage[],
 ) {
-  const owner = { sessionKey: session.sessionKey, agentId: session.agentId };
+  const owner = { sessionKey: session.sessionKey, agentId: queueAgentOf(session) };
   const foreign = (stash.get(name) ?? []).filter((message) => !matchesRestoredOwner(message, owner));
   stash.set(name, [
     ...foreign,
@@ -644,12 +690,9 @@ export function restartEpochsOfInput(message: RuntimeUserMessage): string[] {
   return [...restoredRestartEpochs(message), ...(message.restartEpoch ? [message.restartEpoch] : [])];
 }
 
-export function matchesRestoredOwner(
-  message: RuntimeUserMessage,
-  owner: { sessionKey: string; agentId: string } | null,
-): boolean {
+export function matchesRestoredOwner(message: RuntimeUserMessage, owner: RuntimeQueueOwner | null): boolean {
   const target = message.restoredFor;
-  return !target || (target.sessionKey === owner?.sessionKey && target.agentId === owner.agentId);
+  return !target || (target.sessionKey === owner?.sessionKey && target.agentId === queueAgentOf(owner));
 }
 
 export function getReplayablePendingRuntimeMessages(session: RuntimeHostStreamingSession): RuntimeUserMessage[] {

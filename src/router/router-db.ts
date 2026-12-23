@@ -3326,6 +3326,19 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
   // has not been added yet (notably claim_expires_at).
   ensureChannelOutboundReceiptSchema(db);
 
+  // Queue metadata is local. Never read a binding from the serialized transport prompt.
+  if (!db.query("SELECT 1 FROM pragma_table_info('work_pause_inputs') WHERE name='queue_binding'").get()) {
+    db.exec("ALTER TABLE work_pause_inputs ADD COLUMN queue_binding TEXT");
+  }
+  // Only host retention writes this identity. A recorded transport envelope
+  // can contain arbitrary fields and is never evidence of reassignment.
+  if (!db.query("SELECT 1 FROM pragma_table_info('work_pause_inputs') WHERE name='retained_pending_id'").get()) {
+    db.exec("ALTER TABLE work_pause_inputs ADD COLUMN retained_pending_id TEXT");
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS work_pause_retained_pending
+    ON work_pause_inputs(session_key,session_created_at,retained_pending_id)
+    WHERE state='recorded' AND admitted=0 AND retained_pending_id IS NOT NULL`);
+
   // Migration: add matrix_account column to agents if not exists
   const agentColumns = db.prepare("PRAGMA table_info(agents)").all() as Array<{
     name: string;
