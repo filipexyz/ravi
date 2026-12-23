@@ -95,6 +95,10 @@ An isolated cron with an explicit reply session is a proactive turn. It may
 reply only to that same agent's selected output pinned at admission and
 revalidated at turn preparation under the cron contract. This never attaches
 the worker to a chat or permits fallback to a previous worker destination.
+Inbound synchronization selecting the active output again MUST preserve its
+selection time. A new selection after clearing, switching away or detaching
+MUST advance it even if the same subscription row is reused within one
+millisecond. Neither the chat ID nor the row ID alone identifies a selection.
 
 CLI-only `sessions send` (no `--channel`/`--to`, no inbound chat, and no
 output attachment) uses the CLI transcript as its output. The waiting CLI is the

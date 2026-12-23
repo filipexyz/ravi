@@ -73,7 +73,7 @@ ravi cron disable <id>
 ### Diagnosis
 
 The `replySession` stored on the job does not resolve to a live session.
-For an isolated run a derived key cannot authorize delivery. Compare the admitted reply session and output to the current live session, selected chat, account and thread. A resolved inspection describes the current configuration only. Check the run's turn and delivery results separately. A successful silent turn has no delivery receipt. A queued run from before output pinning may report `missing_target` even with a valid destination now. Do not replay it automatically.
+In main mode the runner can fall back to routing derived from a key. For an isolated run a derived key cannot authorize delivery. In a session with multiple chats, compare the last saved source at admission with the selected output, including the thread and any account override. If the last source was a different input, there is no binding. Repeated traffic on the selected output leaves the selection intact. Switching away and back or detaching and reattaching invalidates the pending binding. A resolved inspection describes the current configuration only. Check the run's turn and delivery results separately. A successful silent turn has no delivery receipt. A queued run from before output pinning may report `missing_target` even with a valid destination now. Do not replay it automatically.
 
 ### Fix
 

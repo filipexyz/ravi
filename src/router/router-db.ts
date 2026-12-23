@@ -5295,8 +5295,8 @@ function backfillSessionOutputAttachments(database: Database): void {
     .prepare(
       `
       UPDATE session_chat_subscriptions
-      SET output_attached_at = ?,
-          updated_at = ?
+      SET output_attached_at = MAX(?, updated_at + 1),
+          updated_at = MAX(?, updated_at + 1)
       WHERE id IN (
         SELECT id FROM (
           SELECT s.id,
@@ -10601,8 +10601,8 @@ export function dbCreateSessionChatSubscription(
             attached_by_id = ?,
             attached_reason = ?,
             context_snapshot_at_attach_json = ?,
-            output_attached_at = ?,
-            updated_at = ?
+            output_attached_at = MAX(?, updated_at + 1),
+            updated_at = MAX(?, updated_at)
         WHERE session_key = ? AND chat_id = ? AND detached_at IS NOT NULL
         `,
       )
@@ -10780,7 +10780,9 @@ export function dbGetSessionOutputAttachment(sessionKey: string): SessionChatSub
 
 /**
  * Select a session's output attachment. The target row must already be an
- * active subscription for this session.
+ * active subscription for this session. Inbound sync reselects the same
+ * output. Keep its selection stamp stable. On removal, updated_at retains
+ * the last stamp so even same-tick reselection on a reused row advances it.
  */
 export function dbSetSessionOutputAttachment(sessionKey: string, chatId: string): SessionChatSubscriptionRecord {
   const db = getDb();
@@ -10789,7 +10791,7 @@ export function dbSetSessionOutputAttachment(sessionKey: string, chatId: string)
     db.prepare(
       `
       UPDATE session_chat_subscriptions
-      SET output_attached_at = NULL, updated_at = ?
+      SET output_attached_at = NULL, updated_at = MAX(?, updated_at, output_attached_at)
       WHERE session_key = ?
         AND detached_at IS NULL
         AND output_attached_at IS NOT NULL
@@ -10800,8 +10802,8 @@ export function dbSetSessionOutputAttachment(sessionKey: string, chatId: string)
       .prepare(
         `
         UPDATE session_chat_subscriptions
-        SET output_attached_at = ?,
-            updated_at = ?
+        SET output_attached_at = COALESCE(output_attached_at, MAX(?, updated_at + 1)),
+            updated_at = CASE WHEN output_attached_at IS NULL THEN MAX(?, updated_at + 1) ELSE updated_at END
         WHERE session_key = ?
           AND chat_id = ?
           AND detached_at IS NULL
@@ -10831,7 +10833,7 @@ export function dbClearSessionOutputAttachment(sessionKey: string, chatId?: stri
           `
           UPDATE session_chat_subscriptions
           SET output_attached_at = NULL,
-              updated_at = ?
+              updated_at = MAX(?, updated_at, output_attached_at)
           WHERE session_key = ?
             AND chat_id = ?
             AND detached_at IS NULL
@@ -10844,7 +10846,7 @@ export function dbClearSessionOutputAttachment(sessionKey: string, chatId?: stri
           `
           UPDATE session_chat_subscriptions
           SET output_attached_at = NULL,
-              updated_at = ?
+              updated_at = MAX(?, updated_at, output_attached_at)
           WHERE session_key = ?
             AND detached_at IS NULL
             AND output_attached_at IS NOT NULL
@@ -10862,7 +10864,7 @@ export function dbDetachSessionChatSubscription(sessionKey: string, chatId: stri
   const now = Date.now();
   const result = getDb()
     .prepare(
-      "UPDATE session_chat_subscriptions SET detached_at = ?, output_attached_at = NULL, updated_at = ? WHERE session_key = ? AND chat_id = ? AND detached_at IS NULL",
+      "UPDATE session_chat_subscriptions SET detached_at = ?, output_attached_at = NULL, updated_at = MAX(?, updated_at, COALESCE(output_attached_at, 0)) WHERE session_key = ? AND chat_id = ? AND detached_at IS NULL",
     )
     .run(now, now, sessionKey, chatId);
   return result.changes > 0;

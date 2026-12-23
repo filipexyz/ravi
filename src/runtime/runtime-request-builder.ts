@@ -1444,18 +1444,13 @@ async function buildRuntimeStartRequestInternal(
       const queuedTurnPrompt = findRuntimeTurnPrompt(input.deliverableMessages);
       // A trigger's owner goes only with the one fire it was published with.
       let turnPrompt = withoutSharedTriggerAuthority(queuedTurnPrompt ?? prompt, input.deliverableMessages.length);
-      const turnSource =
-        queuedTurnPrompt || turnPrompt._cronReplyMissing
-          ? resolveRuntimePromptSource(turnPrompt, session)
-          : resolvedSource;
-      streamingSession.currentSource = turnSource ? { ...turnSource } : undefined;
       const cronJobId = turnPrompt._jobId;
       const isolatedReply =
         turnPrompt._cron &&
         turnPrompt._cronReplyExpected &&
         cronJobId &&
         dbSessionKey === `agent:${agent.id}:cron:${cronJobId}`;
-      let replyTarget: RuntimeMessageTarget | null;
+      let replyTarget: RuntimeMessageTarget | null = null;
       if (isolatedReply) {
         const snapshot =
           turnPrompt._cronRunId && !turnPrompt._cronReplyMissing && !turnPrompt._cliDestination
@@ -1463,8 +1458,14 @@ async function buildRuntimeStartRequestInternal(
             : undefined;
         replyTarget = bindIsolatedReply(snapshot, agent.id, turnPrompt.source);
         // Do not let a failed bind fall through to a previous target at emit.
-        if (!replyTarget) turnPrompt = { ...turnPrompt, _cronReplyMissing: true };
-      } else {
+        if (!replyTarget) turnPrompt = { ...turnPrompt, source: undefined, _cronReplyMissing: true };
+      }
+      const turnSource =
+        queuedTurnPrompt || turnPrompt._cronReplyMissing
+          ? resolveRuntimePromptSource(turnPrompt, session)
+          : resolvedSource;
+      streamingSession.currentSource = turnSource ? { ...turnSource } : undefined;
+      if (!isolatedReply) {
         replyTarget = resolveSessionOutputTargetPreserving({
           sessionKey: dbSessionKey,
           fallback: streamingSession.currentSource,

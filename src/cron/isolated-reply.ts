@@ -1,7 +1,7 @@
-import { dbGetInstance, dbGetSessionOutputAttachment, getDefaultAgentId } from "../router/router-db.js";
+import { dbFindChat, dbGetInstance, dbGetSessionOutputAttachment, getDefaultAgentId } from "../router/router-db.js";
 import { getUnexpiredSession, resolveSession } from "../router/sessions.js";
 import type { MessageTarget, RuntimeLaunchPrompt } from "../runtime/message-types.js";
-import { runtimeChannelsMatch } from "../runtime/session-chat-identity.js";
+import { runtimeChannelsMatch, runtimeChatIdVariants } from "../runtime/session-chat-identity.js";
 import { resolveSessionOutputTarget } from "../runtime/session-output-target.js";
 import type { CronJob } from "./types.js";
 
@@ -67,6 +67,19 @@ export function bindIsolatedReply(
     return null;
   if (source.canonicalChatId && source.canonicalChatId !== target.canonicalChatId) return null;
   if (!runtimeChannelsMatch(source.channel, target.channel)) return null;
-  if (source.chatId !== target.chatId || source.threadId !== target.threadId) return null;
+  if (source.threadId !== target.threadId) return null;
+  if (source.chatId !== target.chatId) {
+    // A saved group reference and the platform address can differ. Require
+    // reciprocal aliases and the exact pinned chat in this account. Never
+    // infer identity from a shared bare identifier or a thread parent.
+    if (
+      target.threadId ||
+      !runtimeChatIdVariants(source.chatId).includes(target.chatId) ||
+      !runtimeChatIdVariants(target.chatId).includes(source.chatId)
+    )
+      return null;
+    const chat = dbFindChat({ channel: target.channel, instanceId: target.instanceId, platformChatId: source.chatId });
+    if (chat?.id !== snapshot.chatId || chat.chatType !== "group") return null;
+  }
   return target;
 }
