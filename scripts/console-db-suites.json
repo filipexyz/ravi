@@ -92,8 +92,8 @@
   "apps/console/src/server/console/bases/service.db.test.ts": {
     "cases": 29,
     "casesWithoutQueries": [
-      "tamperCursor &gt; bases service (db) > a rewritten tail can leave the decoded bytes as they were: the padding bits of the last character are ignored",
-      "tamperCursor &gt; bases service (db) > changes exactly one decoded byte for every length modulo 3, and keeps the format of the token"
+      "tamperCursor > bases service (db) > a rewritten tail can leave the decoded bytes as they were: the padding bits of the last character are ignored",
+      "tamperCursor > bases service (db) > changes exactly one decoded byte for every length modulo 3, and keeps the format of the token"
     ]
   },
   "apps/console/src/server/console/bases/widget.db.test.ts": {
