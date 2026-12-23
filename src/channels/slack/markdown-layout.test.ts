@@ -197,3 +197,46 @@ describe("renderSlackMrkdwnParts", () => {
     expect(parts.join("\n\n")).toContain("*Done*");
   });
 });
+
+describe("Slack links across long lines", () => {
+  const url = "https://example.test/connect/" + "a".repeat(43);
+  const label = "Abrir guia 🐦";
+  const slack = `<${url}|${label}>`;
+  const md = `[${label}](${url})`;
+
+  for (const delta of [-1, 0, 1]) {
+    it(`keeps links ending at limit ${delta}`, () => {
+      for (const [source, wire] of [
+        [url, url],
+        [md, slack],
+        [slack, slack],
+      ] as const) {
+        const prefix = "x".repeat(SLACK_MRKDWN_PART_LIMIT - wire.length - 1 + delta);
+        const parts = renderSlackMrkdwnParts(`${prefix} ${source}`, { converted: source === slack });
+        expect(parts).toEqual(delta > 0 ? [prefix, wire] : [`${prefix} ${wire}`]);
+      }
+    });
+  }
+
+  it("keeps multiple links, their order and their labels in normal blocks and fallback", () => {
+    const prefix = "x".repeat(SLACK_MESSAGE_MARKDOWN_LIMIT - 30);
+    const messages = renderSlackMarkdownMessages(`${prefix} ${md} ${url}`);
+    expect(messages.map((m) => m.markdown).join("")).toBe(`${prefix} ${md} ${url}`);
+    expect(messages[1]?.markdown).toBe(`${md} ${url}`);
+    expect(renderSlackMrkdwnParts(`${"x".repeat(3459)}\n${url} ${md}`)).toEqual(["x".repeat(3459), `${url} ${slack}`]);
+  });
+
+  it("counts escaped text before packing", () => {
+    expect(renderSlackMrkdwnParts(`${"&".repeat(690)} ${md}`)).toEqual(["&amp;".repeat(690), slack]);
+  });
+
+  it("splits oversized URLs without losing UTF-16 pairs or overflowing", () => {
+    const huge = `https://example.test/${"🐦".repeat(4000)}`;
+    const parts = renderSlackMrkdwnParts(huge);
+    expect(parts.join("")).toBe(huge);
+    for (const part of parts) {
+      expect(part.length).toBeLessThanOrEqual(SLACK_MRKDWN_PART_LIMIT);
+      expect(decodeURIComponent(encodeURIComponent(part))).toBe(part);
+    }
+  });
+});
