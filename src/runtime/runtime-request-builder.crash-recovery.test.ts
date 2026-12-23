@@ -769,11 +769,10 @@ describe("runtime request durable attempt preparation", () => {
           expect(reported).toMatchObject([
             { attemptId: plan.lease.attemptId, outcome: "abandoned", failureKind: reason },
           ]);
-          expect(
-            listSessionEventsForTest(TRACE_SESSION_KEY)
-              .filter((event) => event.eventType === "dispatch.broker_abandonment_failed")
-              .map((event) => event.payloadJson),
-          ).toEqual([
+          const abandonmentEvents = listSessionEventsForTest(TRACE_SESSION_KEY)
+            .filter((event) => event.eventType === "dispatch.broker_abandonment_failed")
+            .map((event) => event.payloadJson);
+          expect(abandonmentEvents).toEqual([
             expect.objectContaining({
               reason,
               cause: "broker feedback failed",

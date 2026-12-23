@@ -1088,6 +1088,7 @@ describe("createClaudeRuntimeProvider", () => {
           expect(permit).toHaveBeenCalledTimes(1);
           before.send(resumed);
           await waitFor(() => stage === 2);
+          expect(signals.at(-1)).toMatchObject({ kind: "started", task: { taskId: "agent", runId: "02" } });
           policy.send(null);
           expect(await oldHook).toEqual(terminalDeny);
           expect(await oldPermit).toMatchObject({ behavior: "deny" });
@@ -1116,6 +1117,65 @@ describe("createClaudeRuntimeProvider", () => {
         }
       });
     }
+  }
+
+  for (const callback of ["hook", "permission"] as const) {
+    it(`rechecks a pending ${callback} started before the parent result when the agent resumes`, async () => {
+      const beforeResult = heldFrame();
+      const afterResume = heldFrame();
+      const decision = heldFrame();
+      let stage = 0;
+      nextMessages = [
+        { ...worker, tool_use_id: "launch1" },
+        () => {
+          stage = 1;
+          return beforeResult.frame;
+        },
+        { ...worker, run_id: "02", tool_use_id: "launch2" },
+        () => {
+          stage = 2;
+          return afterResume.frame;
+        },
+      ];
+      const hook = mock(async () => {
+        await decision.frame;
+        return { continue: true };
+      });
+      const permit = mock(async () => {
+        await decision.frame;
+        return { behavior: "allow" as const };
+      });
+      const agentPolicy = callback === "hook" ? hook : permit;
+      const { session, signals } = observedTurn({ hooks: { PreToolUse: [{ hooks: [hook] }] }, canUseTool: permit });
+      const collected = collectEvents(session.events);
+      try {
+        await waitFor(() => stage === 1);
+        const options = workerOptions();
+        const ask = (id: string) =>
+          callback === "hook"
+            ? options.hooks.PreToolUse[1]!.hooks[0]!({ agent_id: id })
+            : options.canUseTool("Read", {}, { agentID: id });
+        const pending = ask("agent");
+        expect(agentPolicy.mock.calls).toHaveLength(1);
+        beforeResult.send(parentResult);
+        await waitFor(() => stage === 2);
+        expect(signals[1]).toMatchObject({ kind: "started", task: { taskId: "agent", runId: "02" } });
+        decision.send(null);
+        const denial = callback === "hook" ? terminalDeny : { behavior: "deny", message: "Turn already ended" };
+        expect(await pending).toEqual(denial);
+        expect(await ask("foreign")).toEqual(denial);
+        expect(agentPolicy).toHaveBeenCalledTimes(1);
+        expect(await ask("agent")).toEqual(callback === "hook" ? { continue: true } : { behavior: "allow" });
+        expect(agentPolicy).toHaveBeenCalledTimes(2);
+        afterResume.send({ ...notify("agent"), run_id: "02" });
+        expect(findEventsByType(await collected, "turn.complete")).toHaveLength(1);
+      } finally {
+        decision.send(null);
+        beforeResult.send(parentResult);
+        afterResume.send({ ...notify("agent"), run_id: "02" });
+        await session.close?.();
+      }
+    });
   }
 
   it("keeps a held turn live across idle windows using only linked agent output", async () => {

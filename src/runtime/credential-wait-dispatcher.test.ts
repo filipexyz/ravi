@@ -8548,6 +8548,8 @@ describe("recovery admission under contention", () => {
           const priorRuntime = process.env.RAVI_RUNTIME_ID;
           const brokerId = "restart-test";
           const turnId = "restart_turn";
+          const identity = { brokerId, runtimeId: "runtime_test", agentId: "main", sessionKey: SESSION_KEY, turnId };
+          let registeredLease: string | undefined;
           const { publish, close } = await nativePublisher(dispatcher);
           let plans = 0;
           const refused = mock(async () => {
@@ -8630,6 +8632,7 @@ describe("recovery admission under contention", () => {
                   const registered = options.onRuntimeRegistered;
                   options.onRuntimeRegistered = () => {
                     registered?.();
+                    registeredLease = modelBrokerPlanning.readRuntimeModelBrokerPlan(identity)?.lease.leaseId;
                     spyOn(providerRegistry, "assertRuntimeCompatibility").mockImplementationOnce(() => {
                       throw resolutionError;
                     });
@@ -8694,6 +8697,8 @@ describe("recovery admission under contention", () => {
                   ],
             );
             if (preparation) {
+              expect(registeredLease).toBe("lease_2");
+              expect(modelBrokerPlanning.readRuntimeModelBrokerPlan(identity)).toBeUndefined();
               expect(errors).toEqual([]);
               for (let i = 0; i < 2; i++) {
                 dispatcher.drainPendingStarts();
@@ -10842,7 +10847,7 @@ describe("recovery admission under contention", () => {
 // acquire the state lock needed by the child suite's own fixture.
 if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credential-wait-dispatcher.test.ts")) {
   it("checks planning and recovery mutants in isolated processes", async () => {
-    const { writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
+    const { readFileSync, writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
     const { join } = await import("node:path");
     const { hasReviewContext } = await import("../test/review-context.js");
     expect(hasReviewContext(process.env)).toBe(false);
@@ -10857,6 +10862,21 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         failures.push(error);
       }
     }
+    // Require the intended assertion in the copied fixture, not another failure with the same matcher.
+    const assertionSites: Record<string, string> = {
+      "agent-resume": "expect(signals.at(-1)).toMatchObject(",
+      "agent-decision": "expect(await oldHook).toEqual(terminalDeny)",
+      "agent-activity": "expect(pulses).toEqual(",
+      "agent-entry-hook": "expect(agentPolicy).toHaveBeenCalledTimes(1)",
+      "agent-entry-permission": "expect(agentPolicy).toHaveBeenCalledTimes(1)",
+      "agent-return-hook": "expect(await pending).toEqual(denial)",
+      "agent-return-permission": "expect(await pending).toEqual(denial)",
+      "notice-feedback-immediate": "else expect(failures[0]).toBeInstanceOf(RecoveryTargetChanged)",
+      "notice-feedback-deferred": "else expect(failures[0]).toBeInstanceOf(RecoveryTargetChanged)",
+      "notice-feedback-preparation": "expect(reports.map((e) => e.payloadJson)).toEqual(",
+      "notice-feedback-build": "expect(abandonmentEvents).toEqual([",
+      "notice-feedback-rotation": "expect(abandonmentEvents).toEqual([",
+    };
     function verifyControl(
       dir: string,
       testFile: string,
@@ -10882,7 +10902,16 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       expect(output).not.toContain("REVIEW_CONTEXT_REFUSED");
       expect(output).toContain(restored ? "1 pass" : "1 fail");
       expect(output).toContain(restored ? "0 fail" : "0 pass");
-      if (!restored) expect(output).toContain("error: expect(");
+      if (!restored) {
+        expect(output).toContain("error: expect(");
+        const site = assertionSites[label];
+        if (site) {
+          const fixture = readFileSync(testFile, "utf8").split("\n");
+          const lines = fixture.flatMap((line, index) => (line.trim().startsWith(site) ? [index + 1] : []));
+          expect(lines).toHaveLength(1);
+          expect(output).toContain(`case.test.ts:${lines[0]}:`);
+        }
+      }
     }
     const guard =
       "if (recoverable && !(error instanceof RuntimeStartCapacityError)) throw new RuntimePlanningFailure(error);";
@@ -10890,7 +10919,54 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const sweep = "for (const receipt of this.failedTransfers) {";
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
+    const heldResume = "pins held decisions to the agent run — parent absent, late terminal false";
     const cases = [
+      ...(["hook", "permission"] as const).flatMap((callback) => {
+        const filter = `rechecks a pending ${callback} started before the parent result when the agent resumes`;
+        const refusal = callback === "hook" ? "retiredHookResult(key)" : "denied";
+        return [
+          [
+            "agent-entry-" + callback,
+            "claude-provider",
+            `if (ended()) return ${refusal};`,
+            "",
+            filter,
+            "error: expect(received).toHaveBeenCalledTimes",
+          ],
+          [
+            "agent-return-" + callback,
+            "claude-provider",
+            `return ended() ? ${refusal} : result;`,
+            "return result;",
+            filter,
+            "error: expect(received).toEqual",
+          ],
+        ] as const;
+      }),
+      [
+        "agent-resume",
+        "claude-background-tasks",
+        'if (previous && typeof run === "string" && run > previous) return true;',
+        "",
+        heldResume,
+        "error: expect(received).toMatchObject",
+      ],
+      [
+        "agent-decision",
+        "claude-provider",
+        "(!!run && tasks.activeAgentRun(id) !== run) ||",
+        "",
+        heldResume,
+        "error: expect(received).toEqual",
+      ],
+      [
+        "agent-activity",
+        "claude-background-tasks",
+        "task.toolUseId === parent && this.activeAgent(task.taskId)",
+        "this.activeAgent(task.taskId)",
+        "keeps a held turn live across idle windows using only linked agent output",
+        "error: expect(received).toEqual",
+      ],
       [
         "notice-continue",
         "session-dispatcher",
@@ -12332,7 +12408,9 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
               ? "prompt-subscription"
               : source.startsWith("codex-")
                 ? source
-                : "credential-wait-dispatcher";
+                : source.startsWith("claude-")
+                  ? "claude-provider"
+                  : "credential-wait-dispatcher";
       const bridge =
         label === "epoch-spent" || label === "renamed-live"
           ? "bot"
@@ -12348,7 +12426,9 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
                   ? "session-dispatcher"
                   : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
                     ? "prompt-subscription"
-                    : undefined;
+                    : source === "claude-background-tasks"
+                      ? "claude-provider"
+                      : undefined;
       const bridges =
         source === "host-event-loop" ? ["session-dispatcher", "session-launcher"] : bridge ? [bridge] : [];
       // Mirror just the path under test outside src. All other imports point at the
