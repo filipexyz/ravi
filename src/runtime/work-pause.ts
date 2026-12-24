@@ -581,15 +581,13 @@ export function holdPausedInput(
         }
       }
     }
-    // A published run may have been pruned before intake. Its absence does
-    // not turn the wake into a notice or authorize an ordinary transfer.
-    const expected = prompt._automationChildRunId;
-    if (expected !== undefined && (typeof expected !== "string" || !expected))
+    // The live row can disappear before retry. Only the published identity
+    // survives both a failed write and a snapshot that predates run IDs.
+    const requiredRun = prompt._automationChildRunId;
+    if (requiredRun !== undefined && (typeof requiredRun !== "string" || !requiredRun))
       throw new RejectedRestartScope("invalid_execution");
-    let requiredRun = expected;
     let disposition: ReturnType<typeof transferPausedRestartInputs>;
     try {
-      if (expected !== undefined && runAtKey(key)?.id === expected) requiredRun = undefined;
       disposition = transferPausedRestartInputs(wake.restartEpoch, key, scope, requiredRun);
     } catch (cause) {
       throw new PendingRestartTransfer(wake.restartEpoch, key, cause, scope, requiredRun);
@@ -624,8 +622,7 @@ export class PendingRestartTransfer extends Error {
   }
   retry(): void {
     const result = transferPausedRestartInputs(this.epoch, this.key, this.scope, this.requiredRun);
-    if (result === "unverified" || result === "foreign")
-      throw new Error("Paused restart transfer requires reconciliation");
+    if (result === "unverified") throw new Error("Paused restart transfer requires reconciliation");
   }
 }
 
@@ -645,11 +642,12 @@ function refusalReceipt(identity: string) {
   return "restart-refusal:" + createHash("sha256").update(identity).digest("hex");
 }
 
-export function restartTransferRefused(identity: string): boolean {
+export function restartTransferRefused(identity: string, requiredRun?: string): boolean {
   return !!getDb()
     .query(`SELECT 1 FROM work_pause_inputs WHERE receipt=? AND state='recorded'
-      AND json_extract(payload,'$.restartTransfer')=?`)
-    .get(refusalReceipt(identity), identity);
+      AND json_extract(payload,'$.restartTransfer')=?
+      AND (? IS NULL OR json_extract(payload,'$.runId')=?)`)
+    .get(refusalReceipt(identity), identity, requiredRun ?? null, requiredRun ?? null);
 }
 
 // Called under the same immediate transaction as the transfer. A missing
@@ -723,23 +721,21 @@ function transferPausedRestartInputs(
   key: string,
   scope: string[],
   requiredRun?: string,
-): "retained" | "transferred" | "unverified" | "foreign" {
+): "retained" | "transferred" | "unverified" {
   const db = getDb();
   const result = db
     .transaction(() => {
       const [owner, ...excluded] = scope;
-      if (restartTransferRefused(JSON.stringify([epoch, key, ...scope]))) return "retained" as const;
-      if (db.query("SELECT 1 FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?").get(epoch, key))
-        return "retained" as const;
+      if (restartTransferRefused(JSON.stringify([epoch, key, ...scope]), requiredRun)) return "retained" as const;
+      // A claim on the same epoch and key cannot settle a different execution.
+      const claimed = db
+        .query("SELECT 1 FROM work_pause_snapshots WHERE restart_epoch=? AND session_key=?")
+        .get(epoch, key);
+      if (claimed && requiredRun === undefined) return "retained" as const;
       const snapshot = dbGetDaemonRestartSessionSnapshot(epoch, key);
-      if (!snapshot) return "unverified" as const;
-      if (requiredRun !== undefined) {
-        const savedRun = snapshot.metadata?.automationChildRunId;
-        if (typeof savedRun !== "string" || !savedRun) return "unverified" as const;
-        // A different snapshot cannot prove loss of this execution. Leave
-        // that snapshot intact for its own wake, as for other foreign notices.
-        if (savedRun !== requiredRun) return "foreign" as const;
-      }
+      if (!snapshot || (requiredRun !== undefined && snapshot.metadata?.automationChildRunId !== requiredRun))
+        return "unverified" as const;
+      if (claimed) return "retained" as const;
       const disposition = reconcileRestartLoss(snapshot, scope);
       if (disposition) return disposition;
       if (retainReassignedSnapshot(epoch, key, snapshot.metadata)) return "retained" as const;

@@ -2109,7 +2109,7 @@ describe("admission follows execution identity through asynchronous boundaries",
       const receipts: unknown[] = [];
       try {
         await dispatch(payload, 61, () => receipts.push(records()));
-        expect(loadRestartTransfers()).toEqual([[epoch, key, ...scope]]);
+        expect(loadRestartTransfers()).toEqual([[epoch, key, { runId: run.id }, ...scope]]);
         if (loss === "pruned") {
           expect(pruneClosedChildRuns("cron", "fixture", 0, Date.now() + 2 * 86400_000)).toContain(key);
           expect(getSession(key)).toBeTruthy();
@@ -2131,7 +2131,7 @@ describe("admission follows execution identity through asynchronous boundaries",
           db.query("SELECT 1 FROM work_pause_inputs WHERE retained_pending_id=?").get(contact.pendingId!),
         ).toBeNull();
         expect(events).toEqual([]);
-        expect(loadRestartTransfers()).toEqual([[epoch, key, ...scope]]);
+        expect(loadRestartTransfers()).toEqual([[epoch, key, { runId: run.id }, ...scope]]);
       } finally {
         db.exec("DROP TRIGGER fail_n6");
       }
@@ -2263,6 +2263,131 @@ describe("admission follows execution identity through asynchronous boundaries",
       expect(starts).not.toHaveBeenCalled();
     });
   }
+
+  for (const failure of ["legacy snapshot", "failed write"] as const) {
+    it("5039701130 retains the published execution across pruning after " + failure, async () => {
+      const { run, snapshot, wake, dispatch, subscription, events, contact, dispatcher } = await mixedContactWake(
+        "required-run-" + failure.replaceAll(" ", "-"),
+      );
+      const { getDb, dbMarkDaemonRestartResumeDelivered } = await import("../router/router-db.js");
+      const { applyWorkControl } = await import("../runtime/work-pause.js");
+      const { RuntimePromptSubscription } = await import("../runtime/prompt-subscription.js");
+      const { loadRestartTransfers } = await import("../runtime/restart-transfer-store.js");
+      const db = getDb();
+      const key = run.childSessionKey;
+      const epoch = snapshot.restartEpoch;
+      const saved = dbGetDaemonRestartPendingMessages(epoch, key) as { pendingId: string }[];
+      const excluded = saved.find((atom) => atom.pendingId !== contact.pendingId)!.pendingId;
+      const payload = {
+        ...wake,
+        _daemonRestartResume: { ...wake._daemonRestartResume!, excludePendingIds: [excluded] },
+      };
+      const pointer: ReturnType<typeof loadRestartTransfers>[number] = [
+        epoch,
+        key,
+        { runId: run.id },
+        "main",
+        excluded,
+      ];
+      const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+      const legacy = () =>
+        db
+          .query(`UPDATE daemon_restart_session_snapshots
+        SET metadata_json=json_remove(metadata_json,'$.automationChildRunId') WHERE restart_epoch=? AND session_key=?`)
+          .run(epoch, key);
+      const rows = () =>
+        db
+          .query(`SELECT state, json_extract(payload,'$.reason') AS reason,
+        json_extract(payload,'$.runId') AS runId FROM work_pause_inputs WHERE session_key=?`)
+          .all(key);
+      const atAck: unknown[] = [];
+      const observe = () => atAck.push([db.inTransaction, rows()]);
+      dbMarkDaemonRestartResumeDelivered({ restartEpoch: epoch, sessionKey: key, deliveryKind: "resume" });
+      const pause = applyWorkControl(key, "owner", "pause", "!pause");
+      expect(getChildRun(run.id)?.status).toBe("open");
+      if (failure === "legacy snapshot") legacy();
+      else
+        db.exec(`CREATE TEMP TRIGGER fail_live BEFORE INSERT ON work_pause_inputs
+        WHEN NEW.state='waiting' BEGIN SELECT RAISE(ABORT,'disk I/O error'); END`);
+      try {
+        await dispatch(payload, 21, observe);
+      } finally {
+        db.exec("DROP TRIGGER IF EXISTS fail_live");
+      }
+      expect(events).toEqual([]);
+      expect(rows()).toEqual([]);
+      expect(loadRestartTransfers()).toEqual([pointer]);
+
+      // A matching row on first intake is no longer available. Recovery must
+      // not reinterpret the same contact as an ordinary unbound request.
+      legacy();
+      await closeChildRun(run, null);
+      expect(pruneClosedChildRuns("cron", "fixture", 0, Date.now() + 2 * 86400_000)).toContain(key);
+      const boot = new RuntimePromptSubscription(subscription["options"]);
+      boot.recoverPendingRestarts();
+      expect(boot["pendingRestarts"].has(JSON.stringify(pointer))).toBe(true);
+      applyWorkControl(key, "owner", "resume", "!resume " + pause.id);
+      await dispatch(payload, 22, observe);
+      subscription.retryPendingRestarts();
+      expect(events).toEqual([]);
+      expect(rows()).toEqual([]);
+      expect(db.query("SELECT 1 FROM work_pause_snapshots WHERE session_key=?").get(key)).toBeNull();
+      expect(loadRestartTransfers()).toEqual([pointer]);
+
+      db.query(`UPDATE daemon_restart_session_snapshots SET metadata_json=json_set(metadata_json,'$.automationChildRunId',?)
+        WHERE restart_epoch=? AND session_key=?`).run(run.id, epoch, key);
+      boot.retryPendingRestarts();
+      subscription.retryPendingRestarts();
+      await dispatch(payload, 23, observe);
+      const refusal = [{ state: "recorded", reason: "execution_gone", runId: run.id }];
+      expect(atAck).toEqual(Array(3).fill([false, refusal]));
+      expect(events).toEqual(["ack", "ack", "ack"]);
+      expect(loadRestartTransfers()).toEqual([]);
+      expect(dbGetDaemonRestartPendingMessages(epoch, key)).toEqual(saved);
+      expect(starts).not.toHaveBeenCalled();
+    });
+  }
+
+  it("5039701140 keeps a foreign first delivery pending through retry and another execution's refusal", async () => {
+    const { run, snapshot, dispatch, events, wake, subscription, dispatcher } = await mixedContactWake("foreign-first");
+    const { applyWorkControl } = await import("../runtime/work-pause.js");
+    const { getDb, dbMarkDaemonRestartResumeDelivered } = await import("../router/router-db.js");
+    const { loadRestartTransfers } = await import("../runtime/restart-transfer-store.js");
+    const { RuntimePromptSubscription } = await import("../runtime/prompt-subscription.js");
+    const epoch = snapshot.restartEpoch;
+    const key = run.childSessionKey;
+    const db = getDb();
+    const saved = dbGetDaemonRestartPendingMessages(epoch, key);
+    const starts = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+    const foreign = { ...wake, _automationChildRunId: "other-run" };
+    const pointer: ReturnType<typeof loadRestartTransfers>[number] = [epoch, key, { runId: "other-run" }, "main"];
+    const rows = () =>
+      db
+        .query(`SELECT state,json_extract(payload,'$.runId') AS id FROM work_pause_inputs WHERE session_key=?`)
+        .all(key);
+    dbMarkDaemonRestartResumeDelivered({ restartEpoch: epoch, sessionKey: key, deliveryKind: "resume" });
+    await closeChildRun(run, null);
+    expect(pruneClosedChildRuns("cron", "fixture", 0, Date.now() + 2 * 86400_000)).toContain(key);
+    applyWorkControl(key, "owner", "pause", "!pause");
+    await dispatch(foreign, 31);
+    await dispatch(foreign, 32);
+    subscription.retryPendingRestarts();
+    expect(events).toEqual([]);
+    expect(rows()).toEqual([]);
+    expect(loadRestartTransfers()).toEqual([pointer]);
+    expect(db.query("SELECT 1 FROM work_pause_snapshots WHERE session_key=?").get(key)).toBeNull();
+    await dispatch(wake, 33);
+    expect(events).toEqual(["ack"]);
+    const boot = new RuntimePromptSubscription(subscription["options"]);
+    boot.recoverPendingRestarts();
+    subscription.retryPendingRestarts();
+    expect(boot["pendingRestarts"].has(JSON.stringify(pointer))).toBe(true);
+    expect(loadRestartTransfers()).toEqual([pointer]);
+    expect(events).toEqual(["ack"]);
+    expect(rows()).toEqual([{ state: "recorded", id: run.id }]);
+    expect(dbGetDaemonRestartPendingMessages(epoch, key)).toEqual(saved);
+    expect(starts).not.toHaveBeenCalled();
+  });
 
   it("recovers the original contact if missing execution evidence returns before reconciliation", async () => {
     const { run, dispatch, wake, events, subscription, snapshot, contact } = await mixedContactWake("first-transient");
@@ -2494,15 +2619,23 @@ describe("admission follows execution identity through asynchronous boundaries",
     const unknown: [string, string, string] = ["no-snapshot", key, "main"];
     saveRestartTransfer(JSON.stringify(unknown));
     subscription.recoverPendingRestarts();
-    const unresolved = { ...wake, _daemonRestartResume: { ...wake._daemonRestartResume!, restartEpoch: unknown[0] } };
+    const unresolved = {
+      ...wake,
+      _automationChildRunId: undefined,
+      _daemonRestartResume: { ...wake._daemonRestartResume!, restartEpoch: unknown[0] },
+    };
     for (let seq = 1; seq <= 70; seq++) await dispatch(unresolved, seq);
     const group = subscription["pendingRestarts"].get(JSON.stringify(unknown));
     expect(group?.deliveries.size).toBe(64);
+    // A legacy pointer for the same epoch must never absorb the bound delivery.
+    const bound: ReturnType<typeof loadRestartTransfers>[number] = [unknown[0], key, { runId: run.id }, "main"];
+    await dispatch({ ...unresolved, _automationChildRunId: run.id }, 71);
+    expect(subscription["pendingRestarts"].get(JSON.stringify(bound))?.deliveries.size).toBe(1);
     saveRestartTransfer(JSON.stringify([snapshot.restartEpoch, key, "main"]));
     subscription.recoverPendingRestarts();
     expect(events).toEqual([]);
-    expect(loadRestartTransfers()).toEqual([unknown]);
-    expect(subscription["pendingRestarts"].size).toBe(1);
+    expect(loadRestartTransfers()).toEqual([unknown, bound]);
+    expect(subscription["pendingRestarts"].size).toBe(2);
     expect(getDb().query("SELECT 1 FROM work_pause_snapshots WHERE session_key=?").get(key)).toBeTruthy();
   });
 
@@ -2534,7 +2667,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     subscription.recoverPendingRestarts();
     expect(events).toEqual([]);
     expect(claim()).toBeNull();
-    expect(loadRestartTransfers()).toEqual([[epoch, key, "main"]]);
+    expect(loadRestartTransfers()).toEqual([[epoch, key, { runId: run.id }, "main"]]);
     expect(db.query("SELECT 1 FROM work_pause_inputs WHERE session_key=?").get(key)).toBeNull();
     setOwner.run(JSON.stringify({ ...partial, executorId: "main" }), epoch, key);
     subscription.retryPendingRestarts();
@@ -2670,7 +2803,7 @@ describe("admission follows execution identity through asynchronous boundaries",
       db.exec("DROP TRIGGER fail_planned");
     }
     expect(events).toEqual(["nak", "nak"]);
-    expect(loadRestartTransfers()).toContainEqual([snapshot.restartEpoch, key, "main", excluded]);
+    expect(loadRestartTransfers()).toContainEqual([snapshot.restartEpoch, key, { runId: run.id }, "main", excluded]);
     subscription.retryPendingRestarts();
     expect(events).toEqual(["nak", "nak", "ack"]);
     expect(loadRestartTransfers()).toEqual([]);
@@ -2706,7 +2839,7 @@ describe("admission follows execution identity through asynchronous boundaries",
     await dispatch({ ...wake, _daemonRestartResume: { ...restart, noticeOnly: true } }, 11);
     await dispatch({ ...wake, _daemonRestartResume: { ...restart, sessionKey: key + "-other" } }, 12);
     await dispatch({ ...wake, _automationChildRunId: run.id + "-other" }, 13);
-    expect(events).toEqual(["ack", "ack", "ack"]);
+    expect(events).toEqual(["ack", "ack"]);
     expect(claimed()).toBeNull();
     expect(pending()).toEqual([]);
     db.exec(`CREATE TEMP TRIGGER fail_pause BEFORE INSERT ON work_pause_inputs
@@ -2717,18 +2850,24 @@ describe("admission follows execution identity through asynchronous boundaries",
     } finally {
       db.exec("DROP TRIGGER fail_pause");
     }
-    expect(events).toEqual(["ack", "ack", "ack"]);
+    expect(events).toEqual(["ack", "ack"]);
     expect(claimed()).toBeNull();
     expect(pending()).toEqual([]);
     await closeChildRun(run, null);
     // The subscription retains the original delivery across a storage failure.
     subscription.retryPendingRestarts();
-    expect(events).toEqual(["ack", "ack", "ack", "ack"]);
+    expect(events).toEqual(["ack", "ack", "ack"]);
     expect(claimed()).toEqual({ claimed: 1 });
     expect(pending()).toEqual([{ id: contact.pendingId }]);
     await dispatch();
     await dispatch(wake, 2);
-    expect(events).toHaveLength(6);
+    // A committed claim belongs to the matching wake only.
+    subscription.retryPendingRestarts();
+    await dispatch({ ...wake, _automationChildRunId: run.id + "-other" }, 14);
+    subscription.recoverPendingRestarts();
+    const { loadRestartTransfers } = await import("../runtime/restart-transfer-store.js");
+    expect(loadRestartTransfers()).toEqual([[restart.restartEpoch, key, { runId: run.id + "-other" }, "main"]]);
+    expect(events).toHaveLength(5);
     expect(events.every((event) => event === "ack")).toBe(true);
     expect(claimed()).toEqual({ claimed: 1 });
     expect(pending()).toEqual([{ id: contact.pendingId }]);

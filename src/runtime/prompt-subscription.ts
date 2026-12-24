@@ -875,15 +875,16 @@ export class RuntimePromptSubscription {
         msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
         return;
       }
-      const identity = restartTransferIdentity(wake.restartEpoch, wake.sessionKey, scope);
       const requiredRun = prompt._automationChildRunId;
-      if (
-        typeof requiredRun === "string" &&
-        this.joinPendingRestart(restartTransferIdentity(wake.restartEpoch, wake.sessionKey, scope, requiredRun), msg)
-      )
+      if (requiredRun !== undefined && (typeof requiredRun !== "string" || !requiredRun)) {
+        log.warn("Restart publication rejected", { reason: "invalid_execution" });
+        msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
         return;
+      }
+      // An older scope-only retry cannot take custody of a run-bound wake.
+      const identity = restartTransferIdentity(wake.restartEpoch, wake.sessionKey, scope, requiredRun);
       if (this.joinPendingRestart(identity, msg)) return;
-      if (restartTransferRefused(identity)) {
+      if (restartTransferRefused(restartTransferIdentity(wake.restartEpoch, wake.sessionKey, scope), requiredRun)) {
         msg.ack();
         return;
       }
@@ -920,6 +921,7 @@ export class RuntimePromptSubscription {
             sessionKey: current.sessionKey,
             mode: "pending_only",
           });
+          if (requiredRun !== undefined) prompt._automationChildRunId = requiredRun;
           prompt._daemonRestartResume = {
             ...wake,
             ...prompt._daemonRestartResume!,
