@@ -1759,6 +1759,7 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     CREATE TABLE IF NOT EXISTS work_control_receipts (receipt TEXT PRIMARY KEY, result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS work_pause_inputs (
       receipt TEXT PRIMARY KEY, pause_id TEXT REFERENCES work_pauses(id), session_key TEXT NOT NULL,
+      inherited_run_id TEXT,
       session_created_at INTEGER, payload TEXT NOT NULL, admitted INTEGER NOT NULL, state TEXT NOT NULL
         CHECK(state IN ('waiting','recorded','claimed','accepted'))
     );
@@ -4006,6 +4007,9 @@ function initializeRouterSchema(db: Database, nextDbPath: string): void {
     "CREATE INDEX IF NOT EXISTS idx_runtime_failure_notices_delivery ON runtime_failure_notices(COALESCE(coalesced_into, emit_id))",
   );
   migrateDecisions(db);
+  // Old pause payloads contain unverified prompt fields. Leave the execution
+  // null on upgrade so only a host-attested binding can survive release.
+  ensureColumn(db, "work_pause_inputs", "inherited_run_id", "TEXT");
   ensureColumn(db, "daemon_restart_pending_acks", "awaiting_notice_since", "INTEGER");
   ensureColumn(db, "daemon_restart_pending_acks", "notice_withdrawn", "INTEGER NOT NULL DEFAULT 0");
   // Additive and nullable: the PR fingerprint a wait notice told the parent, and when that PR was last read,
@@ -4389,6 +4393,38 @@ function uniqueId(prefix: string): string {
 function tableHasColumn(database: Database, table: string, column: string): boolean {
   const columns = database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   return columns.some((c) => c.name === column);
+}
+
+// A job outcome can already be in transport without the execution field.
+// The jobs table is optional and owned by the jobs store.
+export function dbJobExecutionId(jobId: string): string | undefined {
+  const db = getDb();
+  if (!tableHasColumn(db, "jobs", "child_run_id")) return undefined;
+  return (
+    db.query<{ id: string | null }, [string]>("SELECT child_run_id AS id FROM jobs WHERE id=?").get(jobId)?.id ??
+    undefined
+  );
+}
+
+// Only a legacy job with an originating turn on this session can be
+// backfilled. The name can move away and back before retention runs.
+export function dbPruneVisibleRun(id: string): void {
+  const db = getDb();
+  db.transaction(() => {
+    if (tableHasColumn(db, "jobs", "context_id")) {
+      ensureColumn(db, "jobs", "child_run_id", "TEXT");
+      ensureColumn(db, "jobs", "child_run_checked", "INTEGER NOT NULL DEFAULT 0");
+      db.query(`UPDATE jobs SET child_run_id=r.id FROM automation_child_runs r
+        JOIN sessions s ON s.session_key=r.child_session_key
+        JOIN contexts c ON c.session_key=s.session_key AND c.kind='turn-runtime'
+        WHERE r.id=? AND r.status='closed' AND r.surface!='headless'
+          AND jobs.child_run_checked=0 AND jobs.child_run_id IS NULL
+          AND jobs.context_id=c.context_id AND jobs.session_name=c.session_name
+          AND s.created_at<=r.closed_at AND c.created_at>=max(s.created_at,r.created_at)
+          AND c.created_at<=jobs.created_at`).run(id);
+    }
+    db.query("DELETE FROM automation_child_runs WHERE id=? AND status='closed' AND surface!='headless'").run(id);
+  }).immediate();
 }
 
 const CHANNEL_OUTBOUND_RECEIPT_COLUMNS = [

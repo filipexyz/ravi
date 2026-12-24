@@ -562,14 +562,17 @@ export function listLocalInboxSources(): Array<{ sourceDomain: string; count: nu
 
 export function recordLocalInboxSystemEvent(itemId: string, eventType: string, payload: Record<string, unknown>): void {
   ensureLocalInboxSchema();
-  executeWrite(getDb(), () =>
+  const db = getDb();
+  const append = () =>
     appendInboxEvent(itemId, eventType, {
       actorType: "system",
       actorId: null,
       payload,
       now: Date.now(),
-    }),
-  );
+    });
+  // Restart handoff commits the note transfer alongside the contact receipt.
+  if (db.inTransaction) append();
+  else executeWrite(db, append);
 }
 
 /** Appends several system events in one transaction: all of them are recorded or none is. Returns their ids. */

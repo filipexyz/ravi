@@ -1067,6 +1067,7 @@ export class CronRunner {
     // Shown only when asked (`--visible`): a run seen in a chat answers to that chat's audience.
     const surface = job.threadVisible ? childRunSurfaceFor(parent) : null;
     const launch = {
+      _automationChildRunId: runId,
       prompt: this.buildThreadRunPrompt(job, parentName, surface !== null),
       deliveryBarrier: "after_response",
       deliveryBarrierSource: "default",

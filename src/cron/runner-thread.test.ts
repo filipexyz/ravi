@@ -26,7 +26,11 @@ mock.module("../nats.js", () => ({
   },
 }));
 
+// The shard shares the first module's export table. Keep the real
+// predicates used by restart recovery, replacing only transport I/O.
+const sessionStream = await import("../omni/session-stream.js");
 mock.module("../omni/session-stream.js", () => ({
+  ...sessionStream,
   publishSessionPrompt: mock(async (sessionName: string, payload: Record<string, unknown>) => {
     publishCalls.push({ sessionName, payload });
   }),

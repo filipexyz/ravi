@@ -61,7 +61,13 @@ import {
   markLocalInboxItem,
   recordLocalInboxSystemEvent,
 } from "../inbox/local-db.js";
-import { bootstrapBinding, CancelledBootstrapInput, type RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  bootstrapBinding,
+  CancelledBootstrapInput,
+  inheritedContact,
+  releasedInput,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { listRecentSessionEventsByType } from "../session-trace/session-trace-db.js";
 import { reviewStartFailure } from "../handoffs/review-liveness.js";
@@ -9294,6 +9300,41 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  it("keeps the inherited run and queue owner on repause and clears both on reassignment", async () => {
+    const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const db = getDb();
+    const { createdAt } = getSession(SESSION_KEY)!;
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "main", executorId: "main" };
+    const inherited = { key: SESSION_KEY, runId: "run-A", taskId: "task-A" };
+    const atom = createQueuedRuntimeUserMessage({ prompt: "contact", [inheritedContact]: inherited });
+    const pendingId = atom.pendingId!;
+    scheduleWorkSuccessors(SESSION_KEY, [{ ...atom, queueOwner: owner }]);
+    const rows = (): unknown[][] =>
+      db
+        .query(`SELECT receipt,state,inherited_run_id,queue_binding,retained_pending_id,
+      json_extract(payload,'$.savedInheritedContact.pendingId') FROM work_pause_inputs WHERE session_key=?`)
+        .values(SESSION_KEY);
+    const receipt = rows()[0]![0];
+    const waiting = [[receipt, "waiting", inherited.runId, JSON.stringify({ owner, pendingId }), null, pendingId]];
+    expect(rows()).toEqual(waiting);
+    const queued: ReturnType<typeof createQueuedRuntimeUserMessage>[] = [];
+    await drainReleasedWork(async (_name, prompt: RuntimeLaunchPrompt) => {
+      expect(prompt[inheritedContact]).toEqual({ ...inherited, pendingId });
+      expect(prompt[releasedInput]).toMatchObject({ receipt, owner, pendingId });
+      queued.push(createQueuedRuntimeUserMessage(prompt));
+    });
+    expect(queued.map((m) => m.pendingId)).toEqual([pendingId]);
+    scheduleWorkSuccessors(SESSION_KEY, queued);
+    expect(rows()).toEqual(waiting);
+    db.query("UPDATE sessions SET agent_id=? WHERE session_key=?").run("other-agent", SESSION_KEY);
+    const start = mock(async () => {});
+    await drainReleasedWork(start);
+    await drainReleasedWork(start);
+    expect(start).not.toHaveBeenCalled();
+    expect(rows()).toEqual([[receipt, "recorded", null, null, pendingId, null]]);
+    expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+  });
+
   it("REV-B2 claim fences changed owners and never notifies for recovery context", async () => {
     const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
     const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
@@ -16174,6 +16215,8 @@ describe("recovery admission under contention", () => {
 // Disposable CI copies exercise the production guards. This parent must not
 // acquire the state lock needed by the child suite's own fixture.
 if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credential-wait-dispatcher.test.ts")) {
+  // Each control starts two isolated processes. The 285th pair hit the
+  // former ten-minute suite deadline. Keep the enclosing CI job at 20 min.
   it("checks planning and recovery mutants in isolated processes", async () => {
     const { writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
     const { join } = await import("node:path");
@@ -16579,8 +16622,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "terminal-credential",
         "session-dispatcher",
-        "this.retainReassignedStash(sessionName);\n    const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);",
-        "const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);",
+        "this.retainReassignedStash(sessionName);\n    const current = this.stashedMessages.get(sessionName);",
+        "const current = this.stashedMessages.get(sessionName);",
         "REV-N12 rechecks the terminal owner after waiting for credential",
         "toHaveBeenCalled",
       ],
@@ -16917,7 +16960,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "clear-on-pull",
         "delivery-queue",
         "delete message.unhandedAfterFailure;",
-        "",
+        "{}",
         "SEC-N18 failed group evidence",
         "toBeUndefined",
       ],
@@ -16975,7 +17018,9 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         " || hasPendingRestartReceipt(message)",
         "",
         "CONC-N1 failed claim keeps the preparing input ahead of a fresh interrupt",
-        'Received: "claim failure: interrupt, kept=1"',
+        // A failed claim clears the active IDs before stashing. Even with the
+        // interrupt guard removed both inputs survive, but the interrupt won.
+        'Received: "claim failure: interrupt, kept=2"',
       ],
       [
         "interrupt-unacknowledged",
@@ -17268,8 +17313,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "paused-abandonment",
         "session-launcher",
-        "await abandonOrDefer(staleTask",
-        "await abandonRuntimeStartAttempt(runtimeCredentialAttempt, staleTask",
+        "await abandonOrDefer(\n        staleRun",
+        "await abandonRuntimeStartAttempt(runtimeCredentialAttempt, staleRun",
         "COR-N5 reconciles abandonment",
         "toEqual",
       ],
@@ -17316,8 +17361,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "restart-spent-late",
         "delivery-queue",
-        "|| heldOrSettled(message),",
-        "|| holdPausedAtom(session.sessionKey, message),",
+        "|| heldOrSettled(message);",
+        "|| holdPausedAtom(session.sessionKey, message);",
         "COR-N2 checks restart ownership — handoff",
         "toEqual",
       ],
@@ -17364,8 +17409,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "paused-wake",
         "work-pause",
-        "if (transferPausedRestartInputs(wake.restartEpoch, key)) return true;",
-        "",
+        "disposition = transferPausedRestartInputs(wake.restartEpoch, key, scope, requiredRun);",
+        'disposition = "transferred";',
         "B11 pause after publication — intake — offset -1 ms",
         "toEqual",
       ],
@@ -18129,8 +18174,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "cor-n1-paused-record-restart",
         "work-pause",
-        "    const prompt = withoutForeignConfirmation(JSON.parse(row.payload) as RuntimeLaunchPrompt);\n",
-        "    const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;\n",
+        "    const prompt = withoutForeignConfirmation(stored);\n",
+        "    const prompt = stored;\n",
         "a paused record keeps its start confirmation only in the process after a restart",
         "toBeTrue",
       ],
@@ -18523,5 +18568,5 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       }
     }
     if (failures.length) throw new AggregateError(failures, "Recovery controls failed");
-  }, 600000);
+  }, 720_000);
 }
