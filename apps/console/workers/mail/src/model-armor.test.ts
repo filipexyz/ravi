@@ -317,6 +317,19 @@ describe("HTML body scan input", () => {
     expect(text).toContain("FLAGGED TEXT");
     expect(text).toContain("after");
   });
+
+  test("builds the scan input in linear time for a crafted body", async () => {
+    const fetchImpl = mock(async () =>
+      Response.json({ sanitizationResult: { filterMatchState: "NO_MATCH_FOUND", invocationResult: "SUCCESS" } }),
+    ) as unknown as typeof fetch;
+    const started = performance.now();
+    await scanParsedMailWithModelArmor({
+      env: modelArmorEnv(),
+      fetchImpl,
+      input: { ...parsedMailInput(), bodyText: "", bodyHtml: `<script>${"</script ".repeat(50_000)}`, attachments: [] },
+    });
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });
 
 function parsedMailInput() {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { stripRawTextElements } from "./html-raw-text";
+import { stripRawTextElements, stripTags } from "./html-raw-text";
 
 describe("stripRawTextElements", () => {
   test("removes script and style elements, closing tags with spaces or attributes too", () => {
@@ -22,6 +22,21 @@ describe("stripRawTextElements", () => {
     const input = `<script>${"</script ".repeat(50_000)}`;
     const started = performance.now();
     stripRawTextElements(input, ["script"]);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
+describe("stripTags", () => {
+  test("matches the regex it replaces", () => {
+    for (const input of ["a<b>c", "<>x", "a<b", "<a<b>c>d", "x>y<z>", "", "<p>1</p><br/>2", "<<>>", "a< >b"]) {
+      expect(stripTags(input)).toBe(input.replace(/<[^>]+>/g, " "));
+    }
+  });
+
+  test("stays linear on many '<' without a later '>'", () => {
+    const input = "<".repeat(200_000);
+    const started = performance.now();
+    expect(stripTags(input)).toBe(input);
     expect(performance.now() - started).toBeLessThan(500);
   });
 });

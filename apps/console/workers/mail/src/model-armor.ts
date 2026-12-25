@@ -2,6 +2,7 @@ import type {
   MailParsedGuardrailInput,
   MailParsedGuardrailResult,
 } from "../../../src/server/console/mail/parser";
+import { stripTags } from "../../../src/server/console/html-raw-text";
 
 export type ModelArmorByteDataType =
   | "PLAINTEXT_UTF8"
@@ -640,8 +641,7 @@ function buildPromptText(input: MailParsedGuardrailInput): string {
  */
 function htmlToText(value: string | null): string {
   if (!value) return "";
-  return value
-    .replace(/<[^>]+>/g, " ")
+  return stripTags(value)
     .replace(/\s+/g, " ")
     .trim();
 }

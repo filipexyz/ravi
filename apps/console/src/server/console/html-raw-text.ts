@@ -38,3 +38,28 @@ export function stripRawTextElements(value: string, names: string[]): string {
   }
   return result;
 }
+
+/**
+ * Replaces each tag (`<` up to the next `>`, at least one character between) with a space, in linear time.
+ *
+ * Same output as `value.replace(/<[^>]+>/g, " ")`, which rescans to the end of the input for every `<` that has no
+ * later `>`.
+ */
+export function stripTags(value: string): string {
+  let out = "";
+  let cursor = 0;
+  for (;;) {
+    const open = value.indexOf("<", cursor);
+    if (open === -1) break;
+    const close = value.indexOf(">", open + 1);
+    if (close === -1) break;
+    if (close === open + 1) {
+      out += value.slice(cursor, close);
+      cursor = close;
+      continue;
+    }
+    out += `${value.slice(cursor, open)} `;
+    cursor = close + 1;
+  }
+  return out + value.slice(cursor);
+}
