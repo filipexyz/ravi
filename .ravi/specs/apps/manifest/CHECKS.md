@@ -76,6 +76,11 @@
     absolute paths instead of relative paths or approved tokens such as
     `$RAVI_STATE_DIR`.
 
+- Versioning check
+  - Warn if `versioning` exists and is not an object; do not fail.
+  - Confirm no command reads `versioning.compatibility` or runs entries of
+    `versioning.migrations`; migrations stay app-owned.
+
 - Event check
   - Fail if `events` exists and is not an object.
   - Fail if `events.emits` or `events.consumes` exists and is not an array.
