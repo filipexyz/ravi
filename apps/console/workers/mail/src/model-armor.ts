@@ -631,11 +631,16 @@ function buildPromptText(input: MailParsedGuardrailInput): string {
     .join("\n");
 }
 
+/**
+ * Scanner input from the HTML body: every text node, tags removed, nothing else dropped.
+ *
+ * The text inside script and style elements stays. The scan has to see at least what any reader or renderer of the
+ * message can show. Dropping raw-text elements with a pattern lets a malformed span (an unclosed `<script>`, or one
+ * nested in `<style>`) hide visible text from the scanner while a renderer still shows it.
+ */
 function htmlToText(value: string | null): string {
   if (!value) return "";
   return value
-    .replace(/<script\b[\s\S]*?<\/script\b[^>]*>/gi, " ")
-    .replace(/<style\b[\s\S]*?<\/style\b[^>]*>/gi, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
