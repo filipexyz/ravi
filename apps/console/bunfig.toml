@@ -1,0 +1,6 @@
+# `bun test` discovers every *.spec.ts. The Playwright specs under sites/*/qa are not bun
+# tests: they run with `playwright test` from their site, where @playwright/test is installed.
+# Loaded by `bun test`, they die on the missing import and fail the whole run with an
+# unhandled error, whatever the tests themselves did. Needs Bun >= 1.4; older Bun ignores the key.
+[test]
+pathIgnorePatterns = ["sites/*/qa/**"]

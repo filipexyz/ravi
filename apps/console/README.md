@@ -1,0 +1,66 @@
+# Ravi Console
+
+Ravi Console is the web control plane for one [Ravi](https://github.com/filipexyz/ravi) installation: organizations and members, projects, typed data in Bases, Pages, connectors, MCP bridges, knowledge, meetings and the agent inbox. It runs single-tenant, on a machine you control.
+
+**Status: code in migration.** This tree is exported from a private repository by a reviewed manifest and is moving into the Ravi repository. Interfaces, install steps and module boundaries can still change between exports.
+
+## What is in this distribution
+
+The open modules, each declared in `modules/<id>/module.json` with `"distribution": "oss"`:
+
+| Module | What it does |
+|---|---|
+| `core` | Organizations, members, invites, projects, audit and API keys |
+| `identity` | Browser sessions and identity provider links |
+| `access` | Access grants and access requests |
+| `bases` | Typed tables, views, rows, charts and row subscriptions |
+| `pages`, `page-chat` | Sites, routes, releases and comments; the voice and text agent on a Page |
+| `library-artifacts` | Artifacts, versions, assets and the library of skills, themes and widgets |
+| `connectors`, `mcp` | Provider connections, consent and tool policies; MCP bridges and OAuth |
+| `knowledge`, `meetings`, `calendar` | Knowledge sources and retrieval; meeting recordings and transcripts; calendar sync |
+| `agent-inbox`, `traces`, `usage`, `vault` | The agent inbox, runtime traces, the usage ledger and the credential inventory of local installations |
+| `mail`, `salas`, `bugs`, `ravi-link` | Mail, voice-room profiles, bug reports, and the link between a Ravi installation and the Console |
+
+## Install (standalone)
+
+One installer sets up the Console, a local identity provider (Keycloak), Postgres, a scheduler, Caddy and the Ravi daemon on one Linux machine, reached by IP, with no DNS. The full procedure, requirements (Linux amd64 with systemd, 2 vCPU, 8 GiB of RAM, 20 GiB of disk, outbound internet during the install) and limits are in [`deploy/standalone/README.md`](deploy/standalone/README.md). The steps, from a checkout of this tree with the changes committed:
+
+```
+docker build -f Dockerfile.selfhost -t ravi-console:release .
+docker save ravi-console:release | gzip > console.tar.gz
+deploy/standalone/bundle.sh ravi-standalone.tar.gz
+scp ravi-standalone.tar.gz console.tar.gz <user>@<machine-ip>:
+```
+
+Then, on the machine, with `<machine-ip>` replaced by the address the browser will use and `OWNER_EMAIL` set to the owner's address (without `--owner-email` the installer uses its own placeholder):
+
+```
+mkdir ravi-standalone && tar -xzf ravi-standalone.tar.gz -C ravi-standalone
+sudo ravi-standalone/deploy/standalone/install.sh --image-tar console.tar.gz --address <machine-ip> --owner-email "$OWNER_EMAIL"
+```
+
+Sign-in uses the local OIDC provider. The code still contains the WorkOS adapter used by the hosted service; making the identity path free of WorkOS by default is ongoing work.
+
+## What is not here
+
+Modules that are not part of this distribution (they belong to the hosted service and are removed by the export): `billing`, `channels`, `cloud-agents`, `managed-runtime`, `metrics` and `platform`.
+
+What the standalone installation by IP does not set up, although the code may be here:
+
+- Pages served with one DNS name per site. The self-hosted Pages adapter (`workers/pages/selfhost`) is in this tree and the `pages` module is open, but no deployment with DNS has been validated.
+- Backups, upgrades and removal of an installation.
+
+## Development
+
+You need [Bun](https://bun.sh) and Docker. The full sequence (local Postgres, migrations, sign-in for development) is in [CONTRIBUTING.md](CONTRIBUTING.md#set-up).
+
+## Security
+
+To report a vulnerability, use the private channel described in the Ravi [security policy](https://github.com/filipexyz/ravi/blob/dev/SECURITY.md) and keep details out of public issues. The channel is for reporting; whether that policy covers standalone installations is still to be decided.
+
+## License
+
+The code in this distribution is released under the [MIT License](LICENSE), copyright FILIPE LABS LTDA. Third-party dependencies keep their own licenses; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+<!-- DRAFT FOR APPROVAL AT D1 (trademark line; do not remove without that decision): -->
+The MIT License does not grant rights to the Ravi name or logo.
