@@ -21,6 +21,8 @@ normative: true
 
 # Console Modules
 
+> **CI job names.** The jobs this spec names ("Database tests", the Checks job, "Open distribution (cut modules removed)", `full-suite`) are the CI of the private repository the Console came from. In this repository the Console runs in the single `console` job of `.github/workflows/ci.yml` (typecheck, lint, `modules:check`, `test:console`, `scripts/test-console-cwd.ts` and `scripts/test-console-db.ts`); the cloud-root and pruned-distribution runs are not part of it.
+
 ## Intent
 
 The Console is being opened under MIT and must run standalone. The open

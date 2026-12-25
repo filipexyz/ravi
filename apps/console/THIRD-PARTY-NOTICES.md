@@ -1,6 +1,6 @@
 # Third-party notices
 
-> **Draft.** Generated from the lockfile (`bun.lock`) and a reviewed list of the license field that the npm registry reports for each exact version. It will be regenerated from the lockfile of the open export, which may drop packages used only by the hosted service. Per-package LICENSE and NOTICE files are not reproduced yet.
+> Generated from this app's lockfile (`bun.lock`, the same 1,256 packages) and a reviewed list of the license field that the npm registry reports for each exact version. It covers the source in this repository, which vendors no dependency. Per-package LICENSE and NOTICE files are not reproduced here: a container image or installer built from this tree ships those packages and must carry their files. `@vercel/cli-auth` 0.0.1 publishes no license field; it is a transitive dependency of the `@workflow/cli` build tool, no Console code imports it, and its upstream repository (vercel/vercel) is Apache-2.0.
 
 The MIT License of Ravi Console (see `LICENSE`) covers its own code. Each dependency below keeps its own license, including the ones that are also MIT.
 

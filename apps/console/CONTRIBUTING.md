@@ -1,6 +1,6 @@
 # Contributing to Ravi Console
 
-Thanks for helping. This tree is exported from a private repository while it moves into the [Ravi](https://github.com/filipexyz/ravi) repository, so the contribution flow can change; this file says how it works today.
+Thanks for helping. The Console lives in `apps/console` of the [Ravi](https://github.com/filipexyz/ravi) repository, imported from a private repository without its history. The contribution flow can still change; this file says how it works today.
 
 ## Set up
 
@@ -18,11 +18,11 @@ Each feature is a module under `modules/<id>/module.json`. A module declares its
 
 ## Tests and checks
 
-Write tests next to the code you change and run them with `bun test <path>`. Before opening a pull request, run `bun run typecheck` and `bun run lint`. Continuous integration also checks the module registry, the database migrations, the container image and the open export (see below).
+Write tests next to the code you change and run them with `bun test <path>`. Before opening a pull request, run `bun run typecheck` and `bun run lint`. In continuous integration the Console has one job, `console` ("Console app" in `.github/workflows/ci.yml`): it installs the app, typechecks, lints, checks the module registry (`modules:check`), runs the tests without a database (`bun run test:console` from the repository root), the three tests that read from the app root (`scripts/test-console-cwd.ts`) and every database suite against a disposable Postgres (`scripts/test-console-db.ts`). The Quality Gate requires it on every code pull request. No job builds the container image or runs the standalone installer yet.
 
 ## Use fictitious data only
 
-Fixtures, examples, tests and docs use clearly fictitious data and parameters (for example, a variable instead of an address in a command). Never paste real people, customers, hosts, phone numbers or credentials, not even in a test. Every change to the open tree goes through an export check that scans for secrets and counts contacts, hosts and names by type and by file. The check fails when a blocking count increases for a given type and file. Informational counts are reported separately.
+Fixtures, examples, tests and docs use clearly fictitious data and parameters (for example, a variable instead of an address in a command). Never paste real people, customers, hosts, phone numbers or credentials, not even in a test. This repository has no automated check for real data yet: reviewers look for it by hand, so keep every fixture fictitious (`example.com`, `.test` domains, `202-555-01NN` phone numbers).
 
 ## Secrets
 
@@ -32,4 +32,4 @@ No secret, token, private key or credential goes into the repository, a fixture 
 
 One change per pull request, with a description of the problem, the solution, how it was validated and what does not change. Keep commits focused and the checks green.
 
-If your pull request is older than `main`, two jobs can turn red on the next run until you integrate `origin/main` into your branch with a merge. The `Private open catalog` job (step "Verify exact PR revisions") fails when the first parent of the merge ref differs from the `main` of the event. The `Open export policy (base)` job fails when your branch still carries data that the shrunken export baseline no longer allows. Never rebase a branch that is under review.
+Pull requests target `dev`. When your branch falls behind, integrate `origin/dev` into it with a merge; never rebase a branch that is under review.

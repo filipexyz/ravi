@@ -2,7 +2,7 @@
 
 Ravi Console is the web control plane for one [Ravi](https://github.com/filipexyz/ravi) installation: organizations and members, projects, typed data in Bases, Pages, connectors, MCP bridges, knowledge, meetings and the agent inbox. It runs single-tenant, on a machine you control.
 
-**Status: code in migration.** This tree is exported from a private repository by a reviewed manifest and is moving into the Ravi repository. Interfaces, install steps and module boundaries can still change between exports.
+**Status: in migration.** The Console lives in `apps/console` of the Ravi repository, imported from a private repository by a reviewed manifest and without its history. Interfaces, install steps and module boundaries can still change.
 
 ## What is in this distribution
 
@@ -62,5 +62,4 @@ To report a vulnerability, use the private channel described in the Ravi [securi
 
 The Console code is released under the [MIT License](LICENSE), copyright FILIPE LABS LTDA. The bundled WOFF2 fonts in [src/app/_fonts/](src/app/_fonts/) are licensed under the SIL Open Font License 1.1 (OFL-1.1) and are excluded from the MIT grant. Third-party dependencies retain their own licenses. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-<!-- DRAFT FOR APPROVAL AT D1 (trademark line; do not remove without that decision): -->
 The MIT License does not grant rights to the Ravi name or logo.

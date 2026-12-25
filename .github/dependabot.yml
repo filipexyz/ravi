@@ -23,3 +23,18 @@ updates:
       minor-and-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+  # O Console em apps/console tem package.json e bun.lock proprios: mesma regra,
+  # mesmo cooldown, e um limite proprio de PRs abertas.
+  - package-ecosystem: "bun"
+    directory: "/apps/console"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

@@ -405,8 +405,9 @@ function isProductionSource(file: string): boolean {
   // not owned source. All other JS/TS, including scripts, packages and generated
   // source, is discovered regardless of its directory or current writer names.
   // The one exception is the Console app in apps/console: a separate package with
-  // its own Postgres database, which never opens Ravi's SQLite state, so its SQL
-  // names its own tables. Only that exact prefix is left out.
+  // state of its own (a Postgres database, and a separate SQLite file for its
+  // self-hosted Pages worker), never Ravi's state database, so its SQL names its
+  // own tables. Only that exact prefix is left out.
   return (
     !file.startsWith(CONSOLE_APP_PREFIX) &&
     /\.[cm]?[jt]sx?$/.test(file) &&
@@ -503,7 +504,7 @@ describe("thread fence writer coverage", () => {
     }
   });
 
-  it("leaves out only the Console app in apps/console, which has its own Postgres database", () => {
+  it("leaves out only the Console app in apps/console, which keeps state of its own", () => {
     for (const file of ["apps/console/src/server/admin/projects.ts", "apps/console/workers/mcp/src/index.ts"]) {
       expect(isProductionSource(file)).toBe(false);
     }

@@ -14,18 +14,22 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(git -C "$HERE" rev-parse --show-toplevel)"
+# The Console app root (two levels up) and where it sits in the repository: `apps/console/` inside the Ravi
+# repository, empty when the app is the repository root. Paths below are relative to the app either way.
+APP="$(cd "$HERE/../.." && pwd)"
+REPO="$(git -C "$APP" rev-parse --show-toplevel)"
+PREFIX="$(git -C "$APP" rev-parse --show-prefix)"
 REVISION="$(git -C "$REPO" rev-parse HEAD)"
 OUTPUT="${1:-$PWD/ravi-standalone-${REVISION:0:7}.tar.gz}"
 
-if [ -n "$(git -C "$REPO" status --porcelain -- deploy/standalone modules)" ]; then
+if [ -n "$(git -C "$APP" status --porcelain -- deploy/standalone modules)" ]; then
   echo "bundle.sh: warning: uncommitted changes under deploy/standalone or modules are NOT in the archive (it is made from HEAD ${REVISION:0:7})" >&2
 fi
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-git -C "$REPO" archive --format=tar HEAD -- deploy/standalone 'modules/*/module.json' | tar -x -C "$WORK"
+git -C "$REPO" archive --format=tar "HEAD:${PREFIX}" -- deploy/standalone 'modules/*/module.json' | tar -x -C "$WORK"
 # The browser flows of the end-to-end workflow run on a CI runner, not on the machine.
 rm -rf "$WORK/deploy/standalone/e2e"
 printf '%s\n' "$REVISION" >"$WORK/SOURCE_REVISION"

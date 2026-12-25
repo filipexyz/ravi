@@ -35,7 +35,7 @@ that need it (WhatsApp), backups, upgrades and removal. See [Limits](#limits).
 
 ## Install
 
-1. Build the image archive in CI (the `Standalone E2E` workflow builds the same image) or on a build machine:
+1. Build the image archive on a build machine, from `apps/console`:
 
    ```
    docker build -f Dockerfile.selfhost -t ravi-console:release .
@@ -174,8 +174,8 @@ node --test deploy/standalone/scheduler.check.mjs
 shellcheck -x deploy/standalone/install.sh
 ```
 
-The `Standalone E2E` workflow runs these, then the installer on a clean runner and the browser flows in
-`e2e/flows.mjs`.
+No workflow of this repository runs these yet, nor the installer on a clean runner or the browser flows in
+`e2e/flows.mjs`: run them by hand before a release.
 
 ## Limits
 

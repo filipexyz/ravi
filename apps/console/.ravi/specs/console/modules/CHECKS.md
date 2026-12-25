@@ -5,6 +5,8 @@ mode: checks
 
 # Checks
 
+> **CI job names.** The jobs this spec names ("Database tests", the Checks job, "Open distribution (cut modules removed)", `full-suite`) are the CI of the private repository the Console came from. In this repository the Console runs in the single `console` job of `.github/workflows/ci.yml` (typecheck, lint, `modules:check`, `test:console`, `scripts/test-console-cwd.ts` and `scripts/test-console-db.ts`); the cloud-root and pruned-distribution runs are not part of it.
+
 - `bun run modules:check` exits 0 on a clean tree and prints the reported coupling (`cloud-imports`, open-to-cloud `foreign-keys`).
 - Adding a table to `schema.ts` without an owning module fails `modules:check` with `table "<name>" has no owning module`; any table declaration the reader cannot parse (a computed or concatenated name, `pgTable.withRLS(...)`, `pgSchema(...).table(...)`) fails with its line number.
 - Adding a cron to `vercel.json` or to a Worker config (root `wrangler.<name>.toml` or `workers/<name>/wrangler*.toml`, any section), a feature key to the catalog or a Pages connector id without declaring it in a manifest fails `modules:check`; a job with both or neither of `path` and `worker` fails too.
