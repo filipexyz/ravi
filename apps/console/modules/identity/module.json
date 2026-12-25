@@ -1,0 +1,32 @@
+{
+  "id": "identity",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Browser sessions and the identity provider links (WorkOS, OIDC or anonymous).",
+  "provides": {
+    "identity/session": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1"
+  },
+  "features": [],
+  "tables": {
+    "prefix": [
+      "auth_"
+    ],
+    "names": [
+      "console_browser_sessions"
+    ]
+  },
+  "fkTargets": [
+    "core"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/workos/**",
+    "src/server/console/workos-role*.ts"
+  ]
+}

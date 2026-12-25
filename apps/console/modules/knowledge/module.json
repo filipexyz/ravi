@@ -1,0 +1,43 @@
+{
+  "id": "knowledge",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Knowledge sources, ingestion, retrieval and citations.",
+  "provides": {
+    "knowledge/search": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "ravi-link/installations": "^1"
+  },
+  "features": [
+    "console.knowledge"
+  ],
+  "tables": {
+    "prefix": [
+      "knowledge_"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "ravi-link"
+  ],
+  "jobs": [
+    {
+      "id": "tick",
+      "path": "/api/internal/admin/knowledge/tick",
+      "schedule": "*/10 * * * *"
+    }
+  ],
+  "connectors": [
+    "ravi.knowledge.search"
+  ],
+  "sources": [
+    "src/server/console/knowledge/**",
+    "src/server/console/knowledge.ts",
+    "src/server/console/knowledge.test.ts",
+    "src/features/knowledge-cards/**"
+  ]
+}

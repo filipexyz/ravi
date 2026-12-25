@@ -1,0 +1,36 @@
+{
+  "id": "mail",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Ravi Mail: domains, mailboxes, messages and routes.",
+  "provides": {
+    "mail/mailboxes": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "pages/sites": "^1"
+  },
+  "features": [
+    "console.mail"
+  ],
+  "tables": {
+    "prefix": [
+      "mail_"
+    ],
+    "names": [
+      "mailboxes"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "pages"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/console/mail/**",
+    "workers/mail/**"
+  ]
+}

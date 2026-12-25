@@ -1,0 +1,41 @@
+{
+  "id": "library-artifacts",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Artifacts and versions, assets, deployments, and the library of skills, themes and widgets.",
+  "provides": {
+    "library-artifacts/artifacts": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "ravi-link/installations": "^1"
+  },
+  "features": [
+    "console.artifacts",
+    "console.library"
+  ],
+  "tables": {
+    "prefix": [
+      "library_",
+      "artifact"
+    ],
+    "names": [
+      "assets",
+      "deployments",
+      "environments"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "ravi-link"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/console/library/**",
+    "src/server/console/widgets/**",
+    "src/features/library/**"
+  ]
+}

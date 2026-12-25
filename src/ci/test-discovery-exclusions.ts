@@ -33,4 +33,8 @@ export const TEST_EXCLUSIONS: Readonly<Record<string, TestExclusion>> = {
       "this test as inert material. One test reads the deleted workflow file and fails, so running it would only " +
       "break CI. Delete it together with src/ci/review-gate.cjs if the gate is never coming back.",
   },
+  "apps/console/src/server/console/operations/spec-agreement.test.ts": {
+    reason:
+      "Reads the operations spec of the Console through process.cwd(), and the open Console tree does not carry that spec, so it fails to load from the root and from apps/console. It runs where the spec exists; carrying the spec or resolving it from the test file lets CI run it.",
+  },
 };

@@ -1,0 +1,74 @@
+{
+  "id": "pages",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Ravi Pages: sites, routes, releases, domains, comments and Pages sessions.",
+  "provides": {
+    "pages/sites": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "library-artifacts/artifacts": "^1",
+    "salas/profiles": "^1"
+  },
+  "features": [
+    "console.pages",
+    "console.pages.custom_domains",
+    "console.domains"
+  ],
+  "tables": {
+    "prefix": [
+      "pages_",
+      "domain_"
+    ],
+    "names": [
+      "domains",
+      "page_capture_images",
+      "page_capture_sets",
+      "page_comment_read_receipts",
+      "page_comments",
+      "page_domain_bindings",
+      "page_password_policies",
+      "page_password_sessions",
+      "page_publishes",
+      "page_release_routes",
+      "page_routes",
+      "page_site_releases",
+      "page_sites",
+      "page_upload_sessions",
+      "page_viewer_assertion_audiences"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "library-artifacts"
+  ],
+  "jobs": [],
+  "connectors": [
+    "ravi.pages.sites.list",
+    "ravi.pages.published.list",
+    "ravi.pages.theme.get",
+    "ravi.identity.assertion"
+  ],
+  "sources": [
+    "src/server/console/pages.ts",
+    "src/server/console/pages.test.ts",
+    "src/server/console/domains*.ts",
+    "src/server/console/pages/*.ts",
+    "src/server/console/pages/connectors/**",
+    "src/server/console/pages/kit/**",
+    "src/server/console/pages/viewer-assertions/**",
+    "src/features/pages/**",
+    "src/app/api/internal/usage/**",
+    "workers/pages/**",
+    "src/server/admin/pages*.ts"
+  ],
+  "events": {
+    "emits": [
+      "page.site.moved"
+    ],
+    "consumes": {}
+  }
+}

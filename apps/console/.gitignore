@@ -1,0 +1,22 @@
+.DS_Store
+node_modules/
+.next/
+out/
+dist/
+build/
+tsconfig.tsbuildinfo
+.env
+.env.*
+!.env.example
+.ravi.env
+.vercel
+.wrangler/
+.claude/
+.genie/
+attachments/
+/.swc
+
+# Local operator-only selfhost artifacts
+deploy/selfhost/__pycache__/
+deploy/standalone/__pycache__/
+.selfhost-artifacts/

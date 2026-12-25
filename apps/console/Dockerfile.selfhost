@@ -1,0 +1,45 @@
+# Release image of the open distribution (oss modules only). No credentials or live database are available at build time.
+#
+# One image serves any address: the installation's public origin is NOT a build input, the server reads
+# `RAVI_CONSOLE_ORIGIN` when it runs (src/lib/console-origin-config.ts). CI builds with `ORIGIN_PROBE` set and fails when
+# that string is anywhere in the output (job "Open image" in .github/workflows/ci.yml).
+#   docker build -f Dockerfile.selfhost -t ravi-console-open .                         (the open distribution)
+#   docker build -f Dockerfile.selfhost --build-arg DISTRIBUTION=cloud -t ... .        (the committed cloud root)
+ARG NODE_IMAGE=node@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205
+ARG BUN_IMAGE=oven/bun@sha256:93d5032fe06d163427822dc1598f420363759bb18155c9cc90eb1be05a64a19e
+FROM ${BUN_IMAGE} AS bun
+FROM ${NODE_IMAGE} AS dependencies
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+
+FROM dependencies AS build
+COPY . .
+ENV NEXT_TELEMETRY_DISABLED=1 RAVI_SELFHOST_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072
+# The open distribution: compose the oss root and delete the files of the cut cloud modules, the two commands the CI job
+# "Open distribution" runs before its typecheck. The committed composition root is the cloud one.
+ARG DISTRIBUTION=oss
+RUN if [ "$DISTRIBUTION" = "oss" ]; then bun run modules:generate --distribution oss && bun run modules:prune; fi
+# CI-only proof that the origin is not baked in: with a probe in the build environment (and only then) the build sees
+# the origin variables set. They are exported inside this one RUN, so they never reach the image's environment.
+ARG ORIGIN_PROBE=
+RUN if [ -n "$ORIGIN_PROBE" ]; then export RAVI_CONSOLE_ORIGIN="$ORIGIN_PROBE" NEXT_PUBLIC_CONSOLE_URL="$ORIGIN_PROBE"; fi; bun run build
+
+FROM ${NODE_IMAGE} AS runtime
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+WORKDIR /app
+RUN groupadd --gid 10000 console && useradd --uid 10000 --gid console --create-home console
+# Keep full locked dependencies for dynamic Workflow World resolution and the
+# explicit one-shot migration/bootstrap commands. Never run migration on startup.
+COPY --from=dependencies --chown=10000:10000 /app/node_modules ./node_modules
+COPY --from=build --chown=10000:10000 /app/.next/standalone ./
+COPY --from=build --chown=10000:10000 /app/.next/static ./.next/static
+COPY --from=build --chown=10000:10000 /app/scripts ./scripts
+COPY --from=build --chown=10000:10000 /app/src ./src
+COPY --from=build --chown=10000:10000 /app/drizzle ./drizzle
+COPY --from=build --chown=10000:10000 /app/drizzle.config.ts /app/tsconfig.json /app/package.json /app/bun.lock ./
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000 RAVI_PAGES_AI_ENABLED=0
+USER 10000:10000
+EXPOSE 3000
+CMD ["node", "server.js"]

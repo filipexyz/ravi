@@ -1,0 +1,39 @@
+{
+  "id": "salas",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "A member's own agent profiles and room requests for voice rooms.",
+  "provides": {
+    "salas/profiles": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "ravi-link/installations": "^1"
+  },
+  "features": [
+    "console.salas"
+  ],
+  "tables": {
+    "prefix": [
+      "salas_"
+    ]
+  },
+  "fkTargets": [
+    "core"
+  ],
+  "jobs": [],
+  "connectors": [
+    "ravi.salas.agents.list",
+    "ravi.salas.agents.create",
+    "ravi.salas.agents.update",
+    "ravi.salas.rooms.request",
+    "ravi.salas.rooms.requests.get"
+  ],
+  "sources": [
+    "src/server/console/salas/**",
+    "src/app/api/cli/salas/**",
+    "src/shared/salas/**"
+  ]
+}

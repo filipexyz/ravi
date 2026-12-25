@@ -1,0 +1,46 @@
+{
+  "id": "connectors",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Provider connections, consent, step-up, tool policies and watches.",
+  "provides": {
+    "connectors/connections": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "ravi-link/installations": "^1"
+  },
+  "features": [
+    "console.connectors"
+  ],
+  "tables": {
+    "prefix": [
+      "connector_",
+      "provider_"
+    ],
+    "names": [
+      "console_watches",
+      "agent_connector_grants"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "ravi-link"
+  ],
+  "jobs": [
+    {
+      "id": "worker-maintenance",
+      "worker": "wrangler.connectors.toml",
+      "schedule": "*/5 * * * *"
+    }
+  ],
+  "connectors": [],
+  "sources": [
+    "src/server/connectors/**",
+    "src/server/console/watches*.ts",
+    "src/features/connectors/**",
+    "workers/connectors/**"
+  ]
+}

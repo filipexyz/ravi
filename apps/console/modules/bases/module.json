@@ -1,0 +1,51 @@
+{
+  "id": "bases",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Typed tables, views, rows, charts and row subscriptions.",
+  "provides": {
+    "bases/tables": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "ravi-link/installations": "^1"
+  },
+  "features": [
+    "console.bases"
+  ],
+  "tables": {
+    "prefix": [
+      "base_"
+    ],
+    "names": [
+      "bases"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "ravi-link"
+  ],
+  "jobs": [
+    {
+      "id": "tick",
+      "path": "/api/internal/admin/bases/tick",
+      "schedule": "17 * * * *"
+    }
+  ],
+  "connectors": [
+    "ravi.bases.views.describe",
+    "ravi.bases.views.query",
+    "ravi.bases.views.version",
+    "ravi.bases.views.rows.create",
+    "ravi.bases.views.rows.update",
+    "ravi.bases.views.rows.get",
+    "ravi.bases.views.rows.archive",
+    "ravi.bases.charts.data"
+  ],
+  "sources": [
+    "src/server/console/bases/**",
+    "src/features/bases/**"
+  ]
+}

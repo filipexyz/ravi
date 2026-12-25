@@ -1,0 +1,221 @@
+# Standalone Console
+
+One command installs a single-tenant Ravi Console on one machine. Nothing leaves the machine and no DNS is
+needed: you reach it by IP.
+
+```
+sudo ./deploy/standalone/install.sh --image-tar console.tar --address <public-ip>
+```
+
+It generalises the pilot (`deploy/selfhost/`) into something a person can repeat. The pilot
+stays as it is.
+
+## What you get
+
+| Piece | Where | Notes |
+|---|---|---|
+| Console | `https://<address>/` | one organization, one owner |
+| Identity provider (Keycloak) | `https://<address>:8443/` | realm `ravi`; the owner's password is temporary |
+| Postgres | internal | databases `console`, `workflow`, `keycloak` |
+| Scheduler | internal | calls the HTTP jobs of the open modules every minute they are due |
+| Caddy | ports 443 and 8443 | one certificate from a private CA; the address is its only name |
+| Ravi CLI | the invoking user's `~/.bun/bin` | `ravi.bot@next`, trusts the private CA |
+| Ravi daemon | the invoking user's PM2: `nats` and `ravi` | NATS with JetStream on `127.0.0.1:4222` only; comes back after a reboot |
+
+Not here yet: Pages (it needs one DNS name per site), Ravi Messages, the Cloudflare Workers, Omni and the channels
+that need it (WhatsApp), backups, upgrades and removal. See [Limits](#limits).
+
+## Requirements
+
+- Linux amd64 with `systemd` (tested on Ubuntu 24.04), 2 vCPU, 8 GiB of RAM, 20 GiB of disk. Root.
+- Outbound internet during the install (Docker, the third-party images, `bun`, `ravi.bot`, `pm2`, one `nats-server`
+  release from GitHub, and Node.js 18 or newer from the distribution when the machine has none).
+- Ports 443 and 8443 open to whoever administers it, and only to them.
+- The Console image, built from this repository by `Dockerfile.selfhost`. It is private, so it travels as an archive.
+
+## Install
+
+1. Build the image archive on a build machine, from `apps/console`:
+
+   ```
+   docker build -f Dockerfile.selfhost -t ravi-console:release .
+   docker save ravi-console:release | gzip > console.tar.gz
+   ```
+
+2. Pack what the installer needs from this repository (from the commit `HEAD`, so commit first) and copy it, with the
+   image archive, to the machine:
+
+   ```
+   deploy/standalone/bundle.sh                       # writes ravi-standalone-<commit>.tar.gz
+   scp ravi-standalone-<commit>.tar.gz console.tar.gz <user>@<public-ip>:
+   ```
+
+   On the machine:
+
+   ```
+   mkdir ravi-standalone && tar -xzf ravi-standalone-<commit>.tar.gz -C ravi-standalone
+   sudo ravi-standalone/deploy/standalone/install.sh --image-tar console.tar.gz --address <public-ip> --owner-email you@example.com
+   ```
+
+   The bundle holds the installer, the module manifests the scheduler reads its jobs from, and the commit; no Console
+   source and no secret. `installation.json` records that commit.
+
+   `--address` defaults to the EC2 public IPv4, then to the source of the default route.
+
+3. The installer prints the Console URL, the owner and the **temporary password**, once: a run after that one says the password was shown earlier (the owner may have replaced it at the first sign-in) and does not print it again.
+
+Re-running after a failure is safe: the files it generated are kept and the steps that follow are idempotent. A Ravi
+that is already installed is not reinstalled (moving it to another release is the job of `ravi update`, which restarts the
+daemon around the change) and a daemon that is up is not restarted. The workflow proves it: it removes the marker of a
+finished installation, runs the same command again, and checks that no secret, certificate or generated file changed, that
+the daemon is the same process, and that the owner's `ravi` link still works.
+Running it over a finished installation is refused (`installed.json` exists), and so is another `--root` on a host that
+already has one. It never deletes anything.
+`--skip-daemon` installs the Ravi CLI but does not start the daemon; `--skip-ravi` installs neither.
+If a previous run died while generating files, the half-written directory has to be moved aside by hand.
+
+## First sign-in
+
+1. Open `https://<address>/`. The browser warns about the certificate, because the CA is private. Either accept
+   the warning once or trust `/opt/ravi-standalone/secrets/tls/ca.crt` (root-readable; the installer also places a copy at
+   `/usr/local/share/ca-certificates/ravi-standalone.crt`).
+2. Sign in as the owner with the temporary password. Keycloak makes you choose a new one before anything else.
+3. Link the Ravi on the machine, in a new shell of the user who ran `sudo`:
+
+   ```
+   ravi login --console https://<address> --no-open
+   ```
+
+   Open the printed URL, sign in, and approve the code. `ravi whoami` then names the organization.
+
+## The Ravi daemon
+
+After the CLI, the installer starts the daemon the way the Ravi docs describe it for a host that uses neither
+WhatsApp nor Omni ("Run without Omni"), and does not run the setup wizard:
+
+1. Node.js 18 or newer (PM2 needs it), from `apt` when the machine has none.
+2. `nats-server` **v2.12.5**, the version Ravi runs against today, from the official release. Its SHA-256 is pinned
+   in `install.sh`; an asset that does not match is refused. A `nats-server` already on the machine is used as it is.
+3. PM2 for the invoking user, with NATS on `127.0.0.1:4222` and its JetStream state in `~/.ravi/jetstream`.
+   Nothing in the installer removes that directory.
+4. `NODE_EXTRA_CA_CERTS` in `~/.ravi/.env` (mode 600). Bun, which runs the daemon, reads that variable only from the
+   environment a process is started with. The `ravi` CLI loads `~/.ravi/.env` into its environment and hands it to PM2
+   whenever it starts or restarts the daemon, and `pm2 save` keeps it for a reboot; without this line an agent's call to
+   the Console fails the TLS check of the private CA. Restart the daemon with `ravi daemon restart`, which does that;
+   `pm2 restart ravi --update-env` from a shell without the variable would lose it. The workflow checks the daemon
+   process itself and the saved PM2 dump, not only the file.
+5. `ravi daemon start` and a wait for the daemon's own `Daemon ready` line (PM2 saying `online` only says it was
+   launched), then `ravi settings set defaultTimezone`. The order matters: the daemon creates the state database as it
+   starts, and the CLI refuses to create one (`STATE_SCHEMA_NOT_READY`). The Ravi docs list the settings first, which
+   the current `next` release does not accept.
+6. `pm2 save` and `pm2 startup systemd`, so `nats` and `ravi` come back after a reboot, and
+   `ravi agents sync-instructions --agent main --materialize-missing` for the instructions file of `main`.
+
+No model credential is installed. To let the agent `main` answer a turn, as the same user (Claude shown; `read -rs`
+keeps the token out of your shell history):
+
+```
+read -rs CLAUDE_TOKEN
+printf '%s' "$CLAUDE_TOKEN" | ravi runtime providers claude configure --stdin --set-provider
+unset CLAUDE_TOKEN
+ravi agents set main provider claude
+ravi daemon restart -m "main uses claude"
+ravi sessions send main "hi" -a main -w
+```
+
+## Why the address is made local
+
+The browser, the Console container and the Ravi CLI of the same machine must all use one URL, because OIDC
+compares the issuer byte for byte. On EC2 the public IP is NAT-ed: it is not on any interface, so the host could
+not reach itself at it. When the address is not local the installer adds it to the loopback
+(`ravi-standalone-address.service`) so the host answers for it; the Console container then reaches the IdP through
+the host. The end-to-end workflow runs with `203.0.113.10` (TEST-NET-3) to exercise exactly that path.
+
+## Layout (`/opt/ravi-standalone`)
+
+```
+installation.json   what was installed (address, origins, image, source revision, jobs)
+installed.json      written last; its presence is "this host is installed"
+compose.json        the Docker Compose project `ravi-standalone`
+config/             Caddyfile, jobs.json, scheduler.mjs, postgres-init.sh
+secrets/            env files, realm.json, bootstrap.json, owner-password (and owner-password.shown, once printed), tls/ (0700, root)
+data/               postgres, keycloak
+logs/               one log per installer step
+```
+
+Operate it with `docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json <command>`.
+
+## The scheduler
+
+On Vercel, `vercel.json` crons call the Console with `Authorization: Bearer <CRON_SECRET>`. Here the `scheduler`
+service does the same. Its list is `config/jobs.json`, which `prepare.py` builds from the `jobs` of
+`modules/*/module.json` for the modules of the open distribution that have a `path`. A job with a `worker`
+belongs to Cloudflare and is not scheduled. Run one now:
+
+```
+docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json exec scheduler node /opt/standalone/scheduler.mjs --run bases.tick
+```
+
+Every call is one JSON line in `docker compose ... logs scheduler`: `job`, `path`, `status`, `ms`, and, when the
+answer is not a 2xx, the `code` the Console gave. A call is waited for up to 330 s, above the longest budget a route
+declares (300 s for calendar and knowledge, 60 s for bases and bugs); a job that is still running is not started again.
+
+**A fresh installation logs `bugs.triage` as `503 triage_engine_not_configured` every minute, and that is
+expected.** The bug triage engine calls a model, and nothing here has a key for one; the Console answers 503
+without spending retries on the queued reports. To turn it on, add `RAVI_BUG_TRIAGE_API_BASE` and
+`RAVI_BUG_TRIAGE_API_KEY` (and optionally `RAVI_BUG_TRIAGE_MODEL`) to `secrets/console.env` and run
+`docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json up -d console`.
+
+## Checks
+
+```
+python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
+node --test deploy/standalone/scheduler.check.mjs
+shellcheck -x deploy/standalone/install.sh
+```
+
+No workflow of this repository runs these yet, nor the installer on a clean runner or the browser flows in
+`e2e/flows.mjs`: run them by hand before a release.
+
+## Limits
+
+These are facts about today, not promises.
+
+- **One image serves any address.** The origin is not a build input: the installer writes `RAVI_CONSOLE_ORIGIN` (and
+  `NEXT_PUBLIC_CONSOLE_URL`, still read) into the environment of the Console container, so the same image archive can be
+  installed at any address. The image is the open one (`Dockerfile.selfhost` builds the open distribution by default).
+- **TLS** is a private CA: a 10-year CA and a 397-day server certificate. There is no renewal yet. The CA is
+  constrained (a critical name constraint) to no DNS name that exists, so a browser that trusts it, and this machine,
+  would reject a certificate the CA key signed for any site with a name. It is not constrained to the address:
+  Bun, which runs the Ravi CLI, rejects any chain with an IP name constraint, so the CLI could not log in. What stays
+  open is a certificate for an IP address, which matters only for an HTTPS service reached by a literal IP. The key
+  stays in `secrets/tls/ca.key`, readable by root only.
+- **Backups, upgrades and rollback** are not proven. The data is in `data/` and in Postgres; stop the services or
+  use `pg_dump` before copying anything.
+- **Single tenant, and one installation per host.** One organization, one owner. The Compose project, ports 443 and 8443,
+  the address unit and the Ravi processes belong to the host, so `/etc/ravi-standalone-root` names the one directory
+  that owns them, and an installer started with another `--root` is refused before it changes anything. Inviting others
+  is done in Keycloak and the Console.
+- **The IdP port serves an allowlist: the admin console and the `master` realm are not on it.** Caddy lets through
+  `/realms/ravi/*`, `/resources/*`, `/js/*` and `/robots.txt` to Keycloak and answers 404 to everything else. It also
+  answers 404, before it looks at the list, to a path written in a form that the proxy and the server behind it could read
+  differently: a `;` (it starts a path parameter in some servers), an encoded `/`, `\`, `.` or `%` (`%2F`, `%5C`, `%2E`,
+  `%25`), a literal `\`, and a `.` or `..` segment. The proxy compares a decoded and cleaned copy of the path and sends
+  Keycloak the original, and the routing Keycloak runs on keeps a `%2F` inside its segment and then resolves the `..`, so
+  `/realms/ravi/a%2Fb/../../master/...` is under the allowlist for the proxy and would be read as the `master` realm there.
+  Keycloak 26.8.1 refuses two of these forms by itself, and the end-to-end run measures both: a path with a `;` (400
+  `invalidCharacter`) and a raw path with a `..` (400 `missingNormalization`). The proxy does not lean on that: it reads
+  the path as the client wrote it, up to the `?`. A `%2F` in a query string, as in `redirect_uri=https%3A%2F%2F...`, is not
+  touched, and a sign-in writes no path in these forms. The
+  bootstrap admin of Keycloak has a random password that is only in `secrets/keycloak.env`
+  (the installer does not print it). To use the admin console on purpose, add `/admin /admin/* /realms/master
+  /realms/master/*` to the `@idp` line of `/opt/ravi-standalone/config/Caddyfile` and restart the proxy
+  (`docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json restart proxy`). The file is only read when the
+  proxy starts: **take them out and restart the proxy again** when you are done, or the admin console stays open.
+  Keep ports 443 and 8443 open to administrators only, as the Requirements say.
+- **An agent answering a turn is not proven by the workflow**, because that needs a model credential. The workflow
+  proves that the daemon is up, ready, private and persistent; the turn is proven on the real machine.
+- **No Omni**: channels that go through it (WhatsApp) are not available. The daemon logs `Omni not configured`, which
+  is expected here. `ravi doctor` reports the parts that are not set up (channels, model credential).
+- **PM2 and NATS belong to the invoking user.** `nats-server` is installed in `/usr/local/bin` when the machine has
+  none; removing it, the PM2 unit (`pm2-<user>.service`) and `~/.ravi` is manual.

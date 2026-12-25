@@ -378,12 +378,97 @@ jobs:
       - name: Full loop
         run: bun run test:whatsapp-native-loop
 
+  # The Console app in apps/console: its own package.json, bun.lock, tsconfig and Bun version (1.4.5), no workspace
+  # link with the root package, and nothing of it in the published `ravi` package. Install, typecheck, lint and the
+  # module contract run inside the app, in steps that run no test. Its tests run from the repository root with explicit
+  # `./apps/console/` paths (`test:console`), so src/ci/test-discovery.ts reads them like every other command and a
+  # root shard filter can never pick a Console file by substring. Database suites skip in `test:console` and run separately
+  # against disposable Postgres in scripts/test-console-db.ts. See src/ci/test-discovery-exclusions.ts for
+  # files CI cannot run from the root and the reasons.
+  console:
+    name: Console app
+    needs: changes
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # A disposable Postgres for the Console's database suites, created and thrown away with the job: trust auth, no
+    # password, reachable only from the runner. Same major version and user as the Console's own CI.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: ravi_console
+          POSTGRES_USER: ravi_console
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U ravi_console -d ravi_console"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # The Bun the Console's own test job runs (1.4.5). On 1.3.3 Bun.build returns no metafile, so the Pages
+          # runtime build cannot list its inputs, and the happy-dom window of the theme-live and runtime boot tests has
+          # no eval.
+          bun-version: "1.4.5"
+
+      - name: Isolate Ravi state
+        run: echo "RAVI_STATE_DIR=$RUNNER_TEMP/ravi-ci-state" >> "$GITHUB_ENV"
+
+      - name: Install the Console dependencies
+        id: install
+        working-directory: apps/console
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck the Console
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        working-directory: apps/console
+        # tsc runs out of the default Node heap on this app (OOM at ~2 GB on the runner).
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: bun x tsc --noEmit
+
+      - name: Lint the Console
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        working-directory: apps/console
+        run: bun x eslint .
+
+      - name: Console module contract
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        working-directory: apps/console
+        run: bun scripts/modules/generate.ts --distribution oss --check
+
+      - name: Console tests (no database)
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: bun run test:console
+
+      # Three Console tests read files through process.cwd(): this script runs them from apps/console and fails
+      # unless all three ran with no failure (src/ci/test-discovery.ts lists them under the script).
+      - name: Console tests that read from the app root
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: bun --no-env-file scripts/test-console-cwd.ts
+
+      # Every Console database suite, from the app root. The script creates its own database on this server, migrates
+      # it, points every gate at it and drops it; it fails unless the suites and their case counts are exactly the ones
+      # in scripts/console-db-suites.json, with nothing failed, skipped or todo.
+      - name: Console database tests
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        env:
+          DATABASE_URL: postgres://ravi_console@localhost:55432/ravi_console
+        run: bun --no-env-file scripts/test-console-db.ts
+
   quality-gate:
     name: Quality Gate
     # Always run: a skipped gate counts as passing for a required check, so the
     # gate must run and fail by itself when any dependency did not succeed.
     if: always()
-    needs: [changes, fast-checks, tests, swift, whatsapp-native-loop, docs-tests]
+    needs: [changes, fast-checks, tests, swift, whatsapp-native-loop, console, docs-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
@@ -393,22 +478,24 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         # `changes` and `fast-checks` always succeed. Then exactly one side: a documentation-only pull request
         # (`docs-only == "true"`, decided from the list of changed files) needs `docs-tests` and skips `tests`,
-        # `swift` and `whatsapp-native-loop`; every other run (and any doubt: `docs-only` empty or not "true") needs
-        # all three of those to succeed and skips `docs-tests`. A skipped job on the wrong side fails the gate.
+        # `swift`, `whatsapp-native-loop` and `console`; every other run (and any doubt: `docs-only` empty or not
+        # "true") needs all four of those to succeed and skips `docs-tests`. A skipped job on the wrong side fails the gate.
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "$NEEDS" | jq -e '
             (.changes.outputs["docs-only"] // "") as $docs
-            | length == 6
+            | length == 7
             and .changes.result == "success"
             and .["fast-checks"].result == "success"
             and (if $docs == "true"
                  then .["docs-tests"].result == "success"
                       and .tests.result == "skipped" and .swift.result == "skipped"
                       and .["whatsapp-native-loop"].result == "skipped"
+                      and .console.result == "skipped"
                  else .["docs-tests"].result == "skipped"
                       and .tests.result == "success" and .swift.result == "success"
                       and .["whatsapp-native-loop"].result == "success"
+                      and .console.result == "success"
                  end)' > /dev/null
 
   managed-runtime-launcher:
