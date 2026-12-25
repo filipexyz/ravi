@@ -1,0 +1,46 @@
+# Checks
+
+- `console.library` is on by default for owner, admin, developer and viewer, and off for billing.
+- Reads need `console.projects.read`; publish and archive need `console.projects.link`.
+- Project items need `read` (search, show) or `admin` (publish, archive) on their project; org items need an org owner or admin to publish or archive.
+- An item the caller cannot see answers `404`, the same as a missing one; search filters by access before ranking.
+- A slug collides across org and project scopes (`slug_taken_in_org`, `slug_taken_in_project`) but not between two projects; Ravi's own skill names are `slug_reserved`. The CONFLICT names the holder (`details.ref`, when the caller can read it), and every Library CONFLICT carries `details.conflict` = `details.reason`.
+- Every version has `SKILL.md`, at most 100 files, 256 KiB per file and 1 MiB in total, and safe relative paths.
+- Republishing identical content writes nothing (`unchanged: true`); a stale `baseVersion` is `stale_base`.
+- Publishing supersedes the previous published version; archived items leave search and show and return when published again. A publish or a new proposal for an archived item with `baseVersion` 0 is not `stale_base` (show hid it), and its own files are not `unchanged`.
+- Search ignores case and accents, matches prefixes, and ranks name over description over body.
+- Every publish, restore and archive writes one audit event.
+- Developers draft and propose; only the author edits, submits or withdraws; only scope admins publish, reject or revert, and never with `agent` set.
+- A draft is visible to its author and the scope's reviewers; a proposal to every reader of the scope; hidden ones answer `404`.
+- Published version numbers have no gaps; proposals carry their own `proposalNumber`.
+- A proposal for a new slug reserves it, stays out of search and show, and a deleted only draft removes the item.
+- Publishing a proposal whose base is not the current version is `stale_base`; content and metadata equal to the current version are `unchanged`.
+- Updating a submitted proposal starts a new round; comments of earlier rounds are outdated.
+- Submit, publish and reject of a proposal write one `library` inbox item each, without file contents.
+- Tests: `bun test src/server/console/library`; with `LIBRARY_TEST_DATABASE_URL` set, `library.db.test.ts` runs against a migrated database.
+- Only a scope reviewer pins or unpins; an `agent` body is `403`; a project item pins only to an agent reported in that project.
+- Pin sync replaces the installation's reported agents and returns only its pins on published, non-archived items, each at the latest version.
+- Archiving an item drops its pins from sync; restoring it brings them back.
+- Agent definitions live under `agents/...` with the same access, versions, proposals and search as skills, and never mix with skills in search, show or slugs.
+- An agent version holds only `AGENTS.md`, `HEARTBEAT.md` and `agent.json`; `agent.json` takes only provider, model, profile and at most 50 skill refs.
+- An org agent requires only `org/` skills; a project agent also its own project's; agents are never pinned.
+- Agent proposals write `library.agent.*` audit events and inbox items.
+- The directory lists reported agents on active installations: org-wide ones and those of projects the caller reads, never instructions.
+- A request needs a developer or above on a linked installation, a visible agent on another installation that takes requests, and at most 20 open per installation.
+- Each request is pulled by its target once and its answer by its sender once; only the target answers, only the sender cancels a pending one, and open ones expire after 24 hours.
+- Themes and widgets live under `themes/...` and `widgets/...` with the skills' access, versions, proposals and search; a theme holds only `theme.json`, `fields.json`, `logo.svg` and `README.md`, a widget `widget.html`, `widget.json`, `example.json`, `widget.js` and `README.md`.
+- Publish, proposal create, update and publish, and revert of a theme or widget compile it; an error diagnostic is `400 PAYLOAD_INVALID` with `details.diagnostics` and writes nothing; warnings come back as `diagnostics`.
+- A theme or widget without `name` or `description` in the body takes them from its files.
+- A widget is found by its fields' keys, labels and types.
+- Theme route words (`active`, `default`, `check`, `proposals`) and widget route words (`catalog`, `check`, `preview`, `scaffold`, `proposals`) are `slug_reserved` for that kind only, and so is `none` for both kinds.
+- The org theme pointer needs an org owner or admin and an org theme; a project pointer needs a project admin and an org theme or the project's own (`theme_out_of_scope`); a dry run writes nothing and lists the affected hosts with their route counts.
+- A project's effective theme is its pointer, else the org's; an archived theme is skipped with a warning in `active`.
+- Every pointer change writes one `library.theme.pointer.set` audit event with only item ids.
+- Tests: `widgets-themes.db.test.ts` (with `LIBRARY_TEST_DATABASE_URL`).
+- Publishing, publishing a proposal or reverting a widget with `widget.js` needs an org owner or admin, also in project scope (`403 LIBRARY_SCRIPT_REQUIRES_ORG_ADMIN`, nothing written); proposing it does not.
+- The audit endpoint answers only on the Console surface and only to org owners and admins; a status that disagrees with the violations is `400`; a version without `widget.js` is `409 no_script`, another script's sha `409 script_mismatch`; storing it writes `library.widget.script_audited`.
+- Showing a widget version reports `script`, `scriptAudit`, `scriptAudited` (true without code) and `canAudit`.
+- Tests: `widget-script.db.test.ts` (with `LIBRARY_TEST_DATABASE_URL`).
+- Skills over MCP serve only current published, non-archived `skill` items of the org and of projects the person reads; a skill of an unreadable project never shows in list, get, read, counts or paging; a frontmatter name other than the slug is left out (`src/server/console/operations/library-skills.test.ts`; real rows in `library-skills.db.test.ts`).
+- Skills over MCP: without `mcp.console.skills.read`, with the organization switch off, or on an agent run's bridge the list is empty; a served file's digest and size equal the stored `sha256` and `bytes` of its text, CRLF and non-ASCII included (`src/server/mcp/console-skills.test.ts`, through the Worker with the SDK skills client).
+- The organization switch for skills over MCP is on without a row, changed only by owners and admins, and each change writes `mcp.skills_setting.changed` (`src/server/mcp/org-settings.db.test.ts`).
