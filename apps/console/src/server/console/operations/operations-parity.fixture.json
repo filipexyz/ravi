@@ -1,0 +1,714 @@
+{
+  "definitions": [
+    {
+      "id": "ravi.actions.cursor.launch",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.actions.devin.start",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.charts.create",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.charts.data",
+      "class": "read",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.charts.get",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.charts.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.charts.update",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.create",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.get",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.properties.create",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.properties.update",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.rows.agent_fill",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.views.create",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.bases.views.describe",
+      "class": "read",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.views.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.views.query",
+      "class": "read",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.views.rows.archive",
+      "class": "write",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.views.rows.create",
+      "class": "write",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.views.rows.get",
+      "class": "read",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.views.rows.history",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.views.rows.update",
+      "class": "write",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bases.views.update",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.bases.views.version",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.bugs.comment",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.bugs.create",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.bugs.get",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.bugs.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.calendar.events.get",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.calendar.events.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.channels.deliver",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.cloud_agents.agents.get",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.cloud_agents.agents.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.cloud_agents.approvals.decide",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.cloud_agents.questions.answer",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.cloud_agents.runs.events",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.cloud_agents.runs.get",
+      "class": "read",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.cloud_agents.runs.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.cloud_agents.runs.message",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.cloud_agents.runs.start",
+      "class": "write",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.cloud_agents.runs.stop",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.cloud_agents.schedules.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.feedback.submit",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.inbox.notify",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.knowledge.retrieve",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.knowledge.search",
+      "class": "read",
+      "surfaces": [
+        "page_chat"
+      ],
+      "guests": true,
+      "needsConfirmation": false,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.knowledge.sources.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.library.propose",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.library.search",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.library.show",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.library.skills.get",
+      "class": "read",
+      "surfaces": [
+        "mcp_skills"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.library.skills.list",
+      "class": "read",
+      "surfaces": [
+        "mcp_skills"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.library.skills.read",
+      "class": "read",
+      "surfaces": [
+        "mcp_skills"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.mail.messages.get",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.mail.messages.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.mail.send",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.meetings.get",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.meetings.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.meetings.transcript",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.pages.comments.list",
+      "class": "read",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.pages.comments.mark_read",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": false
+    },
+    {
+      "id": "ravi.pages.comments.reply",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.pages.published.list",
+      "class": "read",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.pages.read",
+      "class": "read",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.pages.ship",
+      "class": "write",
+      "surfaces": [
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": true,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.pages.sites.list",
+      "class": "read",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.pages.theme.get",
+      "class": "read",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    },
+    {
+      "id": "ravi.projects.list",
+      "class": "read",
+      "surfaces": [
+        "page_chat",
+        "mcp"
+      ],
+      "guests": false,
+      "needsConfirmation": false,
+      "projectBound": true
+    }
+  ],
+  "cloudAgents": [
+    "ravi.actions.cursor.launch",
+    "ravi.actions.devin.start",
+    "ravi.channels.deliver",
+    "ravi.cloud_agents.agents.get",
+    "ravi.cloud_agents.agents.list",
+    "ravi.cloud_agents.approvals.decide",
+    "ravi.cloud_agents.questions.answer",
+    "ravi.cloud_agents.runs.events",
+    "ravi.cloud_agents.runs.get",
+    "ravi.cloud_agents.runs.list",
+    "ravi.cloud_agents.runs.message",
+    "ravi.cloud_agents.runs.start",
+    "ravi.cloud_agents.runs.stop",
+    "ravi.cloud_agents.schedules.list"
+  ]
+}
