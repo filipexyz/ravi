@@ -21,3 +21,14 @@ describe("link text escaping", () => {
     expect(extraction.markdown).toContain("[a \\[b\\] c](https://docs.example.test/)");
   });
 });
+
+describe("code spans inside link text", () => {
+  test("a backslash inside a code span is not doubled", () => {
+    const extraction = extractPageText({
+      baseUrl: "https://demo.servico.example.test/",
+      path: "index.html",
+      source: `<html><body><p><a href="https://docs.example.test/"><code>C:\\tmp</code></a></p></body></html>`,
+    });
+    expect(extraction.markdown).toContain("[`C:\\tmp`](https://docs.example.test/)");
+  });
+});

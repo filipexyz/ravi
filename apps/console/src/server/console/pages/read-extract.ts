@@ -338,7 +338,7 @@ function renderInline(node: DomNode, state: RenderState): string {
       if (!text) return `<${url}>`;
       // Parentheses or spaces would end a bare destination early.
       const destination = /[\s()<>]/.test(url) ? `<${url}>` : url;
-      return `[${text.replace(/([\\[\]])/g, "\\$1")}](${destination})`;
+      return `[${text.replace(/\\(?=[\\[\]]|$)/g, "\\\\").replace(/([[\]])/g, "\\$1")}](${destination})`;
     }
     case "img": {
       const alt = collapse(node.attribs?.alt ?? "");

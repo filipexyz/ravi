@@ -69,6 +69,7 @@ import {
 import { consolePlanForOrganization, consolePlansForOrganizations } from "@/server/console/feature-access";
 import type { ConsoleOrganizationMembership, ConsoleWorkspace } from "./workspace";
 import { roleAllows, withRoles, type MemberRole } from "@/server/console/authorization";
+import { stripRawTextElements } from "@/server/console/html-raw-text";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -1699,9 +1700,7 @@ function decodeBase64Body(value: string) {
 function htmlToText(value: string | null) {
   if (!value) return null;
   return cleanText(
-    value
-      .replace(/<style\b[\s\S]*?<\/style\b[^>]*>/gi, " ")
-      .replace(/<script\b[\s\S]*?<\/script\b[^>]*>/gi, " ")
+    stripRawTextElements(value, ["style", "script"])
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/p>/gi, "\n")
       .replace(/<[^>]+>/g, " ")
