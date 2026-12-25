@@ -1,0 +1,39 @@
+{
+  "id": "calendar",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Calendar sync and meeting briefings.",
+  "provides": {
+    "calendar/sync": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "connectors/connections": "^1",
+    "core/tenancy": "^1",
+    "meetings/bots": "^1"
+  },
+  "features": [],
+  "tables": {
+    "prefix": [
+      "calendar_"
+    ]
+  },
+  "fkTargets": [
+    "connectors",
+    "core",
+    "meetings"
+  ],
+  "jobs": [
+    {
+      "id": "tick",
+      "path": "/api/internal/admin/calendar/tick",
+      "schedule": "*/5 * * * *"
+    }
+  ],
+  "connectors": [],
+  "sources": [
+    "src/server/console/calendar/**",
+    "src/features/calendar/**"
+  ]
+}

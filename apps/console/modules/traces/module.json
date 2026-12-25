@@ -1,0 +1,34 @@
+{
+  "id": "traces",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Runtime traces of agent runs.",
+  "provides": {
+    "traces/runs": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "ravi-link/installations": "^1",
+    "managed-runtime/fleet": {
+      "version": "^1",
+      "optional": true
+    }
+  },
+  "features": [
+    "console.runtime_runs"
+  ],
+  "tables": {
+    "prefix": [
+      "runtime_trace_"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "ravi-link"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": []
+}

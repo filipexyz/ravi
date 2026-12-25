@@ -1,0 +1,38 @@
+{
+  "id": "usage",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "The usage ledger: idempotent records of what each organization consumed, written from usage.recorded and read by cost ceilings.",
+  "provides": {
+    "usage/ledger": {
+      "version": "1.0.0"
+    }
+  },
+  "events": {
+    "emits": [],
+    "consumes": {
+      "usage.recorded": "src/server/console/usage/ledger.ts#writeUsageRecords"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "library-artifacts/artifacts": "^1",
+    "pages/sites": "^1"
+  },
+  "features": [],
+  "tables": {
+    "names": [
+      "usage_events"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "library-artifacts",
+    "pages"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/console/usage/**"
+  ]
+}

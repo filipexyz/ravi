@@ -1,0 +1,34 @@
+{
+  "id": "access",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Access grants and access requests to resources.",
+  "provides": {
+    "access/grants": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "meetings/bots": "^1",
+    "pages/sites": "^1",
+    "ravi-link/installations": "^1"
+  },
+  "features": [],
+  "tables": {
+    "prefix": [
+      "access_"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "meetings",
+    "pages",
+    "ravi-link"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/console/access/**"
+  ]
+}

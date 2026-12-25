@@ -1,0 +1,28 @@
+{
+  "id": "vault",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Credential inventory of the organization's local installations, read from their sync events; metadata only, never secret values.",
+  "provides": {
+    "vault/inventory": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "ravi-link/installations": "^1"
+  },
+  "features": [
+    "console.vault"
+  ],
+  "tables": {},
+  "fkTargets": [],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/console/vault-*.ts",
+    "src/app/api/internal/vault/**",
+    "src/features/vault/**",
+    "src/app/(org)/[org]/vault/**"
+  ]
+}
