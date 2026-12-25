@@ -1,0 +1,28 @@
+.git
+node_modules
+.next
+.env
+.env.*
+.ravi.env
+.private
+**/.private
+**/*.key
+**/*.pem
+**/test-accounts.json
+.vercel
+.wrangler
+.claude
+.genie
+attachments
+.DS_Store
+*.tsbuildinfo
+out
+dist
+build
+source.tar.gz
+
+# Not part of the image: keeps a change under deploy/standalone or deploy/aws (the Terraform and the proof tools of the AWS
+# machine) from invalidating the build cache.
+deploy/standalone
+deploy/aws
+.github
