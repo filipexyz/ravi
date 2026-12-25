@@ -229,11 +229,11 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
       block_id: SLACK_APPROVAL_HEADER_BLOCK_ID,
       text: { type: "plain_text", text: title, emoji: true },
     },
-    {
+    ...slackSectionTexts(bodyLines.join("\n")).map((text, index) => ({
       type: "section",
-      block_id: SLACK_APPROVAL_BODY_BLOCK_ID,
-      text: { type: "mrkdwn", text: bodyLines.join("\n") },
-    },
+      block_id: index === 0 ? SLACK_APPROVAL_BODY_BLOCK_ID : `${SLACK_APPROVAL_BODY_BLOCK_ID}.${index + 1}`,
+      text: { type: "mrkdwn", text },
+    })),
   ];
 
   const contextLine = buildApprovalContextLine({
@@ -295,6 +295,57 @@ export function buildSlackPermissionGrantMessage(input: SlackPermissionGrantMess
 /** Plain text inside mrkdwn: the three characters Slack parses as markup, escaped. */
 function escapeSlackText(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/** Slack refuses a section whose text is longer than this, and with it the whole card. */
+const SLACK_SECTION_TEXT_LIMIT = 3000;
+
+/**
+ * A card's body as the texts of consecutive sections: whole lines packed up to Slack's limit, and a longer line (every
+ * credential provider an app gains) cut after a `, ` or `; ` between its items, so nothing is dropped or reordered.
+ */
+function slackSectionTexts(body: string, limit = SLACK_SECTION_TEXT_LIMIT): string[] {
+  const sections: string[] = [];
+  let section = "";
+  for (const line of body.split("\n").flatMap((whole) => splitLongLine(whole, limit))) {
+    if (section && section.length + 1 + line.length <= limit) {
+      section = `${section}\n${line}`;
+      continue;
+    }
+    if (section.trim()) sections.push(section);
+    section = line;
+  }
+  if (section.trim()) sections.push(section);
+  return sections;
+}
+
+function splitLongLine(line: string, limit: number): string[] {
+  const pieces: string[] = [];
+  let rest = line;
+  while (rest.length > limit) {
+    const window = rest.slice(0, limit);
+    const separator = Math.max(window.lastIndexOf(", "), window.lastIndexOf("; "));
+    if (separator > 0) {
+      pieces.push(rest.slice(0, separator + 1));
+      rest = rest.slice(separator + 2);
+      continue;
+    }
+    const end = hardCut(rest, limit);
+    pieces.push(rest.slice(0, end));
+    rest = rest.slice(end);
+  }
+  pieces.push(rest);
+  return pieces;
+}
+
+/** Where to cut a run with no separator: at the limit, moved back so an `&amp;`-style escape or an emoji stays whole. */
+function hardCut(text: string, limit: number): number {
+  let end = limit;
+  const escape = text.lastIndexOf("&", end - 1);
+  if (escape > 0 && escape > end - 5 && !text.slice(escape, end).includes(";")) end = escape;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff && end > 1) end -= 1;
+  return end;
 }
 
 export function buildSlackApprovalRequestMessage(input: SlackApprovalMessageInput): SlackBlockKitMessagePayload {

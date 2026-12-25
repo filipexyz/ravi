@@ -294,6 +294,51 @@ describe("slack grant request adapter", () => {
       }
     });
 
+    it("delivers the card of an app that gains 150 credential providers, each section within Slack's limit", async () => {
+      const providers = Array.from({ length: 150 }, (_, index) => `provider_${String(index + 1).padStart(3, "0")}`);
+      // Slack refuses the whole card when the text of one section is longer than 3,000 characters.
+      const strict = createSlackGrantApprovalAdapter({
+        ...slackDeps,
+        requestReply: (async (topic: string, data: Record<string, unknown>, timeoutMs?: number) => {
+          const blocks = data.blocks as Array<{ type: string; text?: { text: string } }>;
+          if (blocks.some((block) => block.type === "section" && (block.text?.text.length ?? 0) > 3000)) {
+            throw new Error("invalid_blocks");
+          }
+          return baseSlackDeps.requestReply(topic, data, timeoutMs);
+        }) as SlackGrantRequestDependencies["requestReply"],
+      });
+      const { request } = await requestGrant(
+        {
+          plan: {
+            profile: "app-install",
+            origin: "official",
+            appId: "blog",
+            appLabel: "Blog",
+            sourceDir: "/store/staging/blog/1.0.0",
+            version: "1.0.0",
+            treeHash: "a".repeat(64),
+            appClass: "compose",
+            allowCode: false,
+            from: null,
+            grantsAdded: ["operation blog.read"],
+            grantsRemoved: [],
+            credentialProviders: { added: providers, removed: [] },
+            allowAgents: ["nba"],
+            trust: false,
+          },
+          requester: { agentId: "nba", channel: "whatsapp" },
+        },
+        { ...serviceDeps(), adapters: () => [strict] },
+      );
+
+      expect(getGrantRequest(request.id)?.status).toBe("pending");
+      const blocks = sentRequests.at(-1)?.data.blocks as Array<{ type: string; text?: { text: string } }>;
+      const sections = blocks.filter((block) => block.type === "section").map((block) => block.text?.text ?? "");
+      expect(sections.length).toBeGreaterThan(1);
+      const body = sections.join("\n");
+      expect([...body.matchAll(/credential provider (provider_\d{3})/g)].map((match) => match[1])).toEqual(providers);
+    });
+
     it("sends the owner a contact-sandbox card for an agent and turns it on on their click", async () => {
       dbUpdateAgent("xone", { defaults: { runtimePermissions: { contactSandbox: "restricted" } } });
       addContactTag(APPROVAL_TEST_SLACK_OWNER_PHONE, "permission-owner");

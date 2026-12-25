@@ -183,6 +183,9 @@ function printPlan(plan: StorePlan): void {
   if (plan.from) console.log(`  from ${plan.from.version}`);
   console.log(`  tree ${plan.treeHash}`);
   console.log(`  context.allow: ${plan.grants.contextAllow.join(", ") || "(none)"}`);
+  if (plan.grants.connections.length > 0) {
+    console.log(`  credentials: ${plan.grants.connections.join(", ")} (the connection is chosen per installation)`);
+  }
   for (const [id, operation] of Object.entries(plan.grants.operations)) {
     console.log(`  ${operation.mutating ? "writes" : "reads "} ${id}: ${operation.runs ?? "(none)"}`);
   }

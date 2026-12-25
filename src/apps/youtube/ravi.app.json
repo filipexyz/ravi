@@ -245,6 +245,42 @@
       "youtube:playlists:delete"
     ]
   },
+  "credentials": {
+    "youtube": {
+      "connection": { "flag": "--connection", "default": "default" },
+      "health": "youtube.health",
+      "actions": {
+        "youtube.info": ["channels.info"],
+        "youtube.videos": ["channels.info", "videos.list"],
+        "youtube.video": ["videos.list"],
+        "youtube.search": ["channels.info", "search.list", "videos.list"],
+        "youtube.stats": ["videos.list"],
+        "youtube.comments": ["comments.list"],
+        "youtube.unanswered": ["comments.list"],
+        "youtube.reply": ["comments.reply"],
+        "youtube.playlists": ["playlists.list"],
+        "youtube.playlist": ["playlistItems.list", "videos.list"],
+        "youtube.subscriptions": ["subscriptions.list"],
+        "youtube.captions": ["captions.list"],
+        "youtube.caption-download": ["captions.download"],
+        "youtube.video-categories": ["videoCategories.list"],
+        "youtube.analytics-overview": ["analytics.query"],
+        "youtube.analytics-series": ["analytics.query"],
+        "youtube.analytics-top": ["analytics.query", "videos.list"],
+        "youtube.analytics-traffic": ["analytics.query"],
+        "youtube.analytics-demographics": ["analytics.query"],
+        "youtube.analytics-countries": ["analytics.query"],
+        "youtube.analytics-devices": ["analytics.query"],
+        "youtube.video-update": ["videos.get-for-update", "videos.update", "videos.list"],
+        "youtube.video-delete": ["videos.delete"],
+        "youtube.playlist-create": ["playlists.create"],
+        "youtube.playlist-delete": ["playlists.delete"],
+        "youtube.playlist-add": ["playlistItems.create"],
+        "youtube.playlist-remove": ["playlistItems.delete"]
+      }
+    }
+  },
+  "engines": { "ravi": ">=3.261" },
   "operationClasses": {
     "read": [
       "youtube.health",

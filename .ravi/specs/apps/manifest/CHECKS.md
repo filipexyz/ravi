@@ -132,4 +132,35 @@
   - Confirm an app with neither field is validated and reported exactly as
     before.
 
+- Credential check (`credentials`)
+  - Fail if `credentials` is not an object, or a provider key does not match
+    the broker's identifier rule `^[a-z0-9][a-z0-9._-]*$` (a space or an
+    uppercase letter fails; `google_ads` and `my.provider` pass).
+  - Fail if an entry is not an object or has a key other than `connection`,
+    `health` and `actions`.
+  - Fail if `connection` is not an object with only `flag` and `default`, if
+    `flag` is not a long flag such as `--connection`, or if `default` is not a
+    connection id such as `default`.
+  - Fail if `health` names an undeclared or mutating operation.
+  - Fail if `actions` is not an object, a key names an undeclared operation, or
+    a list is empty or holds anything but action names.
+  - Warn when a provider declares no actions.
+  - Confirm `ravi apps check` passes a valid block without running the health
+    operation (`bun test src/apps/service.test.ts`).
+  - Confirm `ravi apps show <id> --json` returns the block unchanged and the text
+    output prints one `credentials:` line per provider
+    (`bun test src/cli/commands/apps.test.ts`).
+  - Confirm the YouTube manifest declares, per operation, exactly the actions its
+    client passes to the broker, reads only for read operations and at least
+    one write for a mutating one (`bun test src/apps/youtube/credential-authority.test.ts`).
+  - Confirm the block grants nothing: the broker still checks
+    `use:credential:<provider>:<connection>`, `execute:<provider>:<action>` and
+    its approval policy.
+
+- Engines check (`engines`)
+  - Fail if `engines` is not an object, or `engines.ravi` is not a version range
+    (`latest`, `*` and free text fail; `>=3.261` and `^3.261.0` pass).
+  - Confirm an install from a folder refuses a Ravi outside the range with
+    `APP_ENGINE_MISMATCH` (`bun test src/apps/store/store.test.ts`).
+
 - `bun test src/apps/restricted-turn.test.ts`: operator-only trust, exact manifest hash/path, syntax negatives, app grant, invalid declarations, revocation and shared Bash-hook behavior.
