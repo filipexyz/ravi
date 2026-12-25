@@ -313,6 +313,17 @@ function renderTable(node: DomNode, state: RenderState) {
   ].join("\n");
 }
 
+/**
+ * Escapes backslashes and brackets in link text, outside code spans. Inside a code span backslash escapes do not apply,
+ * so its text stays as it is. The code spans here come from `renderInline`, which never leaves a backtick inside one.
+ */
+function escapeLinkText(text: string): string {
+  return text
+    .split(/(`[^`]*`)/)
+    .map((part, index) => (index % 2 === 1 ? part : part.replace(/([\\[\]])/g, "\\$1")))
+    .join("");
+}
+
 function renderInlineChildren(nodes: DomNode[], state: RenderState): string {
   let out = "";
   for (const node of nodes) {
@@ -338,7 +349,7 @@ function renderInline(node: DomNode, state: RenderState): string {
       if (!text) return `<${url}>`;
       // Parentheses or spaces would end a bare destination early.
       const destination = /[\s()<>]/.test(url) ? `<${url}>` : url;
-      return `[${text.replace(/\\(?=[\\[\]]|$)/g, "\\\\").replace(/([[\]])/g, "\\$1")}](${destination})`;
+      return `[${escapeLinkText(text)}](${destination})`;
     }
     case "img": {
       const alt = collapse(node.attribs?.alt ?? "");

@@ -32,3 +32,14 @@ describe("code spans inside link text", () => {
     expect(extraction.markdown).toContain("[`C:\\tmp`](https://docs.example.test/)");
   });
 });
+
+describe("consecutive backslashes in a code span inside link text", () => {
+  test("are kept as they are", () => {
+    const extraction = extractPageText({
+      baseUrl: "https://demo.servico.example.test/",
+      path: "index.html",
+      source: `<html><body><p><a href="https://docs.example.test/"><code>C:\\\\tmp</code> and x\\\\</a></p></body></html>`,
+    });
+    expect(extraction.markdown).toContain("[`C:\\\\tmp` and x\\\\\\\\](https://docs.example.test/)");
+  });
+});
