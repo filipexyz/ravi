@@ -1584,6 +1584,36 @@ export function hasLaterRuntimeTurnAttempt(
   return Boolean(row);
 }
 
+/**
+ * Whether a daemon restart's turn recovery deferred this session's scheduled turn to its next
+ * schedule: an applied `defer_next_schedule` verdict on a turn attempt that started at or after
+ * `since`, with no later attempt in the session. Scheduled turns (cron, trigger, heartbeat,
+ * follow-up) are never resumed after a restart, so that turn will not end: its run can be closed.
+ */
+export function scheduledTurnDeferredByRestart(sessionKey: string, since: number): boolean {
+  const row = getDb()
+    .prepare(
+      `SELECT 1 AS found
+       FROM runtime_recovery_candidates c
+       JOIN runtime_turn_attempts a ON a.attempt_id = c.attempt_id
+       WHERE c.session_key = ?
+         AND c.candidate_type = 'turn_attempt'
+         AND c.decision = 'defer_next_schedule'
+         AND c.action_status = 'applied'
+         AND a.session_key = c.session_key
+         AND a.started_at >= ?
+         AND NOT EXISTS (
+           SELECT 1 FROM runtime_turn_attempts b
+           WHERE b.session_key = a.session_key
+             AND b.attempt_id <> a.attempt_id
+             AND (b.started_at > a.started_at OR (b.started_at = a.started_at AND b.attempt_id > a.attempt_id))
+         )
+       LIMIT 1`,
+    )
+    .get(requiredText(sessionKey, "sessionKey"), since) as { found: number } | null;
+  return Boolean(row);
+}
+
 function promptQueueFingerprint(input: {
   dedupeKey: string;
   sessionKey: string;
