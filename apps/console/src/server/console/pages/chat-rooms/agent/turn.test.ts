@@ -1,0 +1,276 @@
+import { describe, expect, test } from "bun:test";
+
+import type { OperationSite } from "@/server/console/operations";
+
+import { memoryChatRoomStore } from "../store-memory";
+import type { RoomEvent } from "../types";
+import type { TextTurnReport } from "../usage";
+import {
+  applyConfirmation,
+  askRavi,
+  beginTurn,
+  checkRaviReply,
+  finishTurn,
+  parseBlocks,
+  postRaviFollowUp,
+  requestConfirmation,
+  runModelRound,
+  runToolCall,
+  toolNameForOperation,
+  type ModelCall,
+  type TurnDeps,
+} from "./turn";
+import { testRole } from "@/server/console/authorization/test-helpers";
+
+const SPEAKER = "11111111-1111-4111-8111-111111111111";
+const VIEW_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+const site: OperationSite & { metadataJson: unknown } = {
+  id: "5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a",
+  organizationId: "66666666-6666-4666-8666-666666666666",
+  projectId: "77777777-7777-4777-8777-777777777777",
+  defaultHostname: "acme-site.servico.example.test",
+  defaultVisibility: "private",
+  activeReleaseId: "88888888-8888-4888-8888-888888888888",
+  metadataJson: { pageChat: { assistantName: "Lia", raviAgent: { installationId: "99999999-9999-4999-8999-999999999999", agentId: "main" } } },
+};
+
+async function setup(options: { kind?: "shared" | "private"; uses?: string[] } = {}) {
+  const store = memoryChatRoomStore({ [SPEAKER]: { displayName: "Ana", email: "ana@acme.test" } });
+  const room = await store.getOrCreateRoom({
+    organizationId: site.organizationId,
+    projectId: site.projectId,
+    siteId: site.id,
+    routeId: "44444444-4444-4444-8444-444444444444",
+    kind: options.kind ?? "private",
+    ownerUserId: options.kind === "shared" ? null : SPEAKER,
+    path: "/relatorio",
+  });
+  const question = await store.insertMessage({
+    room,
+    authorType: "user",
+    authorUserId: SPEAKER,
+    authorName: "Ana",
+    authorRole: "member",
+    body: "Quantos pedidos abertos?",
+    parts: [],
+    status: "complete",
+    source: "text",
+    clientMessageId: "c1",
+    anchor: null,
+    turnId: null,
+  });
+  const turn = await store.insertTurn({
+    roomId: room.id,
+    organizationId: site.organizationId,
+    projectId: site.projectId,
+    siteId: site.id,
+    triggerMessageId: question.message.id,
+    speakerUserId: SPEAKER,
+    speakerKind: "member",
+    speakerOrgRole: "developer",
+    pagesSessionId: "session-id",
+    status: "queued",
+    model: "anthropic/claude-sonnet-5.5",
+  });
+  const reply = await store.insertMessage({
+    room,
+    authorType: "agent",
+    authorUserId: null,
+    authorName: "Lia",
+    authorRole: null,
+    body: "",
+    parts: [],
+    status: "streaming",
+    source: "text",
+    clientMessageId: null,
+    anchor: null,
+    turnId: turn.id,
+  });
+  await store.updateTurn(turn.id, { replyMessageId: reply.message.id });
+
+  const events: RoomEvent[] = [];
+  const operations: Array<{ id: string; input: unknown; confirmed?: boolean; seed?: string }> = [];
+  const usage: TextTurnReport[] = [];
+  const modelCalls: Array<Parameters<ModelCall>[0]> = [];
+  const script: Array<Awaited<ReturnType<ModelCall>>> = [];
+  const requests = new Map<string, { status: string; reply: string | null; failureReason: string | null }>();
+  const deps: TurnDeps = {
+    store,
+    publish: async ({ events: batch }) => {
+      events.push(...batch);
+    },
+    loadSite: async () => site,
+    speakerRole: async () => testRole("developer"),
+    loadUses: async () => new Set(options.uses ?? []),
+    loadWidgets: async () => [{ ref: "org/pedido", name: "Pedido", description: null, fields: ["numero"] }],
+    sessionActive: async () => true,
+    runOperation: async (input) => {
+      operations.push({ id: input.id, input: input.input, confirmed: input.confirmed, seed: input.idempotencySeed });
+      return { id: input.id, class: "read", output: { rows: [{ id: "r1" }] } };
+    },
+    recordUsage: async (report) => {
+      usage.push(report);
+    },
+    project: async () => {},
+    callModel: async (input) => {
+      modelCalls.push(input);
+      const next = script.shift();
+      if (!next) throw new Error("no scripted model reply");
+      for (const piece of next.text.match(/.{1,5}/g) ?? []) input.onDelta(piece);
+      return next;
+    },
+    askRavi: {
+      createRequest: async () => {
+        requests.set("req-1", { status: "pending", reply: null, failureReason: null });
+        return "req-1";
+      },
+      readRequest: async (id) => requests.get(id) ?? null,
+    },
+  };
+  return { store, room, turn, reply: reply.message, deps, events, operations, usage, modelCalls, script, requests };
+}
+
+const reply = (overrides: Partial<Awaited<ReturnType<ModelCall>>> = {}): Awaited<ReturnType<ModelCall>> => ({
+  text: "",
+  toolCalls: [],
+  responseMessages: [],
+  inputTokens: 100,
+  cachedInputTokens: 20,
+  outputTokens: 30,
+  costUsd: 0.001,
+  ...overrides,
+});
+
+describe("Page chat agent turn", () => {
+  test("streams text into the reply and finishes with usage", async () => {
+    const t = await setup();
+    t.script.push(reply({ text: "São 12 pedidos abertos." }));
+    expect(await beginTurn(t.turn.id, t.deps)).toEqual({ ok: true });
+    expect(await runModelRound(t.turn.id, t.deps)).toEqual({ kind: "final" });
+    await finishTurn(t.turn.id, "complete", null, t.deps);
+
+    const deltas = t.events.filter((event) => event.type === "message.delta").map((event) => (event.type === "message.delta" ? event.text : ""));
+    expect(deltas.join("")).toBe("São 12 pedidos abertos.");
+    const message = await t.store.getMessage(t.reply.id);
+    expect(message?.body).toBe("São 12 pedidos abertos.");
+    expect(message?.status).toBe("complete");
+    expect(t.usage[0]).toMatchObject({ inputTokens: 100, cachedInputTokens: 20, outputTokens: 30, costUsd: 0.001, status: "complete" });
+    expect(t.modelCalls[0]?.system).toContain("You are Lia");
+    expect(t.modelCalls[0]?.messages[0]).toEqual({ role: "user", content: "Quantos pedidos abertos?" });
+    // A finished turn is not finished twice.
+    await finishTurn(t.turn.id, "complete", null, t.deps);
+    expect(t.usage).toHaveLength(1);
+  });
+
+  test("runs a read as the speaker and hands the result back to the model", async () => {
+    const t = await setup();
+    const name = toolNameForOperation("ravi.bases.views.query");
+    t.script.push(reply({ toolCalls: [{ toolCallId: "call-1", toolName: name, input: { viewId: VIEW_ID } }] }));
+    const round = await runModelRound(t.turn.id, t.deps);
+    expect(round).toEqual({ kind: "tools", calls: [{ toolCallId: "call-1", kind: "run" }] });
+    await runToolCall(t.turn.id, "call-1", t.deps);
+    expect(t.operations).toEqual([{ id: "ravi.bases.views.query", input: { viewId: VIEW_ID }, confirmed: false, seed: "call-1" }]);
+    const state = (await t.store.getTurn(t.turn.id))!.state as { messages: Array<{ role: string }> };
+    expect(state.messages.at(-1)?.role).toBe("tool");
+    const message = await t.store.getMessage(t.reply.id);
+    expect(message?.parts).toEqual([{ type: "tool", toolCallId: "call-1", title: expect.any(String), status: "done" }]);
+  });
+
+  test("a shared room only offers what the page uses", async () => {
+    const t = await setup({ kind: "shared", uses: ["ravi.bases.views.query"] });
+    t.script.push(reply({ toolCalls: [{ toolCallId: "call-1", toolName: toolNameForOperation("ravi.projects.list"), input: {} }] }));
+    await runModelRound(t.turn.id, t.deps);
+    const tools = Object.keys(t.modelCalls[0]!.tools);
+    expect(tools).toContain(toolNameForOperation("ravi.bases.views.query"));
+    expect(tools).not.toContain(toolNameForOperation("ravi.projects.list"));
+    expect(t.modelCalls[0]?.system).toContain("everything you write is visible to all of them");
+    expect(t.operations).toHaveLength(0);
+  });
+
+  test("show puts valid blocks on the reply and reports the invalid ones", async () => {
+    const t = await setup();
+    t.script.push(
+      reply({
+        text: "Veja:",
+        toolCalls: [
+          {
+            toolCallId: "call-ui",
+            toolName: "show",
+            input: { blocks: [{ kind: "view", viewId: VIEW_ID, layout: "table" }, { kind: "card" }] },
+          },
+        ],
+      }),
+    );
+    const round = await runModelRound(t.turn.id, t.deps);
+    expect(round).toEqual({ kind: "tools", calls: [] });
+    const message = await t.store.getMessage(t.reply.id);
+    expect(message?.parts).toEqual([{ type: "ui", block: { kind: "view", viewId: VIEW_ID, layout: "table" } }]);
+    expect(parseBlocks([{ kind: "card", title: "Oi", link: { label: "x", href: "javascript:alert(1)" } }]).blocks).toHaveLength(0);
+  });
+
+  test("a write waits for the stored confirmation, not the hook payload", async () => {
+    const t = await setup();
+    const name = toolNameForOperation("ravi.bases.views.rows.create");
+    t.script.push(
+      reply({ toolCalls: [{ toolCallId: "call-w", toolName: name, input: { viewId: VIEW_ID, values: { titulo: "Novo" }, summary: "Criar o pedido Novo" } }] }),
+    );
+    const round = await runModelRound(t.turn.id, t.deps);
+    expect(round).toEqual({ kind: "tools", calls: [{ toolCallId: "call-w", kind: "confirm" }] });
+    const pending = await requestConfirmation(t.turn.id, "call-w", t.deps);
+    expect(pending.ok).toBe(true);
+    expect(await requestConfirmation(t.turn.id, "call-w", t.deps)).toEqual(pending);
+    const card = (await t.store.getMessage(t.reply.id))?.parts.find((part) => part.type === "confirmation");
+    expect(card).toMatchObject({ summary: "Criar o pedido Novo", status: "pending", forUserId: SPEAKER, changes: [{ label: "titulo", value: "Novo" }] });
+
+    // The hook says confirmed but the record is still pending: nothing runs.
+    await applyConfirmation(t.turn.id, "call-w", pending.confirmationId!, "confirmed", t.deps);
+    expect(t.operations).toHaveLength(0);
+
+    const t2 = await setup();
+    t2.script.push(reply({ toolCalls: [{ toolCallId: "call-w", toolName: name, input: { viewId: VIEW_ID, values: { titulo: "Novo" }, summary: "Criar" } }] }));
+    await runModelRound(t2.turn.id, t2.deps);
+    const second = await requestConfirmation(t2.turn.id, "call-w", t2.deps);
+    await t2.store.decideConfirmation(second.confirmationId!, "confirmed", new Date());
+    await applyConfirmation(t2.turn.id, "call-w", second.confirmationId!, "confirmed", t2.deps);
+    expect(t2.operations).toEqual([
+      { id: "ravi.bases.views.rows.create", input: { viewId: VIEW_ID, values: { titulo: "Novo" } }, confirmed: true, seed: second.confirmationId },
+    ]);
+  });
+
+  test("an expired card marks itself expired and tells the model nothing changed", async () => {
+    const t = await setup();
+    const name = toolNameForOperation("ravi.bases.views.rows.create");
+    t.script.push(reply({ toolCalls: [{ toolCallId: "call-w", toolName: name, input: { viewId: VIEW_ID, values: {}, summary: "Criar" } }] }));
+    await runModelRound(t.turn.id, t.deps);
+    const pending = await requestConfirmation(t.turn.id, "call-w", t.deps);
+    await applyConfirmation(t.turn.id, "call-w", pending.confirmationId!, "expired", t.deps);
+    expect((await t.store.getConfirmation(pending.confirmationId!))?.status).toBe("expired");
+    const state = (await t.store.getTurn(t.turn.id))!.state as { messages: Array<{ role: string; content: unknown }> };
+    expect(JSON.stringify(state.messages.at(-1))).toContain("Nothing changed");
+  });
+
+  test("asks the installation's Ravi and posts a late answer", async () => {
+    const t = await setup();
+    t.script.push(reply({ toolCalls: [{ toolCallId: "call-r", toolName: "ask_ravi", input: { question: "Qual o status do deploy?" } }] }));
+    const round = await runModelRound(t.turn.id, t.deps);
+    expect(round).toEqual({ kind: "tools", calls: [{ toolCallId: "call-r", kind: "ask_ravi" }] });
+    const asked = await askRavi(t.turn.id, "call-r", t.deps);
+    expect(asked).toEqual({ ok: true, requestId: "req-1" });
+    expect(await checkRaviReply(t.turn.id, "call-r", "req-1", false, t.deps)).toEqual({ answered: false, pending: false });
+    expect(await checkRaviReply(t.turn.id, "call-r", "req-1", true, t.deps)).toEqual({ answered: false, pending: true });
+    expect(await postRaviFollowUp(t.turn.id, "req-1", t.deps)).toEqual({ done: false });
+    t.requests.set("req-1", { status: "answered", reply: "Deploy ok às 14h.", failureReason: null });
+    expect(await postRaviFollowUp(t.turn.id, "req-1", t.deps)).toEqual({ done: true });
+    const messages = await t.store.listMessages(t.room.id, { limit: 10 });
+    expect(messages.at(-1)).toMatchObject({ authorType: "agent", body: "Deploy ok às 14h." });
+  });
+
+  test("a failed turn says so on an empty reply", async () => {
+    const t = await setup();
+    await finishTurn(t.turn.id, "failed", "model_error", t.deps);
+    expect((await t.store.getMessage(t.reply.id))?.status).toBe("failed");
+    expect((await t.store.getMessage(t.reply.id))?.body).toContain("Não consegui responder");
+    expect(t.usage[0]?.status).toBe("failed");
+  });
+});
