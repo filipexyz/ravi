@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { closeRouterDb, getDb, getRaviDbPath } from "../router/router-db.js";
+import { perlWatchMarker, readReadyPid } from "../test/watch-child.js";
 import type { LocalWatchSnapshot } from "./local-events.js";
 import { LocalWatchRunner } from "./local-runner.js";
 import { inspectLocalWatchState, openLocalWatchState, reconcileLocalWatchState } from "./local-state.js";
@@ -270,7 +271,7 @@ for (const action of ["remove", "stop", "timeout"] as const) {
 use strict;
 use FindBin;
 chdir $FindBin::Bin or die;
-sub mark { open(my $f, ">", $_[0]) or die; print $f $$; close $f; }
+${perlWatchMarker}
 sub finish { mark("late"); print "[]"; exit 0; }
 if ($ARGV[0] eq "pr") { print '[{"number":1}]'; exit 0; }
 if ($ARGV[0] eq "api" && $ARGV[1] =~ m{/pulls/comments}) {
@@ -296,7 +297,7 @@ print "[]";
     const poll = runner.tick();
     try {
       for (let n = 0; n < 300 && !existsSync(join(root, "ready")); n++) await delay(5);
-      const pid = Number(readFileSync(join(root, "ready"), "utf8"));
+      const pid = readReadyPid(root);
       if (action === "remove") {
         expect(await removeWatch(watch.id)).toBe(true);
         const revived = upsertWatch(input);
@@ -310,7 +311,7 @@ print "[]";
       }
       expect(await poll).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: action === "timeout" ? 1 : 0 });
       expect(existsSync(join(root, "late"))).toBe(true);
-      expect(() => process.kill(pid, 0)).toThrow();
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
       expect(sent).toEqual([]);
       expect(openLocalWatchState(watch, root).previous).toEqual(initial);
       const live = getWatch(input.id)!;
