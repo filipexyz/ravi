@@ -7,7 +7,7 @@ needed: you reach it by IP.
 sudo ./deploy/standalone/install.sh --image-tar console.tar --address <public-ip>
 ```
 
-It generalises the `pilot-console` pilot (`deploy/selfhost/`) into something a person can repeat. The pilot
+It generalises the pilot (`deploy/selfhost/`) into something a person can repeat. The pilot
 stays as it is.
 
 ## What you get

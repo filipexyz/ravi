@@ -56,7 +56,7 @@ Never paste the OpenAI key in chat, logs or CLI arguments.
 
 Guest Page Chat needs both halves deployed: the Console (resolve sets
 `guestChat`) and the Pages Worker (draws the button). The Worker is deployed
-by Luís from his Mac after the Console deploy:
+by the operator, from the deploy environment, after the Console deploy:
 
 ```bash
 bun run pages:worker:dry-run

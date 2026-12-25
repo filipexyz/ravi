@@ -607,7 +607,7 @@ The Worker `scheduled()` export (cron `*/5 * * * *`) MUST, idempotently:
 Order:
 
 1. Merge the Console change; the deploy runs migration `0050`.
-2. Deploy the `ravi-connectors` Worker from Luís's Mac
+2. Deploy the `ravi-connectors` Worker from the operator's deploy environment
    (`bun run connectors:worker:dry-run`, then `bun run connectors:worker:deploy`,
    see `console/connectors` "Worker Deploy").
 3. Release the OSS.

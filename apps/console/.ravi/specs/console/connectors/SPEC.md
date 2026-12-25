@@ -812,7 +812,7 @@ validated change touches `workers/connectors/**` or `wrangler.connectors.toml`,
 or production `link.ravi.so` depends on a Worker fix, the agent MAY run
 `bun run connectors:worker:dry-run`, then `bun run connectors:worker:deploy`,
 and MUST then verify the production routes it changed. The deploy runs where
-the Cloudflare credentials live (today Luís's Mac). A Worker deploy that reads
+the operator keeps the Cloudflare credentials, outside this repository. A Worker deploy that reads
 new columns MUST follow the Console migration that adds them (rollout order in
 `console/connectors/personal-connections`). Console web deploy stays
 push-only.

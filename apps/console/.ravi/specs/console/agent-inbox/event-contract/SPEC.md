@@ -165,7 +165,7 @@ The canonical NATS event data MUST use this shape:
   "actor": {
     "type": "cli",
     "id": "user-or-installation-id",
-    "displayName": "Luis Filipe"
+    "displayName": "Ana Souza"
   },
   "target": {
     "type": "page_site",

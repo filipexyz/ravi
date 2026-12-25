@@ -175,7 +175,7 @@ The Pages Worker serves Page Chat on the site's own host:
   accessible name, a visible focus ring, no motion under
   `prefers-reduced-motion`, and hides inside the Page Chat frame. No other
   toolbar UI is shown to guests. A Worker that predates `guestChat` ignores it,
-  so the Console ships first and Luís deploys the Worker from his Mac.
+  so the Console ships first and the operator deploys the Worker after it.
 - `/_ravi/page-chat?path=<route>` is the frame: the bar, the panel and the page
   in a same-origin iframe. It MUST refuse paths outside the host's routes or
   under the reserved prefix.

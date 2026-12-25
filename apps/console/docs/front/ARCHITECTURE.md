@@ -148,9 +148,9 @@ O modo é declarado pelo app e **concedido** pela instalação. Um app que decla
 | **O que é o front: demo de apps × shell** | **shell** (rev. 3) | O Luís rejeitou o spike da rev. 2 ("não era pra focar nos apps assim"). Apps viram superfície; a unidade é o shell com instâncias, sessões, agentes, aprovações e settings. |
 | DeepSeek Harness | adota-se a ideia de slots + bundle; recusa-se o "sem modo" | o DSH injeta todo plugin com poder total e sem escolha; aqui o poder total exige aprovação, e terceiro vai para o sandbox |
 
-## 5. O que o spike provou (VM `pilot-console`)
+## 5. O que o spike provou (VM piloto)
 
-**Revisão 3 (shell):** http://pilot-console:9480 serve o shell em React 19 + Vite + TS, construído na própria VM. Com o Luís, ele mostra as duas instâncias no seletor, as sessões e os agentes reais de cada daemon, e a conversa `front-loja-a` com o histórico (`sessions read`) e o journal ao vivo (`sessions/{nome}`). Uma mensagem enviada pelo composer vira um turno real do Codex: "pensando", depois "O turno falhou: 401 Unauthorized" (falta o login, D11). Com a convidada, o próprio daemon recusa sessões, agentes e eventos, e o shell mostra isso nas seções. AgentCard, Aprovações, Settings (login de Codex por código) e Apps (componente host do `painel`) estão no ar. Screenshots: `docs/front/shots/shell-*.png`.
+**Revisão 3 (shell):** a VM piloto (porta 9480) serve o shell em React 19 + Vite + TS, construído na própria VM. Com o Luís, ele mostra as duas instâncias no seletor, as sessões e os agentes reais de cada daemon, e a conversa `front-loja-a` com o histórico (`sessions read`) e o journal ao vivo (`sessions/{nome}`). Uma mensagem enviada pelo composer vira um turno real do Codex: "pensando", depois "O turno falhou: 401 Unauthorized" (falta o login, D11). Com a convidada, o próprio daemon recusa sessões, agentes e eventos, e o shell mostra isso nas seções. AgentCard, Aprovações, Settings (login de Codex por código) e Apps (componente host do `painel`) estão no ar. Screenshots: `docs/front/shots/shell-*.png`.
 
 Caminho de dados da conversa no spike: **sessão comum do daemon pelo gateway** (`sessions send` cria a sessão `front-<agente>-<id>`, `sessions read` + SSE `sessions/{nome}` mostram), com o contexto da pessoa. Não é o port do Fleet: a F1 troca por `sessions.conversations.*` da ponte (conversa privada, grant por chamada, `decide` na aprovação inline). Foi o caminho mais curto com dados reais e sem mock.
 
@@ -191,7 +191,7 @@ Achados que viram trabalho: sem o binário `codex` no PATH, o daemon registra `U
 | D3 | Instâncias **atrás de NAT** | SSH agora; canal de saída do daemon só quando aparecer o primeiro caso. |
 | D4 | Vínculo **pessoa ↔ contato** (`ravi link`) | Obrigatório para agir, opcional para ler. |
 | D5 | **Quem aprova o modo host, e o que a aprovação cobre** | O admin da instalação aprova app + chave do publisher, uma vez. Versões novas assinadas pela mesma chave entram sem nova aprovação (é o que permite a troca ao vivo), com auditoria. Troca de chave ou de `sandbox` para `host` pede aprovação de novo. Host não aprovado cai para sandbox. |
-| D6 | **Onde a F1 roda primeiro** | Na VM `pilot-console`, no lugar do spike; a produção do cliente piloto só depois. |
+| D6 | **Onde a F1 roda primeiro** | Na VM piloto, no lugar do spike; a produção do cliente piloto só depois. |
 | D7 | **Mobile: WebView ou nativo** | WebView para componentes de código (é o único jeito de rodar o JS do app) dentro de shell nativo; renderer nativo só para views `interfaces.ui` e offline. O bundle vem do servidor como conteúdo web, sem baixar código nativo. |
 | D8 | **Dependências compartilhadas** | Sem Module Federation. Cada app traz o próprio bundle. O shell oferece um import map opcional com `react`/`react-dom` fixos para quem quiser. |
 | D9 | **De onde vem o bundle** | Do daemon da instalação (`apps ui-asset`, por hash, pela ponte), com cache por hash no Console: instâncias diferentes podem rodar versões diferentes do mesmo app. |

@@ -20,11 +20,11 @@ All adapter settings support either the named environment variable or its
   private proxy. Proxy overwrites `X-Forwarded-Proto` and preserves canonical Host.
 - `RAVI_PAGES_BIND=0.0.0.0`, `PORT=8787` inside private Compose network. Never
   publish this listener publicly; host bindings, if any, must be loopback.
-- `RAVI_CONSOLE_API_URL=https://console.pilot-console.localhost`: canonical HTTPS
+- `RAVI_CONSOLE_API_URL=https://console.example.localhost`: canonical HTTPS
   Console origin, resolvable in the container with explicit staging CA trust.
 - `RAVI_PAGES_CONTROL_TOKEN`: dedicated random control credential, shared with
   Console, distinct from auth/session keys.
-- `RAVI_PAGES_HOSTED_DOMAIN=pages.pilot-console.localhost`: same value in Console.
+- `RAVI_PAGES_HOSTED_DOMAIN=pages.example.localhost`: same value in Console.
   Site hosts are `<project-pages-slug>.<domain>`; each site is a trust boundary.
 - `RAVI_PAGES_R2_ENDPOINT`, `RAVI_PAGES_R2_BUCKET`, `RAVI_PAGES_R2_ACCESS_KEY_ID`,
   `RAVI_PAGES_R2_SECRET_ACCESS_KEY`, `RAVI_PAGES_R2_REGION=us-east-1`: path-style
