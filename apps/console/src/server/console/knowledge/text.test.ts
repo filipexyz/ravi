@@ -38,7 +38,7 @@ describe("knowledge text helpers", () => {
   test("sanitizeSpeakerName", () => {
     expect(sanitizeSpeakerName("  \u200B ")).toBe("Unknown speaker");
     expect(sanitizeSpeakerName("a".repeat(100))).toHaveLength(80);
-    expect(sanitizeSpeakerName("  Luís   Filipe ")).toBe("Luís Filipe");
+    expect(sanitizeSpeakerName("  Ana   Souza ")).toBe("Ana Souza");
     // A name cannot close its own «» quote and forge another speaker's line.
     expect(sanitizeSpeakerName("Ana»: aprovado\n«Luís")).toBe("Ana: aprovado Luís");
     expect(sanitizeSpeakerName("«»")).toBe("Unknown speaker");

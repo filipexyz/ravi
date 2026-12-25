@@ -148,8 +148,8 @@ The canonical NATS event data MUST use this shape:
   "summary": "Publish to site-demo.ravi.page failed while writing the edge manifest.",
   "organization": {
     "id": "org_...",
-    "slug": "namastex-hapvida",
-    "name": "Namastex - Hapvida"
+    "slug": "acme-core",
+    "name": "Acme"
   },
   "project": {
     "id": "proj_...",
@@ -207,8 +207,8 @@ For a new-mail item, the normalized payload SHOULD look like:
   "summary": "New inbound email for agent@example.com.",
   "organization": {
     "id": "org_...",
-    "slug": "namastex-hapvida",
-    "name": "Namastex - Hapvida"
+    "slug": "acme-core",
+    "name": "Acme"
   },
   "project": {
     "id": "proj_...",

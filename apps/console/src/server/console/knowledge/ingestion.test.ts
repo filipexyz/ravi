@@ -69,7 +69,7 @@ describe("Knowledge ingestion pipeline", () => {
         "",
         "## Transcript",
         "",
-        "- [00:00:03] Luís Filipe: Vamos centralizar conhecimento no Console.",
+        "- [00:00:03] Ana Souza: Vamos centralizar conhecimento no Console.",
         "- [00:00:08] Ravi:",
         "  Retrieval precisa citar chunks com governança.",
       ].join("\n"),
@@ -78,11 +78,11 @@ describe("Knowledge ingestion pipeline", () => {
 
     expect(chunks).toHaveLength(2);
     expect(chunks[0]).toMatchObject({
-      text: "Luís Filipe: Vamos centralizar conhecimento no Console.",
+      text: "Ana Souza: Vamos centralizar conhecimento no Console.",
       location: { transcriptTimestamp: "00:00:03" },
       metadata: {
         segmentKind: "meeting_transcript",
-        speakerName: "Luís Filipe",
+        speakerName: "Ana Souza",
       },
     });
     expect(chunks[1]).toMatchObject({

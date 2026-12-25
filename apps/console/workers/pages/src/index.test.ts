@@ -349,7 +349,7 @@ describe("ravi pages worker", () => {
       expect(headers.get("x-ravi-pages-edge-resolve")).toBe("fallback");
       expect(headers.get("x-ravi-pages-edge-miss-reason")).toBe("manifest_missing");
       expect(JSON.parse(String(init?.body))).toEqual({
-        host: "www.filipe.ai",
+        host: "www.customer.example.test",
         path: "/",
         method: "GET",
       });
@@ -359,7 +359,7 @@ describe("ravi pages worker", () => {
     globalThis.fetch = resolveFetch as unknown as typeof fetch;
 
     const response = await worker.fetch(
-      request("/", undefined, "www.filipe.ai"),
+      request("/", undefined, "www.customer.example.test"),
       env({ onGet: (key) => assetReads.push(key) }),
     );
 
@@ -367,7 +367,7 @@ describe("ravi pages worker", () => {
     expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
     expect(await response.text()).toContain("Page not found");
     expect(resolveFetch).toHaveBeenCalledTimes(1);
-    expect(assetReads).toEqual(["sites/www.filipe.ai/active.json"]);
+    expect(assetReads).toEqual(["sites/www.customer.example.test/active.json"]);
   });
 
   test("serves public routes from the edge manifest without calling the control plane", async () => {

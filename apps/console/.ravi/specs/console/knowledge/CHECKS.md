@@ -88,7 +88,7 @@ Useful searches:
 ```bash
 rg -n "qdrant|vector|embedding|retrieval|knowledge|rag" app lib workers .ravi/specs
 rg -n "console\\.knowledge\\.(read|write)|/api/cli/(projects/.*/)?knowledge|knowledgeCliError|knowledgeOrgCliError|resolveKnowledgeOperator" src .ravi/specs
-rg -n "meeting.raw|meeting.transcript.raw|ravi.meetings" /Users/luis/dev/filipelabs/ravi.bot/src /Users/luis/dev/filipelabs/ravi.bot/.ravi/specs
+rg -n "meeting.raw|meeting.transcript.raw|ravi.meetings" ../../src ../../.ravi/specs
 rg -n "Vectorize|Qdrant|AI Search|AutoRAG|example-rag|R2|raw.*prompt|prompt.*log" app lib workers .ravi/specs
 ```
 

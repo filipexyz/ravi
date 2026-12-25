@@ -390,7 +390,7 @@ describe("console data plane normalization", () => {
         runtimeProvider: "codex",
         safeMetadata: {
           note: "Bearer abcdefghijklmnop",
-          cwd: "/Users/luis/private/project",
+          cwd: "/Users/example/private/project",
         },
       },
       events: [
@@ -402,7 +402,7 @@ describe("console data plane normalization", () => {
           safePayload: {
             message: "Bearer secret-token-value",
             rawOutput: "should not persist",
-            workspacePath: "/Users/luis/dev/private",
+            workspacePath: "/Users/example/dev/private",
           },
         },
       ],
