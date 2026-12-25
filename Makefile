@@ -7,7 +7,7 @@ quality: lint typecheck
 # Lint with biome (report only, no fix)
 lint:
 	@echo "Running biome check..."
-	@bunx biome check src/
+	@bun run lint
 
 # TypeScript type checking
 typecheck:

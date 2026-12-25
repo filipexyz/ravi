@@ -27,7 +27,7 @@ import { randomUUID } from "node:crypto";
 import { publishChannelSessionPrompt, type ChannelPromptTransport } from "../channels/session-prompt.js";
 import { CliExpectedError } from "../cli/expected-error.js";
 import { getDb as getChatDb } from "../db.js";
-import { getDb } from "../router/router-db.js";
+import { dbPruneVisibleRun, getDb } from "../router/router-db.js";
 import { nats } from "../nats.js";
 import { deleteSession, getSession, getSessionByName } from "../router/index.js";
 import type { SessionEntry } from "../router/types.js";
@@ -652,7 +652,7 @@ export function pruneClosedChildRuns(
   for (const row of stale) {
     if (row.surface !== "headless") {
       // A visible run (a Slack thread) is part of its chat's history: only its row goes.
-      db().query("DELETE FROM automation_child_runs WHERE id = ?").run(row.id);
+      dbPruneVisibleRun(row.id);
       pruned.push(row.child_session_key);
       continue;
     }

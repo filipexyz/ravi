@@ -297,6 +297,69 @@ describe("runtime request first-turn context key", () => {
   });
 });
 
+describe("runtime request first-pull judgment", () => {
+  let stateDir: string | null = null;
+
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-runtime-request-first-pull-");
+    getOrCreateSession(SESSION_KEY, AGENT_ID, stateDir);
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  // N1 of c4f0ee1: the start's generator judges its queued inputs with the judgment the launcher hands the builder.
+  it("hands the launcher's first-pull judgment to the start's generator", async () => {
+    const sessionCwd = stateDir!;
+    const streaming = streamingSession("first pull");
+    const judged: string[][] = [];
+    const runtimeProvider: SessionRuntimeProvider = {
+      id: PROVIDER_ID,
+      getCapabilities: () => capabilities,
+      startSession: () => emptyRuntimeSession(),
+    };
+    const { runtimeRequest } = await buildRuntimeStartRequest({
+      runId: "run-first-pull",
+      sessionName: SESSION_NAME,
+      prompt: { prompt: "first pull", source },
+      session: session(sessionCwd),
+      agent: agent(sessionCwd),
+      runtimeProviderId: PROVIDER_ID,
+      runtimeProvider,
+      runtimeCapabilities: capabilities,
+      sessionCwd,
+      dbSessionKey: SESSION_KEY,
+      model: MODEL,
+      runtimeResolution: {
+        options: { model: MODEL },
+        sources: { model: "agent_default", effort: null, thinking: null },
+        hasTaskRuntimeContext: false,
+      },
+      storedRuntimeSessionParams: undefined,
+      canResumeStoredSession: false,
+      resolvedSource: source,
+      streamingSession: streaming,
+      stashedMessages: new Map(),
+      defaultRuntimeProviderId: "claude",
+      crashRecovery: crashRecovery(),
+      judgeFirstPull: (messages) => {
+        judged.push(messages.map((message) => message.message.content));
+        return messages;
+      },
+    });
+    try {
+      await expect(runtimeRequest.prompt.next()).resolves.toMatchObject({ done: false });
+      expect(judged).toEqual([["first pull"]]);
+    } finally {
+      streaming.done = true;
+      streaming.onTurnComplete?.();
+      await runtimeRequest.prompt.return(undefined);
+    }
+  });
+});
+
 describe("runtime request Building Solutions prompt", () => {
   let stateDir: string | null = null;
 

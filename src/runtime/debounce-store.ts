@@ -1,7 +1,9 @@
 import { getDb } from "../router/router-db.js";
 import { ensureLocalInboxSchema } from "../inbox/local-db.js";
 import { RecoveryTargetChanged } from "./start-admission.js";
-import { recoveryTarget, type RuntimeLaunchPrompt } from "./message-types.js";
+import { configStore } from "../config-store.js";
+import { startAgentId } from "../threads/child-agent.js";
+import { recoveryTarget, releasedInput, type RuntimeLaunchPrompt } from "./message-types.js";
 
 // A timer can outlive SESSION_PROMPTS. Keep the receipt separate from
 // work_pause_inputs so the release sweep cannot race the live timer.
@@ -45,12 +47,30 @@ export function stageDebounce(sessionKey: string, receipt: string, prompt: Runti
 export function assertRecoveryTarget(prompt: RuntimeLaunchPrompt, name: string, liveKey?: string): void {
   const target = prompt[recoveryTarget];
   if (!target) return;
-  if (
-    (liveKey && liveKey !== target.sessionKey) ||
-    !getDb()
-      .query("SELECT 1 FROM sessions WHERE session_key=? AND created_at=? AND coalesce(name,session_key)=?")
-      .get(target.sessionKey, target.createdAt, name)
-  )
+  // An ordinary pause cannot grant a fallback. A host-bound release can keep
+  // the exact executor it already had. The session and start agent must still match below.
+  if (target.agentId) {
+    const config = configStore.getConfig();
+    const owner = prompt[releasedInput]?.owner;
+    if (
+      !config.agents[target.agentId] &&
+      (!owner ||
+        owner.agentId !== target.agentId ||
+        owner.sessionKey !== target.sessionKey ||
+        owner.createdAt !== target.createdAt ||
+        owner.executorId !== config.agents[config.defaultAgent]?.id)
+    )
+      throw new RecoveryTargetChanged();
+  }
+  if (target.expired?.()) throw new RecoveryTargetChanged();
+  if (liveKey && liveKey !== target.sessionKey) throw new RecoveryTargetChanged();
+  const session = getDb()
+    .query("SELECT agent_id FROM sessions WHERE session_key=? AND created_at=? AND coalesce(name,session_key)=?")
+    .get(target.sessionKey, target.createdAt, name) as { agent_id: string | null } | null;
+  if (!session) throw new RecoveryTargetChanged();
+  // A released input runs only as the agent it was accepted for, with the start's own precedence: a thread child's
+  // chosen agent, else the one the prompt names, else the session's (COR-N1 of b3b94e5; SEG-N1 of 52cfd84).
+  if (target.agentId && startAgentId(target.sessionKey, session.agent_id, prompt._agentId) !== target.agentId)
     throw new RecoveryTargetChanged();
 }
 

@@ -3,6 +3,7 @@ import type { CronRunAuthority } from "../cron/authority.js";
 import type { DeliveryBarrier, DeliveryBarrierSource } from "../delivery-barriers.js";
 import type { TriggerRunAuthority } from "../triggers/authority.js";
 import type { ThreadHandoffPromptMetadata } from "../threads/types.js";
+import type { ThreadWaitBlockedPromptMeta } from "../threads/wait-blocked-event.js";
 import type { RuntimeEventMetadata } from "./types.js";
 import type { RuntimeProviderId } from "./types.js";
 
@@ -124,6 +125,16 @@ export interface DaemonRestartResumePromptMetadata {
   pendingOnly?: true;
   /** Restart notice for a fenced resume: deliver only this prompt; never hydrate persisted pending work. */
   noticeOnly?: true;
+  /** Original executor, including direct updates without a publication journal. */
+  destinationAgentId?: string;
+  /** A withdrawn restart event must not race a native fallback. */
+  reservationOwner?: string;
+  /** A reconciliation of interrupted work, never a restart notice. */
+  updateContinuation?: true;
+  /** Omit the consumed or held cohort when hydrating queued successors. */
+  excludePendingIds?: string[];
+  /** Pending-only update. These ids share the prior safe input turn. */
+  updateCohortIds?: string[];
   /**
    * Last-used / live provider captured on the restart snapshot. Resume selection
    * treats this as a last-used hint, not a launch override.
@@ -219,13 +230,43 @@ export type RuntimeTurnOriginMetadata =
 /** Only the local resume coordinator can attach this queue constraint. Never read it from transport JSON. */
 export const retainedSupplement = Symbol("retainedSupplement");
 
+/** Assigned by the dispatcher on task inheritance. The pause ledger adds
+ * the original input ID on release. Never deserialize this from transport. */
+export const inheritedContact = Symbol("inheritedContact");
+export interface InheritedContact {
+  key: string;
+  runId: string;
+  contactId?: string;
+  taskId: string;
+  pendingId?: string;
+}
+
+/** Receipt of an ordinary contact pulled from a saved queue. Host only. */
+export const restartContact = Symbol("restartContact");
+export interface RestartContact {
+  key: string;
+  epoch: string;
+  pendingId: string;
+  path: string;
+  handedOff: boolean;
+}
+
 /** Host-only. A recovered input may run only in the generation recorded before buffering. */
 export const recoveryTarget = Symbol("recoveryTarget");
+/** The pause reader and host snapshot clones restore this binding. Transport JSON cannot supply the symbol. */
+export const releasedInput = Symbol("releasedInput");
+export type ReleasedInput = {
+  recoveryNotice?: true;
+  owner: { sessionKey: string; createdAt: number; agentId: string; executorId: string };
+  pendingId: string;
+  receipt: string;
+};
 /** Kept off the wire. Validate the original envelope, before host decoration. */
 export const bootstrapBinding = Symbol("bootstrapBinding");
 
 /** Notes attached by the host. Never read their provenance from a wire field. */
 export const boundNotes = Symbol("boundNotes");
+export const heldCommands = Symbol("heldCommands");
 export const heldNoteId = Symbol("heldNoteId");
 
 export interface BootstrapInput {
@@ -247,15 +288,24 @@ export class CancelledBootstrapInput extends Error {
 
 /** Prompt message structure */
 export interface PromptMessage {
-  [recoveryTarget]?: { sessionKey: string; createdAt: number };
+  [restartContact]?: RestartContact;
+  [inheritedContact]?: InheritedContact;
+  /**
+   * agentId: a released paused input starts only for the agent it was accepted for, and only while that agent exists
+   * (B24). expired: bound by the dispatcher to a released credential wait; every start check refuses it once its
+   * deadline passes outside the start's grace (B25 of b3b94e5). Local only, never serialized.
+   */
+  [recoveryTarget]?: { sessionKey: string; createdAt: number; agentId?: string; expired?: () => boolean };
+  [releasedInput]?: ReleasedInput;
   [retainedSupplement]?: true;
   [heldNoteId]?: string;
+  [heldCommands]?: RaviCommandPromptMetadata[];
   [boundNotes]?: {
     notes: RuntimeLaunchPrompt[];
     parts: (string | null)[];
     refresh: (message: RuntimeUserMessage) => boolean;
   };
-  [bootstrapBinding]?: BootstrapInput & { validate?: () => void; onRestartYield?: () => void };
+  [bootstrapBinding]?: BootstrapInput & { validate?: () => void; onRestartYield?: () => undefined | (() => void) };
   /** Exact command from a direct, human-authored inbound. Never inferred from rendered text. */
   _workControl?: string;
   /** Assigned by the local consumer after admission. Never read from a transport body. */
@@ -265,6 +315,22 @@ export interface PromptMessage {
     pendingId: string;
     clientMessageId?: string;
     state: import("./provider-capacity-retry.js").ProviderCapacityRetryState;
+  };
+  /**
+   * Only the local pause ledger sets it, never read from a transport body: the agent the paused input was accepted
+   * for and when it first queued. Release keeps both: another agent never runs it and its deadline never restarts.
+   */
+  _workOriginal?: {
+    agentId?: string;
+    queuedAt?: number;
+    /** A held credential wait keeps its deadline, its confirmed admission and the restarts it owes (B25). */
+    credentialDeadline?: number;
+    credentialAdmittedAt?: number;
+    /** The daemon process that made that confirmation: a release in another process gives it no grace. */
+    credentialAdmittedIn?: string;
+    restartEpochs?: string[];
+    /** The wait's own ID: its expiry notice keeps the ID it would have had before the pause. */
+    pendingId?: string;
   };
   /** Trusted bridge producer reference; all authority is reloaded from its durable receipt. */
   _bridgeTurnId?: string;
@@ -323,11 +389,19 @@ export interface PromptMessage {
    * A wake the runtime itself sends when a native background task of the session finished or was lost
    * (`publishBackgroundWake`). No person wrote it: its turn is `background`, never `unknown`.
    */
-  _backgroundTask?: { kind: "native_task_finished" | "native_task_lost"; taskIds: string[] };
+  _backgroundTask?: {
+    kind: "native_task_finished" | "native_task_lost";
+    taskIds: string[];
+    originSessionKey?: string;
+    originAgentId?: string;
+    originRestartEpoch?: string;
+  };
   /**
    * The wake the jobs runner sends when a detached job of the session ended (`defaultNotifySession`). No person
    * wrote it: its turn is `background`, never `unknown`.
    */
+  /** Child execution that owns this input, independent of mutable session names. */
+  _automationChildRunId?: string;
   _jobOutcome?: { jobId: string; status: string };
   /** Heartbeat runner prompt marker. */
   _heartbeat?: boolean;
@@ -422,6 +496,11 @@ export interface PromptMessage {
   _channelBackend?: ChannelBackendPromptMetadata;
   /** Validated provenance asserted by a trusted internal producer; not a credential. */
   _turnOrigin?: RuntimeTurnOriginMetadata;
+  /**
+   * A blocked-wait reminder (core, channel-free): its delivery id, the waiting thread's opaque request id and the
+   * parent session key it is addressed to. The consumer recognises the reminder by this, never by a channel field.
+   */
+  _threadWaitBlocked?: ThreadWaitBlockedPromptMeta;
   /** Trusted Slack lifecycle provenance, used to batch lossless progress reports. */
   _slackThreadLifecycle?: {
     eventId?: string;
@@ -474,6 +553,16 @@ export type RuntimeLaunchPrompt = PromptMessage;
 export function isThreadAttentionPrompt(prompt: RuntimeLaunchPrompt): boolean {
   const meta = prompt._slackThreadLifecycle;
   return meta?.eventType === "thread.attention" || meta?.eventId?.startsWith("slack-thread-attention:") === true;
+}
+
+/**
+ * A blocked-wait reminder. Like thread attention it is a durable notice whose receipt is recorded at admission, so it
+ * never waits in a volatile debounce buffer: a flush that then fails would lose it. Anything that carries the
+ * reminder's own metadata leaves the buffer (the safe side); the admission, which records a receipt, accepts only
+ * what the producer emitted.
+ */
+export function isThreadWaitBlockedEventPrompt(prompt: RuntimeLaunchPrompt): boolean {
+  return Boolean(prompt._threadWaitBlocked);
 }
 
 export function assertThreadAttentionSession(

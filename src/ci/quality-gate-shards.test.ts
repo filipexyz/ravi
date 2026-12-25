@@ -13,6 +13,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
+import { collectScriptInvocations, listRepoFiles } from "./test-discovery.js";
 import { isDocsFastPathDiff } from "./docs-fast-path.js";
 import { resolve } from "node:path";
 
@@ -60,6 +62,24 @@ it("`bun run test` is exactly the union of the CI shards", () => {
   const segments = shardScripts.flatMap((name) => pkg.scripts[name]!.split(" && "));
   for (const name of shardScripts) expect(pkg.scripts[name]!.trim()).not.toBe("");
   expect(new Set(segments).size).toBe(segments.length);
+});
+
+it("keeps the recovery controls on their own shard and runs every host command once", () => {
+  const files = listRepoFiles(root);
+  const commands = (name: string) => collectScriptInvocations(name, pkg.scripts, files);
+  const host = commands("test:runtime-host");
+  const recovery = commands("test:shard-2");
+  // Use the parsed filters. The command description is truncated for diagnostics.
+  expect(recovery).toHaveLength(2);
+  expect(recovery[0]!.filters).toContain("src/runtime/disk-guard.test.ts");
+  expect(recovery[1]!.filters).toContain("src/runtime/credential-wait-dispatcher.test.ts");
+  expect(recovery.map((test) => test.filters)).toEqual(host.slice(0, 2).map((test) => test.filters));
+  const all = shardScripts.flatMap(commands);
+  for (const test of host) {
+    const matches = all.filter((candidate) => isDeepStrictEqual(candidate.filters, test.filters));
+    expect(matches, test.origin).toHaveLength(1);
+    expect(matches[0]!.supervised).toBe(true);
+  }
 });
 
 it("CI runs every shard exactly once", () => {

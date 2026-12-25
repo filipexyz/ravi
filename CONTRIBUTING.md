@@ -157,11 +157,25 @@ bun run lint:fix      # apply Biome fixes in src/
 - Run the session-dispatcher regression with `python3 scripts/supervise-tests.py bun test --timeout 20000 --preload ./src/test/isolated-runtime-preload.ts src/runtime/session-dispatcher.test.ts`. This dedicated test process creates the outer sandbox, blocks SQLite opens under the operator's `~/.ravi` (including path aliases), and fails even when a recovery path catches the blocked-open exception. `test:runtime-host` uses this command; the preload is not a runtime storage policy.
 - `src/cli/execute-consumers.test.ts` checks exact command strings in `README.md`, `AGENTS.md`, skills and docs. If you change whether a command needs `--execute`, update that test and the files it checks.
 
+### Local Biome checks
+
+`bun run lint`, `bun run lint:fix` and `make lint` use Node.js to run
+`scripts/local-biome.mjs`. It checks the local `@biomejs/biome` and native CLI
+against the version resolved in `bun.lock`. Missing or mismatched packages stop
+the check. On a development machine, run `bun install --frozen-lockfile` in
+that checkout to prepare it. The check never installs packages.
+
+For individual files, use `node scripts/local-biome.mjs check src/path.ts`.
+The root `biome.json` includes `src/**` with explicit exclusions. A successful
+check with `--no-errors-on-unmatched` can mean zero files checked for
+`apps/console/**`. Validate Console changes separately. To exercise both
+cases offline after setup, run `bash scripts/check-local-biome.sh`.
+
 ## Git hooks
 
 `bun install` sets `core.hooksPath` to `.githooks/`.
 
-- **pre-commit** runs `biome check` on staged `.ts`, `.tsx`, `.js` and `.jsx` files.
+- **pre-commit** passes staged `.ts`, `.tsx`, `.js` and `.jsx` paths to `bunx biome check` directly. It still needs the correct local dependencies before committing. Without them, Bun can fetch an unrelated package named `biome`. The root include rules above still apply.
 - **pre-push** mirrors CI: `bun run sdk:check`, then `bun run build`, `bun run typecheck` and `bun run test`. If the generated TypeScript SDK is stale, the hook regenerates it with `bun run sdk:generate`, leaves the changed files in your worktree and blocks the push until you commit them.
 
 The pre-push checks clear selected runtime markers and Git's repository-local

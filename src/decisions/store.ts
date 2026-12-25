@@ -96,6 +96,20 @@ export interface DecisionWaitSummary {
   uncertainAnswerCount: number;
 }
 
+const PENDING_ANSWER_SQL = `SELECT 1 FROM decision_deliveries x
+          WHERE x.decision_id=d.id AND x.kind='answer' AND x.status NOT IN ('delivered','superseded')`;
+
+/** A task may own a decision without a thread session key. */
+export function hasSessionDecisionWait(sessionKey: string, taskId?: string | null): boolean {
+  return Boolean(
+    getDb()
+      .query(`SELECT 1 FROM decisions d WHERE
+    (d.session_key=? OR (d.origin_type='task' AND d.origin_id=?)) AND
+    (d.status='open' OR EXISTS (${PENDING_ANSWER_SQL})) LIMIT 1`)
+      .get(sessionKey, taskId ?? null),
+  );
+}
+
 /** Read-only counts per origin; answer delivery means dispatcher admission, not completed work. */
 export function getDecisionWaitSummary(origin: Pick<DecisionOrigin, "type" | "id">): DecisionWaitSummary {
   return getDb()
@@ -103,8 +117,7 @@ export function getDecisionWaitSummary(origin: Pick<DecisionOrigin, "type" | "id
       SELECT
         COUNT(CASE WHEN d.status='open' THEN 1 END) AS openDecisionCount,
         COUNT(CASE WHEN EXISTS (
-          SELECT 1 FROM decision_deliveries x
-          WHERE x.decision_id=d.id AND x.kind='answer' AND x.status NOT IN ('delivered','superseded')
+          ${PENDING_ANSWER_SQL}
         ) THEN 1 END) AS pendingAnswerCount,
         COUNT(CASE WHEN EXISTS (
           SELECT 1 FROM decision_deliveries x

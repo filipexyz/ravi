@@ -1,3 +1,5 @@
+import { resolveRuntimeSessionIdentity } from "./session-resolver.js";
+import { takeRestartTaskReport } from "./restart-background-tasks.js";
 import {
   claimSlackThreadCreation,
   createSlackThreadLifecycle,
@@ -16,6 +18,7 @@ import * as traceEvents from "../session-trace/runtime-trace.js";
 import * as liveState from "./live-state.js";
 import { markDebounceAttempt, pruneDebounceReceipts, releaseDebounce, stageDebounce } from "./debounce-store.js";
 import { applyWorkControl } from "./work-pause.js";
+import * as workPauseModule from "./work-pause.js";
 import { buildChannelTurnOrigin, buildSessionRelayTurnOrigin } from "./turn-origin.js";
 import { createRuntimeBootEpoch, createRuntimeTurnAttempt, getRuntimeTurnAttempt } from "./crash-recovery-store.js";
 import {
@@ -58,7 +61,13 @@ import {
   markLocalInboxItem,
   recordLocalInboxSystemEvent,
 } from "../inbox/local-db.js";
-import { bootstrapBinding, CancelledBootstrapInput, type RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  bootstrapBinding,
+  CancelledBootstrapInput,
+  inheritedContact,
+  releasedInput,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { listRecentSessionEventsByType } from "../session-trace/session-trace-db.js";
 import { reviewStartFailure } from "../handoffs/review-liveness.js";
@@ -92,8 +101,10 @@ import {
   closeSessionStore,
   deleteSession,
   getOrCreateSession,
+  getSession,
   renameSessionName,
   updateSessionRuntimeProviderOverride,
+  getSessionByName,
 } from "../router/sessions.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import * as hooks from "../apps/hooks/prompt-preamble.js";
@@ -113,14 +124,26 @@ import {
   prepareRuntimeInterruptSuccessor,
 } from "./delivery-queue.js";
 import { getRuntimeLiveState } from "./live-state.js";
-import { RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
+import { CREDENTIAL_ADMISSION_GRACE_MS, RETAINED_REQUEST_TTL_MS } from "./retained-request-expiry.js";
 import type { RuntimeHostStreamingSession, RuntimeUserMessage } from "./host-session.js";
 import * as runtimeRequestBuilder from "./runtime-request-builder.js";
 import { RuntimeSessionDispatcher } from "./session-dispatcher.js";
 import * as sessionLauncher from "./session-launcher.js";
 import { startRuntimeSession } from "./session-launcher.js";
 import { RuntimePlanningFailure, RuntimeStartCapacityError } from "./start-admission.js";
+import { credentialHoldExpired } from "./retained-request-expiry.js";
+import { recordSessionEvent } from "../session-trace/session-trace-db.js";
 
+// Restart events name their destination agent (spec daemon/restart/crash-recovery).
+function restartWake(
+  input: Parameters<typeof buildDaemonRestartResumePrompt>[0] & {
+    mode: "continue" | "pending_only" | "verify_continue";
+  },
+) {
+  const wake = buildDaemonRestartResumePrompt(input);
+  wake._daemonRestartResume!.destinationAgentId = "main";
+  return wake;
+}
 const crashRecoveryStub = { acceptingDeliveries: true } as unknown as RuntimeCrashRecoveryCoordinator;
 const SESSION_KEY = "agent:main:main";
 const SOURCE = { channel: "slack", accountId: "ravi-slack", chatId: "C0CREDWAIT" };
@@ -628,6 +651,13 @@ describe("a session whose start finds the credential pool empty", () => {
     ]);
     expect(dispatcher.credentialWaiter.has("main")).toBe(true);
 
+    expect(dispatcher.stashedMessages.get("main")?.[0]?.queueOwner).toEqual({
+      sessionKey: SESSION_KEY,
+      createdAt: getSession(SESSION_KEY)!.createdAt,
+      agentId: "main",
+      executorId: "main",
+    });
+
     // Still empty: nothing starts.
     const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
     expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
@@ -716,6 +746,177 @@ describe("a session whose start finds the credential pool empty", () => {
       target: SOURCE,
     });
     dispatcher.stopPoolReclaimer();
+  });
+
+  it("expires only the current owner's held messages past the deadline and keeps another owner's held work silent", async () => {
+    const credentialId = exhaustedClaudeCredential();
+    let now = Date.now();
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      now: () => now,
+    });
+    const expiryEvents: Array<Record<string, unknown>> = [];
+    (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+      async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push(data);
+        if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expiryEvents.push(data);
+      },
+    );
+    try {
+      await dispatcher.handlePromptImmediate("main", { prompt: "mine", source: SOURCE });
+      const held = dispatcher.stashedMessages.get("main")!;
+      expect(held).toHaveLength(1);
+      const ownReceipt = held[0]!.pendingId;
+      const queuedAt = held[0]!.queuedAt!;
+      const foreignSource = { ...SOURCE, chatId: "C0FOREIGN" };
+      // Synthetic atoms restored for another session key, and for another agent under the same key.
+      const foreign = {
+        ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: foreignSource }),
+        queuedAt,
+        restoredFor: { sessionKey: "retired", agentId: "main" },
+      };
+      const otherAgent = {
+        ...createQueuedRuntimeUserMessage({ prompt: "other", source: foreignSource }),
+        queuedAt,
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "other" },
+      };
+      held.push(foreign, otherAgent);
+
+      resetRuntimeCredentialHealth(credentialId);
+      now = queuedAt + 4 * 60 * 60_000 + 60_000;
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+
+      expect(start).not.toHaveBeenCalled();
+      expect(dispatcher.stashedMessages.get("main")).toEqual([foreign, otherAgent]);
+      expect(expiryEvents).toEqual([expect.objectContaining({ receipt: ownReceipt, cause: "credential" })]);
+      expect(responses.filter((r) => (r.target as { chatId?: string } | undefined)?.chatId === "C0FOREIGN")).toEqual(
+        [],
+      );
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  for (const [label, offset, expires] of [
+    ["one minute before", -60_000, false],
+    ["exactly at", 0, true],
+    ["one minute after", 60_000, true],
+  ] as const) {
+    it(`B25 enforces the credential deadline ${label} the limit when the name returns to its owner after the wait was cancelled`, async () => {
+      const credentialId = exhaustedClaudeCredential();
+      let now = Date.now();
+      const dispatcher = new RuntimeSessionDispatcher({
+        instanceId: "test",
+        maxConcurrentSessions: 10,
+        interactiveReservedSessions: 0,
+        safeEmit: async (_topic, data) => {
+          runtimeEvents.push(data);
+        },
+        notifyRuntimeRecoveryExhausted: async () => {},
+        getConfigModel: () => "sonnet",
+        crashRecovery: crashRecoveryStub,
+        runtimeCredentialRecheckMs: 3_600_000,
+        now: () => now,
+      });
+      const expiryEvents: Array<Record<string, unknown>> = [];
+      (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+        async (topic: string, data: Record<string, unknown>) => {
+          if (topic.endsWith(".response")) responses.push(data);
+          if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expiryEvents.push(data);
+        },
+      );
+      try {
+        await dispatcher.handlePromptImmediate("main", { prompt: "old", source: SOURCE });
+        const held = dispatcher.stashedMessages.get("main")!;
+        expect(held).toHaveLength(1);
+        expect(held[0]!.credentialHeld).toBe(true);
+        const oldReceipt = held[0]!.pendingId;
+        const queuedAt = held[0]!.queuedAt!;
+        const foreign = {
+          ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: { ...SOURCE, chatId: "C0FOREIGN" } }),
+          queuedAt,
+          credentialHeld: true as const,
+          restoredFor: { sessionKey: "retired", agentId: "main" },
+        };
+        held.push(foreign);
+
+        // The name leaves its owner: the recheck cancels the wait and the held atoms stay.
+        renameSessionName(SESSION_KEY, "elsewhere");
+        expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+        expect(dispatcher.credentialWaiter.has("main")).toBe(false);
+        expect(dispatcher.stashedMessages.get("main")).toHaveLength(2);
+
+        // Later the same session takes the name back and a new request arrives with a usable credential.
+        now = queuedAt + 4 * 60 * 60_000 + offset;
+        renameSessionName(SESSION_KEY, "main");
+        resetRuntimeCredentialHealth(credentialId);
+        let atLaunch: Array<string | undefined> | undefined;
+        let launchedPrompt: string | undefined;
+        const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          atLaunch = (options.stashedMessages.get("main") ?? []).map((m) => m.pendingId);
+          launchedPrompt = options.prompt.prompt;
+        });
+        await dispatcher.handlePromptImmediate("main", { prompt: "new", source: SOURCE });
+
+        expect(start).toHaveBeenCalledTimes(1);
+        expect(launchedPrompt).toContain("new");
+        expect(atLaunch).toEqual(expires ? [foreign.pendingId] : [oldReceipt, foreign.pendingId]);
+        expect(expiryEvents).toEqual(
+          expires ? [expect.objectContaining({ receipt: oldReceipt, cause: "credential" })] : [],
+        );
+        expect(responses.filter((r) => (r.target as { chatId?: string } | undefined)?.chatId === "C0FOREIGN")).toEqual(
+          [],
+        );
+      } finally {
+        dispatcher.stopPoolReclaimer();
+      }
+    });
+  }
+
+  it("keeps a cold restart replay's owner-bound atoms held when the start fails before the provider handoff", async () => {
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+    });
+    try {
+      const restored = {
+        ...createQueuedRuntimeUserMessage({ prompt: "restored input", source: SOURCE }),
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      };
+      dispatcher.stashedMessages.set("main", [restored]);
+      // A non-credential failure before any input reaches the generator (for example an invalid model selector).
+      spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockRejectedValue(new Error("invalid model selector"));
+      await dispatcher.startStreamingSession("main", {
+        prompt: "resume",
+        _agentId: "main",
+        _resumeStashedMessages: true,
+        _daemonRestartResume: { restartEpoch: "update_test", sessionKey: SESSION_KEY, destinationAgentId: "main" },
+      });
+      expect(dispatcher.streamingSessions.has("main")).toBe(false);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toEqual([restored.pendingId]);
+      expect(dispatcher.stashedMessages.get("main")?.[0]?.restoredFor).toEqual({
+        sessionKey: SESSION_KEY,
+        agentId: "main",
+      });
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
   });
 
   function heldDispatcher(
@@ -1153,6 +1354,565 @@ describe("a session whose start finds the credential pool empty", () => {
       expect(start).toHaveBeenCalledTimes(1);
       expect(start.mock.calls[0]![0].prompt.prompt).toBe("keep me");
       expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("drops a restored credential hold past its deadline when a held review prunes the stash before the first start (N1)", async () => {
+    const id = exhaustedClaudeCredential();
+    const sha = "c".repeat(40);
+    const binding = {
+      requestId: reviewThreadKey({ repo: "o/r", pr: 1484, sha }),
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    const expired: Array<Record<string, unknown>> = [];
+    (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+      async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push(data);
+        if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expired.push(data);
+      },
+    );
+    const dispatcher = reviewDispatcher({
+      readThread: () => ({
+        ...binding,
+        createdAt: 1,
+        status: "open",
+        initialPrompt: `Revisão independente: o/r #1484 @ ccccccc\n- SHA a revisar: ${sha}`,
+      }),
+      requestIdForKey: (_, key) => key,
+      followedRepositories: () => new Set(["o/r"]),
+      readPull: async () => ({ state: "open", headSha: sha }),
+    });
+    try {
+      await dispatcher.handlePromptImmediate("main", {
+        prompt: "held review",
+        source: SOURCE,
+        _slackThreadLifecycle: binding,
+      });
+      expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+      // Restored by a planned update short of its deadline; 100 ms past it by the clock
+      // when the held review prunes the stash. The deadline is never extended.
+      const now = Date.now();
+      const restored = {
+        ...createQueuedRuntimeUserMessage({ prompt: "restored hold", source: SOURCE }),
+        credentialHeld: true as const,
+        queuedAt: now - 4 * 60 * 60_000 - 100,
+      };
+      dispatcher.stashedMessages.get("main")!.push(restored);
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      resetRuntimeCredentialHealth(id);
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+      expect(expired.map((e) => e.receipt)).toContain(restored.pendingId);
+      for (const call of start.mock.calls)
+        expect((call[0].stashedMessages.get("main") ?? []).map((m) => m.pendingId)).not.toContain(restored.pendingId);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("keeps a manual thread's first instruction through its confirmed restart start, then expires it by the clock in a new wait (B26)", async () => {
+    const deadline = 1_800_000_000_000;
+    let clock = deadline - 250;
+    const binding = {
+      requestId: "manual-thread-request",
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    // The real Slack adapter: any created thread bootstrapped by the channel is a held start.
+    const dispatcher = new RuntimeSessionDispatcher({
+      now: () => clock,
+      reviewResume: {
+        threadStart: slackReviewThreadStart,
+        readThread: () => {
+          // Verifying the thread takes long enough to cross the held request's deadline.
+          clock = deadline + 1;
+          return { ...binding, createdAt: 1, status: "open", initialPrompt: "Corrija o README" };
+        },
+        requestIdForKey: (_, key) => key,
+        followedRepositories: () => new Set<string>(),
+        readPull: async () => ({ state: "open", headSha: "a".repeat(40) }),
+      },
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+    });
+    const expired: Array<Record<string, unknown>> = [];
+    (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+      async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push(data);
+        if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expired.push(data);
+      },
+    );
+    const restartEpoch = "manual-thread-epoch";
+    const first = {
+      ...createQueuedRuntimeUserMessage({
+        prompt: "Corrija o README",
+        source: SOURCE,
+        _slackThreadLifecycle: binding,
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "main" }, "root-context"),
+      }),
+      credentialHeld: true as const,
+      queuedAt: deadline - 4 * 60 * 60_000,
+    };
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "update", createdAt: deadline - 120_000 });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionKey: SESSION_KEY,
+      sessionName: "main",
+      activity: "queued",
+      nonIdle: true,
+      lastActivityAt: deadline - 120_000,
+      stoppedAt: deadline - 120_000,
+      pendingMessages: [first],
+      metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+    });
+    const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+    try {
+      await dispatcher.handlePromptImmediate("main", {
+        ...restartWake({
+          restartEpoch,
+          reason: "update",
+          sessionKey: SESSION_KEY,
+          plannedUpdate: true,
+          mode: "pending_only",
+        }),
+        _agentId: "main",
+      });
+      // Admitted short of the deadline: its own start keeps it even after the deadline passed.
+      expect(clock).toBe(deadline + 1);
+      expect(start).toHaveBeenCalledTimes(1);
+      const launched = start.mock.calls[0]![0].stashedMessages.get("main") ?? [];
+      expect(launched.map((m) => m.pendingId)).toEqual([first.pendingId]);
+      expect(expired).toEqual([]);
+      // That start finds no credential: a new wait. The clock decides; nothing renews four hours.
+      const stash = new Map([["main", launched.map((m) => ({ ...m }))]]);
+      sessionLauncher.holdStartForRuntimeCredential(
+        {
+          sessionName: "main",
+          prompt: { prompt: "start" },
+          stashedMessages: stash,
+          holdForRuntimeCredential: () => {},
+        },
+        [],
+        { runtimeProvider: "claude", model: "sonnet", agentId: "main" } as never,
+        { sessionKey: SESSION_KEY, agentId: "main" },
+      );
+      const rearmed = stash.get("main")![0]!;
+      expect(rearmed.credentialAdmittedAt).toBeUndefined();
+      expect(rearmed.queuedAt).toBe(first.queuedAt);
+      expect(credentialHoldExpired(rearmed, clock)).toBe(true);
+    } finally {
+      start.mockRestore();
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("drops a manual thread's first instruction when its own start runs past the five-minute grace, and wakes the lost task once (B26, N1)", async () => {
+    const deadline = 1_800_000_000_000;
+    let clock = deadline - 250;
+    const wakes: Array<{ name: string; taskIds: unknown }> = [];
+    const binding = {
+      requestId: "manual-thread-request",
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    // The real Slack adapter: any created thread bootstrapped by the channel is a held start.
+    const dispatcher = new RuntimeSessionDispatcher({
+      now: () => clock,
+      reviewResume: {
+        threadStart: slackReviewThreadStart,
+        readThread: () => {
+          // Verifying the thread takes longer than the grace of the confirmed admission.
+          clock = deadline - 250 + 5 * 60_000 + 1;
+          return { ...binding, createdAt: 1, status: "open", initialPrompt: "Corrija o README" };
+        },
+        requestIdForKey: (_, key) => key,
+        followedRepositories: () => new Set<string>(),
+        readPull: async () => ({ state: "open", headSha: "a".repeat(40) }),
+      },
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async (_topic, data) => {
+        runtimeEvents.push(data);
+      },
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      publishBackgroundWake: async (name, data) => {
+        wakes.push({ name, taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+      },
+    });
+    const expired: Array<Record<string, unknown>> = [];
+    (nats.emit as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(
+      async (topic: string, data: Record<string, unknown>) => {
+        if (topic.endsWith(".response")) responses.push(data);
+        if (topic.endsWith(".runtime") && data.type === "dispatch.resume_expired") expired.push(data);
+      },
+    );
+    const restartEpoch = "manual-thread-epoch";
+    const first = {
+      ...createQueuedRuntimeUserMessage({
+        prompt: "Corrija o README",
+        source: SOURCE,
+        _slackThreadLifecycle: binding,
+        _turnOrigin: buildChannelTurnOrigin("session.bootstrap", { type: "agent", id: "main" }, "root-context"),
+      }),
+      credentialHeld: true as const,
+      queuedAt: deadline - 4 * 60 * 60_000,
+    };
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "update", createdAt: deadline - 120_000 });
+    dbRecordDaemonRestartSessionSnapshot({
+      restartEpoch,
+      sessionKey: SESSION_KEY,
+      sessionName: "main",
+      activity: "queued",
+      nonIdle: true,
+      lastActivityAt: deadline - 120_000,
+      stoppedAt: deadline - 120_000,
+      pendingMessages: [first],
+      metadata: { crashRecoveryRestartResumeMode: "pending_only" },
+    });
+    // The receipt reported a lost task to this restart turn.
+    recordSessionEvent({
+      sessionKey: SESSION_KEY,
+      sessionName: "main",
+      agentId: "main",
+      eventType: "background_task.lost",
+      eventGroup: "session",
+      timestamp: deadline - 100_000,
+      payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+    });
+    const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+    try {
+      await dispatcher.handlePromptImmediate("main", {
+        ...restartWake({
+          restartEpoch,
+          reason: "update",
+          sessionKey: SESSION_KEY,
+          plannedUpdate: true,
+          mode: "pending_only",
+        }),
+        _agentId: "main",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      for (const call of start.mock.calls)
+        expect((call[0].stashedMessages.get("main") ?? []).map((m) => m.pendingId)).not.toContain(first.pendingId);
+      expect(expired.map((e) => e.receipt)).toEqual([first.pendingId]);
+      expect(wakes).toEqual([{ name: "main", taskIds: ["lost-1"] }]);
+    } finally {
+      start.mockRestore();
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("judges a confirmed restart admission's grace at its bounds (N1)", () => {
+    const now = 1_800_000_000_000;
+    const ttl = 4 * 60 * 60_000;
+    const grace = 5 * 60_000;
+    // Short of the deadline when admitted, already past it by the clock.
+    const hold = { credentialHeld: true as const, queuedAt: now - ttl - 1 };
+    expect(credentialHoldExpired(hold, now)).toBe(true);
+    expect(credentialHoldExpired({ ...hold, credentialAdmittedAt: now - 2 }, now)).toBe(false);
+    // Exactly five minutes after the admission the grace still holds; one more millisecond and the clock decides.
+    const late = { credentialHeld: true as const, queuedAt: now - grace - ttl + 1 };
+    expect(credentialHoldExpired({ ...late, credentialAdmittedAt: now - grace }, now)).toBe(false);
+    expect(credentialHoldExpired({ ...late, credentialAdmittedAt: now - grace - 1 }, now)).toBe(true);
+    // A future, non-finite or non-numeric instant never stands in for the clock.
+    expect(credentialHoldExpired({ ...hold, credentialAdmittedAt: now + 1 }, now)).toBe(true);
+    expect(credentialHoldExpired({ ...hold, credentialAdmittedAt: Number.NaN }, now)).toBe(true);
+    expect(credentialHoldExpired({ ...hold, credentialAdmittedAt: "x" as unknown as number }, now)).toBe(true);
+  });
+
+  it("expires a legacy held atom without a queued time by the wait's start in the prune (N4)", () => {
+    const dispatcher = reviewDispatcher();
+    try {
+      const legacy = {
+        ...createQueuedRuntimeUserMessage({ prompt: "legacy", source: SOURCE }),
+        credentialHeld: true as const,
+      };
+      delete (legacy as { queuedAt?: number }).queuedAt;
+      dispatcher.stashedMessages.set("main", [legacy]);
+      const now = Date.now();
+      const expired = (
+        dispatcher as unknown as {
+          pruneHeldMessages(name: string, input: { cutoff: number; holdSince: number }): unknown[];
+        }
+      ).pruneHeldMessages("main", { cutoff: now - 1000, holdSince: now - 2000 });
+      expect(expired).toHaveLength(1);
+      expect(dispatcher.stashedMessages.has("main")).toBe(false);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("gives the restart turn's report back when a credential wait expires its last restored hold (B26)", async () => {
+    exhaustedClaudeCredential();
+    const restartEpoch = "timer-epoch";
+    const wakes: Array<{ name: string; taskIds: unknown }> = [];
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      publishBackgroundWake: async (name, data) => {
+        wakes.push({ name, taskIds: (data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds });
+      },
+    });
+    try {
+      recordSessionEvent({
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now() - 60_000,
+        payloadJson: { taskId: "lost-1", restartEpoch, reason: "reported_by_restart_turn" },
+      });
+      // Confirmed and started, then the start found no credential: a new wait judged by the clock.
+      const restored = {
+        ...createQueuedRuntimeUserMessage({ prompt: "restored", source: SOURCE }),
+        credentialHeld: true as const,
+        queuedAt: Date.now() - 4 * 60 * 60_000 - 1,
+        restoredRestartEpoch: restartEpoch,
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      };
+      dispatcher.stashedMessages.set("main", [restored]);
+      dispatcher.credentialWaiter.arm("main", { runtimeProvider: "claude", model: "sonnet", agentId: "main" } as never);
+      await dispatcher.credentialWaiter.check("main");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(dispatcher.stashedMessages.has("main")).toBe(false);
+      expect(wakes).toEqual([{ name: "main", taskIds: ["lost-1"] }]);
+      // A second check finds nothing left and does not wake again.
+      await dispatcher.credentialWaiter.check("main");
+      expect(wakes).toHaveLength(1);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("never lets a restart grace keep an authenticated review past its deadline (B28)", async () => {
+    exhaustedClaudeCredential();
+    const sha = "e".repeat(40);
+    const binding = {
+      requestId: reviewThreadKey({ repo: "o/r", pr: 1484, sha }),
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    const dispatcher = reviewDispatcher({
+      readThread: () => ({
+        ...binding,
+        createdAt: 1,
+        status: "open",
+        initialPrompt: `Revisão independente: o/r #1484 @ eeeeeee\n- SHA a revisar: ${sha}`,
+      }),
+      requestIdForKey: (_, key) => key,
+      followedRepositories: () => new Set(["o/r"]),
+      readPull: async () => ({ state: "open", headSha: sha }),
+    });
+    try {
+      // A real held review, then aged: confirmed 100 ms ago, past its deadline by the clock.
+      await dispatcher.handlePromptImmediate("main", {
+        prompt: "review",
+        source: SOURCE,
+        _slackThreadLifecycle: binding,
+      });
+      const now = Date.now();
+      const stamp = { queuedAt: now - 4 * 60 * 60_000 - 1, credentialAdmittedAt: now - 100 };
+      const review = { ...dispatcher.stashedMessages.get("main")![0]!, ...stamp };
+      const ordinary = {
+        ...createQueuedRuntimeUserMessage({ prompt: "ordinary", source: SOURCE }),
+        credentialHeld: true as const,
+        ...stamp,
+      };
+      const admission = dispatcher as unknown as {
+        expireCredentialHoldsAtAdmission(name: string): Array<{ pendingId?: string }>;
+        pruneHeldMessages(name: string): Array<{ pendingId?: string }>;
+      };
+      dispatcher.stashedMessages.set("main", [review, ordinary]);
+      expect(admission.expireCredentialHoldsAtAdmission("main").map((m) => m.pendingId)).toEqual([review.pendingId]);
+      dispatcher.stashedMessages.set("main", [{ ...review }, { ...ordinary }]);
+      expect(admission.pruneHeldMessages("main").map((m) => m.pendingId)).toEqual([review.pendingId]);
+      expect((dispatcher.stashedMessages.get("main") ?? []).map((m) => m.pendingId)).toEqual([ordinary.pendingId]);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  // COR-N2 (Sonnet b3b94e5): the release of a paused credential wait applies the admission's grace rule, so an
+  // authenticated review keeps its own deadline there too, while an ordinary wait keeps the five minutes.
+  it("never lets the release grace keep an authenticated review past its deadline (B28 through the pause)", async () => {
+    exhaustedClaudeCredential();
+    const sha = "e".repeat(40);
+    const binding = {
+      requestId: reviewThreadKey({ repo: "o/r", pr: 1484, sha }),
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    const dispatcher = reviewDispatcher({
+      readThread: () => ({
+        ...binding,
+        createdAt: 1,
+        status: "open",
+        initialPrompt: `Revisão independente: o/r #1484 @ eeeeeee\n- SHA a revisar: ${sha}`,
+      }),
+      requestIdForKey: (_, key) => key,
+      followedRepositories: () => new Set(["o/r"]),
+      readPull: async () => ({ state: "open", headSha: sha }),
+    });
+    try {
+      await dispatcher.handlePromptImmediate("main", {
+        prompt: "review",
+        source: SOURCE,
+        _slackThreadLifecycle: binding,
+      });
+      const review = dispatcher.stashedMessages.get("main")![0]!.launchPrompt!;
+      const now = Date.now();
+      // Confirmed 100 ms ago, past its deadline by the clock.
+      const record = { agentId: "main", credentialDeadline: now - 1, credentialAdmittedAt: now - 100 };
+      const release = dispatcher as unknown as {
+        expireReleasedCredentialWait(name: string, prompt: RuntimeLaunchPrompt): boolean;
+      };
+      expect(release.expireReleasedCredentialWait("main", { ...review, _workOriginal: record })).toBeTrue();
+      expect(
+        release.expireReleasedCredentialWait("main", { prompt: "ordinary", source: SOURCE, _workOriginal: record }),
+      ).toBeFalse();
+      // The first pull judges the start's own atom by the same rule (B25 of c4f0ee1, Codex): the review's confirmation
+      // never keeps it, an ordinary wait keeps its grace.
+      const firstPull = dispatcher as unknown as {
+        readyForTransfer(name: string, messages: RuntimeUserMessage[]): RuntimeUserMessage[];
+      };
+      const reviewAtom = createQueuedRuntimeUserMessage({ ...review, _workOriginal: record });
+      const ordinaryAtom = createQueuedRuntimeUserMessage({
+        prompt: "ordinary",
+        source: SOURCE,
+        _workOriginal: record,
+      });
+      expect(firstPull.readyForTransfer("main", [reviewAtom, ordinaryAtom])).toEqual([ordinaryAtom]);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  async function obsoleteReviewHold(sha: string) {
+    const id = exhaustedClaudeCredential();
+    const binding = {
+      requestId: reviewThreadKey({ repo: "o/r", pr: 1464, sha }),
+      childSessionKey: SESSION_KEY,
+      parentSessionKey: "parent",
+      eventType: "thread.created",
+    };
+    const dispatcher = reviewDispatcher({
+      readThread: () => ({
+        ...binding,
+        createdAt: 1,
+        status: "open",
+        initialPrompt: `Revisão independente: o/r #1464 @ ${sha.slice(0, 7)}\n- SHA a revisar: ${sha}`,
+      }),
+      requestIdForKey: (_, key) => key,
+      followedRepositories: () => new Set(["o/r"]),
+      // The pull request moved on: the held review is obsolete and leaves the stash.
+      readPull: async () => ({ state: "open", headSha: "f".repeat(40) }),
+    });
+    await dispatcher.handlePromptImmediate("main", {
+      prompt: "old review",
+      source: SOURCE,
+      _slackThreadLifecycle: binding,
+    });
+    expect(dispatcher.stashedMessages.get("main")).toHaveLength(1);
+    resetRuntimeCredentialHealth(id);
+    return dispatcher;
+  }
+
+  it("rebuilds the resumed start from the current owner's held atoms only after pruning a review", async () => {
+    const dispatcher = await obsoleteReviewHold("d".repeat(40));
+    try {
+      const foreignSource = { ...SOURCE, chatId: "C0FOREIGN" };
+      const foreign = {
+        ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: foreignSource }),
+        restoredFor: { sessionKey: "retired", agentId: "main" },
+      };
+      dispatcher.stashedMessages
+        .get("main")!
+        .push(createQueuedRuntimeUserMessage({ prompt: "keep me", source: SOURCE }), foreign);
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("resumed");
+      expect(start).toHaveBeenCalledTimes(1);
+      const launched = start.mock.calls[0]![0].prompt;
+      expect(launched.prompt).toBe("keep me");
+      expect(launched.source).toEqual(SOURCE);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.message.content)).toEqual(["keep me", "foreign"]);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("keeps a restart replay's destination and restart contract when a held review is pruned before launch", async () => {
+    const dispatcher = await obsoleteReviewHold("e".repeat(40));
+    try {
+      dispatcher.stashedMessages
+        .get("main")!
+        .push(createQueuedRuntimeUserMessage({ prompt: "keep me", source: SOURCE }));
+      const restart = { restartEpoch: "update_test", sessionKey: SESSION_KEY, destinationAgentId: "main" };
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      dispatcher.credentialWaiter.cancel("main");
+      await dispatcher.startStreamingSession("main", {
+        prompt: "resume",
+        _agentId: "main",
+        _resumeStashedMessages: true,
+        _daemonRestartResume: restart,
+      });
+      expect(start).toHaveBeenCalledTimes(1);
+      const launched = start.mock.calls[0]![0].prompt;
+      expect(launched.prompt).toBe("keep me");
+      expect(launched._agentId).toBe("main");
+      expect(launched._daemonRestartResume).toEqual(restart);
+      expect(launched._resumeStashedMessages).toBe(true);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("N5 ends a restart replay whose only held atom was an obsolete review without launching or keeping it", async () => {
+    const dispatcher = await obsoleteReviewHold("9".repeat(40));
+    try {
+      const foreign = {
+        ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: { ...SOURCE, chatId: "C0FOREIGN" } }),
+        restoredFor: { sessionKey: "retired", agentId: "main" },
+      };
+      dispatcher.stashedMessages.get("main")!.push(foreign);
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      dispatcher.credentialWaiter.cancel("main");
+      await dispatcher.startStreamingSession("main", {
+        prompt: "resume",
+        _agentId: "main",
+        _resumeStashedMessages: true,
+        _daemonRestartResume: { restartEpoch: "update_test", sessionKey: SESSION_KEY, destinationAgentId: "main" },
+      });
+      // The owner's work was the obsolete review, already closed by reconciliation: nothing runs,
+      // the other owner's atom stays held for it, and the slot is released.
+      expect(start).not.toHaveBeenCalled();
+      expect(dispatcher.stashedMessages.get("main")).toEqual([foreign]);
+      expect(dispatcher.getRuntimeSessionPoolSnapshot().pendingStarts).toBe(0);
     } finally {
       dispatcher.stopPoolReclaimer();
     }
@@ -1783,7 +2543,7 @@ describe("a session whose start finds the credential pool empty", () => {
         pendingMessages: [],
       });
       const wake = {
-        ...buildDaemonRestartResumePrompt({
+        ...restartWake({
           restartEpoch,
           sessionKey: SESSION_KEY,
           reason: "test",
@@ -1966,6 +2726,8 @@ describe("a session whose start finds the credential pool empty", () => {
               reason: "test",
               verdict,
             });
+            // The boot publisher names the destination agent (restart-boot).
+            if (wake?._daemonRestartResume) wake._daemonRestartResume.destinationAgentId = "main";
             if (mode === "claimed") await send();
             if (mode === "failed") return classifyOrphanedRestartPublishFailure(new Error("refused"));
             if (mode === "uncertain" || mode === "connect" || mode === "budget" || mode === "infrastructure") {
@@ -2110,7 +2872,7 @@ describe("a session whose start finds the credential pool empty", () => {
       mode === "verify_continue" ? dbCreateTask({ title: "Interrupted", instructions: "Finish" }).task : undefined;
     if (task) dbDispatchTask(task.id, assignment);
     const wake = {
-      ...buildDaemonRestartResumePrompt({
+      ...restartWake({
         restartEpoch,
         sessionKey: SESSION_KEY,
         reason: "test",
@@ -2453,7 +3215,11 @@ describe("a session whose start finds the credential pool empty", () => {
         }),
         _turnOrigin: liveRoot._turnOrigin,
       };
-      const prepared = (dispatcher as any).prepareDaemonRestartResumePrompt("main", wake, null);
+      const prepared = (dispatcher as any).prepareDaemonRestartResumePrompt(
+        "main",
+        wake,
+        getSessionByName("main") ?? null,
+      );
       const ids = prepared.messages.map((message: RuntimeUserMessage) => message.pendingId as string);
       expect(ids).toContain(saved.id);
       expect(ids).toHaveLength(2);
@@ -2471,7 +3237,7 @@ describe("a session whose start finds the credential pool empty", () => {
   it("keeps only the unaccepted suffix when task release fails after the first start", async () => {
     const dispatcher = heldDispatcher();
     const queued = ["first", "second"].map((text) => {
-      const wake = buildDaemonRestartResumePrompt({
+      const wake = restartWake({
         restartEpoch: text,
         sessionKey: SESSION_KEY,
         reason: "test",
@@ -2546,7 +3312,7 @@ describe("a session whose start finds the credential pool empty", () => {
         lastActivityAt: now,
         pendingMessages,
       });
-      const wake = buildDaemonRestartResumePrompt({
+      const wake = restartWake({
         restartEpoch,
         sessionKey: SESSION_KEY,
         reason: "test",
@@ -2660,7 +3426,7 @@ describe("a session whose start finds the credential pool empty", () => {
       lastActivityAt: now,
       pendingMessages: [successor],
     });
-    const wake = buildDaemonRestartResumePrompt({
+    const wake = restartWake({
       restartEpoch,
       sessionKey: SESSION_KEY,
       reason: "test",
@@ -2726,6 +3492,8 @@ describe("a session whose start finds the credential pool empty", () => {
       stoppedAt: now,
     };
     const session = {
+      sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+      sessionAgentId: getSession(SESSION_KEY)!.agentId,
       sessionKey: SESSION_KEY,
       agentId: "main",
       queryHandle: { provider: "codex" },
@@ -2742,7 +3510,7 @@ describe("a session whose start finds the credential pool empty", () => {
     });
     try {
       const original = {
-        ...buildDaemonRestartResumePrompt({
+        ...restartWake({
           restartEpoch: "first",
           sessionKey: SESSION_KEY,
           reason: "first",
@@ -2828,7 +3596,9 @@ describe("a session whose start finds the credential pool empty", () => {
                 expect(attemptId).toBe("interrupted-verification");
                 return { kind: "notice", attempt: { attemptId } as never, fenceReason: "resume_loop" };
               },
-              publish: async (_name, payload, options) => {
+              publish: async (_name, payload, _reason, options) => {
+                // The production publisher (restart-boot) names the destination agent on every restart wake.
+                if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
                 if (withSuccessor && payload._daemonRestartResume?.noticeOnly) {
                   noticeIds.push(options?.messageId);
                   if (retryNotice && noticeIds.length <= 2) throw new Error("notice connection refused");
@@ -2841,7 +3611,10 @@ describe("a session whose start finds the credential pool empty", () => {
                   if (options?.messageId) accepted.add(options.messageId);
                   published.push(payload);
                   // The consumer can already finish before the publisher sees the timeout.
-                  await second.handlePrompt("main", payload);
+                  await second.handlePrompt("main", {
+                    ...payload,
+                    _daemonRestartResume: { ...payload._daemonRestartResume!, destinationAgentId: "main" },
+                  });
                   if (!payload._daemonRestartResume?.pendingOnly) return;
                   for (const _message of published) {
                     pulls.push(String((await generator.next()).value?.message.content));
@@ -2891,7 +3664,12 @@ describe("a session whose start finds the credential pool empty", () => {
           expect((await generator.next()).done).toBe(true);
           return;
         }
-        for (const payload of published) await second.handlePrompt("main", payload);
+        // The boot publisher names the destination agent (restart-boot); this harness publishes raw.
+        for (const payload of published)
+          await second.handlePrompt("main", {
+            ...payload,
+            _daemonRestartResume: { ...payload._daemonRestartResume!, destinationAgentId: "main" },
+          });
         const expected = published.map((payload) =>
           payload._daemonRestartResume?.noticeOnly ? payload.prompt : "independent successor",
         );
@@ -2906,7 +3684,7 @@ describe("a session whose start finds the credential pool empty", () => {
         expect(session.pendingMessages).toHaveLength(0);
         return;
       }
-      const wake = buildDaemonRestartResumePrompt({
+      const wake = restartWake({
         restartEpoch: "second",
         sessionKey: SESSION_KEY,
         reason: "second",
@@ -3191,7 +3969,7 @@ describe("a session whose start finds the credential pool empty", () => {
         if (mode === "archive first") markLocalInboxItem(one, "archived");
         if (mode === "dismiss second") markLocalInboxItem(two, "dismissed");
         closed = mode === "close";
-        const wake = buildDaemonRestartResumePrompt({
+        const wake = restartWake({
           restartEpoch,
           sessionKey: SESSION_KEY,
           reason: "test",
@@ -3493,7 +4271,7 @@ describe("a session whose start finds the credential pool empty", () => {
           expect((await generator.next()).done).toBe(true);
         });
         if (restart) {
-          const wake = buildDaemonRestartResumePrompt({
+          const wake = restartWake({
             restartEpoch,
             reason: "test",
             sessionKey: SESSION_KEY,
@@ -3700,6 +4478,181 @@ describe("start failure without a credential hold", () => {
 
 describe("startRuntimeSession with an empty credential pool", () => {
   useDispatcherState();
+  it("B24 resumes only the matching credential queue while preserving another owner under the same name", async () => {
+    const own = {
+      ...createQueuedRuntimeUserMessage({ prompt: "owned", source: SOURCE }),
+      restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+    };
+    const foreign = {
+      ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: SOURCE }),
+      restoredFor: { sessionKey: "retired", agentId: "main" },
+    };
+    const otherAgent = {
+      ...createQueuedRuntimeUserMessage({ prompt: "other", source: SOURCE }),
+      restoredFor: { sessionKey: SESSION_KEY, agentId: "other" },
+    };
+    const stash = new Map<string, RuntimeUserMessage[]>([["main", [foreign, own, otherAgent]]]);
+    let captured: RuntimeHostStreamingSession | undefined;
+    const holds: string[] = [];
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async ({ streamingSession }) => {
+      captured = streamingSession;
+      throw new RuntimeCredentialUnavailableError({
+        message: "unavailable",
+        selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+        outage: { kind: "usage_limit" },
+        now: Date.now(),
+      });
+    });
+    await startRuntimeSession({
+      sessionName: "main",
+      prompt: { prompt: "owned", source: SOURCE, _resumeStashedMessages: true },
+      configModel: "sonnet",
+      instanceId: "test",
+      streamingSessions: new Map(),
+      stashedMessages: stash,
+      safeEmit: async () => {},
+      drainPendingStarts: () => {},
+      holdForRuntimeCredential: ({ sessionName }) => {
+        holds.push(sessionName);
+        return true;
+      },
+      crashRecovery: crashRecoveryStub,
+    });
+    expect(holds).toEqual(["main"]);
+    expect(stash.get("main")!.map((m) => m.pendingId)).toEqual([
+      foreign.pendingId,
+      own.pendingId,
+      otherAgent.pendingId,
+    ]);
+    // Only the owned atom is held for this credential; the others keep their own state.
+    expect(stash.get("main")!.map((m) => m.credentialHeld)).toEqual([undefined, true, undefined]);
+    const session = captured!;
+    expect(session.done).toBe(true);
+    await createRuntimeMessageGenerator({ sessionName: "main", session, stashedMessages: stash }).next();
+    expect(session.pendingMessages.map((m) => m.pendingId)).toEqual([own.pendingId]);
+    expect(stash.get("main")).toEqual([foreign, otherAgent]);
+  });
+
+  // The waiter's last prune loop (#1503) runs while `expireHeldMessages` returns a promise: with nothing expired it
+  // must return nothing, synchronously, or the loop never ends. With an expiry it returns a promise that settles once
+  // the hold is dropped, and the next call returns nothing again.
+  it("expireHeldMessages returns nothing when no hold expired and a promise only when one did", async () => {
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+    });
+    try {
+      const deps = (
+        dispatcher.credentialWaiter as unknown as {
+          deps: {
+            expireHeldMessages: (
+              name: string,
+              input: { cutoff: number; holdSince: number },
+              notified: Set<string>,
+            ) => Promise<void> | undefined;
+          };
+        }
+      ).deps;
+      const now = Date.now();
+      const input = { cutoff: now - RETAINED_REQUEST_TTL_MS, holdSince: now };
+      const held = (prompt: string, queuedAt: number) => ({
+        ...createQueuedRuntimeUserMessage({ prompt, source: SOURCE }),
+        credentialHeld: true as const,
+        queuedAt,
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      });
+      const fresh = held("fresh", now);
+      dispatcher.stashedMessages.set("main", [fresh]);
+      expect(deps.expireHeldMessages("main", input, new Set())).toBeUndefined();
+      const old = held("old", now - RETAINED_REQUEST_TTL_MS - 1);
+      dispatcher.stashedMessages.set("main", [old, fresh]);
+      const pending = deps.expireHeldMessages("main", input, new Set());
+      expect(pending).toBeInstanceOf(Promise);
+      await pending;
+      expect(dispatcher.stashedMessages.get("main")).toEqual([fresh]);
+      expect(deps.expireHeldMessages("main", input, new Set())).toBeUndefined();
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it("B24 discards the old credential check when the name changes during the pool read", async () => {
+    const dispatcher = new RuntimeSessionDispatcher({
+      instanceId: "test",
+      maxConcurrentSessions: 10,
+      interactiveReservedSessions: 0,
+      safeEmit: async () => {},
+      notifyRuntimeRecoveryExhausted: async () => {},
+      getConfigModel: () => "sonnet",
+      crashRecovery: crashRecoveryStub,
+      runtimeCredentialRecheckMs: 3_600_000,
+      isRuntimeCredentialAvailable: async () => {
+        renameSessionName(SESSION_KEY, "retired");
+        getOrCreateSession("agent:main:replacement", "main", stateDir!, { name: "main" });
+        return true;
+      },
+    });
+    try {
+      const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue(undefined);
+      const held = {
+        ...createQueuedRuntimeUserMessage({ prompt: "held", source: SOURCE }),
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      };
+      dispatcher.stashedMessages.set("main", [held]);
+      dispatcher.credentialWaiter.arm("main", { runtimeProvider: "claude", model: "sonnet", agentId: "main" });
+      expect(await dispatcher.credentialWaiter.check("main")).toBe("released");
+      expect(start).not.toHaveBeenCalled();
+      expect(dispatcher.stashedMessages.get("main")).toEqual([held]);
+    } finally {
+      dispatcher.stopPoolReclaimer();
+    }
+  });
+
+  it.each(["handle", "key"] as const)(
+    "B24 rejects a stale credential hold after replacement of the %s",
+    async (mode) => {
+      const streams: Parameters<typeof startRuntimeSession>[0]["streamingSessions"] = new Map();
+      const prior = createQueuedRuntimeUserMessage({ prompt: "replacement" });
+      const stash = new Map([["main", [prior]]]);
+      const holds: string[] = [];
+      spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async ({ streamingSession }) => {
+        if (mode === "key") {
+          renameSessionName(SESSION_KEY, "retired");
+          getOrCreateSession("agent:main:replacement", "main", stateDir!, { name: "main" });
+        } else streams.set("main", { ...streamingSession, pendingMessages: [prior] });
+        throw new RuntimeCredentialUnavailableError({
+          message: "unavailable",
+          selection: { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+          outage: { kind: "usage_limit" },
+          now: Date.now(),
+        });
+      });
+      await startRuntimeSession({
+        sessionName: "main",
+        prompt: { prompt: "original", source: SOURCE },
+        configModel: "sonnet",
+        instanceId: "test",
+        streamingSessions: streams,
+        stashedMessages: stash,
+        safeEmit: async () => {},
+        drainPendingStarts: () => {},
+        holdForRuntimeCredential: ({ sessionName }) => {
+          holds.push(sessionName);
+          return true;
+        },
+        crashRecovery: crashRecoveryStub,
+      });
+      expect(holds).toEqual([]);
+      expect(stash.get("main")).toEqual([prior]);
+      if (mode === "handle") expect(streams.get("main")?.pendingMessages).toEqual([prior]);
+    },
+  );
   it("holds a message appended to the starting session's own queue (backoff hand-off, restart resume)", async () => {
     spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
       // What appendUniqueRuntimeMessages does for a live, not-done session while it starts.
@@ -4331,6 +5284,12 @@ describe("recovery admission under contention", () => {
       getStreamingSessionCount: () => dispatcher.streamingSessions.size,
       stopPausedWork: (keys) => dispatcher.stopPausedWork(keys),
       retryPausedSuccessors: () => dispatcher.retryPausedSuccessors(),
+      // The same wiring as the daemon (bot.ts).
+      releasedWaitExpiry: {
+        due: (name, prompt) => dispatcher.releasedWaitDue(name, prompt),
+        settle: (name, prompt, key) => dispatcher.settleReleasedWait(name, prompt, key),
+        agentAvailable: (agentId) => dispatcher.releasedAgentAvailable(agentId),
+      },
       markConsumerReady: () => {},
       startCapacityRetryDelaysMs: [],
       handlePrompt: (name, prompt, receipt, supplement, defer) =>
@@ -4536,6 +5495,63 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  // B24 (SEG-N1 of 80a90e0): a released paused input held in the stash is never taken by a live runtime of another
+  // agent of the same session, neither when that runtime opens its generator nor by a transfer to it.
+  for (const path of ["generator", "transferToLive"] as const) {
+    for (const liveAgent of ["other-agent", "main"]) {
+      it(`B24 a held released input stays out of a live runtime of another agent — ${path} — ${liveAgent}`, async () => {
+        const { recoveryTarget } = await import("./message-types.js");
+        const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+        getDb().query("UPDATE sessions SET agent_id=? WHERE session_key=?").run(liveAgent, SESSION_KEY);
+        const atom = createQueuedRuntimeUserMessage({
+          prompt: "released-for-main",
+          [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt, agentId: "main" },
+        });
+        const dispatcher = dispatcherForRecovery({});
+        const live = {
+          sessionKey: SESSION_KEY,
+          agentId: liveAgent,
+          queryHandle: { provider: "codex" },
+          abortController: new AbortController(),
+          pendingMessages: [createQueuedRuntimeUserMessage({ prompt: "live-own" })],
+          starting: false,
+          done: false,
+          turnActive: false,
+          lastActivity: Date.now(),
+        } as unknown as RuntimeHostStreamingSession;
+        try {
+          dispatcher.stashedMessages.set("main", [atom]);
+          let taken: unknown[];
+          if (path === "generator") {
+            const generator = createRuntimeMessageGenerator({
+              sessionName: "main",
+              session: live,
+              stashedMessages: dispatcher.stashedMessages,
+            });
+            const first = (await generator.next()).value?.message.content;
+            taken = live.pendingMessages.map((m) => m.message.content);
+            taken.unshift(first);
+            void generator.return(undefined);
+          } else {
+            dispatcher.streamingSessions.set("main", live);
+            dispatcher["transferToLive"]("main", live);
+            taken = live.pendingMessages.map((m) => m.message.content);
+          }
+          if (liveAgent === "main") {
+            expect(taken).toContain("released-for-main");
+            expect(dispatcher.stashedMessages.get("main") ?? []).toEqual([]);
+          } else {
+            expect(taken).not.toContain("released-for-main");
+            expect(dispatcher.stashedMessages.get("main")).toEqual([atom]);
+          }
+        } finally {
+          dispatcher.streamingSessions.delete("main");
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
   it("B11 checks each atom when a replacement opens the generator before a sweep", async () => {
     const { recoveryTarget } = await import("./message-types.js");
     const original = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
@@ -4629,7 +5645,9 @@ describe("recovery admission under contention", () => {
         await send({
           prompt: "owned",
           source: SOURCE,
-          ...(kind === "restart" ? { _daemonRestartResume: { restartEpoch: "saved", sessionKey: SESSION_KEY } } : {}),
+          ...(kind === "restart"
+            ? { _daemonRestartResume: { restartEpoch: "saved", sessionKey: SESSION_KEY, destinationAgentId: "main" } }
+            : {}),
         });
         expect(dispatch).toHaveBeenCalledTimes(1);
         expect(listLocalInboxItems().filter((i) => i.sourceType === "runtime_start_rejected")).toHaveLength(
@@ -4645,7 +5663,56 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  for (const change of ["stable", "vacant", "reuse", "recreate", "recreate after snapshot", "expired"]) {
+  it("B11 rejects a stale input target inside a current snapshot", () => {
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    const queueOwner = { sessionKey: SESSION_KEY, createdAt, agentId: "main", executorId: "main" };
+    const dispatcher = dispatcherForRecovery();
+    try {
+      // Keep both owner bindings current. Only the input target changes.
+      for (const stale of [false, true]) {
+        const restartEpoch = stale ? "old-target" : "current-target";
+        const now = Date.now();
+        const input = createQueuedRuntimeUserMessage({ prompt: "held-original" });
+        input.queueOwner = queueOwner;
+        input.restartTarget = { sessionKey: SESSION_KEY, createdAt: stale ? createdAt - 1 : createdAt };
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+        dbRecordDaemonRestartSessionSnapshot({
+          restartEpoch,
+          sessionName: "main",
+          sessionKey: SESSION_KEY,
+          activity: "running",
+          nonIdle: true,
+          stoppedAt: now,
+          lastActivityAt: now,
+          metadata: { queueOwner },
+          pendingMessages: [input],
+        });
+        const wake = buildDaemonRestartResumePrompt({
+          restartEpoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "pending_only",
+        });
+        const prepared = dispatcher["prepareDaemonRestartResumePrompt"]("main", wake, null);
+        if (stale) expect(prepared).toBeNull();
+        else expect(prepared?.messages.map((m) => m.pendingId)).toEqual([input.pendingId]);
+      }
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  // "reuse unstamped": the held atom carries only its recovery target, without the owner stamp, so the target alone
+  // must keep it with its own generation.
+  for (const change of [
+    "stable",
+    "vacant",
+    "reuse",
+    "reuse unstamped",
+    "recreate",
+    "recreate after snapshot",
+    "expired",
+  ]) {
     it(`B11 stopped waiter restores only the saved generation — ${change}`, async () => {
       const credential = exhaustedClaudeCredential();
       const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
@@ -4653,7 +5720,7 @@ describe("recovery admission under contention", () => {
       const epoch = "held-epoch";
       const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
       const now = Date.now();
-      const moved = change === "reuse" || change === "vacant";
+      const moved = change === "reuse" || change === "reuse unstamped" || change === "vacant";
       const name = moved ? "moved" : "main";
       const next = dispatcherForRecovery({
         now: () => (change === "expired" ? now + RETAINED_REQUEST_TTL_MS + 60000 : Date.now()),
@@ -4663,6 +5730,10 @@ describe("recovery admission under contention", () => {
         expect(msg.ack).toHaveBeenCalledTimes(1);
         expect(first.credentialWaiter.has("main")).toBeTrue();
         const original = first.stashedMessages.get("main")![0]!;
+        if (change === "reuse unstamped") {
+          expect(original.restoredFor).toBeDefined();
+          delete original.restoredFor;
+        }
         if (moved || change === "recreate") changeOwner(change);
         dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: now });
         first.stopPoolReclaimer();
@@ -4687,14 +5758,14 @@ describe("recovery admission under contention", () => {
           },
         ]);
         if (change === "recreate after snapshot") changeOwner("recreate");
-        const wake = buildDaemonRestartResumePrompt({
+        const wake = restartWake({
           restartEpoch: epoch,
           sessionKey: SESSION_KEY,
           reason: "test",
           mode: "pending_only",
         });
         if (change === "recreate after snapshot") {
-          expect(next["prepareDaemonRestartResumePrompt"]("main", wake, null)).toBeNull();
+          expect(next["prepareDaemonRestartResumePrompt"]("main", wake, getSessionByName("main") ?? null)).toBeNull();
         }
         const seen: string[] = [];
         spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
@@ -4800,7 +5871,16 @@ describe("recovery admission under contention", () => {
     return text?.replace(/^\[session surface\] [^\n]*\n/, "").replace(/^\[knowledge\] [^\n]*\n/, "");
   }
 
-  async function publishedHold(change = "reuse", second = false, steering = false) {
+  // `stopNearDeadline`: the daemon stopped half an hour before the hold's original deadline, on the same simulated
+  // clock the test then uses for the first admission (#1464 refuses a restart queue first admitted more than an hour
+  // after its stop). The hold keeps its creation time and deadline.
+  async function publishedHold(
+    change = "reuse",
+    second = false,
+    steering = false,
+    stopNearDeadline = false,
+    unbound = false,
+  ) {
     const credential = exhaustedClaudeCredential();
     const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
     const epoch = "published-hold";
@@ -4825,9 +5905,14 @@ describe("recovery admission under contention", () => {
         expect(first.stashedMessages.get("main")).toHaveLength(2);
       }
       const held = first.stashedMessages.get("main")![0]!;
-      dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+      const stoppedAt = stopNearDeadline ? held.queuedAt! + RETAINED_REQUEST_TTL_MS - 30 * 60_000 : Date.now();
+      dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: stoppedAt });
+      // N5 exercises an ordinary wait accepted for an agent before any host
+      // binding. Keep its real ID, deadline and destination. Bound waits have
+      // a separate disposition when their executor changes (B24/B25).
+      if (unbound) first.stashedMessages.set("main", [{ ...held, queueOwner: undefined }]);
       first.stopPoolReclaimer();
-      first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+      first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test", stoppedAt });
       resetRuntimeCredentialHealth(credential);
       const sent: RuntimeLaunchPrompt[] = [];
       await deliverDaemonRestartSessionEvent(
@@ -4845,6 +5930,8 @@ describe("recovery admission under contention", () => {
           isTerminalTaskSession: () => false,
           resolveSource: () => undefined,
           publish: async (_name, payload) => {
+            // The production publisher (restart-boot) names the destination agent on every restart wake.
+            if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
             sent.push(payload);
           },
         },
@@ -4880,7 +5967,8 @@ describe("recovery admission under contention", () => {
     const { holdPausedAtom } = await import("./work-pause.js");
     const { wake, epoch } = await publishedHold();
     const dispatcher = dispatcherForRecovery();
-    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+      .messages[0]!;
     const txn = spyOn(getDb(), "transaction");
     try {
       expect(holdPausedAtom(SESSION_KEY, atom)).toBeFalse();
@@ -5202,6 +6290,8 @@ describe("recovery admission under contention", () => {
                 isTerminalTaskSession: () => false,
                 resolveSource: () => undefined,
                 publish: async (_name, payload) => {
+                  // The production publisher (restart-boot) names the destination agent on every restart wake.
+                  if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
                   sent.push(payload);
                 },
               },
@@ -5212,7 +6302,11 @@ describe("recovery admission under contention", () => {
               await resume();
             } else {
               expect(sent).toHaveLength(1);
-              const planned = next["sessionDispatcher"]["prepareDaemonRestartResumePrompt"]("moved", sent[0]!, null);
+              const planned = next["sessionDispatcher"]["prepareDaemonRestartResumePrompt"](
+                "moved",
+                sent[0]!,
+                getSessionByName("moved") ?? null,
+              );
               plannedCopies = planned?.messages.filter((m) => m.pendingId === id).length ?? 0;
               // A preparation snapshot can also carry a continuation. Reject a stale
               // plan before the collector waits for an extra turn on the old tree.
@@ -5610,7 +6704,9 @@ describe("recovery admission under contention", () => {
       await sub["drainReleased"]();
       await sub["drainReleased"]();
       expect(seen).toEqual(["main/held-original", "main/still owed"]);
-      expect(dispatcher["prepareDaemonRestartResumePrompt"]("main", structuredClone(wake), null)).toBeNull();
+      expect(
+        dispatcher["prepareDaemonRestartResumePrompt"]("main", structuredClone(wake), getSessionByName("main") ?? null),
+      ).toBeNull();
       const independent = input("new input");
       const copy = { ...owed, restartEpoch: epoch };
       const session = existingConsumer([copy, independent]);
@@ -5693,7 +6789,13 @@ describe("recovery admission under contention", () => {
         expect(states()).toEqual([["independent", "accepted"]]);
         expect(claimed(epoch)).toEqual([sibling.pendingId!]);
         expect(restartLedgerDelivered(ledger)).toBe(!refusal);
-        expect(dispatcher["prepareDaemonRestartResumePrompt"]("main", structuredClone(wake), null)).toBeNull();
+        expect(
+          dispatcher["prepareDaemonRestartResumePrompt"](
+            "main",
+            structuredClone(wake),
+            getSessionByName("main") ?? null,
+          ),
+        ).toBeNull();
       } finally {
         dispatcher.shutdownAll();
       }
@@ -5799,7 +6901,7 @@ describe("recovery admission under contention", () => {
           ...wake,
           _daemonRestartResume: { ...wake._daemonRestartResume!, pendingOnly: true },
         },
-        null,
+        getSessionByName("main") ?? null,
       );
       expect(plan?.messages.map((m) => m.restartReceipt?.id)).toEqual([id]);
       expect(plan?.messages[0]?.message.content).toBe(carrier.message.content);
@@ -6131,7 +7233,8 @@ describe("recovery admission under contention", () => {
     const { stashPendingRuntimeMessages } = await import("./host-session.js");
     const { wake, epoch, id } = await publishedHold("reuse", false, true);
     const dispatcher = dispatcherForRecovery();
-    const first = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const first = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+      .messages[0]!;
     const later = createQueuedRuntimeUserMessage(steeringPrompt("held-second"));
     const session = existingConsumer([first]);
     const { stashedMessages } = dispatcher;
@@ -6388,10 +7491,12 @@ describe("recovery admission under contention", () => {
               expect(stash.map((m) => m.pendingId)).toEqual([secondId!]);
               const types = await import("./message-types.js");
               blockedTarget = stash[0]!.launchPrompt?.[types.recoveryTarget];
-              // The final pause filter failed, outside the generator's trace catch.
-              // Only the host can mark and bind the freshly queued second input here.
-              if (scenario === "boot missing target") {
+              // A prepared copy can already be marked by the stash helper. The queued
+              // input has no client ID, so only the host finalizer can mark it here.
+              if (scenario === "boot queued" || scenario === "boot missing target") {
                 expect(stash[0]!.unhandedAfterFailure ? "host marked" : "host unmarked").toBe("host marked");
+              }
+              if (scenario === "boot missing target") {
                 const bound =
                   blockedTarget?.sessionKey === owner.session_key &&
                   blockedTarget.createdAt === owner.session_created_at;
@@ -6456,6 +7561,8 @@ describe("recovery admission under contention", () => {
               expect(snapshot.metadata?.currentTurnPendingIds ?? []).toEqual([]);
               const sent: RuntimeLaunchPrompt[] = [];
               const publish = mock(async (_name: string, payload: RuntimeLaunchPrompt) => {
+                // The production publisher (restart-boot) names the destination agent on every restart wake.
+                if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
                 sent.push(payload);
               });
               await deliverDaemonRestartSessionEvent(
@@ -6582,7 +7689,14 @@ describe("recovery admission under contention", () => {
               if (published) {
                 expect(claimed("blocked-boot")).toEqual([secondId!]);
                 // Replan a fresh transport copy after release, without intake receipt deduplication.
-                expect(dispatcher["prepareDaemonRestartResumePrompt"](destination, publishedWake!, null)).toBeNull();
+                // With the destination's real entry, so only the claimed transfer refuses the copy.
+                expect(
+                  dispatcher["prepareDaemonRestartResumePrompt"](
+                    destination,
+                    publishedWake!,
+                    getSessionByName(destination) ?? null,
+                  ),
+                ).toBeNull();
               }
               expect(blockedTarget).toEqual({ sessionKey: owner.session_key, createdAt: owner.session_created_at });
               expect(dispatcher["capacityBlockedRestarts"].size).toBe(0);
@@ -6746,7 +7860,11 @@ describe("recovery admission under contention", () => {
               ...wake,
               _daemonRestartResume: { ...wake._daemonRestartResume!, pendingOnly: true },
             };
-            const start = dispatcher["prepareDaemonRestartResumePrompt"]("moved", redirected, null)!;
+            const start = dispatcher["prepareDaemonRestartResumePrompt"](
+              "moved",
+              redirected,
+              getSessionByName("moved") ?? null,
+            )!;
             dispatcher.deferredAfterTaskStarts.set("moved", [
               { prompt: start.prompt, restartMessages: start.messages },
             ]);
@@ -6793,7 +7911,8 @@ describe("recovery admission under contention", () => {
     it(`B11 mixed queue preserves ordinary inputs on rollback — ${stage}`, async () => {
       const { wake, epoch, id } = await publishedHold();
       const dispatcher = dispatcherForRecovery();
-      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+        .messages[0]!;
       const ordinary = createQueuedRuntimeUserMessage({
         prompt: "second-ordinary",
         source: SOURCE,
@@ -6835,7 +7954,8 @@ describe("recovery admission under contention", () => {
     it(`SEC-N16 claims the original pending receipt across epochs — ${destination}`, async () => {
       const { wake, epoch, id } = await publishedHold();
       const dispatcher = dispatcherForRecovery();
-      const first = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const first = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+        .messages[0]!;
       const e2 = "epoch-2";
       const { dbClaimRestartHeldInputs } = await import("../router/router-db.js");
       if (destination === "committed") {
@@ -6861,7 +7981,9 @@ describe("recovery admission under contention", () => {
           clearPauseFaults();
           expect(holdPausedInput(SESSION_KEY, next, { admitted: true })).toBeTrue();
         } else {
-          const messages = dispatcher["prepareDaemonRestartResumePrompt"]("moved", next, null)?.messages ?? [];
+          const messages =
+            dispatcher["prepareDaemonRestartResumePrompt"]("moved", next, getSessionByName("moved") ?? null)
+              ?.messages ?? [];
           expect(messages.map((m) => m.restartReceipt?.epoch)).toEqual([destination === "committed" ? e2 : epoch]);
           const session = existingConsumer(messages);
           const input = createRuntimeMessageGenerator({
@@ -6875,7 +7997,9 @@ describe("recovery admission under contention", () => {
         }
         expect(claimed(epoch)).toEqual([id]);
         expect(claimed(e2)).toEqual(destination === "committed" ? [id] : []);
-        expect(dispatcher["prepareDaemonRestartResumePrompt"]("moved", next, null)).toBeNull();
+        expect(
+          dispatcher["prepareDaemonRestartResumePrompt"]("moved", next, getSessionByName("moved") ?? null),
+        ).toBeNull();
       } finally {
         clearPauseFaults();
         dispatcher.shutdownAll();
@@ -6949,7 +8073,8 @@ describe("recovery admission under contention", () => {
     const { stashPendingRuntimeMessages } = await import("./host-session.js");
     const { wake, epoch, id } = await publishedHold();
     const dispatcher = dispatcherForRecovery();
-    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+      .messages[0]!;
     const session = existingConsumer([atom]);
     const stashedMessages = dispatcher.stashedMessages;
     const run = (session: RuntimeHostStreamingSession) =>
@@ -6980,7 +8105,8 @@ describe("recovery admission under contention", () => {
         const { stashPendingRuntimeMessages } = await import("./host-session.js");
         const { wake, epoch, id } = await publishedHold();
         const dispatcher = dispatcherForRecovery();
-        const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+        const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+          .messages[0]!;
         const session = existingConsumer([atom]);
         const stashedMessages = dispatcher.stashedMessages;
         const commit = mock(() => {});
@@ -7020,7 +8146,9 @@ describe("recovery admission under contention", () => {
           next.onTurnComplete?.();
           await retry.return(undefined);
           expect(claimed(epoch)).toEqual([id]);
-          expect(dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)).toBeNull();
+          expect(
+            dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null),
+          ).toBeNull();
         } finally {
           getDb().exec("DROP TRIGGER IF EXISTS refuse_input; DROP TRIGGER IF EXISTS refuse_claim");
           dispatcher.shutdownAll();
@@ -7032,7 +8160,7 @@ describe("recovery admission under contention", () => {
   for (const fault of ["insert", "claim", "notice"]) {
     for (const change of ["stable", "reuse"]) {
       it(`B11 durable pause retry — ${fault} — ${change}`, async () => {
-        const { wake, epoch, id, deadline } = await publishedHold(change);
+        const { wake, epoch, id, deadline } = await publishedHold(change, false, false, true);
         let now = deadline - 120000;
         const dispatcher = dispatcherForRecovery({ now: () => now });
         const { send, msg, sub } = liveIntake(dispatcher);
@@ -7148,8 +8276,2582 @@ describe("recovery admission under contention", () => {
     });
   }
 
+  // Freeze only the adapter boundary. Both handles must be registered by the
+  // launcher, with queue IDs and host targets assigned by real intake.
+  function snapshotHost(onPrepare?: () => void, sequence = 0, fence?: RuntimeHostStreamingSession["toolEffectFence"]) {
+    const recovery = fence
+      ? new RuntimeCrashRecoveryCoordinator({
+          instanceId: "test",
+          setInterval: () => ({}),
+          clearInterval: () => {},
+        })
+      : undefined;
+    recovery?.start();
+    const firstExit = Promise.withResolvers<void>();
+    const dispatcher = dispatcherForRecovery({
+      getConfigModel: () => "sonnet",
+      crashRecovery: recovery ?? crashRecoveryStub,
+    });
+    const { sub } = liveIntake(dispatcher);
+    const loop = spyOn(hostLoop, "runRuntimeEventLoop");
+    const finish = Promise.withResolvers<void>();
+    const inputs = new Map<string, ReturnType<typeof createRuntimeMessageGenerator>>();
+    const pulls: Promise<unknown>[] = [];
+    let preparing: (() => void) | undefined;
+    spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+      const session = options.streamingSession;
+      const first = recovery && inputs.size === 0;
+      inputs.set(
+        options.sessionName,
+        createRuntimeMessageGenerator({
+          traceTurnStart: first
+            ? async ({ combinedPrompt, deliverableMessages }) => {
+                const { recordAdapterRequestTrace } = await import("../session-trace/runtime-trace.js");
+                const pendingIds = deliverableMessages.map((m) => m.pendingId!);
+                const identity = {
+                  sessionKey: session.sessionKey,
+                  sessionName: options.sessionName,
+                  agentId: session.agentId,
+                  runId: session.traceRunId!,
+                  provider: "claude",
+                  model: "sonnet",
+                  pendingIds,
+                };
+                const trace = recordAdapterRequestTrace({
+                  ...identity,
+                  turnId: "split-before-handoff",
+                  prompt: combinedPrompt,
+                  systemPrompt: "fixture",
+                  cwd: stateDir!,
+                  resume: false,
+                  fork: false,
+                  hasHooks: false,
+                  pluginNames: [],
+                  mcpServerNames: [],
+                  hasRemoteSpawn: false,
+                })!;
+                const attempt = recovery.startTurnAttempt({
+                  ...identity,
+                  turnId: trace.turnId,
+                  startedAt: trace.startedAt,
+                  requestBlobSha256: trace.requestBlobSha256,
+                  originKind: "human",
+                  deliveryBarrier: "after_response",
+                });
+                session.toolEffectFence = fence;
+                return { ...trace, crashRecoveryAttemptId: attempt.attemptId };
+              }
+            : undefined,
+          sessionName: options.sessionName,
+          session,
+          stashedMessages: options.stashedMessages,
+          beforeStashPull: options.beforeStashPull,
+          afterTurnEnd: () => {
+            session.turnActive = false;
+          },
+          transformTurnPrompt: async ({ combinedPrompt }) => {
+            onPrepare?.();
+            if (preparing) {
+              preparing();
+              await finish.promise;
+            }
+            return combinedPrompt;
+          },
+        }),
+      );
+      spyOn(options.runtimeProvider, "startSession").mockReturnValue({
+        provider: "claude",
+        interrupt: async () => {},
+        events: (async function* () {
+          await (first ? firstExit.promise : finish.promise);
+          yield* [];
+        })(),
+      });
+      return { runtimeRequest: {}, toolContext: {} } as never;
+    });
+    const send = async (name: string, prompt: RuntimeLaunchPrompt) => {
+      const msg = {
+        subject: "session." + name + ".prompt",
+        info: { streamSequence: ++sequence },
+        ack: mock(() => {}),
+        nak: mock(() => {}),
+        working: mock(() => {}),
+      };
+      sub["schedulePromptDispatch"](name, prompt, msg as never);
+      await sub["sessionDispatchTails"].get(name);
+      expect(msg.ack).toHaveBeenCalledTimes(1);
+      expect(msg.nak).not.toHaveBeenCalled();
+    };
+    const enter = async (name: string, text: string, phase: string, prompt = steeringPrompt(text)) => {
+      await send(name, prompt);
+      const session = dispatcher.streamingSessions.get(name)!;
+      expect(session.sessionKey).toBe(SESSION_KEY);
+      const input = inputs.get(name)!;
+      const ready = Promise.withResolvers<void>();
+      preparing = phase === "prepared" ? ready.resolve : undefined;
+      const pull = input.next();
+      pulls.push(pull);
+      if (preparing) {
+        await Promise.race([ready.promise, pull]);
+      } else {
+        expect((await pull).done).toBeFalse();
+      }
+      expect(session.currentTurnHandedOff).toBe(phase !== "prepared");
+      expect(session.pendingMessages[0]?.clientMessageId).toBeTruthy();
+      expect(session.currentTurnPendingIds).toEqual([session.pendingMessages[0]!.pendingId!]);
+      if (phase === "idle") {
+        session.onTurnComplete!();
+        pulls.push(input.next());
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(session.pendingMessages).toEqual([]);
+        expect(session.turnActive).toBeFalse();
+        expect(session.pushMessage).toBeTruthy();
+      }
+    };
+    const close = async () => {
+      dispatcher.shutdownAll();
+      firstExit.resolve();
+      finish.resolve();
+      await Promise.all(pulls);
+      for (const input of inputs.values()) await input.return(undefined);
+      await Promise.all(loop.mock.results.map((result) => result.value));
+      if (recovery?.acceptingDeliveries) recovery.stopGracefully("fixture_finished");
+    };
+    const endFirst = async () => {
+      const firstLoop = loop.mock.results[0]!.value;
+      firstExit.resolve();
+      await firstLoop;
+    };
+    return { dispatcher, enter, send, close, inputs, sub, endFirst };
+  }
+
+  for (const phase of ["direct", "occupied", "repause", "handoff", "stable", "busy stable", "prepared"]) {
+    it(`REV-B2 live pause keeps its receipt — ${phase}`, async () => {
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+      const change = () =>
+        configured.mockReturnValue({
+          ...config,
+          agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+        });
+      const first = snapshotHost();
+      const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "removed", executorId: "main" };
+      const rows = () =>
+        getDb()
+          .query(`SELECT receipt,state,admitted,queue_binding,
+        json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs ORDER BY rowid`)
+          .all() as {
+          receipt: string;
+          state: string;
+          admitted: number;
+          queue_binding: string | null;
+          id: string | null;
+        }[];
+      let id: string;
+      let receipt: string;
+      const prepared = phase === "prepared";
+      const request = { prompt: "owed live request", deliveryBarrier: "after_response" as const };
+      try {
+        if (prepared) await first.enter("main", "owed", "prepared", request);
+        else {
+          await first.enter("main", "sent", "sent", { prompt: "already sent", deliveryBarrier: "after_response" });
+          await first.send("main", request);
+        }
+        const live = first.dispatcher.streamingSessions.get("main")!;
+        const next = live.pendingMessages.at(-1)!;
+        id = next.pendingId!;
+        expect(next.queueOwner).toEqual(owner);
+        const control = await pauseMoved(first.sub, Date.now(), "main");
+        expect(control.nak).not.toHaveBeenCalled();
+        expect(control.ack).toHaveBeenCalledTimes(1);
+        const waiting = rows().filter((row) => row.state === "waiting");
+        expect(waiting).toHaveLength(1);
+        receipt = waiting[0]!.receipt;
+        expect(JSON.parse(waiting[0]!.queue_binding!)).toEqual({ owner, pendingId: id });
+        expect(first.dispatcher.streamingSessions.has("main")).toBeFalse();
+      } finally {
+        await first.close();
+      }
+      closeSessionStore();
+      closeRouterDb();
+      const busy = ["occupied", "repause", "handoff", "busy stable"].includes(phase);
+      const stable = phase === "stable" || phase === "busy stable";
+      if (!busy && !stable) change();
+      releaseMoved(Date.now());
+      let atHandoff = false;
+      const next = snapshotHost(() => {
+        if (atHandoff) change();
+      }, 100);
+      try {
+        if (busy) await next.enter("main", "busy", "sent", { prompt: "busy", deliveryBarrier: "after_response" });
+        const drain = () => next.sub["drainReleased"]();
+        await drain();
+        await drain();
+        const live = next.dispatcher.streamingSessions.get("main");
+        if (busy || stable) {
+          expect(live?.agentId).toBe("main");
+          const queued = live!.pendingMessages.at(-1)!;
+          expect(queued.pendingId).toBe(id);
+          expect(queued.pauseReceipt).toBe(receipt);
+          expect(rows().find((row) => row.receipt === receipt)?.state).toBe("accepted");
+          if (phase === "occupied") {
+            change();
+            const restartEpoch = "busy-receipt";
+            dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+            next.dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+            expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+          } else if (phase === "repause") {
+            const hold = applyWorkControl(SESSION_KEY, "owner", "hold-again", "!pause");
+            next.dispatcher.stopPausedWork([SESSION_KEY]);
+            expect(
+              rows()
+                .filter((row) => row.state === "waiting")
+                .map((row) => row.receipt),
+            ).toEqual([receipt]);
+            change();
+            expect(applyWorkControl(SESSION_KEY, "owner", "release-again", "!resume " + hold.id).resumed).toBeTrue();
+            await drain();
+          } else {
+            if (busy) live!.onTurnComplete!();
+            atHandoff = phase === "handoff";
+            const delivered = await next.inputs.get("main")!.next();
+            if (stable) {
+              expect(delivered.value?.message.content).toContain(request.prompt);
+              expect(live!.currentTurnPendingIds).toEqual([id]);
+              live!.onTurnComplete!();
+            } else expect(delivered.done).toBeTrue();
+          }
+        } else expect(live).toBeUndefined();
+        configured.mockReturnValue(config);
+        closeSessionStore();
+        closeRouterDb();
+        await drain();
+        const all = rows();
+        // Count the already delivered turn separately, including the second busy turn on another pause.
+        expect(all).toHaveLength(prepared ? 1 : phase === "repause" ? 3 : 2);
+        const other = all.filter((row) => row.receipt !== receipt);
+        expect(other.every((row) => row.state === "recorded" && row.admitted === 1)).toBeTrue();
+        const own = all.filter((row) => row.receipt === receipt);
+        if (stable) expect(own.map((row) => row.state)).toEqual(["accepted"]);
+        else expect(own).toEqual([{ receipt, state: "recorded", admitted: 0, id, queue_binding: null }]);
+        const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+        expect(notices.map((item) => item.assignedToAgentId)).toEqual(stable ? [] : ["removed"]);
+        expect(JSON.stringify(notices)).not.toContain(request.prompt);
+      } finally {
+        await next.close();
+      }
+    });
+  }
+
+  it("COR-N2 skips an inconsistent binding and still releases a healthy row", async () => {
+    const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const owner = {
+      sessionKey: SESSION_KEY,
+      createdAt: getSession(SESSION_KEY)!.createdAt,
+      agentId: "main",
+      executorId: "main",
+    };
+    const atoms = ["broken", "healthy"].map((prompt) => ({
+      ...createQueuedRuntimeUserMessage({ prompt, _workReceipt: prompt }),
+      queueOwner: owner,
+    }));
+    scheduleWorkSuccessors(SESSION_KEY, atoms);
+    getDb().exec(
+      "UPDATE work_pause_inputs SET queue_binding=json_set(queue_binding,'$.owner.sessionKey','other') WHERE receipt='broken'",
+    );
+    const seen: string[] = [];
+    for (let i = 0; i < 2; i++)
+      await drainReleasedWork(async (_name, prompt) => {
+        seen.push(prompt.prompt);
+      });
+    expect(seen).toEqual(["healthy"]);
+    expect(getDb().query("SELECT state FROM work_pause_inputs WHERE receipt='broken'").get()).toEqual({
+      state: "waiting",
+    });
+  });
+
+  it("SEG-N4 refuses a missing or unrelated receipt and never reopens a terminal row", async () => {
+    const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const owner = {
+      sessionKey: SESSION_KEY,
+      createdAt: getSession(SESSION_KEY)!.createdAt,
+      agentId: "main",
+      executorId: "main",
+    };
+    const original = { ...createQueuedRuntimeUserMessage({ prompt: "owned", _workReceipt: "R" }), queueOwner: owner };
+    scheduleWorkSuccessors(SESSION_KEY, [original]);
+    const released: RuntimeUserMessage[] = [];
+    await drainReleasedWork(async (_name, prompt) => {
+      released.push(createQueuedRuntimeUserMessage(prompt));
+    });
+    const atom = released[0]!;
+    expect(atom.pauseReceipt).toBe("R");
+    const state = () => getDb().query("SELECT receipt,state FROM work_pause_inputs").all();
+    const transfer = (m: RuntimeUserMessage) => scheduleWorkSuccessors(SESSION_KEY, [m]);
+    expect(() => transfer({ ...atom, pendingId: "another" })).toThrow("Pause receipt no longer owns this input");
+    expect(() => transfer({ ...atom, pauseReceipt: "missing" })).toThrow("Pause receipt no longer owns this input");
+    expect(() => transfer({ ...atom, queueOwner: { ...owner, executorId: "replacement" } })).toThrow(
+      "Pause receipt no longer owns this input",
+    );
+    expect(state()).toEqual([{ receipt: "R", state: "accepted" }]);
+    transfer(atom);
+    transfer(atom);
+    expect(state()).toEqual([{ receipt: "R", state: "waiting" }]);
+    getDb().exec("UPDATE work_pause_inputs SET state='recorded' WHERE receipt='R'");
+    transfer(atom);
+    expect(state()).toEqual([{ receipt: "R", state: "recorded" }]);
+  });
+
+  for (const kind of ["bootstrap", "supplement", "ordinary"]) {
+    it(`SEG-N6 keeps independent steering envelopes through a pause — ${kind}`, async () => {
+      const { scheduleWorkSuccessors } = await import("./work-pause.js");
+      const { bindQueueOwner } = await import("./host-session.js");
+      const first = createQueuedRuntimeUserMessage(steeringPrompt("first"));
+      const second = createQueuedRuntimeUserMessage(steeringPrompt("second"));
+      if (kind === "bootstrap") first.bootstrapInput = { original: first.launchPrompt!, receipt: first.pendingId! };
+      if (kind === "supplement") first.retainedSupplement = true;
+      const live = existingConsumer([first, second]);
+      bindQueueOwner(live, live.pendingMessages);
+      const input = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session: live,
+        stashedMessages: new Map(),
+        transformTurnPrompt: async ({ combinedPrompt }) => {
+          expect(live.pendingMessages).toHaveLength(kind === "ordinary" ? 1 : 2);
+          applyWorkControl(SESSION_KEY, "owner", "pause", "!pause");
+          return combinedPrompt;
+        },
+      });
+      try {
+        expect((await input.next()).done).toBeTrue();
+        // As in the host finalizer, transfer the remaining successors after the prepared turn stops.
+        scheduleWorkSuccessors(SESSION_KEY, live.pendingMessages);
+        const rows = getDb()
+          .query("SELECT json_extract(queue_binding,'$.pendingId') AS id FROM work_pause_inputs ORDER BY rowid")
+          .all();
+        expect(rows).toEqual([{ id: first.pendingId }, { id: second.pendingId }]);
+      } finally {
+        await input.return(undefined);
+      }
+    });
+  }
+
+  for (const scenario of [
+    "reuse",
+    "movable",
+    "stable",
+    "stale",
+    "foreign",
+    "conflict",
+    "frozen part",
+    "provider_event_only",
+    "host_write_ahead",
+  ] as const) {
+    it(`SEG-N7 restores a split input only to its original session — ${scenario}`, async () => {
+      const { recordReassignedInputs } = await import("./work-pause.js");
+      const types = await import("./message-types.js");
+      const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+      const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
+      const owner = { ...target, agentId: "main", executorId: "main" };
+      const pending = (text: string, frozen: boolean): RuntimeUserMessage => ({
+        ...createQueuedRuntimeUserMessage({
+          ...steeringPrompt(text),
+          [types.recoveryTarget]: target,
+          ...(frozen && { _decisionDeliveryId: "fixed" }),
+        }),
+        queueOwner: owner,
+      });
+      const owed = pending("surviving request", scenario === "frozen part");
+      const retained = pending("terminal request", scenario === "reuse");
+      if (scenario === "conflict") owed.restartTarget = target;
+      // Construct the saved shape directly. Only the top-level target is normally
+      // persisted, and the newest envelope determines whether the wake can move.
+      const fence = scenario === "host_write_ahead" || scenario === "provider_event_only" ? scenario : undefined;
+      // In the traced case the surviving part shares the prepared carrier's ID.
+      const group = fence
+        ? mergeRuntimeSteeringCohort([retained, owed], owed)
+        : mergeRuntimeSteeringCohort([owed, retained], retained);
+      group.restartTarget = {
+        sessionKey: scenario === "foreign" ? "agent:main:other" : SESSION_KEY,
+        createdAt: target.createdAt + (scenario === "stale" || scenario === "conflict" ? 1 : 0),
+      };
+      const restartEpoch = "split-" + scenario;
+      const now = Date.now();
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch,
+        sessionName: "main",
+        sessionKey: SESSION_KEY,
+        agentId: "main",
+        activity: "running",
+        nonIdle: true,
+        stoppedAt: now,
+        lastActivityAt: now,
+        metadata: { queueOwner: owner },
+        pendingMessages: [group],
+      });
+      const retain = () => expect(recordReassignedInputs(SESSION_KEY, target.createdAt, "main", [retained])).toBe(1);
+      if (!fence) retain();
+      const rename = !!fence || ["reuse", "movable", "frozen part"].includes(scenario);
+      if (rename) changeOwner("reuse");
+      closeSessionStore();
+      closeRouterDb();
+      let preparing = !!fence;
+      const host = snapshotHost(
+        () => {
+          if (preparing) retain();
+          preparing = false;
+        },
+        0,
+        fence,
+      );
+      try {
+        const wake = restartWake({
+          restartEpoch,
+          sessionKey: SESSION_KEY,
+          reason: "test",
+          mode: "pending_only",
+        });
+        await host.send("main", wake);
+        if (rename) expect(host.inputs.has("main")).toBeFalse();
+        if (fence) {
+          const first = host.inputs.get("moved")!;
+          const live = host.dispatcher.streamingSessions.get("moved")!;
+          expect((await first.next()).done).toBeTrue();
+          expect(live.currentCrashRecoveryAttemptId).toBeTruthy();
+          expect(live.currentTurnHandedOff).toBeFalse();
+          expect(live.pendingMessages.map((m) => m.pendingId)).toEqual([owed.pendingId]);
+          expect(live.pendingMessages[0]?.launchPrompt?.[types.recoveryTarget]).toEqual(target);
+          await host.endFirst();
+          expect(host.inputs.get("moved") !== first).toBeTrue();
+          expect(host.inputs.has("main")).toBeFalse();
+        }
+        if (fence || scenario === "movable" || scenario === "stable") {
+          const name = rename ? "moved" : "main";
+          expect(host.inputs.size).toBe(1);
+          const next = await host.inputs.get(name)!.next();
+          expect(next.value?.message.content).toContain("surviving request");
+          expect(next.value?.message.content).not.toContain("terminal request");
+          const live = host.dispatcher.streamingSessions.get(name)!;
+          expect(live.sessionKey).toBe(SESSION_KEY);
+          expect(live.currentTurnPendingIds).toEqual([owed.pendingId!]);
+          expect(live.pendingMessages[0]?.launchPrompt?.[types.recoveryTarget]).toEqual(target);
+          if (fence) {
+            acknowledgeRestartHandoffs(live);
+            const delivered = (pendingId: string) =>
+              restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch, pendingId });
+            expect(delivered(retained.pendingId!)).toBeFalse();
+            expect(delivered(owed.pendingId!)).toBeTrue();
+            expect(host.dispatcher.stashedMessages.has(name)).toBeFalse();
+          }
+          live.onTurnComplete!();
+        } else expect(host.inputs.size).toBe(0);
+        expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+      } finally {
+        await host.close();
+      }
+    });
+  }
+
+  it("COR-N1 separates mixed executors without pause receipts", async () => {
+    const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+    const types = await import("./message-types.js");
+    const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
+    const owner = { ...target, agentId: "main", executorId: "main" };
+    const old = {
+      ...createQueuedRuntimeUserMessage({ prompt: "old" }),
+      queueOwner: { ...owner, executorId: "previous" },
+    };
+    const due = { ...createQueuedRuntimeUserMessage({ prompt: "due" }), queueOwner: owner };
+    const group = mergeRuntimeSteeringCohort([old, due], due);
+    group.restartEpoch = "mixed";
+    group.restartTarget = target;
+    group.launchPrompt = { ...group.launchPrompt!, [types.recoveryTarget]: target };
+    const session = existingConsumer([group]);
+    const input = createRuntimeMessageGenerator({ sessionName: "main", session, stashedMessages: new Map() });
+    try {
+      expect((await input.next()).value?.message.content).toBe("due");
+      expect(session.pendingMessages[0]?.restartEpoch).toBe("mixed");
+      expect(session.pendingMessages[0]?.launchPrompt?.[types.recoveryTarget]).toEqual(target);
+      expect(session.currentTurnPendingIds).toEqual([due.pendingId!]);
+      expect(getDb().query("SELECT retained_pending_id AS id FROM work_pause_inputs").all()).toEqual([
+        { id: old.pendingId },
+      ]);
+      expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+      session.onTurnComplete!();
+    } finally {
+      await input.return(undefined);
+    }
+  });
+
+  for (const route of ["direct", "paused", "boot", "unpublished"] as const) {
+    it(`REV-B2 prelaunch snapshot keeps late retention terminal — ${route} (REV-N13)`, async () => {
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+      const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt, agentId: "main" };
+      const restartEpoch = "cold-" + route;
+      const before = snapshotHost(undefined, 100);
+      const read = () => dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
+      const rows = () =>
+        getDb()
+          .query(
+            "SELECT state,admitted,receipt,payload,queue_binding,retained_pending_id FROM work_pause_inputs ORDER BY rowid",
+          )
+          .all() as {
+          state: string;
+          admitted: number;
+          receipt: string;
+          payload: string;
+          queue_binding: string | null;
+          retained_pending_id: string | null;
+        }[];
+      const resume = async (host: ReturnType<typeof snapshotHost>, id: string) => {
+        expect(applyWorkControl(SESSION_KEY, "owner", "resume-" + id, "!resume " + id).resumed).toBeTrue();
+        await host.sub["drainReleased"]();
+        await host.sub["drainReleased"]();
+      };
+      try {
+        const first = applyWorkControl(SESSION_KEY, "owner", "first", "!pause");
+        for (const text of ["withheld request", "independent sibling"]) {
+          // Separate turns. Neither input has been assigned to a host.
+          const prompt = steeringPrompt(text);
+          delete prompt._agentId;
+          await before.send("main", { ...prompt, deliveryBarrier: "after_task" });
+        }
+        expect(rows().map((row) => [row.state, row.queue_binding])).toEqual([
+          ["waiting", null],
+          ["waiting", null],
+        ]);
+        const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+        const blocker = dbCreateTask({ title: "Blocker", instructions: "Finish" }).task;
+        dbDispatchTask(blocker.id, assignment);
+        await resume(before, first.id!);
+        expect(before.inputs.size).toBe(0);
+        expect(before.dispatcher.deferredAfterTaskStarts.get("main")).toHaveLength(2);
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+        before.dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        expect(rows().map((row) => row.state)).toEqual(["accepted", "accepted"]);
+        dbCompleteTask(blocker.id, { ...assignment, message: "done" });
+      } finally {
+        await before.close();
+      }
+      const originals = rows();
+      const saved = read();
+      expect(saved).toHaveLength(2);
+      for (const atom of saved) {
+        expect(atom.restartTarget).toEqual(target);
+        expect(atom.queueOwner).toBeUndefined();
+        expect(atom.pauseReceipt).toBeUndefined();
+        expect(atom.pendingId).toBeTruthy();
+      }
+      const [p, q] = saved.map((m) => m.pendingId!) as [string, string];
+      expect(p).not.toBe(q);
+      const siblingPrompt = saved[1]!.launchPrompt!.prompt;
+      expect(restoredInputText(siblingPrompt)).toBe("independent sibling");
+      const sent: RuntimeLaunchPrompt[] = [];
+      // A failed receipt write can leave a real transport copy before a paused boot.
+      const publish = (epoch: string, loseReceipt = false) =>
+        deliverDaemonRestartSessionEvent(
+          {
+            sessionName: "main",
+            sessionKey: SESSION_KEY,
+            kind: "active",
+            restartEpoch: epoch,
+            reason: "test",
+            snapshot: dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)!,
+          },
+          {
+            hasDelivery: dbHasDaemonRestartResumeDelivery,
+            markDelivered: (receipt) => {
+              if (loseReceipt) throw new Error("receipt write interrupted");
+              return dbMarkDaemonRestartResumeDelivered(receipt);
+            },
+            isTerminalTaskSession: () => false,
+            resolveSource: () => undefined,
+            publish: async (_name, payload) => {
+              payload._daemonRestartResume!.destinationAgentId = "main";
+              sent.push(payload);
+            },
+          },
+        );
+      const ambiguous = route === "boot";
+      expect((await publish(restartEpoch, ambiguous)).status).toBe(ambiguous ? "receipt_pending" : "delivered");
+      expect(sent).toHaveLength(1);
+      const wake = sent[0]!;
+      const first = snapshotHost(
+        () =>
+          configured.mockReturnValue({
+            ...config,
+            agents: { ...config.agents, main: { ...config.agents.main!, id: "other" } },
+          }),
+        200,
+      );
+      try {
+        await first.send("main", structuredClone(wake));
+        const live = first.dispatcher.streamingSessions.get("main")!;
+        expect((await first.inputs.get("main")!.next()).done).toBeTrue();
+        expect(live.pendingMessages.some((m) => m.pendingId === q)).toBeTrue();
+        expect(
+          rows()
+            .filter((row) => row.retained_pending_id)
+            .map((row) => row.retained_pending_id),
+        ).toEqual([p]);
+        expect(read()[0]!.queueOwner).toBeUndefined();
+      } finally {
+        configured.mockReturnValue(config);
+        await first.close();
+      }
+      closeSessionStore();
+      closeRouterDb();
+      const bootEpoch = route === "unpublished" ? "fresh-unpublished" : restartEpoch;
+      if (bootEpoch !== restartEpoch) {
+        // A separate eligible snapshot of the original cold queue has never been published.
+        const now = Date.now();
+        dbUpsertDaemonRestartEpoch({ restartEpoch: bootEpoch, reason: "test", createdAt: now });
+        dbRecordDaemonRestartSessionSnapshot({
+          restartEpoch: bootEpoch,
+          sessionName: "main",
+          sessionKey: SESSION_KEY,
+          agentId: "main",
+          activity: "running",
+          nonIdle: true,
+          stoppedAt: now,
+          lastActivityAt: now,
+          pendingMessages: saved,
+          metadata: { crashRecoveryResumeMode: "pending_only" },
+        });
+        expect(dbHasDaemonRestartResumeDelivery(bootEpoch, SESSION_KEY)).toBeFalse();
+      }
+      const replay = snapshotHost(undefined, 200);
+      try {
+        if (route === "direct") {
+          expect((await publish(restartEpoch)).status).toBe("already_delivered");
+          await replay.send("main", structuredClone(wake));
+        } else {
+          const pause = applyWorkControl(SESSION_KEY, "owner", "again", "!pause");
+          if (route === "boot" || route === "unpublished") {
+            expect((await publish(bootEpoch)).status).toBe("paused");
+            expect((await publish(bootEpoch)).status).toBe("paused");
+            expect(dbHasDaemonRestartResumeDelivery(bootEpoch, SESSION_KEY)).toBeFalse();
+          } else {
+            expect((await publish(restartEpoch)).status).toBe("already_delivered");
+            await replay.send("main", structuredClone(wake));
+            expect(claimed(restartEpoch)).toEqual([q]);
+          }
+          const waiting = rows().filter((row) => row.state === "waiting");
+          expect(waiting.map((row) => JSON.parse(row.payload).prompt)).toEqual([siblingPrompt]);
+          expect(waiting[0]!.queue_binding).toBeNull();
+          await resume(replay, pause.id!);
+        }
+        expect(sent).toHaveLength(1);
+        expect(replay.inputs.size).toBe(1);
+        const live = replay.dispatcher.streamingSessions.get("main")!;
+        // A cold restart stages the saved atoms until the first pull. A pause
+        // release can start directly. Count both sources before either is filtered.
+        const staged = [...(replay.dispatcher.stashedMessages.get("main") ?? []), ...live.pendingMessages];
+        expect(staged.map((m) => restoredInputText(m.launchPrompt?.prompt))).toEqual(["independent sibling"]);
+        if (route === "direct") expect(staged[0]!.pendingId).toBe(q);
+        const next = await replay.inputs.get("main")!.next();
+        expect(next.value?.message.content).toContain("independent sibling");
+        expect(next.value?.message.content).not.toContain("withheld request");
+        expect(live.currentTurnPendingIds).toHaveLength(1);
+        const deliveredId = live.currentTurnPendingIds![0]!;
+        expect(deliveredId).not.toBe(p);
+        acknowledgeRestartHandoffs(live);
+        if (route === "direct" || route === "paused")
+          expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch, pendingId: deliveredId })).toBeTrue();
+        live.onTurnComplete!();
+        expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch, pendingId: p })).toBeFalse();
+        const all = rows();
+        expect(all.slice(0, 2)).toEqual(originals);
+        expect(
+          all.filter((row) => row.retained_pending_id).map((row) => [row.retained_pending_id, row.state, row.admitted]),
+        ).toEqual([[p, "recorded", 0]]);
+        expect(
+          all
+            .slice(2)
+            .filter((row) => row.admitted || ["waiting", "claimed", "accepted"].includes(row.state))
+            .map((row) => JSON.parse(row.payload).prompt),
+        ).toEqual(route === "direct" ? [] : [siblingPrompt]);
+        const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+        expect(notices).toHaveLength(1);
+        expect(JSON.stringify(notices)).not.toContain("withheld request");
+      } finally {
+        await replay.close();
+      }
+      const settled = rows();
+      for (const paused of [false, true]) {
+        closeSessionStore();
+        closeRouterDb();
+        const duplicate = snapshotHost(undefined, paused ? 400 : 300);
+        try {
+          const hold = paused ? applyWorkControl(SESSION_KEY, "owner", "late", "!pause") : undefined;
+          if (route === "unpublished") {
+            expect((await publish(bootEpoch)).status).toBe("paused");
+          } else {
+            await duplicate.send("main", structuredClone(wake));
+          }
+          if (hold) await resume(duplicate, hold.id!);
+          expect(duplicate.inputs.size).toBe(0);
+          expect(duplicate.dispatcher.stashedMessages.get("main") ?? []).toEqual([]);
+          // A wake first received under a pause may itself leave a non-executable
+          // audit row. No part of the original queue may be admitted again.
+          const after = rows();
+          expect(after.slice(0, settled.length)).toEqual(settled);
+          expect(after.length - settled.length).toBeLessThanOrEqual(paused ? 1 : 0);
+          for (const extra of after.slice(settled.length)) {
+            expect(extra.state).toBe("recorded");
+            expect(extra.retained_pending_id).toBeNull();
+            expect(JSON.parse(extra.payload)._daemonRestartResume?.restartEpoch).toBe(restartEpoch);
+          }
+          expect(sent).toHaveLength(1);
+          expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch, pendingId: p })).toBeFalse();
+          expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+        } finally {
+          await duplicate.close();
+        }
+      }
+    }, 20000);
+  }
+
+  it("REV-B2 checks the prelaunch generation and ID per folded part", async () => {
+    const { remainingQueueParts, recordReassignedInputs, holdPausedAtom } = await import("./work-pause.js");
+    const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+    const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
+    const p = createQueuedRuntimeUserMessage({ prompt: "same request" });
+    const q = createQueuedRuntimeUserMessage({ prompt: "same request" });
+    expect(recordReassignedInputs(SESSION_KEY, target.createdAt, "main", [p])).toBe(1);
+    expect(
+      remainingQueueParts({ ...p, restartTarget: { ...target, createdAt: target.createdAt + 1 } }),
+    ).toBeUndefined();
+    expect(remainingQueueParts({ ...q, restartTarget: target })).toBeUndefined();
+    const group = { ...mergeRuntimeSteeringCohort([p, q], q), restartTarget: target };
+    expect(remainingQueueParts(group)?.map((m) => m.pendingId)).toEqual([q.pendingId]);
+    applyWorkControl(SESSION_KEY, "owner", "folded", "!pause");
+    expect(holdPausedAtom(SESSION_KEY, group)).toBeTrue();
+    expect(getDb().query("SELECT count(*) AS n FROM work_pause_inputs WHERE state='waiting'").get()).toEqual({ n: 1 });
+    expect(
+      getDb()
+        .query("SELECT json_extract(payload,'$.prompt') AS text FROM work_pause_inputs WHERE state='waiting'")
+        .get(),
+    ).toEqual({ text: "same request" });
+  });
+
+  it("SEG-N8 ignores terminal-looking fields on an ordinary recorded envelope", async () => {
+    const { holdPausedInput, remainingQueueParts, recordReassignedInputs } = await import("./work-pause.js");
+    const owner = {
+      sessionKey: SESSION_KEY,
+      createdAt: getSession(SESSION_KEY)!.createdAt,
+      agentId: "main",
+      executorId: "main",
+    };
+    const atom = { ...createQueuedRuntimeUserMessage({ prompt: "independent request" }), queueOwner: owner };
+    const notice = { prompt: "synthetic", reason: "agent_changed", pendingId: atom.pendingId };
+    applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+    expect(holdPausedInput(SESSION_KEY, notice, { attempted: true })).toBeTrue();
+    closeSessionStore();
+    closeRouterDb();
+    const records = () =>
+      getDb()
+        .query(
+          "SELECT retained_pending_id AS id FROM work_pause_inputs WHERE state='recorded' AND admitted=0 ORDER BY rowid",
+        )
+        .all();
+    expect(records()).toEqual([{ id: null }]);
+    expect(remainingQueueParts(atom)).toBeUndefined();
+    expect(recordReassignedInputs(SESSION_KEY, owner.createdAt, "main", [atom])).toBe(1);
+    closeSessionStore();
+    closeRouterDb();
+    expect(records()).toEqual([{ id: null }, { id: atom.pendingId }]);
+    expect(remainingQueueParts(atom)).toEqual([]);
+    expect(remainingQueueParts({ ...atom, queueOwner: { ...owner, createdAt: owner.createdAt + 1 } })).toBeUndefined();
+    expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+  });
+
+  for (const mode of ["paused", "ordinary", "stable", "siblings paused", "siblings ordinary"]) {
+    it(`REV-B2 a late retention survives transport redelivery — ${mode}`, async () => {
+      const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
+      const { acknowledgeRestartHandoffs } = await import("./restart-handoff.js");
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+      const owner = {
+        sessionKey: SESSION_KEY,
+        createdAt: getSession(SESSION_KEY)!.createdAt,
+        agentId: "main",
+        executorId: "main",
+      };
+      const restartEpoch = "redeliver-" + mode;
+      // Give each request a separate turn so only P is preparing when the owner changes.
+      const sibling = mode.startsWith("siblings")
+        ? {
+            ...createQueuedRuntimeUserMessage({ ...steeringPrompt("independent"), deliveryBarrier: "after_response" }),
+            queueOwner: owner,
+          }
+        : undefined;
+      const original = {
+        ...createQueuedRuntimeUserMessage({
+          ...(sibling ? steeringPrompt("due once") : { prompt: "due once" }),
+          deliveryBarrier: "after_response",
+        }),
+        queueOwner: owner,
+      };
+      let due: RuntimeUserMessage = original;
+      if (!mode.endsWith("ordinary")) {
+        scheduleWorkSuccessors(SESSION_KEY, [original]);
+        await drainReleasedWork(async (_name, prompt) => {
+          due = createQueuedRuntimeUserMessage(prompt);
+        });
+        expect(due.pauseReceipt).toBeTruthy();
+        expect(due.pendingId).toBe(original.pendingId);
+      }
+      const now = Date.now();
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      dbRecordDaemonRestartSessionSnapshot({
+        restartEpoch,
+        sessionName: "main",
+        sessionKey: SESSION_KEY,
+        agentId: "main",
+        activity: "running",
+        nonIdle: true,
+        stoppedAt: now,
+        lastActivityAt: now,
+        metadata: { queueOwner: owner },
+        pendingMessages: sibling ? [due, sibling] : [due],
+      });
+      const wake = restartWake({
+        restartEpoch,
+        sessionKey: SESSION_KEY,
+        reason: "test",
+        mode: "pending_only",
+      });
+      const host = snapshotHost(() => {
+        if (mode !== "stable")
+          configured.mockReturnValue({
+            ...config,
+            agents: { ...config.agents, main: { ...config.agents.main!, id: "other" } },
+          });
+      });
+      const delivered: string[] = [];
+      try {
+        await host.send("main", structuredClone(wake));
+        const live = host.dispatcher.streamingSessions.get("main")!;
+        const input = host.inputs.get("main")!;
+        const next = await input.next();
+        if (!next.done) {
+          delivered.push(next.value.message.content);
+          acknowledgeRestartHandoffs(live);
+          live.onTurnComplete!();
+        }
+        expect(next.done).toBe(mode !== "stable");
+        if (sibling) expect(live.pendingMessages.map((m) => m.pendingId)).toEqual([sibling.pendingId]);
+      } finally {
+        configured.mockReturnValue(config);
+        await host.close();
+      }
+      closeSessionStore();
+      closeRouterDb();
+      const replay = snapshotHost();
+      try {
+        await replay.send("main", structuredClone(wake));
+        if (sibling) {
+          const live = replay.dispatcher.streamingSessions.get("main")!;
+          const next = await replay.inputs.get("main")!.next();
+          expect(next.value?.message.content).toContain("independent");
+          expect(next.value?.message.content).not.toContain("due once");
+          expect(live.currentTurnPendingIds).toEqual([sibling.pendingId!]);
+          acknowledgeRestartHandoffs(live);
+          live.onTurnComplete!();
+          expect(
+            restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch, pendingId: sibling.pendingId! }),
+          ).toBeTrue();
+        } else expect(replay.inputs.size).toBe(0);
+        expect(delivered).toHaveLength(mode === "stable" ? 1 : 0);
+        const rows = getDb()
+          .query("SELECT receipt,state,admitted,json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs")
+          .all();
+        if (mode === "stable")
+          expect(rows).toEqual([{ receipt: due.pauseReceipt, state: "accepted", admitted: 1, id: null }]);
+        else
+          expect(rows).toEqual([
+            {
+              receipt:
+                due.pauseReceipt ?? "reassigned:" + JSON.stringify([SESSION_KEY, owner.createdAt, due.pendingId]),
+              state: "recorded",
+              admitted: 0,
+              id: due.pendingId,
+            },
+          ]);
+        const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+        expect(notices).toHaveLength(mode === "stable" ? 0 : 1);
+        expect(JSON.stringify(notices)).not.toContain("due once");
+        expect(restartLedgerDelivered({ sessionKey: SESSION_KEY, restartEpoch, pendingId: due.pendingId! })).toBe(
+          mode === "stable",
+        );
+      } finally {
+        await replay.close();
+      }
+      if (sibling) {
+        closeSessionStore();
+        closeRouterDb();
+        const duplicate = snapshotHost();
+        try {
+          await duplicate.send("main", structuredClone(wake));
+          expect(duplicate.inputs.size).toBe(0);
+          expect(getDb().query("SELECT count(*) AS n FROM work_pause_inputs").get()).toEqual({ n: 1 });
+          expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+        } finally {
+          await duplicate.close();
+        }
+      }
+    });
+  }
+
+  for (const phase of ["restore", "prepare"]) {
+    it(`REV-B2 keeps the sibling of a terminal folded part — ${phase}`, async () => {
+      const { recordReassignedInputs } = await import("./work-pause.js");
+      const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+      const owner = {
+        sessionKey: SESSION_KEY,
+        createdAt: getSession(SESSION_KEY)!.createdAt,
+        agentId: "main",
+        executorId: "main",
+      };
+      const [left, right] = ["retained", "owed"].map((prompt) => ({
+        ...createQueuedRuntimeUserMessage({ prompt }),
+        queueOwner: owner,
+      })) as [RuntimeUserMessage, RuntimeUserMessage];
+      const group = mergeRuntimeSteeringCohort([left, right], right);
+      const retain = () => recordReassignedInputs(SESSION_KEY, owner.createdAt, "main", [left]);
+      if (phase === "restore") retain();
+      const live = existingConsumer([group]);
+      const input = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session: live,
+        stashedMessages: new Map(),
+        transformTurnPrompt: async ({ combinedPrompt }) => {
+          if (phase === "prepare") retain();
+          return combinedPrompt;
+        },
+      });
+      try {
+        const result = await input.next();
+        expect(result.value?.message.content).toBe("owed");
+        expect(live.currentTurnPendingIds).toEqual([right.pendingId!]);
+        live.onTurnComplete!();
+        expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+      } finally {
+        await input.return(undefined);
+      }
+    });
+  }
+
+  it("REV-B2 converts the original receipts of both folded parts after preparation", async () => {
+    const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+    const { appendUniqueRuntimeMessages } = await import("./session-dispatcher.js");
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "removed", executorId: "main" };
+    const parts = ["left", "right"].map((prompt) => ({
+      ...createQueuedRuntimeUserMessage({ prompt, _workReceipt: prompt }),
+      queueOwner: owner,
+    }));
+    scheduleWorkSuccessors(SESSION_KEY, parts);
+    const released: RuntimeUserMessage[] = [];
+    await drainReleasedWork(async (_name, prompt) => {
+      released.push(createQueuedRuntimeUserMessage(prompt));
+    });
+    const live = existingConsumer();
+    const folded = mergeRuntimeSteeringCohort(released, released[1]!);
+    appendUniqueRuntimeMessages(live.pendingMessages, [JSON.parse(JSON.stringify(folded))]);
+    const config = configStore.getConfig();
+    const input = createRuntimeMessageGenerator({
+      sessionName: "main",
+      session: live,
+      stashedMessages: new Map(),
+      transformTurnPrompt: async ({ combinedPrompt }) => {
+        spyOn(configStore, "getConfig").mockReturnValue({
+          ...config,
+          agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+        });
+        return combinedPrompt;
+      },
+    });
+    try {
+      expect((await input.next()).done).toBeTrue();
+      expect(
+        getDb()
+          .query(`SELECT receipt,state,admitted,json_extract(payload,'$.pendingId') AS id,
+        json_extract(payload,'$.request') AS request FROM work_pause_inputs ORDER BY rowid`)
+          .all(),
+      ).toEqual(
+        parts.map((part) => ({
+          receipt: part.launchPrompt!.prompt,
+          state: "recorded",
+          admitted: 0,
+          id: part.pendingId,
+          request: part.launchPrompt!.prompt,
+        })),
+      );
+      expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(2);
+    } finally {
+      await input.return(undefined);
+    }
+  });
+
+  it("keeps the inherited run and queue owner on repause and clears both on reassignment", async () => {
+    const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const db = getDb();
+    const { createdAt } = getSession(SESSION_KEY)!;
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "main", executorId: "main" };
+    const inherited = { key: SESSION_KEY, runId: "run-A", taskId: "task-A" };
+    const atom = createQueuedRuntimeUserMessage({ prompt: "contact", [inheritedContact]: inherited });
+    const pendingId = atom.pendingId!;
+    scheduleWorkSuccessors(SESSION_KEY, [{ ...atom, queueOwner: owner }]);
+    const rows = (): unknown[][] =>
+      db
+        .query(`SELECT receipt,state,inherited_run_id,queue_binding,retained_pending_id,
+      json_extract(payload,'$.savedInheritedContact.pendingId') FROM work_pause_inputs WHERE session_key=?`)
+        .values(SESSION_KEY);
+    const receipt = rows()[0]![0];
+    const waiting = [[receipt, "waiting", inherited.runId, JSON.stringify({ owner, pendingId }), null, pendingId]];
+    expect(rows()).toEqual(waiting);
+    const queued: ReturnType<typeof createQueuedRuntimeUserMessage>[] = [];
+    await drainReleasedWork(async (_name, prompt: RuntimeLaunchPrompt) => {
+      expect(prompt[inheritedContact]).toEqual({ ...inherited, pendingId });
+      expect(prompt[releasedInput]).toMatchObject({ receipt, owner, pendingId });
+      queued.push(createQueuedRuntimeUserMessage(prompt));
+    });
+    expect(queued.map((m) => m.pendingId)).toEqual([pendingId]);
+    scheduleWorkSuccessors(SESSION_KEY, queued);
+    expect(rows()).toEqual(waiting);
+    db.query("UPDATE sessions SET agent_id=? WHERE session_key=?").run("other-agent", SESSION_KEY);
+    const start = mock(async () => {});
+    await drainReleasedWork(start);
+    await drainReleasedWork(start);
+    expect(start).not.toHaveBeenCalled();
+    expect(rows()).toEqual([[receipt, "recorded", null, null, pendingId, null]]);
+    expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+  });
+
+  it("REV-B2 claim fences changed owners and never notifies for recovery context", async () => {
+    const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "removed", executorId: "main" };
+    const atoms = ["notice", "user"].map((prompt) => ({
+      ...createQueuedRuntimeUserMessage({ prompt }),
+      queueOwner: owner,
+      ...(prompt === "notice" && { recoveryNotice: true as const }),
+    }));
+    scheduleWorkSuccessors(SESSION_KEY, atoms);
+    const config = configStore.getConfig();
+    spyOn(configStore, "getConfig").mockReturnValue({
+      ...config,
+      agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+    });
+    const run = mock(async () => {});
+    // A post-claim check alone would keep the provider quiet but leave a
+    // claimed row if the process exited between the commit and that check.
+    const claimed = mock(() => {});
+    await drainReleasedWork(run, {
+      busy: () => false,
+      beforeNext: async () => {},
+      inLane: (_name, work) => work(),
+      canClaim: () => {
+        if (getDb().query("SELECT 1 FROM work_pause_inputs WHERE state='claimed'").get()) claimed();
+        return true;
+      },
+    });
+    expect(claimed).not.toHaveBeenCalled();
+    await drainReleasedWork(run);
+    expect(run).not.toHaveBeenCalled();
+    expect(getDb().query("SELECT state,admitted FROM work_pause_inputs ORDER BY rowid").all()).toEqual([
+      { state: "recorded", admitted: 0 },
+      { state: "recorded", admitted: 0 },
+    ]);
+    expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+    expect(
+      getDb()
+        .query(
+          "SELECT json_extract(payload,'$.prompt') AS prompt, json_extract(payload,'$.recoveryNotice') AS notice FROM work_pause_inputs ORDER BY rowid LIMIT 1",
+        )
+        .get(),
+    ).toEqual({ prompt: null, notice: 1 });
+  });
+
+  it("REV-N1 snapshots a fallback executor while the persisted agent is unchanged", async () => {
+    getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+    const { dispatcher, enter, close } = snapshotHost();
+    const restartEpoch = "fallback";
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+    try {
+      await enter("main", "fallback", "prepared", { prompt: "fallback", deliveryBarrier: "after_response" });
+      const live = dispatcher.streamingSessions.get("main")!;
+      expect(live.agentId).toBe("main");
+      expect(getSession(SESSION_KEY)?.agentId).toBe("removed");
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+      expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)?.metadata?.live).toBeTrue();
+      expect(dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY)).toMatchObject([
+        { pendingId: live.pendingMessages[0]!.pendingId },
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  for (const returning of [true, false]) {
+    const scenario = returning
+      ? "the old fallback when its configured agent returns"
+      : "the old executor when its agent disappears";
+    it(`REV-N1 fences ${scenario}`, async () => {
+      const config = configStore.getConfig();
+      const removed = { ...config.agents.main!, id: "removed" };
+      const withAgent = { ...config, agents: { ...config.agents, removed } };
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(returning ? config : withAgent);
+      getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "executor-changed";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      try {
+        await enter("main", "prepared", "prepared", { prompt: "prepared", deliveryBarrier: "after_response" });
+        const live = dispatcher.streamingSessions.get("main")!;
+        expect(live.agentId).toBe(returning ? "main" : "removed");
+        configured.mockReturnValue(returning ? withAgent : config);
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+        expect(
+          getDb().query("SELECT json_extract(payload, '$.pendingId') AS id,state FROM work_pause_inputs").all(),
+        ).toEqual([{ id: live.pendingMessages[0]!.pendingId, state: "recorded" }]);
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  function expectOnlyRetained(id: string, publishedEpoch?: string) {
+    // The published path also journals the wake itself. Count all rows and
+    // distinguish that non-runnable transport receipt from the user's input.
+    expect(
+      getDb()
+        .query(`SELECT state,admitted,json_extract(payload,'$.pendingId') AS id,
+      json_extract(payload,'$._daemonRestartResume.restartEpoch') AS wake
+      FROM work_pause_inputs ORDER BY rowid`)
+        .all(),
+    ).toEqual([
+      { state: "recorded", admitted: 0, id, wake: null },
+      ...(publishedEpoch ? [{ state: "recorded", admitted: 1, id: null, wake: publishedEpoch }] : []),
+    ]);
+    const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+    expect(notices.map((item) => item.assignedToAgentId)).toEqual(["removed"]);
+  }
+
+  for (const path of ["restart", "stop", "stable"]) {
+    it(`REV-B1 terminal successor keeps the launch owner — ${path}`, async () => {
+      getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+      const { dispatcher, enter, send, close } = snapshotHost();
+      const epoch = "terminal-stop";
+      dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+      try {
+        await enter("main", "first", "sent", { prompt: "first", deliveryBarrier: "after_response" });
+        await send("main", { prompt: "terminal-successor", deliveryBarrier: "after_response" });
+        const live = dispatcher.streamingSessions.get("main")!;
+        const next = live.pendingMessages[1]!;
+        const id = next.pendingId!;
+        expect(live.agentId).toBe("main");
+        if (path !== "stable")
+          configured.mockReturnValue({
+            ...config,
+            agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+          });
+        // Also exercise a successor synthesized by the host with no previous binding.
+        const copies = hostLoop.copyTerminalQueue(live, [{ ...next, queueOwner: undefined }]);
+        expect(copies[0]?.queueOwner).toEqual({
+          sessionKey: SESSION_KEY,
+          createdAt: getSession(SESSION_KEY)!.createdAt,
+          agentId: "removed",
+          executorId: "main",
+        });
+        dispatcher.stashedMessages.set("main", copies);
+        live.done = true;
+        dispatcher.streamingSessions.delete("main");
+        const delivered: string[] = [];
+        const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async (opts) => {
+          delivered.push(await deliveredText(opts));
+        });
+        start.mockClear();
+        if (path === "stop") {
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+          expect(dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)).toBeNull();
+        } else {
+          await dispatcher["restartStashedSession"]("main", "provider_change");
+        }
+        if (path === "stable") {
+          expect(delivered).toEqual([expect.stringContaining("terminal-successor")]);
+          expect(getDb().query("SELECT receipt FROM work_pause_inputs").all()).toEqual([]);
+        } else {
+          expect(start).not.toHaveBeenCalled();
+          expectOnlyRetained(id);
+        }
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  it("REV-N12 preserves earlier owners when binding a folded queue", async () => {
+    const { bindQueueOwner } = await import("./host-session.js");
+    const { dispatcher, enter, close } = snapshotHost();
+    try {
+      await enter("main", "first", "sent");
+      const live = dispatcher.streamingSessions.get("main")!;
+      const launch = {
+        sessionKey: SESSION_KEY,
+        createdAt: getSession(SESSION_KEY)!.createdAt,
+        agentId: "main",
+        executorId: "main",
+      };
+      const prior = { ...launch, executorId: "earlier" };
+      const separate = { ...launch, executorId: "other" };
+      const left = createQueuedRuntimeUserMessage({ prompt: "left" });
+      const right = { ...createQueuedRuntimeUserMessage({ prompt: "right" }), queueOwner: separate };
+      const queue = bindQueueOwner(live, [{ ...left, queueOwner: prior, foldedFrom: [left, right] }]);
+      expect(queue[0]?.queueOwner).toEqual(prior);
+      expect(queue[0]?.foldedFrom?.map((part) => part.queueOwner)).toEqual([prior, separate]);
+      expect(left.queueOwner).toBeUndefined();
+    } finally {
+      await close();
+    }
+  });
+
+  for (const wait of ["capacity", "credential"]) {
+    it(`REV-N12 rechecks the terminal owner after waiting for ${wait}`, async () => {
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+      let available = false;
+      const dispatcher = dispatcherForRecovery({
+        maxConcurrentSessions: 1,
+        interactiveReservedSessions: 0,
+        isRuntimeCredentialAvailable: async () => available,
+        runtimeCredentialRecheckMs: 3_600_000,
+      });
+      const live = {
+        sessionKey: SESSION_KEY,
+        sessionCreatedAt: createdAt,
+        sessionAgentId: "removed",
+        agentId: "main",
+      } as RuntimeHostStreamingSession;
+      const atom = createQueuedRuntimeUserMessage({ prompt: "waiting successor", deliveryBarrier: "after_response" });
+      const queue = hostLoop.copyTerminalQueue(live, [atom]);
+      dispatcher.stashedMessages.set("main", queue);
+      try {
+        if (wait === "capacity") {
+          dispatcher.startReservations.add("busy");
+          await dispatcher["restartStashedSession"]("main", "provider_change");
+          expect(dispatcher["capacityBlockedRestarts"].has("main")).toBeTrue();
+        } else {
+          dispatcher.credentialWaiter.arm("main", { runtimeProvider: "claude" });
+          expect(await dispatcher.credentialWaiter.check("main")).toBe("waiting");
+        }
+        expect(dispatcher.stashedMessages.get("main")?.[0]?.queueOwner).toEqual({
+          sessionKey: SESSION_KEY,
+          createdAt,
+          agentId: "removed",
+          executorId: "main",
+        });
+        const start = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+        configured.mockReturnValue({
+          ...config,
+          agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+        });
+        dispatcher.startReservations.delete("busy");
+        available = true;
+        for (let pass = 0; pass < 2; pass++) {
+          dispatcher.drainPendingStarts();
+          await dispatcher.credentialWaiter.check("main");
+        }
+        expect(start).not.toHaveBeenCalled();
+        expect(dispatcher.stashedMessages.has("main")).toBeFalse();
+        expect(dispatcher["capacityBlockedRestarts"].has("main")).toBeFalse();
+        expect(dispatcher.credentialWaiter.has("main")).toBeFalse();
+        expectOnlyRetained(atom.pendingId!);
+      } finally {
+        dispatcher.startReservations.clear();
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  it("REV-N3 a free former name cannot retire a renamed handle", async () => {
+    const { dispatcher, enter, send, close } = snapshotHost();
+    try {
+      await enter("main", "first", "sent");
+      await send("main", { prompt: "successor", deliveryBarrier: "after_response" });
+      const live = dispatcher.streamingSessions.get("main")!;
+      const ids = live.pendingMessages.map((m) => m.pendingId);
+      const { recoveryTarget } = await import("./message-types.js");
+      const { RecoveryTargetChanged } = await import("./start-admission.js");
+      const before = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
+      renameSessionName(SESSION_KEY, "moved");
+      await expect(
+        dispatcher.handlePromptImmediate("main", { prompt: "in transit", [recoveryTarget]: before }),
+      ).rejects.toBeInstanceOf(RecoveryTargetChanged);
+      await expect(dispatcher.handlePromptImmediate("main", { prompt: "late" })).rejects.toBeInstanceOf(
+        RecoveryTargetChanged,
+      );
+      expect(dispatcher.streamingSessions.get("main")).toBe(live);
+      expect(live.done).toBeFalse();
+      expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(ids);
+      expect(getDb().query("SELECT receipt FROM work_pause_inputs").all()).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("B24/B25 bound credential hold preserves the deadline and converts a refused start", async () => {
+    const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const { RecoveryTargetChanged } = await import("./start-admission.js");
+    const { createdAt } = getSession(SESSION_KEY)!;
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "main", executorId: "main" };
+    const queuedAt = Date.now() - 2000;
+    const credentialDeadline = queuedAt + 90000;
+    const credentialAdmittedAt = queuedAt + 1000;
+    const atom = createQueuedRuntimeUserMessage({ prompt: "held", _workOriginal: { queuedAt } });
+    scheduleWorkSuccessors(SESSION_KEY, [
+      {
+        ...atom,
+        queueOwner: owner,
+        pendingId: "original",
+        queuedAt: queuedAt + 500,
+        credentialDeadline,
+        credentialAdmittedAt,
+        restoredRestartEpoch: "second",
+        earlierRestartEpochs: ["first"],
+      },
+    ]);
+    const read = () =>
+      getDb().query("SELECT receipt,state,admitted,payload,queue_binding FROM work_pause_inputs").all() as Array<{
+        receipt: string;
+        state: string;
+        admitted: number;
+        payload: string;
+        queue_binding: string | null;
+      }>;
+    const row = read()[0]!;
+    expect(JSON.parse(row.payload)._workOriginal).toEqual({
+      agentId: "main",
+      queuedAt,
+      credentialDeadline,
+      credentialAdmittedAt,
+      credentialAdmittedIn: expect.any(String),
+      restartEpochs: ["second", "first"],
+      pendingId: "original",
+    });
+    expect(JSON.parse(row.queue_binding!)).toEqual({ owner, pendingId: "original" });
+    const attempt = mock(async () => {
+      getDb().query("UPDATE sessions SET agent_id='other-agent' WHERE session_key=?").run(SESSION_KEY);
+      throw new RecoveryTargetChanged();
+    });
+    await drainReleasedWork(attempt);
+    expect(read()).toEqual([
+      { receipt: row.receipt, state: "recorded", admitted: 0, payload: expect.any(String), queue_binding: null },
+    ]);
+    getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(SESSION_KEY);
+    await drainReleasedWork(attempt);
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+  });
+
+  for (const change of ["before claim", "after claim", "stable"] as const) {
+    it(`B24/B25 pause distinguishes bound parts from ordinary input — ${change}`, async () => {
+      const { drainReleasedWork, holdPausedInput, scheduleWorkSuccessors } = await import("./work-pause.js");
+      const db = getDb();
+      const { createdAt } = getSession(SESSION_KEY)!;
+      const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "main", executorId: "main" };
+      const pause = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+      const first = Date.now() - 1000;
+      const transfer = (delay: number) => {
+        const parts = ["left", "right"].map((pendingId, index) => ({
+          ...createQueuedRuntimeUserMessage({ prompt: "identical" }),
+          pendingId,
+          queuedAt: first + index + delay,
+        }));
+        scheduleWorkSuccessors(SESSION_KEY, [{ ...parts[1]!, queueOwner: owner, foldedFrom: parts }]);
+      };
+      transfer(0);
+      transfer(500);
+      const clock = spyOn(Date, "now").mockReturnValue(first);
+      try {
+        expect(holdPausedInput(SESSION_KEY, { prompt: "ordinary" }, { receipt: "source" })).toBeTrue();
+        clock.mockReturnValue(first + 500);
+        expect(holdPausedInput(SESSION_KEY, { prompt: "ordinary" }, { receipt: "source" })).toBeTrue();
+      } finally {
+        clock.mockRestore();
+      }
+      const rows = (): unknown[][] =>
+        db
+          .query(`SELECT receipt,state,admitted,queue_binding,retained_pending_id,json_extract(payload,'$.pendingId'),
+          json_extract(payload,'$._workOriginal.agentId'),json_extract(payload,'$._workOriginal.queuedAt')
+          FROM work_pause_inputs ORDER BY rowid`)
+          .values();
+      const original = rows();
+      const ids = original.map(([receipt]) => receipt);
+      expect(new Set(ids).size).toBe(3);
+      const left = JSON.stringify({ owner, pendingId: "left" });
+      const right = JSON.stringify({ owner, pendingId: "right" });
+      expect(original).toEqual([
+        [ids[0], "waiting", 1, left, null, null, "main", first],
+        [ids[1], "waiting", 1, right, null, null, "main", first + 1],
+        [ids[2], "waiting", 0, null, null, null, "main", first],
+      ]);
+      expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
+      const assign = (agent: string) =>
+        db.query("UPDATE sessions SET agent_id=? WHERE session_key=?").run(agent, SESSION_KEY);
+      const seen: unknown[][] = [];
+      const drain = (lane?: Parameters<typeof drainReleasedWork>[1]) =>
+        drainReleasedWork(async (_name, prompt) => {
+          const atom = createQueuedRuntimeUserMessage(prompt);
+          seen.push([atom.queueOwner ? atom.pendingId : prompt.prompt, atom.queuedAt]);
+        }, lane);
+      if (change === "before claim") {
+        assign("other-agent");
+        ensureLocalInboxSchema();
+        db.exec(
+          "CREATE TRIGGER refuse_notice BEFORE INSERT ON inbox_items BEGIN SELECT RAISE(ABORT,'notice failed'); END",
+        );
+        try {
+          await expect(drain()).rejects.toThrow("notice failed");
+          expect(rows()).toEqual(original);
+        } finally {
+          db.exec("DROP TRIGGER refuse_notice");
+        }
+      }
+      let switched = false;
+      await drain({
+        busy: () => false,
+        beforeNext: async () => {},
+        inLane: async (_name, work) => work(),
+        canClaim: () => {
+          // The final budget check runs after the claim and its first owner check.
+          if (
+            change === "after claim" &&
+            !switched &&
+            db.query("SELECT 1 FROM work_pause_inputs WHERE state='claimed'").get()
+          ) {
+            assign("other-agent");
+            switched = true;
+          }
+          return true;
+        },
+      });
+      await drain();
+      const notices = () => listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+      if (change === "stable") {
+        expect(seen).toEqual([
+          ["left", first],
+          ["right", first + 1],
+          ["ordinary", first],
+        ]);
+        expect(notices()).toHaveLength(0);
+        return;
+      }
+      expect(switched).toBe(change === "after claim");
+      expect(seen).toEqual([]);
+      const retained = [
+        [ids[0], "recorded", 0, null, "left", "left", null, null],
+        [ids[1], "recorded", 0, null, "right", "right", null, null],
+      ];
+      expect(rows()).toEqual([...retained, original[2]]);
+      expect(notices()).toHaveLength(2);
+      assign("main");
+      await drain();
+      await drain();
+      expect(seen).toEqual([["ordinary", first]]);
+      expect(rows()).toEqual([...retained, [ids[2], "accepted", 0, null, null, null, "main", first]]);
+      expect(notices()).toHaveLength(2);
+    });
+  }
+
+  it("REV-B2 a late executor change converts each claimed part just once", async () => {
+    const { drainReleasedWork, retainReleasedInput, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const config = configStore.getConfig();
+    const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "removed", executorId: "main" };
+    const parts = ["left", "right"].map((pendingId) => ({
+      ...createQueuedRuntimeUserMessage({ prompt: pendingId }),
+      pendingId,
+    }));
+    scheduleWorkSuccessors(SESSION_KEY, [{ ...parts[1]!, queueOwner: owner, foldedFrom: parts }], new Set(), createdAt);
+    const seen: string[] = [];
+    const drain = () =>
+      drainReleasedWork(async (_name, prompt) => {
+        configured.mockReturnValue({
+          ...config,
+          agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+        });
+        if (!retainReleasedInput(prompt)) seen.push(prompt.prompt);
+        configured.mockReturnValue(config);
+      });
+    await drain();
+    await drain();
+    expect(seen).toEqual([]);
+    expect(
+      getDb()
+        .query(
+          "SELECT json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs WHERE state='recorded' AND admitted=0 ORDER BY rowid",
+        )
+        .all(),
+    ).toEqual([{ id: "left" }, { id: "right" }]);
+    expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(2);
+  });
+
+  for (const ingress of ["boot", "published"])
+    for (const change of ["return", "stable"]) {
+      it(`REV-B2 rechecks a transferred pause — ${ingress} — ${change}`, async () => {
+        getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+        const config = configStore.getConfig();
+        const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+        const restoreAgent = () =>
+          configured.mockReturnValue({
+            ...config,
+            agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+          });
+        const { dispatcher, enter, close } = snapshotHost();
+        const restartEpoch = "fallback-stop";
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+        let id: string;
+        try {
+          await enter("main", "held", "prepared", { prompt: "held", deliveryBarrier: "after_response" });
+          const live = dispatcher.streamingSessions.get("main")!;
+          expect(live.agentId).toBe("main");
+          expect(live.sessionAgentId).toBe("removed");
+          id = live.pendingMessages[0]!.pendingId!;
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        } finally {
+          await close();
+        }
+        closeSessionStore();
+        closeRouterDb();
+        const snapshot = dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)!;
+        const published: RuntimeLaunchPrompt[] = [];
+        const pause = () => applyWorkControl(SESSION_KEY, "owner", "hold", "!pause");
+        let held = ingress === "boot" ? pause() : undefined;
+        await deliverDaemonRestartSessionEvent(
+          { restartEpoch, reason: "test", sessionName: "main", sessionKey: SESSION_KEY, kind: "active", snapshot },
+          {
+            hasDelivery: dbHasDaemonRestartResumeDelivery,
+            markDelivered: dbMarkDaemonRestartResumeDelivered,
+            isTerminalTaskSession: () => false,
+            resolveSource: () => undefined,
+            publish: async (_name, wake) => {
+              wake._daemonRestartResume!.destinationAgentId = snapshot.agentId;
+              published.push(wake);
+            },
+          },
+        );
+        expect(published).toHaveLength(ingress === "boot" ? 0 : 1);
+        held ??= pause();
+        const receiver = dispatcherForRecovery();
+        try {
+          for (const wake of published) await receiver.handlePromptImmediate("main", structuredClone(wake));
+        } finally {
+          receiver.shutdownAll();
+        }
+        expect(
+          getDb()
+            .query(
+              "SELECT state,admitted,json_extract(queue_binding,'$.pendingId') AS id FROM work_pause_inputs WHERE state='waiting'",
+            )
+            .all(),
+        ).toEqual([{ state: "waiting", admitted: 1, id }]);
+        closeSessionStore();
+        closeRouterDb();
+        if (change === "return") restoreAgent();
+        expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + held.id).resumed).toBeTrue();
+        const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const { sub } = liveIntake(next);
+        const seen: string[] = [];
+        const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async (opts) => {
+          if (change === "return") return;
+          expect(createQueuedRuntimeUserMessage(opts.prompt).pendingId).toBe(id);
+          seen.push(await deliveredText(opts));
+        });
+        start.mockClear();
+        try {
+          await sub["drainReleased"]();
+          await sub["drainReleased"]();
+          configured.mockReturnValue(config);
+          closeSessionStore();
+          closeRouterDb();
+          await sub["drainReleased"]();
+          if (change === "return") {
+            expect(start).not.toHaveBeenCalled();
+            expectOnlyRetained(id, ingress === "published" ? restartEpoch : undefined);
+          } else {
+            expect(seen).toEqual([expect.stringContaining("held")]);
+            expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(0);
+          }
+        } finally {
+          next.shutdownAll();
+        }
+      });
+    }
+
+  it("REV-owner checks both the wake destination and its live executor before hydration", () => {
+    getOrCreateSession(SESSION_KEY, "removed", stateDir!, { name: "main" });
+    const dispatcher = dispatcherForRecovery();
+    const live = existingConsumer();
+    const wake = restartWake({
+      restartEpoch: "admission",
+      sessionKey: SESSION_KEY,
+      reason: "test",
+      mode: "pending_only",
+    });
+    wake._daemonRestartResume!.destinationAgentId = "removed";
+    const check = () => dispatcher["assertRestartRuntime"]("main", wake);
+    dispatcher.streamingSessions.set("main", live);
+    try {
+      expect(live.sessionAgentId).toBe("removed");
+      expect(live.agentId).toBe("main");
+      expect(check).not.toThrow();
+      dispatcher.streamingSessions.set("main", { ...live, sessionAgentId: "another" });
+      expect(check).toThrow("occupied by another runtime");
+      dispatcher.streamingSessions.set("main", { ...live, agentId: "another" });
+      expect(check).toThrow("occupied by another runtime");
+      dispatcher.streamingSessions.set("main", live);
+      const config = configStore.getConfig();
+      spyOn(configStore, "getConfig").mockReturnValue({
+        ...config,
+        agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+      });
+      expect(check).toThrow("occupied by another runtime");
+      expect(live.pendingMessages).toEqual([]);
+    } finally {
+      dispatcher.streamingSessions.delete("main");
+      dispatcher.shutdownAll();
+    }
+  });
+
+  for (const route of ["generator", "transfer"] as const) {
+    it(`REV-owner compares the stored agent independently of the live fallback — ${route}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const live = existingConsumer();
+      const dispatcher = dispatcherForRecovery();
+      const atom = (agentId: string) =>
+        createQueuedRuntimeUserMessage({
+          prompt: agentId,
+          [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt, agentId },
+        });
+      const own = atom("removed");
+      const foreign = atom("main");
+      const restored = {
+        ...createQueuedRuntimeUserMessage({ prompt: "restored" }),
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "removed" },
+      };
+      const wrong = {
+        ...createQueuedRuntimeUserMessage({ prompt: "wrong" }),
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      };
+      dispatcher.stashedMessages.set("main", [own, foreign, restored, wrong]);
+      const input = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session: live,
+        stashedMessages: dispatcher.stashedMessages,
+      });
+      try {
+        if (route === "generator") await input.next();
+        else dispatcher["transferToLive"]("main", live);
+        expect(live.pendingMessages.map((m) => m.pendingId)).toEqual([own.pendingId, restored.pendingId]);
+        expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toEqual([
+          foreign.pendingId,
+          wrong.pendingId,
+        ]);
+      } finally {
+        await input.return(undefined);
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  for (const phase of ["before publication", "after publication", "paused after publication", "new default"]) {
+    it(`REV-B2 fences the prepared fallback when its configured executor returns — ${phase}`, async () => {
+      getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const config = configStore.getConfig();
+      const configured = spyOn(configStore, "getConfig").mockReturnValue(config);
+      const restoreAgent = () =>
+        configured.mockReturnValue({
+          ...config,
+          agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+        });
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "fallback-stop";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      let id: string;
+      try {
+        await enter("main", "held", "prepared", { prompt: "held", deliveryBarrier: "after_response" });
+        const live = dispatcher.streamingSessions.get("main")!;
+        expect(live.agentId).toBe("main");
+        expect(live.sessionAgentId).toBe("removed");
+        id = live.pendingMessages[0]!.pendingId!;
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+      } finally {
+        await close();
+      }
+      closeSessionStore();
+      closeRouterDb();
+      const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const { sub } = liveIntake(next);
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      start.mockClear();
+      try {
+        const snapshot = dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)!;
+        expect(snapshot.metadata?.live).toBeTrue();
+        const published: RuntimeLaunchPrompt[] = [];
+        if (phase === "before publication") restoreAgent();
+        const { recoverDaemonRestart } = await import("./restart-boot.js");
+        // Cover the active fan-out as well as the session that requested the restart.
+        const caller = phase === "new default" ? "sibling" : "main";
+        if (caller !== "main") getOrCreateSession("agent:main:sibling", "main", stateDir!, { name: caller });
+        await recoverDaemonRestart({
+          reason: { reason: "manual", restartEpoch, createdAt: Date.now(), sessionName: caller },
+          bootEpoch: null,
+          schedule: () => {},
+          publish: async (name, payload, options) => {
+            if (name === "main" && payload._daemonRestartResume)
+              published.push(structuredClone(payload) as unknown as RuntimeLaunchPrompt);
+            options?.onAck?.({ duplicate: false });
+          },
+        });
+        expect(published).toHaveLength(phase === "before publication" ? 0 : 1);
+        expect(snapshot.agentId).toBe("removed");
+        expect(snapshot.metadata?.queueOwner).toEqual({
+          sessionKey: SESSION_KEY,
+          createdAt: getSession(SESSION_KEY)!.createdAt,
+          agentId: "removed",
+          executorId: "main",
+        });
+        for (const wake of published)
+          expect(wake._daemonRestartResume).toMatchObject({
+            restartEpoch,
+            sessionKey: SESSION_KEY,
+            destinationAgentId: "removed",
+            reservationOwner: "removed",
+          });
+        if (phase === "new default") {
+          // Addressing the persisted owner does not permit a cold launch on an unavailable agent.
+          await expect(next.handlePrompt("main", structuredClone(published[0]!))).rejects.toThrow(
+            "Restart agent unavailable",
+          );
+          expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([]);
+          configured.mockReturnValue({
+            ...config,
+            defaultAgent: "other",
+            agents: { ...config.agents, other: { ...config.agents.main!, id: "other" } },
+          });
+        } else restoreAgent();
+        const pause =
+          phase === "paused after publication" ? applyWorkControl(SESSION_KEY, "owner", "hold", "!pause") : undefined;
+        for (const wake of published) await next.handlePrompt("main", structuredClone(wake));
+        if (pause) expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
+        // Even reverting configuration cannot resurrect a retained epoch.
+        configured.mockReturnValue(config);
+        for (const wake of published) await next.handlePromptImmediate("main", structuredClone(wake));
+        await sub["drainReleased"]();
+        expect(start).not.toHaveBeenCalled();
+        expect(
+          getDb().query("SELECT state,admitted,json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs").all(),
+        ).toEqual([{ state: "recorded", admitted: 0, id }]);
+        const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+        expect(notices.map((item) => item.assignedToAgentId)).toEqual(["removed"]);
+      } finally {
+        next.shutdownAll();
+      }
+    });
+  }
+
+  it("REV-B2 rolls back all stash records if the second write fails", () => {
+    const dispatcher = dispatcherForRecovery();
+    const { createdAt } = getSession(SESSION_KEY)!;
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "main", executorId: "old" };
+    const queue = ["left", "right"].map((prompt) => ({
+      ...createQueuedRuntimeUserMessage({ prompt }),
+      queueOwner: owner,
+    }));
+    dispatcher.stashedMessages.set("main", queue);
+    const records = () => getDb().query("SELECT state FROM work_pause_inputs").all();
+    const notices = () => listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+    getDb().exec(`CREATE TEMP TRIGGER refuse_second_stash BEFORE INSERT ON work_pause_inputs
+      WHEN json_extract(NEW.payload,'$.request')='right' BEGIN SELECT RAISE(ABORT,'second stash write'); END`);
+    try {
+      expect(() => dispatcher["retainReassignedStash"]("main")).toThrow("second stash write");
+      expect(dispatcher.stashedMessages.get("main")).toBe(queue);
+      expect(records()).toEqual([]);
+      expect(notices()).toHaveLength(0);
+      getDb().exec("DROP TRIGGER refuse_second_stash");
+      expect(dispatcher["retainReassignedStash"]("main")).toBeTrue();
+      expect(dispatcher.stashedMessages.has("main")).toBeFalse();
+      expect(records()).toEqual([{ state: "recorded" }, { state: "recorded" }]);
+      expect(notices()).toHaveLength(2);
+    } finally {
+      getDb().exec("DROP TRIGGER IF EXISTS refuse_second_stash");
+      dispatcher.shutdownAll();
+    }
+  });
+
+  for (const shape of ["single", "folded"]) {
+    it(`REV-B2 fences an ordinary executor change at handoff — ${shape}`, async () => {
+      const { mergeRuntimeSteeringCohort } = await import("./delivery-queue.js");
+      getOrCreateSession(SESSION_KEY, "removed", stateDir!);
+      const config = configStore.getConfig();
+      const parts = (shape === "single" ? ["left"] : ["left", "right"]).map((prompt) =>
+        createQueuedRuntimeUserMessage({ prompt }),
+      );
+      const live = existingConsumer([mergeRuntimeSteeringCohort(parts, parts.at(-1)!)]);
+      const input = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session: live,
+        stashedMessages: new Map(),
+        transformTurnPrompt: async ({ combinedPrompt }) => {
+          spyOn(configStore, "getConfig").mockReturnValue({
+            ...config,
+            agents: { ...config.agents, removed: { ...config.agents.main!, id: "removed" } },
+          });
+          return combinedPrompt;
+        },
+      });
+      try {
+        expect((await input.next()).done).toBeTrue();
+        expect(
+          getDb()
+            .query(`SELECT json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs
+        WHERE state='recorded' AND admitted=0 ORDER BY rowid`)
+            .all(),
+        ).toEqual(parts.map(({ pendingId: id }) => ({ id })));
+        expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(
+          parts.length,
+        );
+      } finally {
+        await input.return(undefined);
+      }
+    });
+  }
+
+  it("REV-N2 finishes unrelated snapshots before reporting a retention write failure", async () => {
+    const { dispatcher, enter, send, close } = snapshotHost();
+    const restartEpoch = "retention-failure";
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+    try {
+      await enter("main", "old", "sent");
+      await send("main", { ...steeringPrompt("waiting"), deliveryBarrier: "after_response" });
+      getOrCreateSession(SESSION_KEY, "other", stateDir!);
+      const healthy = getOrCreateSession("agent:main:healthy", "main", stateDir!, { name: "healthy" });
+      dispatcher.stashedMessages.set("healthy", [createQueuedRuntimeUserMessage({ prompt: "healthy" })]);
+      getDb().exec(`CREATE TEMP TRIGGER refuse_record BEFORE INSERT ON work_pause_inputs
+        BEGIN SELECT RAISE(ABORT,'refused record'); END`);
+      expect(() => dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" })).toThrow();
+      expect(dbGetDaemonRestartPendingMessages(restartEpoch, healthy.sessionKey)).toHaveLength(1);
+      expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+    } finally {
+      getDb().exec("DROP TRIGGER IF EXISTS refuse_record");
+      await close();
+    }
+  });
+
+  for (const field of ["sessionCreatedAt", "sessionAgentId"] as const) {
+    it(`REV-N1 skips an incomplete launch binding — ${field}`, async () => {
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "unbound";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      try {
+        await enter("main", "unbound", "prepared");
+        const live = dispatcher.streamingSessions.get("main")!;
+        dispatcher.streamingSessions.set("main", { ...live, [field]: undefined });
+        try {
+          expect(dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" })).toBe(0);
+          expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+          expect(getDb().query("SELECT state FROM work_pause_inputs").all()).toEqual([]);
+        } finally {
+          dispatcher.streamingSessions.set("main", live);
+        }
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  for (const path of ["live", "snapshot"]) {
+    it(`REV-N2 preserves an unattempted successor across agent reassignment — ${path}`, async () => {
+      const config = configStore.getConfig();
+      const other = { ...config.agents.main!, id: "other" };
+      spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: { ...config.agents, other } });
+      const { dispatcher, enter, send, close } = snapshotHost();
+      const restartEpoch = "reassigned";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      try {
+        await enter("main", "old", "sent");
+        await send("main", { ...steeringPrompt("queued"), deliveryBarrier: "after_response" });
+        const live = dispatcher.streamingSessions.get("main")!;
+        expect(live.pendingMessages).toHaveLength(2);
+        const queued = live.pendingMessages[1]!;
+        expect(queued.launchPrompt?.source?.sourceMessageId).toBe("message-queued");
+        expect(live.currentTurnPendingIds).not.toContain(queued.pendingId!);
+        const types = await import("./message-types.js");
+        const { createdAt } = getSession(SESSION_KEY)!;
+        expect(live.sessionCreatedAt).toBe(createdAt);
+        expect(queued.launchPrompt?.[types.recoveryTarget]).toEqual({ sessionKey: SESSION_KEY, createdAt });
+        expect(queued.clientMessageId).toBeUndefined();
+        const id = queued.pendingId!;
+        expect(id).toBeTruthy();
+        getOrCreateSession(SESSION_KEY, "other", stateDir!);
+        if (path === "live") {
+          const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+          // A later owner check could drain a wrongly published stash before we inspect it.
+          const stashed = spyOn(dispatcher.stashedMessages, "set");
+          await dispatcher.handlePromptImmediate("main", { prompt: "new route", _agentId: "other" });
+          expect(stashed.mock.calls.flatMap(([, messages]) => messages.map((m) => m.pendingId))).not.toContain(id);
+          expect(start).toHaveBeenCalledTimes(1);
+          expect(dispatcher.stashedMessages.get("main") ?? []).toEqual([]);
+          expect(start.mock.calls[0]![0].prompt.context).toBeUndefined();
+          expect(start.mock.calls[0]![0].prompt._approvalSource).toBeUndefined();
+        }
+        const { drainReleasedWork } = await import("./work-pause.js");
+        for (let pass = 0; pass < 2; pass++) {
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+          expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+          expect(dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY)).toEqual([]);
+        }
+        const released = mock(async () => {});
+        await drainReleasedWork(released);
+        expect(released).not.toHaveBeenCalled();
+        const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+        expect(notices).toHaveLength(1);
+        expect(notices[0]?.assignedToAgentId).toBe("main");
+        expect(notices[0]?.metadata).toEqual({ reason: "agent_changed" });
+        expect(JSON.stringify(notices)).not.toContain("message-queued");
+        const rows = getDb()
+          .query(`SELECT session_key, session_created_at, state, admitted, payload
+          FROM work_pause_inputs`)
+          .all() as {
+          session_key: string;
+          session_created_at: number;
+          state: string;
+          admitted: number;
+          payload: string;
+        }[];
+        expect(rows.map((row) => ({ ...row, payload: JSON.parse(row.payload) }))).toEqual([
+          {
+            session_key: SESSION_KEY,
+            session_created_at: createdAt,
+            state: "recorded",
+            admitted: 0,
+            payload: { reason: "agent_changed", originalAgentId: "main", pendingId: id, request: "queued" },
+          },
+        ]);
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  it("REV-N2 only the fresh admission reaches the new live executor and its next snapshot", async () => {
+    const config = configStore.getConfig();
+    const other = { ...config.agents.main!, id: "other" };
+    spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: { ...config.agents, other } });
+    const { dispatcher, enter, send, close } = snapshotHost();
+    const restartEpoch = "after-retirement";
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+    try {
+      await enter("main", "old", "sent");
+      await send("main", {
+        ...steeringPrompt("queued"),
+        deliveryBarrier: "after_response",
+        _approvalSource: steeringPrompt("previous").source,
+      });
+      const old = dispatcher.streamingSessions.get("main")!;
+      const queuedId = old.pendingMessages[1]!.pendingId;
+      dispatcher.heldSkipTurnMessages.set("main", ["previous note"]);
+      getOrCreateSession(SESSION_KEY, "other", stateDir!);
+      await enter("main", "fresh", "prepared", {
+        prompt: "fresh",
+        _agentId: "other",
+        deliveryBarrier: "after_response",
+      });
+      const next = dispatcher.streamingSessions.get("main")!;
+      expect(next.agentId).toBe("other");
+      expect(next.pendingMessages).toHaveLength(1);
+      const fresh = next.pendingMessages[0]!;
+      expect(fresh.pendingId).not.toBe(queuedId);
+      expect(fresh.launchPrompt?.prompt).toContain("fresh");
+      expect(fresh.launchPrompt?.prompt).not.toContain("queued");
+      expect(fresh.launchPrompt?.context).toBeUndefined();
+      expect(fresh.launchPrompt?._approvalSource).toBeUndefined();
+      expect(fresh.message.content).not.toContain("previous note");
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+      const saved = dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
+      expect(saved.map((m) => m.pendingId)).toEqual([fresh.pendingId!]);
+      expect(
+        getDb().query("SELECT json_extract(payload,'$.pendingId') AS id,state FROM work_pause_inputs").all(),
+      ).toEqual([{ id: queuedId, state: "recorded" }]);
+    } finally {
+      await close();
+    }
+  });
+
+  for (const path of [
+    "live",
+    "snapshot",
+    "stash capture",
+    "stash restore",
+    "after stop",
+    "live write failure",
+    "snapshot write failure",
+  ]) {
+    it(`REV-N2 keeps one private input through two cold restarts — ${path}`, async () => {
+      const config = configStore.getConfig();
+      const other = { ...config.agents.main!, id: "other" };
+      spyOn(configStore, "getConfig").mockReturnValue({ ...config, agents: { ...config.agents, other } });
+      const { dispatcher, enter, send, close } = snapshotHost();
+      const epoch = "first-stop";
+      dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+      let id: string;
+      try {
+        await enter("main", "first", "sent");
+        await send("main", {
+          ...steeringPrompt("retained"),
+          deliveryBarrier: "after_response",
+          _approvalSource: steeringPrompt("approval").source,
+        });
+        const live = dispatcher.streamingSessions.get("main")!;
+        const original = live.pendingMessages[1]!;
+        id = original.pendingId!;
+        expect(id).toBeTruthy();
+        expect(original.launchPrompt?.context?.messageId).toBe("message-retained");
+        if (path.startsWith("stash") || path === "after stop") {
+          expect(dispatcher.abortSession("main")).toBeTrue();
+          expect(dispatcher.stashedMessages.get("main")?.some((m) => m.pendingId === id)).toBeTrue();
+          expect(dispatcher.streamingSessions.has("main")).toBeFalse();
+        }
+        if (path !== "after stop") getOrCreateSession(SESSION_KEY, "other", stateDir!);
+        if (path.endsWith("write failure")) {
+          getDb().exec(`CREATE TEMP TRIGGER refuse_record BEFORE INSERT ON work_pause_inputs
+            BEGIN SELECT RAISE(ABORT,'refused record'); END`);
+        }
+        const launch = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+        if (path === "live write failure") {
+          await expect(
+            dispatcher.handlePromptImmediate("main", { prompt: "new", _agentId: "other" }),
+          ).rejects.toThrow();
+          expect(launch).not.toHaveBeenCalled();
+          expect(dispatcher.streamingSessions.get("main")).toBe(live);
+          expect(live.pendingMessages).toContain(original);
+          getDb().exec("DROP TRIGGER refuse_record");
+        }
+        if (path.startsWith("live")) {
+          await dispatcher.handlePromptImmediate("main", { prompt: "new", _agentId: "other" });
+          expect(launch).toHaveBeenCalledTimes(1);
+          expect(launch.mock.calls[0]![0].prompt.context).toBeUndefined();
+          expect(launch.mock.calls[0]![0].prompt._approvalSource).toBeUndefined();
+        }
+        if (path === "stash restore") {
+          await dispatcher["restartStashedSession"]("main", "runtime_credential_available");
+          expect(launch).not.toHaveBeenCalled();
+        }
+        const stop = () => dispatcher.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+        if (path === "snapshot write failure") expect(stop).toThrow();
+        else stop();
+        if (path !== "after stop") expect(dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)).toBeNull();
+        else
+          expect(dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY)).toContainEqual(
+            expect.objectContaining({ pendingId: id }),
+          );
+      } finally {
+        await close();
+      }
+
+      const records = () =>
+        getDb()
+          .query("SELECT state,admitted,payload FROM work_pause_inputs")
+          .all()
+          .map((row) => {
+            const { state, admitted, payload } = row as { state: string; admitted: number; payload: string };
+            return { state, admitted, payload: JSON.parse(payload) };
+          });
+      const expected = [
+        {
+          state: "recorded",
+          admitted: 0,
+          payload: { reason: "agent_changed", originalAgentId: "main", pendingId: id, request: "retained" },
+        },
+      ];
+      for (const previous of [epoch, "second-stop"]) {
+        closeSessionStore();
+        closeRouterDb();
+        if (path === "after stop" && previous === epoch) getOrCreateSession(SESSION_KEY, "other", stateDir!);
+        const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+        const intake = liveIntake(next);
+        const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+        start.mockClear();
+        try {
+          if (path === "snapshot write failure" && previous === epoch) {
+            const fs = await import("node:fs");
+            const dir = stateDir! + "/pending-agent-change-records";
+            const files = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+            expect(files.length).toEqual(1);
+            const file = dir + "/" + files[0]!;
+            expect(fs.statSync(file).mode & 0o077).toBe(0);
+            const copy = JSON.parse(fs.readFileSync(file, "utf8"));
+            expect(Object.keys(copy).sort()).toEqual([
+              "createdAt",
+              "key",
+              "originalAgentId",
+              "pendingId",
+              "receipt",
+              "request",
+            ]);
+            expect(copy.pendingId).toBe(id);
+            ensureLocalInboxSchema();
+            getDb().exec(`CREATE TEMP TRIGGER refuse_notice BEFORE INSERT ON inbox_items
+              BEGIN SELECT RAISE(ABORT,'refused notice'); END`);
+            expect(() => intake.sub.recoverPendingRestarts()).toThrow();
+            expect(records()).toEqual([]);
+            expect(fs.existsSync(file)).toBeTrue();
+            getDb().exec("DROP TRIGGER refuse_notice");
+            intake.sub.recoverPendingRestarts();
+            expect(fs.existsSync(file)).toBeFalse();
+          }
+          intake.sub.recoverPendingRestarts();
+          const snapshot = dbGetDaemonRestartSessionSnapshot(previous, SESSION_KEY);
+          if (snapshot) {
+            const publish = mock(async () => {});
+            await deliverDaemonRestartSessionEvent(
+              {
+                restartEpoch: previous,
+                reason: "test",
+                sessionName: "main",
+                sessionKey: SESSION_KEY,
+                kind: "active",
+                snapshot,
+              },
+              {
+                hasDelivery: dbHasDaemonRestartResumeDelivery,
+                markDelivered: dbMarkDaemonRestartResumeDelivered,
+                isTerminalTaskSession: () => false,
+                resolveSource: () => undefined,
+                publish,
+              },
+            );
+            expect(publish).not.toHaveBeenCalled();
+            const wake = restartWake({
+              restartEpoch: previous,
+              sessionKey: SESSION_KEY,
+              reason: "test",
+              mode: "pending_only",
+            });
+            await next.handlePromptImmediate("main", wake);
+          }
+          await intake.sub["drainReleased"]();
+          expect(start).not.toHaveBeenCalled();
+          expect(records()).toEqual(expected);
+          const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+          expect(notices).toHaveLength(1);
+          expect(notices[0]?.assignedToAgentId).toBe("main");
+          expect(JSON.stringify(notices)).not.toContain("retained");
+          if (previous === epoch) {
+            dbUpsertDaemonRestartEpoch({ restartEpoch: "second-stop", reason: "test", createdAt: Date.now() });
+            next.recordDaemonRestartSnapshot({ restartEpoch: "second-stop", reason: "test" });
+            expect(dbGetDaemonRestartSessionSnapshot("second-stop", SESSION_KEY)).toBeNull();
+          } else {
+            // Equal text is not the same admission. Only the new envelope may launch.
+            await intake.send({ prompt: "retained", _agentId: "other", deliveryBarrier: "after_response" });
+            expect(intake.msg.ack).toHaveBeenCalledTimes(1);
+            await intake.sub["drainReleased"]();
+            expect(start).toHaveBeenCalledTimes(1);
+            const fresh = start.mock.calls[0]![0];
+            expect(fresh.prompt._agentId).toBe("other");
+            expect(fresh.prompt.context).toBeUndefined();
+            expect(fresh.prompt._approvalSource).toBeUndefined();
+            expect(fresh.prompt.source).toBeUndefined();
+            expect(fresh.stashedMessages.size).toBe(0);
+            expect(records()).toEqual(expected);
+          }
+        } finally {
+          next.shutdownAll();
+        }
+      }
+    });
+  }
+
+  // Even a real admission for the destination must not make an old copy executable.
+  for (const mode of ["allowed", "denied", "absent", "attempted", "revoked", "changed text", "missing executor"]) {
+    it(`REV-N2 never releases retained task input — ${mode}`, async () => {
+      const { prepareTaskDispatch, admitTaskDispatch } = await import("../tasks/dispatch-admission.js");
+      const types = await import("./message-types.js");
+      const config = configStore.getConfig();
+      const other = { ...config.agents.main!, id: "other" };
+      const configured = spyOn(configStore, "getConfig").mockReturnValue({
+        ...config,
+        agents: { ...config.agents, other },
+      });
+      const { task } = dbCreateTask({ title: "Reassignment", instructions: "compute" });
+      const key = "agent:other:thread:" + task.threadId;
+      const name = "assignment";
+      const { createdAt } = getOrCreateSession(key, "main", stateDir!, { name });
+      const dispatcher = dispatcherForRecovery();
+      const live = { ...existingConsumer(), sessionKey: key, sessionCreatedAt: createdAt };
+      live.queryHandle.interrupt = async () => {};
+      dispatcher.streamingSessions.set(name, live);
+      getOrCreateSession(key, "other", stateDir!);
+      const dispatched = dbDispatchTask(task.id, { agentId: "other", sessionName: name });
+      const frozen = prepareTaskDispatch(dispatched.task, dispatched.assignment, "compute");
+      const target = { sessionKey: key, createdAt };
+      if (mode !== "absent") await admitTaskDispatch(name, frozen, async () => {});
+      const queued = createQueuedRuntimeUserMessage({
+        ...frozen,
+        [types.recoveryTarget]: target,
+        context: steeringPrompt("previous").context,
+        _approvalSource: steeringPrompt("previous").source,
+        ...(mode === "changed text" ? { prompt: "changed" } : {}),
+      });
+      if (mode === "attempted") queued.clientMessageId = "sent";
+      if (mode === "denied") dbCompleteTask(task.id, { message: "terminal" });
+      live.pendingMessages.push(queued);
+      const seen: RuntimeLaunchPrompt[] = [];
+      const sub = new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => 0,
+        markConsumerReady: () => {},
+        handlePrompt: async (_name, accepted) => {
+          seen.push(accepted);
+        },
+      });
+      try {
+        for (const restartEpoch of ["one", "two"]) {
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+          expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, key)).toBeNull();
+        }
+        if (mode === "revoked") dbCompleteTask(task.id, { message: "terminal" });
+        if (mode === "missing executor") configured.mockReturnValue(config);
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        expect(seen).toEqual([]);
+        const rows = getDb().query("SELECT state FROM work_pause_inputs").all();
+        expect(rows).toEqual(mode === "attempted" ? [] : [{ state: "recorded" }]);
+        const notices = listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed");
+        expect(notices).toHaveLength(mode === "attempted" ? 0 : 1);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  for (const phase of ["prepared", "handed off"]) {
+    it(`REV-N2 keeps the standalone input during interruption and records folded parts once — ${phase}`, async () => {
+      const types = await import("./message-types.js");
+      const target = { sessionKey: SESSION_KEY, createdAt: getSession(SESSION_KEY)!.createdAt };
+      const queued = (text: string) =>
+        createQueuedRuntimeUserMessage({ ...steeringPrompt(text), [types.recoveryTarget]: target });
+      const first = queued("first");
+      const later = queued("later");
+      const live = existingConsumer([first]);
+      live.queryHandle.interrupt = async () => {};
+      const dispatcher = dispatcherForRecovery();
+      dispatcher.streamingSessions.set("main", live);
+      const preparing = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const input = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session: live,
+        stashedMessages: dispatcher.stashedMessages,
+        transformTurnPrompt: async ({ combinedPrompt }) => {
+          if (phase === "prepared") {
+            preparing.resolve();
+            await finish.promise;
+          }
+          return combinedPrompt;
+        },
+      });
+      const pull = input.next();
+      try {
+        if (phase === "prepared") await Promise.race([preparing.promise, pull]);
+        else await pull;
+        expect(live.currentTurnHandedOff).toBe(phase === "handed off");
+        expect(first.clientMessageId).toBeTruthy();
+        live.pendingMessages.push(later);
+        const folded = prepareRuntimeInterruptSuccessor("main", live)!.message;
+        expect(folded.foldedFrom?.map((atom) => atom.pendingId)).toEqual([first.pendingId, later.pendingId]);
+        expect(folded.foldedFrom?.[0]?.clientMessageId).toBe(first.clientMessageId);
+        expect(folded.foldedFrom?.[0]?.unhandedAfterFailure === true).toBe(phase === "prepared");
+        expect(live.pendingMessages[0]).toBe(first);
+        live.currentTurnSuperseded = true;
+        getOrCreateSession(SESSION_KEY, "other", stateDir!);
+        for (const restartEpoch of ["one", "two"]) {
+          dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+          expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+        }
+        const rows = getDb()
+          .query(
+            "SELECT json_extract(payload,'$.pendingId') AS id FROM work_pause_inputs WHERE state='recorded' AND admitted=0 ORDER BY rowid",
+          )
+          .all();
+        expect(rows).toEqual(
+          phase === "prepared" ? [{ id: first.pendingId }, { id: later.pendingId }] : [{ id: later.pendingId }],
+        );
+      } finally {
+        dispatcher.shutdownAll();
+        finish.resolve();
+        await pull;
+        await input.return(undefined);
+      }
+    });
+  }
+
+  it("REV-N2 records only unattempted inputs of the same generation in a folded queue", async () => {
+    const { recordReassignedInputs } = await import("./work-pause.js");
+    const types = await import("./message-types.js");
+    const createdAt = getSession(SESSION_KEY)!.createdAt;
+    const bound = (prompt: string, sessionKey = SESSION_KEY, generation = createdAt) =>
+      createQueuedRuntimeUserMessage({ prompt, [types.recoveryTarget]: { sessionKey, createdAt: generation } });
+    const carrier = bound("composed");
+    carrier.foldedFrom = [
+      bound("owned"),
+      bound("foreign", "another"),
+      bound("stale", SESSION_KEY, createdAt - 1),
+      createQueuedRuntimeUserMessage({ prompt: "unbound" }),
+      { ...bound("sent"), clientMessageId: "sent" },
+      { ...bound("replay"), replay: true },
+      { ...bound("committed"), restartReceipt: { epoch: "before", key: SESSION_KEY, id: "spent", committed: true } },
+      bound("last"),
+    ];
+    expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [{ ...carrier, clientMessageId: "sent" }])).toBe(0);
+    expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [carrier])).toBe(3);
+    expect(recordReassignedInputs(SESSION_KEY, createdAt, "main", [carrier])).toBe(0);
+    expect(
+      getDb().query("SELECT json_extract(payload, '$.request') AS request FROM work_pause_inputs ORDER BY rowid").all(),
+    ).toEqual([{ request: "owned" }, { request: "unbound" }, { request: "last" }]);
+  });
+
+  for (const peer of ["foreign", "idle"]) {
+    it(`REV-N3 only the retry owner gets the saved flag — ${peer}`, async () => {
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "capacity-rename";
+      const now = Date.now();
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+      try {
+        await enter("main", "retry", "prepared");
+        const original = dispatcher.streamingSessions.get("main")!;
+        const retry = original.pendingMessages[0]!;
+        retry.providerCapacityRetry = { startedAt: now, retries: 1, notBefore: now + 5000 };
+        renameSessionName(SESSION_KEY, "moved");
+        if (peer === "idle") await enter("moved", "other", "idle");
+        else {
+          // A retired, unrelated generation still occupies the new name in memory.
+          const stale = { ...existingConsumer(), sessionKey: "agent:main:gone" };
+          stale.queryHandle.interrupt = async () => {};
+          dispatcher.streamingSessions.set("moved", stale);
+        }
+        const other = dispatcher.streamingSessions.get("moved")!;
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        expect(dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY)).toMatchObject([
+          { pendingId: retry.pendingId, providerCapacityRetry: retry.providerCapacityRetry },
+        ]);
+        expect(other.capacityRetrySnapshotSaved).not.toBeTrue();
+        expect(original.capacityRetrySnapshotSaved).toBeTrue();
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  it("REV-N3 leaves a partially captured retry unacknowledged", async () => {
+    const { dispatcher, enter, close } = snapshotHost();
+    const restartEpoch = "partial-retry";
+    const now = Date.now();
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: now });
+    try {
+      await enter("main", "bound", "prepared");
+      const original = dispatcher.streamingSessions.get("main")!;
+      const retry = original.pendingMessages[0]!;
+      retry.providerCapacityRetry = { startedAt: now, retries: 1, notBefore: now + 5000 };
+      const unbound = createQueuedRuntimeUserMessage({ prompt: "unbound" });
+      unbound.providerCapacityRetry = { ...retry.providerCapacityRetry };
+      original.pendingMessages.push(unbound);
+      original.currentTurnPendingIds = [retry.pendingId!, unbound.pendingId!];
+      renameSessionName(SESSION_KEY, "moved");
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+      expect(dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY)).toMatchObject([
+        { pendingId: retry.pendingId },
+      ]);
+      expect(original.capacityRetrySnapshotSaved).not.toBeTrue();
+    } finally {
+      await close();
+    }
+  });
+
+  it("REV-N5 restores an ordinary renamed preparation without pause", async () => {
+    const { dispatcher, enter, close } = snapshotHost();
+    const restartEpoch = "ordinary-rename";
+    dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+    try {
+      await enter("main", "ordinary", "prepared");
+      renameSessionName(SESSION_KEY, "moved");
+      dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+    } finally {
+      await close();
+    }
+    const next = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+    try {
+      const seen = releasedTexts();
+      const snapshot = dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)!;
+      const result = await deliverDaemonRestartSessionEvent(
+        { restartEpoch, reason: "test", sessionName: "moved", sessionKey: SESSION_KEY, kind: "active", snapshot },
+        {
+          hasDelivery: dbHasDaemonRestartResumeDelivery,
+          markDelivered: dbMarkDaemonRestartResumeDelivered,
+          isTerminalTaskSession: () => false,
+          resolveSource: () => undefined,
+          publish: async (name, wake) => {
+            expect(wake._daemonRestartResume?.pendingOnly).toBeTrue();
+            wake._daemonRestartResume!.destinationAgentId = snapshot.agentId;
+            await next.handlePromptImmediate(name, wake);
+          },
+        },
+      );
+      expect(result.status).toBe("delivered");
+      expect(seen).toEqual(["moved/ordinary"]);
+    } finally {
+      next.shutdownAll();
+    }
+  });
+
+  for (const change of ["replacement", "recreate", "retired", "late abort", "agent"]) {
+    it(`SEC-N25 replacement excludes the old live snapshot — ${change}`, async () => {
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "deleted-owner";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      try {
+        await enter("main", "old", "prepared");
+        const key = change === "recreate" || change === "agent" ? SESSION_KEY : "agent:main:replacement";
+        if (change === "agent") {
+          getOrCreateSession(SESSION_KEY, "other", stateDir!);
+        } else {
+          const { SessionCommands } = await import("../cli/commands/sessions.js");
+          const { runWithContext } = await import("../cli/context.js");
+          // The transport can accept an abort without its consumer having run yet.
+          let aborts = 0;
+          spyOn(nats, "emit").mockImplementation(async (topic: string, data: Record<string, unknown>) => {
+            if (topic !== "ravi.session.abort" || data.sessionKey !== SESSION_KEY) return;
+            aborts++;
+            if (change === "retired") dispatcher.abortSession("main");
+          });
+          await runWithContext({}, () => new SessionCommands().delete("main", true, true));
+          expect(aborts).toBe(1);
+          expect(getSession(SESSION_KEY)).toBeNull();
+          if (change === "late abort") expect(dispatcher.abortSession("main")).toBeTrue();
+          getOrCreateSession(key, "main", stateDir!, { name: "main" });
+          if (change === "recreate") {
+            getDb().query("UPDATE sessions SET created_at=created_at+1000 WHERE session_key=?").run(SESSION_KEY);
+          }
+        }
+        expect(dispatcher.streamingSessions.has("main")).toBe(change !== "retired" && change !== "late abort");
+        const old = dispatcher.streamingSessions.get("main");
+        const id = old?.pendingMessages[0]?.pendingId;
+        // Even the later name check would reject a different key. The deleted
+        // handle must be excluded before consulting its physical turn state.
+        const terminal = old?.currentCrashRecoveryTerminal;
+        const readTurn = mock(() => terminal);
+        if (old && change === "replacement") {
+          Object.defineProperty(old, "currentCrashRecoveryTerminal", { configurable: true, get: readTurn });
+        }
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        if (old && change === "replacement") {
+          delete old.currentCrashRecoveryTerminal;
+          expect(readTurn).not.toHaveBeenCalled();
+        }
+        if (change === "agent") {
+          expect(id).toBeTruthy();
+          expect(
+            getDb().query("SELECT retained_pending_id FROM work_pause_inputs WHERE state='recorded'").all(),
+          ).toEqual([{ retained_pending_id: id }]);
+        }
+        expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, key)).toBeNull();
+        expect(dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)).toBeNull();
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  for (const second of ["absent", "idle", "prepared", "sent", "reverse", "sent first"]) {
+    it(`SEC-N26 live rename retains each prepared input exactly once — ${second}`, async () => {
+      const { reconcilePausedSnapshot, drainReleasedWork } = await import("./work-pause.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const { dispatcher, enter, close } = snapshotHost();
+      const restartEpoch = "paired";
+      dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+      const name = second === "reverse" ? "main" : "moved";
+      try {
+        await enter("main", "first", second === "sent first" ? "sent" : "prepared");
+        renameSessionName(SESSION_KEY, "moved");
+        if (second !== "absent")
+          await enter("moved", "second", second === "reverse" ? "sent" : second === "sent first" ? "prepared" : second);
+        // Put the canonical handle first in iteration, without seeding or sorting the map.
+        if (second === "reverse") renameSessionName(SESSION_KEY, "main");
+        expect([...dispatcher.streamingSessions.keys()]).toEqual(second === "absent" ? ["main"] : ["main", "moved"]);
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+      } finally {
+        await close();
+      }
+      const saved = dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)!;
+      expect(saved.sessionName).toBe(name);
+      const read = () => dbGetDaemonRestartPendingMessages(restartEpoch, SESSION_KEY) as RuntimeUserMessage[];
+      const canonical = name === "main" ? read()[0] : read()[1];
+      expect(saved.metadata?.currentTurnPendingIds ?? []).toEqual(canonical ? [canonical.pendingId!] : []);
+      expect(read().map((m) => m.restartTarget)).toEqual(
+        Array(second === "absent" || second === "idle" ? 1 : 2).fill({ sessionKey: SESSION_KEY, createdAt }),
+      );
+      const pause = applyWorkControl(SESSION_KEY, "owner", "pause-pair", "!pause");
+      for (let i = 0; i < 2; i++) {
+        expect(
+          reconcilePausedSnapshot(
+            restartEpoch,
+            SESSION_KEY,
+            read,
+            saved.metadata?.currentTurnPendingIds,
+            saved.metadata?.currentTurnHandedOff,
+          ),
+        ).toBeTrue();
+      }
+      expect(applyWorkControl(SESSION_KEY, "owner", "release-pair", "!resume " + pause.id).resumed).toBeTrue();
+      const seen: (string | undefined)[] = [];
+      const drain = () =>
+        drainReleasedWork(async (destination, prompt, admitted, key, generation) => {
+          expect([destination, key, generation, admitted]).toEqual([name, SESSION_KEY, createdAt, true]);
+          seen.push(
+            restoredInputText(
+              await deliveredText({ sessionName: destination, prompt, stashedMessages: new Map() }, key),
+            ),
+          );
+        });
+      await drain();
+      await drain();
+      expect(seen).toEqual(
+        second === "prepared" ? ["first", "second"] : second === "sent first" ? ["second"] : ["first"],
+      );
+    });
+  }
+
   function existingConsumer(messages: RuntimeUserMessage[] = []) {
     return {
+      sessionCreatedAt: getSession(SESSION_KEY)!.createdAt,
+      sessionAgentId: getSession(SESSION_KEY)!.agentId,
       sessionKey: SESSION_KEY,
       agentId: "main",
       queryHandle: { provider: "claude" },
@@ -7303,7 +11005,7 @@ describe("recovery admission under contention", () => {
   });
 
   it("COR-N4 isolates a persistently failing expiry after batch rollback", async () => {
-    const { wake, epoch, id, deadline } = await publishedHold();
+    const { wake, epoch, id, deadline } = await publishedHold("reuse", false, false, true);
     const [saved] = dbGetDaemonRestartPendingMessages(epoch, SESSION_KEY) as RuntimeUserMessage[];
     const badId = "persistently-failing";
     const second = {
@@ -7324,7 +11026,11 @@ describe("recovery admission under contention", () => {
         ...wake,
         _daemonRestartResume: { ...wake._daemonRestartResume!, pendingOnly: true },
       };
-      const expired = dispatcher["prepareDaemonRestartResumePrompt"]("moved", redirected, null)!.messages;
+      const expired = dispatcher["prepareDaemonRestartResumePrompt"](
+        "moved",
+        redirected,
+        getSessionByName("moved") ?? null,
+      )!.messages;
       expect(expired.map((m) => m.pendingId)).toEqual([id, badId]);
       const valid = createQueuedRuntimeUserMessage({ prompt: "valid sibling" });
       now = deadline;
@@ -7369,7 +11075,8 @@ describe("recovery admission under contention", () => {
     const { wake, epoch } = await publishedHold();
     const dispatcher = dispatcherForRecovery();
     try {
-      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+        .messages[0]!;
       const transfer = (changes: Partial<NonNullable<RuntimeUserMessage["restartReceipt"]>>) =>
         scheduleWorkSuccessors(SESSION_KEY, [{ ...atom, restartReceipt: { ...atom.restartReceipt!, ...changes } }]);
       expect(() => transfer({ key: "another-key" })).toThrow(RecoveryTargetChanged);
@@ -7387,7 +11094,8 @@ describe("recovery admission under contention", () => {
       const { dbClaimRestartHeldInputs } = await import("../router/router-db.js");
       const { wake, epoch, id } = await publishedHold();
       const dispatcher = dispatcherForRecovery();
-      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+        .messages[0]!;
       // A provider event can only settle ordinary registrations. A held
       // input must still use its original claim, never the ordinary ledger.
       if (phase === "inherited") {
@@ -7456,11 +11164,12 @@ describe("recovery admission under contention", () => {
   }
 
   it("COR-N3 retries a failed expiry claim without losing a valid sibling", async () => {
-    const { wake, epoch, id, deadline } = await publishedHold();
+    const { wake, epoch, id, deadline } = await publishedHold("reuse", false, false, true);
     let now = deadline - 1;
     const dispatcher = dispatcherForRecovery({ now: () => now });
     try {
-      const expired = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+      const expired = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+        .messages[0]!;
       const sibling = createQueuedRuntimeUserMessage({ prompt: "valid sibling" });
       now = deadline;
       responses.length = 0;
@@ -7486,7 +11195,8 @@ describe("recovery admission under contention", () => {
     const { stashPendingRuntimeMessages } = await import("./host-session.js");
     const { wake, epoch, id } = await publishedHold();
     const dispatcher = dispatcherForRecovery();
-    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, null)!.messages[0]!;
+    const atom = dispatcher["prepareDaemonRestartResumePrompt"]("moved", wake, getSessionByName("moved") ?? null)!
+      .messages[0]!;
     const stale = { ...atom, restartReceipt: { ...atom.restartReceipt! } };
     const live = existingConsumer([atom]);
     const stashedMessages = dispatcher.stashedMessages;
@@ -7526,10 +11236,2626 @@ describe("recovery admission under contention", () => {
     }
   });
 
+  // B24/B25 (Codex 8f29bbd): an input held by a pause keeps the agent it was accepted for and the time it first
+  // queued. agentChanged: the session's agent changes during the pause; release runs nothing and keeps it waiting,
+  // twice; with the original agent back it runs once. agentStable: it runs once, with its original queue time.
+  for (const mode of ["agentChanged", "agentStable"] as const) {
+    it(`B24 a paused input runs only for the agent it was accepted for, with its first queue time — ${mode}`, async () => {
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const { send, sub } = liveIntake(dispatcher);
+      const seen: Array<{ text: string; queuedAt?: number }> = [];
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+        // The launcher queues the start's own prompt with the same function the real one uses.
+        const queued = createQueuedRuntimeUserMessage(options.prompt);
+        seen.push({ text: String(queued.message.content), queuedAt: queued.queuedAt });
+      });
+      const pauseId = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause").id;
+      try {
+        await send({ prompt: "paused-input", source: SOURCE });
+        const rows = () =>
+          getDb().query("SELECT state, payload FROM work_pause_inputs").all() as Array<{
+            state: string;
+            payload: string;
+          }>;
+        expect(rows().map((r) => r.state)).toEqual(["waiting"]);
+        const original = (JSON.parse(rows()[0]!.payload) as RuntimeLaunchPrompt)._workOriginal;
+        expect(original?.agentId).toBe("main");
+        expect(typeof original?.queuedAt).toBe("number");
+        if (mode === "agentChanged")
+          getDb().query("UPDATE sessions SET agent_id='other-agent' WHERE session_key=?").run(SESSION_KEY);
+        expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pauseId).resumed).toBeTrue();
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        if (mode === "agentChanged") {
+          // Another agent never runs it, however many times release is drained.
+          expect(seen).toEqual([]);
+          expect(rows().map((r) => r.state)).toEqual(["waiting"]);
+          getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(SESSION_KEY);
+          await sub["drainReleased"]();
+        }
+        expect(seen.map((m) => m.text)).toEqual([expect.stringContaining("paused-input")]);
+        expect(seen[0]?.queuedAt).toBe(original?.queuedAt);
+        expect(rows().map((r) => r.state)).toEqual(["accepted"]);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // SEG-N1 (Opus 80a90e0): the claim checks the agent, then admission awaits before the start. An agent changed in
+  // that window must not start the input: the start keeps the accepted agent in its target and refuses another one.
+  for (const at of ["afterClaim", "planning", "reservation", "stable"] as const) {
+    it(`B24 a released paused input never starts for an agent changed after its claim — ${at}`, async () => {
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const { send } = liveIntake(dispatcher);
+      let changeOnce = at === "afterClaim";
+      let changeInStart = at === "planning" || at === "reservation";
+      const changeAgent = () => {
+        getDb().query("UPDATE sessions SET agent_id='other-agent' WHERE session_key=?").run(SESSION_KEY);
+      };
+      const sub = new RuntimePromptSubscription({
+        isRunning: () => true,
+        canAcceptPrompt: () => true,
+        getStreamingSessionCount: () => dispatcher.streamingSessions.size,
+        stopPausedWork: (keys) => dispatcher.stopPausedWork(keys),
+        retryPausedSuccessors: () => dispatcher.retryPausedSuccessors(),
+        markConsumerReady: () => {},
+        startCapacityRetryDelaysMs: [],
+        handlePrompt: (name, prompt, receipt, supplement, defer) => {
+          // The admission awaits between the claim and the start: the agent changes here.
+          if (changeOnce) {
+            changeOnce = false;
+            getDb().query("UPDATE sessions SET agent_id='other-agent' WHERE session_key=?").run(SESSION_KEY);
+          }
+          return dispatcher.handlePrompt(
+            name,
+            receipt ? { ...prompt, _workReceipt: receipt } : prompt,
+            supplement,
+            defer,
+          );
+        },
+      });
+      const started: Array<{ text: string; agent?: string }> = [];
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockImplementation(async () => {
+        // The agent changes while the start plans its model route (same generation).
+        if (at === "planning" && changeInStart) {
+          changeInStart = false;
+          changeAgent();
+        }
+        return undefined;
+      });
+      const reserve = (dispatcher as unknown as { reserveRuntimeSessionStart: (...a: unknown[]) => Promise<unknown> })
+        .reserveRuntimeSessionStart;
+      const reserveSpy = spyOn(
+        dispatcher as unknown as { reserveRuntimeSessionStart: (...a: unknown[]) => Promise<unknown> },
+        "reserveRuntimeSessionStart",
+      ).mockImplementation(async function (this: unknown, ...args: unknown[]) {
+        const reserved = await reserve.apply(dispatcher, args);
+        // The agent changes right after the start reserved its slot.
+        if (at === "reservation" && changeInStart) {
+          changeInStart = false;
+          changeAgent();
+        }
+        return reserved;
+      });
+      spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+        // The agent the start resolves (session-resolver): the prompt's agent, else the session's current agent.
+        const agent = options.prompt._agentId ?? getSessionByName(options.sessionName)?.agentId;
+        started.push({ text: String(createQueuedRuntimeUserMessage(options.prompt).message.content), agent });
+      });
+      const states = () =>
+        (getDb().query("SELECT state FROM work_pause_inputs").all() as Array<{ state: string }>).map((r) => r.state);
+      const pauseId = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause").id;
+      try {
+        await send({ prompt: "paused-input", source: SOURCE });
+        expect(states()).toEqual(["waiting"]);
+        expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pauseId).resumed).toBeTrue();
+        await sub["drainReleased"]();
+        if (at !== "stable") {
+          // Nothing started for the other agent and the input waits for its own agent.
+          expect(started).toEqual([]);
+          expect(states()).toEqual(["waiting"]);
+          await sub["drainReleased"]();
+          expect(started).toEqual([]);
+          getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(SESSION_KEY);
+          await sub["drainReleased"]();
+        }
+        expect(started).toEqual([{ text: expect.stringContaining("paused-input"), agent: "main" }]);
+        expect(states()).toEqual(["accepted"]);
+        expect(reserveSpy).toHaveBeenCalled();
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // B25 (Codex 80a90e0): a credential wait moved into a pause is released by its original deadline D. Before D it runs
+  // once; from D on (no start was confirmed before D, so no grace) it never runs, the person is told once, a second
+  // release or redelivery adds nothing, an ordinary sibling still runs and the restart left empty gives its report back.
+  for (const offset of [-1, 0, 1, CREDENTIAL_ADMISSION_GRACE_MS + 1]) {
+    for (const mode of ["available", "sibling"] as const) {
+      it(`B25 a released credential wait keeps its deadline — offset ${offset} ms — ${mode}`, async () => {
+        const { wake, epoch, id, deadline } = await publishedHold("stable", false, false, true);
+        recordSessionEvent({
+          sessionKey: SESSION_KEY,
+          sessionName: "main",
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId: "lost-b25", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+        });
+        let now = deadline - 2;
+        const reports: unknown[] = [];
+        const dispatcher = dispatcherForRecovery({
+          now: () => now,
+          getConfigModel: () => "sonnet",
+          publishBackgroundWake: async (_name, data) => {
+            reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          },
+        });
+        const { send, sub } = liveIntake(dispatcher);
+        const seen: string[] = [];
+        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+        spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          seen.push(restoredInputText(await deliveredText(options)) ?? "");
+        });
+        try {
+          const pauseId = applyWorkControl(SESSION_KEY, "owner", "hold-b25", "!pause").id;
+          now = deadline + offset;
+          await send(wake);
+          if (mode === "sibling")
+            await send({ prompt: "ordinary-sibling", source: { ...SOURCE, sourceMessageId: "sib" } });
+          expect(seen).toEqual([]);
+          expect(applyWorkControl(SESSION_KEY, "owner", "release-b25", "!resume " + pauseId).resumed).toBeTrue();
+          await sub["drainReleased"]();
+          await sub["drainReleased"]();
+          await send(wake);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          const notices = () => responses.filter((r) => r._emitId === "credential-expired:" + id);
+          const ran = seen.join("\n");
+          if (offset < 0) {
+            expect(ran.match(/held-original/g)).toEqual(["held-original"]);
+            expect(notices()).toHaveLength(0);
+            expect(reports).toEqual([]);
+          } else {
+            expect(ran).not.toContain("held-original");
+            expect(notices()).toHaveLength(1);
+            // The restart this wait carried has nothing else to run: its report goes back once. A paused ordinary
+            // sibling is released as a fresh prompt and never carries that restart turn, so it keeps no report.
+            expect(reports).toEqual([["lost-b25"]]);
+          }
+          if (mode === "sibling") expect(ran).toContain("ordinary-sibling");
+        } finally {
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
+  // B24 (Codex b3b94e5): the input was accepted for `main`; `main` is removed from the configuration while the session
+  // row still names it and the default is another agent. The start never falls back to the default: nothing starts
+  // across releases, and with `main` configured again it starts once for `main`. The launcher spy resolves the agent
+  // with the runtime's own resolver.
+  for (const at of ["beforeRelease", "duringPlanning"] as const) {
+    it(`B24 a released paused input never starts for the default agent when its agent is removed — ${at}`, async () => {
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const { send, sub } = liveIntake(dispatcher);
+      const base = configStore.getConfig();
+      const withMain = base;
+      const withoutMain = {
+        ...base,
+        defaultAgent: "fallback",
+        agents: { fallback: { ...base.agents.main!, id: "fallback" } },
+      };
+      const applyConfig = (config: typeof base) => spyOn(configStore, "getConfig").mockReturnValue(config);
+      let removeInPlanning = at === "duringPlanning";
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockImplementation(async () => {
+        if (removeInPlanning) {
+          removeInPlanning = false;
+          applyConfig(withoutMain);
+        }
+        return undefined;
+      });
+      const started: Array<{ text: string; agent: string }> = [];
+      spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+        const identity = resolveRuntimeSessionIdentity({ sessionName: options.sessionName, prompt: options.prompt });
+        started.push({
+          text: String(createQueuedRuntimeUserMessage(options.prompt).message.content),
+          agent: identity!.agent.id,
+        });
+      });
+      const states = () =>
+        (getDb().query("SELECT state FROM work_pause_inputs").all() as Array<{ state: string }>).map((r) => r.state);
+      const pauseId = applyWorkControl(SESSION_KEY, "owner", "hold", "!pause").id;
+      try {
+        await send({ prompt: "paused-input", source: SOURCE });
+        expect(states()).toEqual(["waiting"]);
+        if (at === "beforeRelease") applyConfig(withoutMain);
+        expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pauseId).resumed).toBeTrue();
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        expect(started).toEqual([]);
+        expect(states()).toEqual(["waiting"]);
+        applyConfig(withMain);
+        await sub["drainReleased"]();
+        expect(started).toEqual([{ text: expect.stringContaining("paused-input"), agent: "main" }]);
+        expect(states()).toEqual(["accepted"]);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // B25 (Codex b3b94e5): a credential wait released one millisecond before D whose start crosses D while it is planned,
+  // reserved or prepared never reaches the provider. The input goes back to waiting and the next release settles it:
+  // its origin is told once with the wait's own ID, its restart gives the report back once, the ordinary sibling runs.
+  for (const at of ["planning", "reservation", "preparation"] as const) {
+    for (const offset of [0, 1, CREDENTIAL_ADMISSION_GRACE_MS + 1]) {
+      it(`B25 a released credential wait that crosses its deadline before the start never runs — ${at} — offset ${offset} ms`, async () => {
+        const { wake, epoch, id, deadline } = await publishedHold("stable", false, false, true);
+        recordSessionEvent({
+          sessionKey: SESSION_KEY,
+          sessionName: "main",
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId: "lost-cross", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+        });
+        let now = deadline - 2;
+        const reports: unknown[] = [];
+        const dispatcher = dispatcherForRecovery({
+          now: () => now,
+          getConfigModel: () => "sonnet",
+          publishBackgroundWake: async (_name, data) => {
+            reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          },
+        });
+        const { send, sub } = liveIntake(dispatcher);
+        let cross = true;
+        const crossOnce = () => {
+          if (cross) {
+            cross = false;
+            now = deadline + offset;
+          }
+        };
+        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockImplementation(async () => {
+          if (at === "planning") crossOnce();
+          return undefined;
+        });
+        const reserve = (dispatcher as unknown as { reserveRuntimeSessionStart: (...a: unknown[]) => Promise<unknown> })
+          .reserveRuntimeSessionStart;
+        spyOn(
+          dispatcher as unknown as { reserveRuntimeSessionStart: (...a: unknown[]) => Promise<unknown> },
+          "reserveRuntimeSessionStart",
+        ).mockImplementation(async function (this: unknown, ...args: unknown[]) {
+          const reserved = await reserve.apply(dispatcher, args);
+          if (at === "reservation") crossOnce();
+          return reserved;
+        });
+        const seen: string[] = [];
+        spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          // The launcher's first check is the runtime's agent selection.
+          if (at === "preparation") crossOnce();
+          resolveRuntimeSessionIdentity({ sessionName: options.sessionName, prompt: options.prompt });
+          seen.push(restoredInputText(await deliveredText(options)) ?? "");
+        });
+        const notices = () => responses.filter((r) => r._emitId === "credential-expired:" + id);
+        try {
+          const pauseId = applyWorkControl(SESSION_KEY, "owner", "hold-cross", "!pause").id;
+          await send(wake);
+          await send({ prompt: "ordinary-sibling", source: { ...SOURCE, sourceMessageId: "sib-cross" } });
+          now = deadline - 1;
+          expect(applyWorkControl(SESSION_KEY, "owner", "release-cross", "!resume " + pauseId).resumed).toBeTrue();
+          await sub["drainReleased"]();
+          await sub["drainReleased"]();
+          await sub["drainReleased"]();
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          const ran = seen.join("\n");
+          expect(cross).toBeFalse();
+          expect(ran).not.toContain("held-original");
+          expect(ran).toContain("ordinary-sibling");
+          expect(notices()).toHaveLength(1);
+          expect(reports).toEqual([["lost-cross"]]);
+        } finally {
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+  }
+
+  // COR-N3 (Sonnet) / N4 (Codex) of b3b94e5: a released wait expiring while another paused input of the session still
+  // owes the same restart keeps that restart's report; with no such sibling the report goes back once.
+  // An ordinary input restored by the same restart and moved into the pause by the real transfer counts too: it still
+  // owes the restart while it waits, as it does in the stash (N8 of 52cfd84).
+  for (const sibling of ["owes", "ordinary", "none"] as const) {
+    it(`COR-N3 a released wait expiring beside a paused input that owes its restart keeps the report — ${sibling}`, async () => {
+      const epoch = "pause-sibling-epoch";
+      recordSessionEvent({
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-sib", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+      });
+      const now = Date.now();
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const { holdPausedInput } = await import("./work-pause.js");
+      try {
+        applyWorkControl(SESSION_KEY, "owner", "hold-sib", "!pause");
+        if (sibling === "ordinary") {
+          // Published by the same restart's snapshot and moved into the pause by its wake, as the runtime does.
+          const { recoveryTarget } = await import("./message-types.js");
+          const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+          dispatcher.stashedMessages.set("main", [
+            createQueuedRuntimeUserMessage({
+              prompt: "ordinary-sibling",
+              source: SOURCE,
+              [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+            }),
+          ]);
+          dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "planned", createdAt: now });
+          dispatcher.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "planned" });
+          dispatcher.stashedMessages.delete("main");
+          expect(
+            holdPausedInput(SESSION_KEY, {
+              prompt: "wake",
+              source: SOURCE,
+              _daemonRestartResume: { restartEpoch: epoch, sessionKey: SESSION_KEY, reason: "planned" },
+            } as RuntimeLaunchPrompt),
+          ).toBeTrue();
+          expect(
+            (getDb().query("SELECT count(*) AS n FROM work_pause_inputs WHERE state='waiting'").get() as { n: number })
+              .n,
+          ).toBe(1);
+        }
+        if (sibling === "owes")
+          expect(
+            holdPausedInput(SESSION_KEY, {
+              prompt: "paused-sibling",
+              source: SOURCE,
+              _workOriginal: {
+                agentId: "main",
+                queuedAt: now,
+                credentialDeadline: now + 60_000,
+                restartEpochs: [epoch],
+              },
+            } as RuntimeLaunchPrompt),
+          ).toBeTrue();
+        const expired = {
+          prompt: "expired-wait",
+          source: SOURCE,
+          _workOriginal: {
+            agentId: "main",
+            queuedAt: now - RETAINED_REQUEST_TTL_MS,
+            credentialDeadline: now - 1,
+            restartEpochs: [epoch],
+            pendingId: "pend-sib",
+          },
+        } as RuntimeLaunchPrompt;
+        expect(dispatcher.settleReleasedWait("main", expired, SESSION_KEY)).toBeTrue();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(reports).toEqual(sibling === "none" ? [["lost-sib"]] : []);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // B25 of 52cfd84 (Codex): a released credential wait deferred behind a task whose deadline passes before the task
+  // ends (or while its start is prepared) is settled by the deferred queue: never started, its origin told once, and
+  // the valid input behind it runs. A start confirmed before the deferral gives no grace after the task.
+  for (const at of ["beforeRelease", "duringStart"] as const) {
+    it(`B25 a released wait deferred behind a task never starts past its deadline — ${at}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { RecoveryTargetChanged } = await import("./start-admission.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const deadline = Date.now() + 60_000;
+      let now = at === "beforeRelease" ? deadline + 1 : deadline - 1;
+      const dispatcher = dispatcherForRecovery({ now: () => now });
+      const released = {
+        prompt: "released-behind-task",
+        source: SOURCE,
+        deliveryBarrier: "after_task" as const,
+        _workOriginal: {
+          agentId: "main",
+          queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: deadline,
+          credentialAdmittedAt: deadline - 1_000,
+          pendingId: "wait-behind-task",
+        },
+        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt, agentId: "main" },
+      } as RuntimeLaunchPrompt;
+      const valid = { prompt: "valid-behind-task", source: SOURCE, deliveryBarrier: "after_task" as const };
+      // Both inputs are deferred by the real dispatch while a task of the session is active.
+      const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+      const blocker = dbCreateTask({ title: "Blocker", instructions: "Finish" }).task;
+      dbDispatchTask(blocker.id, assignment);
+      const deferStart = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      await dispatcher.handlePrompt("main", released);
+      await dispatcher.handlePrompt("main", valid);
+      expect(deferStart).not.toHaveBeenCalled();
+      expect(
+        dispatcher.deferredAfterTaskStarts.get("main")?.map((start) => start.prompt.prompt.split("\n").at(-1)),
+      ).toEqual(["released-behind-task", "valid-behind-task"]);
+      deferStart.mockRestore();
+      dbCompleteTask(blocker.id, { ...assignment, message: "done" });
+      const started: string[] = [];
+      const attempts: string[] = [];
+      spyOn(dispatcher, "startStreamingSession").mockImplementation(async (_name, prompt) => {
+        const text = prompt.prompt.split("\n").at(-1);
+        attempts.push(text ?? "");
+        if (text === "released-behind-task") {
+          // The deadline passes while the start is prepared: the start refuses before any delivery.
+          now = deadline;
+          throw new RecoveryTargetChanged();
+        }
+        started.push(text ?? "");
+      });
+      const release = () => dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+      try {
+        // The deferred queue settles the expired wait itself: a release never fails on it.
+        const outcome = () =>
+          release().then(
+            () => "released",
+            (error: unknown) => String(error),
+          );
+        expect(await outcome()).toBe("released");
+        expect(await outcome()).toBe("released");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(started).toEqual(["valid-behind-task"]);
+        // Already due when the task ends, it never reaches a start; due only while its start is prepared, one refused
+        // start and no other.
+        expect(attempts.filter((text) => text === "released-behind-task")).toHaveLength(at === "beforeRelease" ? 0 : 1);
+        expect(dispatcher.deferredAfterTaskStarts.has("main")).toBe(false);
+        expect(responses.filter((r) => r._emitId === "credential-expired:wait-behind-task")).toHaveLength(1);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // B25 of 52cfd84 (Codex): the runtime's first pull judges the start's own queued input. A released credential wait
+  // whose deadline passes after the last start check (the adapter delays its first read) never reaches a turn, its
+  // origin is told once and the valid input still runs; a start confirmed before the deadline keeps its grace.
+  // B1 of c4f0ee1: the start's atom is the one the launcher builds from the released prompt, never a field set by
+  // hand. A start confirmed before the deadline keeps its grace through C+300000 ms and loses it after; a dropped wait
+  // gives back every restart it owes for the session the release bound it to, except one a queued sibling still owes.
+  interface FirstPullCase {
+    label: string;
+    confirmed: boolean;
+    at: "deadline" | "graceEdge" | "graceOver";
+    runs: boolean;
+    epochs: string[];
+    // Restarts a sibling queued with the start still owes.
+    sibling: string[];
+    // Restarts another input still waiting in the pause owes (N2 of cddd9ab).
+    pausedSibling?: string[];
+    // The pause record names no agent (N1 of cddd9ab).
+    unnamed?: boolean;
+    // The wait was accepted for a session whose name now belongs to another one (N3 of cddd9ab).
+    nameMoved?: boolean;
+  }
+  const E1 = "first-pull-epoch";
+  const E2 = "first-pull-epoch-2";
+  const firstPullCases: FirstPullCase[] = [
+    { label: "unconfirmed", confirmed: false, at: "deadline", runs: false, epochs: [E1], sibling: [] },
+    { label: "confirmed", confirmed: true, at: "deadline", runs: true, epochs: [E1], sibling: [] },
+    { label: "graceEdge", confirmed: true, at: "graceEdge", runs: true, epochs: [E1], sibling: [] },
+    { label: "graceOver", confirmed: true, at: "graceOver", runs: false, epochs: [E1], sibling: [] },
+    { label: "twoEpochs", confirmed: false, at: "deadline", runs: false, epochs: [E1, E2], sibling: [] },
+    { label: "siblingOwesFirst", confirmed: false, at: "deadline", runs: false, epochs: [E1, E2], sibling: [E1] },
+    {
+      label: "pausedSiblingOwesFirst",
+      confirmed: false,
+      at: "deadline",
+      runs: false,
+      epochs: [E1, E2],
+      sibling: [],
+      pausedSibling: [E1],
+    },
+    { label: "unnamed", confirmed: false, at: "deadline", runs: false, epochs: [E1], sibling: [], unnamed: true },
+    { label: "nameMoved", confirmed: false, at: "deadline", runs: false, epochs: [E1], sibling: [], nameMoved: true },
+  ];
+  for (const c of firstPullCases) {
+    it(`B25 the first pull judges a released wait queued with the start — ${c.label}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput } = await import("./work-pause.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      // The session the release bound the wait to; with nameMoved, another session that no longer owns "main".
+      const acceptedKey = c.nameMoved ? "agent:main:moved-away" : SESSION_KEY;
+      const accepted = c.nameMoved
+        ? getOrCreateSession(acceptedKey, "main", stateDir!, { name: "main-moved" })
+        : { createdAt };
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 1;
+      const admittedAt = deadline - 1;
+      const lost = (sessionKey: string, sessionName: string, taskId: string, restartEpoch: string) =>
+        recordSessionEvent({
+          sessionKey,
+          sessionName,
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId, restartEpoch, reason: "reported_by_restart_turn" },
+        });
+      for (const epoch of c.epochs) lost(acceptedKey, c.nameMoved ? "main-moved" : "main", `lost-${epoch}`, epoch);
+      // The name's current owner has a report of the same restart: it is never the one given back.
+      if (c.nameMoved) lost(SESSION_KEY, "main", "lost-current-owner", E1);
+      if (c.pausedSibling) {
+        const pause = applyWorkControl(acceptedKey, "owner", "hold-first-pull", "!pause");
+        expect(
+          holdPausedInput(acceptedKey, {
+            prompt: "paused-sibling",
+            source: SOURCE,
+            _workOriginal: { agentId: "main", restartEpochs: [...c.pausedSibling] },
+          }),
+        ).toBeTrue();
+        // Released but not drained yet: it still waits in the pause.
+        applyWorkControl(acceptedKey, "owner", "release-first-pull", `!resume ${pause.id}`);
+      }
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      // The launcher's own atom for the released prompt (session-launcher: createQueuedRuntimeUserMessage(prompt)),
+      // carrying only what the release delivered (the pause record and the session it was accepted for): no field is
+      // set by hand on the atom.
+      const released = createQueuedRuntimeUserMessage({
+        prompt: "released-first-pull",
+        source: SOURCE,
+        [recoveryTarget]: { sessionKey: acceptedKey, createdAt: accepted.createdAt },
+        _workOriginal: {
+          ...(c.unnamed ? {} : { agentId: "main" }),
+          queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: deadline,
+          pendingId: "wait-first-pull",
+          restartEpochs: [...c.epochs],
+          ...(c.confirmed ? { credentialAdmittedAt: admittedAt } : {}),
+        },
+      });
+      const valid = createQueuedRuntimeUserMessage({ prompt: "valid-first-pull", source: SOURCE });
+      // A queued sibling that still owes a restart keeps that restart's report.
+      if (c.sibling.length) valid.earlierRestartEpochs = [...c.sibling];
+      const session = {
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        traceRunId: "first-pull",
+        currentModel: "sonnet",
+        queryHandle: { provider: "claude" },
+        pendingMessages: [released, valid],
+        starting: false,
+        done: false,
+        turnActive: false,
+        abortController: new AbortController(),
+        lastActivity: Date.now(),
+      } as unknown as RuntimeHostStreamingSession;
+      dispatcher.streamingSessions.set("main", session);
+      const prepared: string[] = [];
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session,
+        stashedMessages: dispatcher.stashedMessages,
+        judgeFirstPull: (messages) => dispatcher["readyForTransfer"]("main", messages),
+        beforeTurnStart: ({ deliverableMessages }) => {
+          prepared.push(...deliverableMessages.map((message) => message.message.content));
+        },
+        traceTurnStart: async () => ({
+          turnId: "first-pull",
+          startedAt: Date.now(),
+          crashRecoveryAttemptId: "attempt",
+          userPromptSha256: "user",
+          systemPromptSha256: "system",
+          requestBlobSha256: "blob",
+        }),
+      });
+      try {
+        // The adapter delays its first read: the deadline passes after the last start check.
+        now = c.at === "graceEdge" ? admittedAt + 300_000 : c.at === "graceOver" ? admittedAt + 300_001 : deadline;
+        await generator.next();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        // The notice carries the wait's own ID, read from the record (N3 of c4f0ee1).
+        const expired = responses.filter((r) => r._emitId === "credential-expired:wait-first-pull");
+        expect(prepared.some((text) => text.includes("released-first-pull"))).toBe(c.runs);
+        expect(prepared.some((text) => text.includes("valid-first-pull"))).toBeTrue();
+        if (c.runs) {
+          expect(expired).toHaveLength(0);
+          expect(reports).toEqual([]);
+        } else {
+          expect(expired).toHaveLength(1);
+          // Each restart it alone owed goes back once; the dropped wait never counts as its own survivor.
+          const owed = c.nameMoved
+            ? []
+            : c.epochs.filter((epoch) => !c.sibling.includes(epoch) && !(c.pausedSibling ?? []).includes(epoch));
+          expect(reports).toEqual(owed.map((epoch) => [`lost-${epoch}`]));
+        }
+      } finally {
+        session.done = true;
+        await generator.return(undefined);
+        dispatcher.streamingSessions.delete("main");
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // CDX-B26.3 of cddd9ab: W (a human request) and S (relayed into K from P) owe the same restart E; W alone owes E2.
+  // K and P are paused independently and only K resumes, so the release lets W go while S keeps waiting behind P's
+  // pause. W expires at the first pull: E2 goes back once, E stays while S still owes it, and goes back once when S
+  // expires in turn. Every step runs through the real pause, release and generator, for the session the release bound.
+  it("keeps a restart's report while another paused input of the session owes it, through two independent pauses", async () => {
+    const { recoveryTarget } = await import("./message-types.js");
+    const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+    const K = SESSION_KEY;
+    const P = "agent:main:relay-sender";
+    const k = getOrCreateSession(K, "main", stateDir!, { name: "main" });
+    getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+    const E = "shared-epoch";
+    const E2 = "w-only-epoch";
+    for (const [taskId, epoch] of [
+      ["lost-shared", E],
+      ["lost-w-only", E2],
+    ] as const)
+      recordSessionEvent({
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+      });
+    const deadline = Date.now() + 60_000;
+    let now = deadline - 1;
+    const reports: unknown[] = [];
+    const dispatcher = dispatcherForRecovery({
+      now: () => now,
+      getConfigModel: () => "sonnet",
+      publishBackgroundWake: async (_name, data) => {
+        reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+      },
+    });
+    const record = (pendingId: string, epochs: string[], due: number) => ({
+      agentId: "main",
+      queuedAt: due - RETAINED_REQUEST_TTL_MS,
+      credentialDeadline: due,
+      pendingId,
+      restartEpochs: epochs,
+    });
+    const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
+    expect(
+      holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", [E, E2], deadline) }),
+    ).toBeTrue();
+    expect(
+      holdPausedInput(K, {
+        prompt: "S",
+        // Its own conversation, so its notice is not folded into W's.
+        source: { ...SOURCE, chatId: "C0RELAY" },
+        _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+        _workOriginal: record("wait-s", [E], deadline + 30_000),
+      }),
+    ).toBeTrue();
+    const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+    applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
+    // The release, as prompt-subscription delivers it: bound to the session it was accepted for.
+    const boundKeys: string[] = [];
+    const drain = async () => {
+      const released: RuntimeLaunchPrompt[] = [];
+      await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+        boundKeys.push(key);
+        released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+      });
+      return released;
+    };
+    // The start's first pull, on the launcher's own atom for the released prompt.
+    const firstPull = async (prompt: RuntimeLaunchPrompt) => {
+      const session = {
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        traceRunId: "two-pauses",
+        currentModel: "sonnet",
+        queryHandle: { provider: "claude" },
+        pendingMessages: [
+          createQueuedRuntimeUserMessage(prompt),
+          createQueuedRuntimeUserMessage({ prompt: "valid", source: SOURCE }),
+        ],
+        starting: false,
+        done: false,
+        turnActive: false,
+        abortController: new AbortController(),
+        lastActivity: Date.now(),
+      } as unknown as RuntimeHostStreamingSession;
+      dispatcher.streamingSessions.set("main", session);
+      const generator = createRuntimeMessageGenerator({
+        sessionName: "main",
+        session,
+        stashedMessages: dispatcher.stashedMessages,
+        judgeFirstPull: (messages) => dispatcher["readyForTransfer"]("main", messages),
+        traceTurnStart: async () => ({
+          turnId: "two-pauses",
+          startedAt: Date.now(),
+          crashRecoveryAttemptId: "attempt",
+          userPromptSha256: "user",
+          systemPromptSha256: "system",
+          requestBlobSha256: "blob",
+        }),
+      });
+      try {
+        await generator.next();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      } finally {
+        session.done = true;
+        await generator.return(undefined);
+        dispatcher.streamingSessions.delete("main");
+      }
+    };
+    try {
+      // Only W leaves: S waits behind P's pause, again on a second pass.
+      const first = await drain();
+      expect(first.map((p) => p.prompt)).toEqual(["W"]);
+      expect((await drain()).map((p) => p.prompt)).toEqual([]);
+      expect(boundKeys).toEqual([K]);
+      // W expires at its first pull: only the restart it alone owed goes back; S still owes E.
+      now = deadline;
+      await firstPull(first[0]!);
+      expect(responses.filter((r) => r._emitId === "credential-expired:wait-w")).toHaveLength(1);
+      expect(reports).toEqual([["lost-w-only"]]);
+      // P resumes; S leaves and expires at its own first pull: E goes back once, E2 never again.
+      applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
+      const second = await drain();
+      expect(second.map((p) => p.prompt)).toEqual(["S"]);
+      expect(boundKeys).toEqual([K, K]);
+      now = deadline + 30_000;
+      await firstPull(second[0]!);
+      // S came from a session relay: no notice of it lands in W's conversation.
+      expect(responses.filter((r) => r._emitId === "credential-expired:wait-s")).toHaveLength(0);
+      expect(reports).toEqual([["lost-w-only"], ["lost-shared"]]);
+      expect(k.createdAt).toBeDefined();
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  // N3 of 18eddae (Sonnet): S, relayed into K from P, owes E and waits behind P's pause. In the earlier-generation case K
+  // is deleted and created again after S was held: the release never picks a row of an earlier generation, so S never
+  // keeps E, and when W (held in the current generation, owing E) expires at its release, E goes back once. In the same
+  // generation S still keeps it.
+  for (const generation of ["earlier", "same"] as const) {
+    it(`a paused input of the ${generation} generation keeps a restart's report only while it can be released`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+      const K = SESSION_KEY;
+      const P = "agent:main:relay-sender";
+      getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "generation-epoch";
+      recordSessionEvent({
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-generation", restartEpoch: E, reason: "reported_by_restart_turn" },
+      });
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 1;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const record = (pendingId: string, due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: [E],
+      });
+      const pauseS = applyWorkControl(K, "owner", "hold-s", "!pause");
+      expect(
+        holdPausedInput(K, {
+          prompt: "S",
+          source: { ...SOURCE, chatId: "C0RELAY" },
+          _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+          _workOriginal: record("wait-s", deadline + 30_000),
+        }),
+      ).toBeTrue();
+      applyWorkControl(P, "owner", "hold-p", "!pause");
+      if (generation === "earlier") {
+        expect(deleteSession(K)).toBeTrue();
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      }
+      expect(holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline) })).toBeTrue();
+      applyWorkControl(K, "owner", "resume-k", `!resume ${pauseS.id}`);
+      const released: RuntimeLaunchPrompt[] = [];
+      await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+        released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+      });
+      try {
+        // Only W leaves: S waits behind P's pause (and, in the earlier generation, can never leave).
+        expect(released.map((p) => p.prompt)).toEqual(["W"]);
+        now = deadline;
+        expect(dispatcher.settleReleasedWait("main", released[0]!, K)).toBeTrue();
+        expect(reports).toEqual(generation === "earlier" ? [["lost-generation"]] : []);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // CDX-B26.3 of 6f17a10: the same two pauses, but W finds no credential again when its release starts, so it waits in
+  // the stash and the credential timer drops it at D. The decision reads the pause: E stays while S still waits behind
+  // P's pause and only E2 goes back, once, also on a later check. When P resumes, S either expires (E goes back once)
+  // or runs (E never goes back).
+  for (const sEnds of ["expires", "runs"] as const) {
+    it(`the credential timer keeps a restart's report another paused input owes — S ${sEnds}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+      const K = SESSION_KEY;
+      const P = "agent:main:relay-sender";
+      getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "timer-shared-epoch";
+      const E2 = "timer-w-only-epoch";
+      for (const [taskId, epoch] of [
+        ["lost-shared", E],
+        ["lost-w-only", E2],
+      ] as const)
+        recordSessionEvent({
+          sessionKey: K,
+          sessionName: "main",
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+        });
+      exhaustedClaudeCredential();
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 10_000;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        runtimeCredentialRecheckMs: 3_600_000,
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const record = (pendingId: string, epochs: string[], due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: epochs,
+      });
+      const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
+      expect(
+        holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", [E, E2], deadline) }),
+      ).toBeTrue();
+      expect(
+        holdPausedInput(K, {
+          prompt: "S",
+          source: { ...SOURCE, chatId: "C0RELAY" },
+          _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+          _workOriginal: record("wait-s", [E], deadline + 30_000),
+        }),
+      ).toBeTrue();
+      const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+      applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
+      const drain = async () => {
+        const released: RuntimeLaunchPrompt[] = [];
+        await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+        });
+        return released;
+      };
+      try {
+        const first = await drain();
+        expect(first.map((p) => p.prompt)).toEqual(["W"]);
+        // W's start finds no credential before D: it waits in the stash, owing E and E2, bound to K.
+        await dispatcher.handlePromptImmediate("main", first[0]!);
+        const waiting = dispatcher.stashedMessages.get("main") ?? [];
+        expect(waiting).toHaveLength(1);
+        expect(waiting[0]!.message.content.endsWith("\nW")).toBeTrue();
+        expect(waiting[0]?.credentialHeld).toBeTrue();
+        expect(waiting[0]?.restoredFor?.sessionKey).toBe(K);
+        // The timer drops W at D while S still waits behind P's pause: only E2 goes back.
+        now = deadline;
+        await dispatcher.credentialWaiter.check("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(dispatcher.stashedMessages.has("main")).toBeFalse();
+        // One notice of W (its ID after a new wait is CDX-N4, outside this case).
+        expect(responses.filter((r) => String(r._emitId).startsWith("credential-expired:"))).toHaveLength(1);
+        expect(reports).toEqual([["lost-w-only"]]);
+        // Another pass gives nothing again.
+        await dispatcher.credentialWaiter.check("main");
+        expect((await drain()).map((p) => p.prompt)).toEqual([]);
+        expect(reports).toEqual([["lost-w-only"]]);
+        applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
+        const second = await drain();
+        expect(second.map((p) => p.prompt)).toEqual(["S"]);
+        if (sEnds === "expires") {
+          now = deadline + 30_000;
+          expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
+          expect(reports).toEqual([["lost-w-only"], ["lost-shared"]]);
+          expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
+          expect(reports).toEqual([["lost-w-only"], ["lost-shared"]]);
+        } else {
+          // S runs before its deadline: the restart it owed is never given back.
+          now = deadline + 29_999;
+          expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeFalse();
+          expect(reports).toEqual([["lost-w-only"]]);
+        }
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // CDX-B26.3 of 0f649a8 (Codex), order B: W and S owe E and wait behind independent pauses of K and P. K resumes, the
+  // credential is back, and W runs under the new delivery ID its release gives it, through the dispatcher, the launcher,
+  // the generator and the host event loop. The provider's first event that takes the turn writes W's receipt for E (a
+  // neutral event before it writes nothing): S expiring later gives nothing back. Without that event, E goes back once.
+  // B1 of 91e182e (Sonnet) and the order B residual of 91e182e (Codex): the same when W runs as one turn with another
+  // message of the same person and chat. `folded`: a newer X carries the turn and W is a part. `reversed`: X came first
+  // and W carries it. `twoReleased`: W1 (owing E) and W2 (owing E2) both leave the pause and share one turn. Each input is
+  // listed under its own delivery ID with its own restarts: no receipt goes to X or to the other input's restart.
+  const orderBCases = [
+    ["alone", "a released input the provider took keeps its restart's report from a later sibling expiry"],
+    [
+      "folded",
+      "a released input folded under a newer carrier keeps its restart's report once the provider took the turn",
+    ],
+    ["reversed", "a released carrier keeps its restart's report and a fresh part takes none"],
+    ["twoReleased", "two released inputs in one turn each keep their own restart's report"],
+  ] as const;
+  for (const [shape, name] of orderBCases)
+    for (const provider of ["acknowledged", "unacknowledged"] as const) {
+      it(`${name} — ${provider}`, async () => {
+        const { recoveryTarget } = await import("./message-types.js");
+        const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+        const K = SESSION_KEY;
+        const P = "agent:main:relay-sender";
+        getOrCreateSession(K, "main", stateDir!, { name: "main" });
+        getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+        const E = "taken-epoch";
+        const E2 = "taken-epoch-2";
+        const epochs = shape === "twoReleased" ? [E, E2] : [E];
+        for (const [index, epoch] of epochs.entries())
+          recordSessionEvent({
+            sessionKey: K,
+            sessionName: "main",
+            agentId: "main",
+            eventType: "background_task.lost",
+            eventGroup: "session",
+            timestamp: Date.now(),
+            payloadJson: { taskId: `lost-taken-${index + 1}`, restartEpoch: epoch, reason: "reported_by_restart_turn" },
+          });
+        const deadline = Date.now() + 60_000;
+        let now = deadline - 10_000;
+        const reports: unknown[] = [];
+        const dispatcher = dispatcherForRecovery({
+          now: () => now,
+          getConfigModel: () => "sonnet",
+          // The host records the replay fence of a text event; this fixture keeps no attempt store.
+          crashRecovery: { acceptingDeliveries: true, markTurnAttemptSafety: () => undefined } as never,
+          publishBackgroundWake: async (_name, data) => {
+            reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+          },
+        });
+        const record = (pendingId: string, due: number, restartEpochs: string[]) => ({
+          agentId: "main",
+          queuedAt: due - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: due,
+          pendingId,
+          restartEpochs,
+        });
+        const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
+        const held = (text: string) => (shape === "alone" ? { prompt: text, source: SOURCE } : steeringPrompt(text));
+        expect(holdPausedInput(K, { ...held("W"), _workOriginal: record("wait-w", deadline, [E]) })).toBeTrue();
+        if (shape === "twoReleased")
+          expect(holdPausedInput(K, { ...held("V"), _workOriginal: record("wait-v", deadline, [E2]) })).toBeTrue();
+        expect(
+          holdPausedInput(K, {
+            prompt: "S",
+            source: { ...SOURCE, chatId: "C0RELAY" },
+            _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+            _workOriginal: record("wait-s", deadline + 600_000, epochs),
+          }),
+        ).toBeTrue();
+        const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+        applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
+        const drain = async () => {
+          const released: RuntimeLaunchPrompt[] = [];
+          await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+            released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+          });
+          return released;
+        };
+        const delivered = (epoch: string, pendingId: string | undefined) =>
+          !!pendingId && restartLedgerDelivered({ sessionKey: K, restartEpoch: epoch, pendingId });
+        // What the turn's inputs and the ledger show around the provider's events.
+        const seen: { ids?: Record<string, string>; afterNeutral?: boolean[]; afterTaken?: boolean[] } = {};
+        const ready = Promise.withResolvers<void>();
+        const loop = spyOn(hostLoop, "runRuntimeEventLoop");
+        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+        spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+          const session = options.streamingSession;
+          const input = createRuntimeMessageGenerator({
+            sessionName: options.sessionName,
+            session,
+            stashedMessages: options.stashedMessages,
+            beforeStashPull: options.beforeStashPull,
+            traceTurnStart: async () => ({
+              turnId: "taken",
+              startedAt: Date.now(),
+              crashRecoveryAttemptId: "attempt",
+              userPromptSha256: "user",
+              systemPromptSha256: "system",
+              requestBlobSha256: "blob",
+            }),
+          });
+          const receipts = () => {
+            const ids = seen.ids!;
+            return [
+              delivered(E, ids.W),
+              delivered(E2, ids.V),
+              delivered(E, ids.X),
+              delivered(E2, ids.W),
+              delivered(E, ids.V),
+            ];
+          };
+          spyOn(options.runtimeProvider, "startSession").mockReturnValue({
+            provider: "claude",
+            interrupt: async () => {},
+            events: (async function* () {
+              await ready.promise;
+              await input.next();
+              // The turn's atoms as the generator handed them over: a carrier and its folded parts.
+              const ids: Record<string, string> = {};
+              for (const atom of session.currentTurnActiveAtoms ?? [])
+                for (const part of [atom, ...(atom.foldedFrom ?? [])]) {
+                  const text = part.message.content.trim().split("\n").at(-1)!;
+                  if (part.pendingId && ["W", "V", "X"].includes(text)) ids[text] = part.pendingId;
+                }
+              seen.ids = ids;
+              // A status event: the provider has not taken the turn yet.
+              yield { type: "provider.raw", rawEvent: { type: "system", subtype: "init" } } as const;
+              seen.afterNeutral = receipts();
+              if (provider === "acknowledged") {
+                yield { type: "text.delta", text: "on it" } as const;
+                seen.afterTaken = receipts();
+              }
+              session.done = true;
+            })(),
+          });
+          return { runtimeRequest: {}, toolContext: {} } as never;
+        });
+        try {
+          const first = await drain();
+          expect(first.map((p) => p.prompt)).toEqual(shape === "twoReleased" ? ["W", "V"] : ["W"]);
+          const X = steeringPrompt("X");
+          const order = shape === "folded" ? [first[0]!, X] : shape === "reversed" ? [X, first[0]!] : first;
+          for (const prompt of order) await dispatcher.handlePromptImmediate("main", prompt);
+          ready.resolve();
+          expect(loop).toHaveBeenCalledTimes(1);
+          await loop.mock.results[0]!.value;
+          // One turn carries every input of the shape.
+          const expectedIds = shape === "alone" ? ["W"] : shape === "twoReleased" ? ["V", "W"] : ["W", "X"];
+          expect(Object.keys(seen.ids!).sort()).toEqual(expectedIds);
+          // [W for E, V for E2, X for E, W for E2, V for E]: a neutral event writes nothing; the event that takes the
+          // turn writes each released input's own restart and nothing else.
+          expect(seen.afterNeutral).toEqual([false, false, false, false, false]);
+          if (provider === "acknowledged")
+            expect(seen.afterTaken).toEqual([true, shape === "twoReleased", false, false, false]);
+          // P resumes after S's deadline: S expires at its release, twice.
+          applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
+          const second = await drain();
+          expect(second.map((p) => p.prompt)).toEqual(["S"]);
+          now = deadline + 600_000;
+          expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(dispatcher.settleReleasedWait("main", second[0]!, K)).toBeTrue();
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          const lostTasks = epochs.map((_epoch, index) => [`lost-taken-${index + 1}`]);
+          expect(reports).toEqual(provider === "acknowledged" ? [] : lostTasks);
+        } finally {
+          dispatcher.shutdownAll();
+        }
+      });
+    }
+
+  // CDX-B26.3 of 0f649a8 (Codex), order A: W waits for a credential in K's stash and is persisted by E2's stop; S, from
+  // P, is released into the new process and waits for a credential there too, so it is neither in E2's queue nor in
+  // the pause. E2's boot drops W past its deadline: E's attribution stays while S, in memory, still owes it, and goes
+  // back once when S expires. Without S in memory (the control), the boot gives E back to native recovery.
+  for (const sibling of ["in memory", "gone"] as const) {
+    it(`a boot keeps an earlier restart's report a released input in memory still owes — ${sibling}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+      const credential = exhaustedClaudeCredential();
+      const K = SESSION_KEY;
+      const P = "agent:main:relay-sender";
+      getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "memory-epoch";
+      recordSessionEvent({
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-memory", restartEpoch: E, reason: "reported_by_restart_turn" },
+      });
+      const attributed = () =>
+        getDb()
+          .query(
+            `SELECT count(*) AS n FROM session_events WHERE session_key=? AND event_type='background_task.lost'
+              AND json_extract(payload_json,'$.restartEpoch')=? AND json_extract(payload_json,'$.reason')='reported_by_restart_turn'`,
+          )
+          .get(K, E) as { n: number };
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 10_000;
+      const reports: unknown[] = [];
+      const options = {
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        runtimeCredentialRecheckMs: 3_600_000,
+        publishBackgroundWake: async (_name: string, data: RuntimeLaunchPrompt) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      };
+      const record = (pendingId: string, due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: [E],
+      });
+      const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
+      expect(holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline) })).toBeTrue();
+      expect(
+        holdPausedInput(K, {
+          prompt: "S",
+          source: { ...SOURCE, chatId: "C0RELAY" },
+          _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+          _workOriginal: record("wait-s", deadline + 600_000),
+        }),
+      ).toBeTrue();
+      const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+      applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
+      const drain = async () => {
+        const released: RuntimeLaunchPrompt[] = [];
+        await drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } });
+        });
+        return released;
+      };
+      const before = dispatcherForRecovery(options as never);
+      const after = dispatcherForRecovery(options as never);
+      try {
+        // W leaves the pause, finds no credential and waits in K's stash; E2's stop persists it.
+        const first = await drain();
+        expect(first.map((p) => p.prompt)).toEqual(["W"]);
+        await before.handlePromptImmediate("main", first[0]!);
+        expect(before.stashedMessages.get("main")?.[0]?.credentialHeld).toBeTrue();
+        const e2 = { restartEpoch: "memory-e2", reason: "planned" };
+        dbUpsertDaemonRestartEpoch({ ...e2, createdAt: Date.now() });
+        before.recordDaemonRestartSnapshot({ ...e2, stoppedAt: now });
+        before.shutdownAll();
+        // In the new process, P resumes before the boot judges W: S leaves the pause and waits for a credential.
+        applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
+        const second = await drain();
+        expect(second.map((p) => p.prompt)).toEqual(["S"]);
+        if (sibling === "in memory") {
+          await after.handlePromptImmediate("main", second[0]!);
+          const waiting = after.stashedMessages.get("main") ?? [];
+          expect(waiting).toHaveLength(1);
+          expect(waiting[0]!.credentialHeld).toBeTrue();
+        }
+        // E2's boot, past W's deadline.
+        now = deadline + 1;
+        await deliverDaemonRestartSessionEvent(
+          {
+            sessionName: "main",
+            sessionKey: K,
+            kind: "active",
+            restartEpoch: e2.restartEpoch,
+            reason: "planned",
+            snapshot: dbGetDaemonRestartSessionSnapshot(e2.restartEpoch, K)!,
+          },
+          {
+            hasDelivery: dbHasDaemonRestartResumeDelivery,
+            markDelivered: dbMarkDaemonRestartResumeDelivered,
+            isTerminalTaskSession: () => false,
+            resolveSource: () => undefined,
+            publish: async () => {},
+            now: () => now,
+            liveRestartEpochsOwed: (key) => after.restartEpochsOwedInMemory(key),
+          },
+        );
+        if (sibling === "gone") {
+          // Nothing owes E any more: the boot gives its report back to native recovery.
+          expect(attributed().n).toBe(0);
+          return;
+        }
+        expect(attributed().n).toBe(1);
+        // S expires in the new process: E's report goes back once.
+        now = deadline + 600_000;
+        await after.credentialWaiter.check("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await after.credentialWaiter.check("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(reports).toEqual([["lost-memory"]]);
+      } finally {
+        before.shutdownAll();
+        after.shutdownAll();
+        resetRuntimeCredentialHealth(credential);
+      }
+    });
+  }
+
+  // N1 of 76d6111 (Sonnet): the dispatcher's give-back counts a released input this process is still handing over from
+  // the pause, as the boot does. `sibling`: W waits in the stash for a credential while S, which owes the same restart,
+  // is claimed and held in its handover; W expires on the dispatcher's timer and nothing goes back. `self`: S itself is
+  // settled while it is handed over, and its restart goes back once. `none` is the control: W expires with nothing in
+  // flight and its restart goes back once.
+  for (const variant of ["sibling", "self", "none"] as const) {
+    it(`a released input in its handover keeps a sibling's restart report on the dispatcher's give-back — ${variant}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+      const credential = exhaustedClaudeCredential();
+      const K = SESSION_KEY;
+      getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      const E = "flight-epoch";
+      recordSessionEvent({
+        sessionKey: K,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-flight", restartEpoch: E, reason: "reported_by_restart_turn" },
+      });
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 10_000;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        runtimeCredentialRecheckMs: 3_600_000,
+        publishBackgroundWake: async (_name: string, data: RuntimeLaunchPrompt) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      } as never);
+      const record = (pendingId: string, due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: [E],
+      });
+      const pause = applyWorkControl(K, "owner", "hold-k", "!pause");
+      if (variant !== "self")
+        expect(
+          holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline) }),
+        ).toBeTrue();
+      if (variant !== "none")
+        expect(
+          holdPausedInput(K, {
+            prompt: "S",
+            source: { ...SOURCE, chatId: "C0FLIGHT" },
+            _workOriginal: record("wait-s", deadline + 600_000),
+          }),
+        ).toBeTrue();
+      applyWorkControl(K, "owner", "resume-k", `!resume ${pause.id}`);
+      const gate = Promise.withResolvers<void>();
+      const handing = Promise.withResolvers<RuntimeLaunchPrompt>();
+      const draining = drainReleasedWork(async (_name, prompt, _admitted, key, createdAt) => {
+        const bound = { ...prompt, [recoveryTarget]: { sessionKey: key, createdAt } } as RuntimeLaunchPrompt;
+        if (prompt.prompt === "W") {
+          // W finds no credential and waits in the stash.
+          await dispatcher.handlePromptImmediate("main", bound);
+          if (variant === "none") handing.resolve(bound);
+          return;
+        }
+        // S is claimed and held in its handover (its start waits for admission).
+        handing.resolve(bound);
+        await gate.promise;
+      });
+      try {
+        const s = await handing.promise;
+        if (variant === "self") {
+          // S itself is due during its handover: settled, and its restart goes back once.
+          now = deadline + 600_000;
+          expect(dispatcher.settleReleasedWait("main", s, K)).toBeTrue();
+        } else {
+          expect(dispatcher.stashedMessages.get("main")?.[0]?.credentialHeld).toBeTrue();
+          // W expires on the dispatcher's own timer.
+          now = deadline + 1;
+          await dispatcher.credentialWaiter.check("main");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(reports).toEqual(variant === "sibling" ? [] : [["lost-flight"]]);
+      } finally {
+        gate.resolve();
+        await draining;
+        dispatcher.shutdownAll();
+        resetRuntimeCredentialHealth(credential);
+      }
+    });
+  }
+
+  // B1 of 76d6111 (Sonnet) = CDX-B26.3 of 76d6111 (Codex): a released wait deferred behind a task, whose deadline passes
+  // while its own start is prepared, is settled by the deferred queue's catch. The restart it owes goes back exactly once
+  // over two passes: the start being settled never owes its own restarts, on either of the queue's two decisions. The
+  // valid input deferred behind it starts. `beforeRelease` is due before any start (the first decision). `siblingOwes`
+  // and `receipt` are controls that give nothing back: another paused input still owes the restart, or the provider
+  // took one of its inputs. N2 of 76d6111 (Sonnet): `settleThrows` makes the first settling throw, and the queue keeps
+  // its head and its suffix for the next release.
+  // N2 of 24b49b2 (Sonnet): `pauseReadThrows` makes the pause read that decides whether to settle throw once; the queue
+  // keeps its head and its suffix, and the next release settles the start once.
+  for (const at of [
+    "duringStart",
+    "beforeRelease",
+    "settleThrows",
+    "pauseReadThrows",
+    "siblingOwes",
+    "receipt",
+  ] as const) {
+    it(`a released wait settled by the deferred queue gives back the restart it owes — ${at}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { RecoveryTargetChanged } = await import("./start-admission.js");
+      const { holdPausedInput } = await import("./work-pause.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const P = "agent:main:relay-sender";
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "settled-epoch";
+      recordSessionEvent({
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-settled", restartEpoch: E, reason: "reported_by_restart_turn" },
+      });
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 1;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const record = (pendingId: string, due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: [E],
+      });
+      if (at === "siblingOwes") {
+        // Another input of the session, relayed from P, still waits behind P's pause and owes E.
+        const pauseK = applyWorkControl(SESSION_KEY, "owner", "hold-k", "!pause");
+        expect(
+          holdPausedInput(SESSION_KEY, {
+            prompt: "sibling",
+            source: { ...SOURCE, chatId: "C0RELAY" },
+            _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+            _workOriginal: record("wait-sibling", deadline + 600_000),
+          }),
+        ).toBeTrue();
+        applyWorkControl(P, "owner", "hold-p", "!pause");
+        applyWorkControl(SESSION_KEY, "owner", "resume-k", `!resume ${pauseK.id}`);
+      }
+      // The provider took another input of E: its turn ran and delivered the report.
+      if (at === "receipt")
+        commitRestartLedgerReceipts([{ sessionKey: SESSION_KEY, restartEpoch: E, pendingId: "other-input" }]);
+      const released = {
+        prompt: "released-behind-task",
+        source: SOURCE,
+        deliveryBarrier: "after_task" as const,
+        _workOriginal: record("wait-settled", deadline),
+        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt, agentId: "main" },
+      } as RuntimeLaunchPrompt;
+      const valid = { prompt: "valid-behind-task", source: SOURCE, deliveryBarrier: "after_task" as const };
+      const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+      const blocker = dbCreateTask({ title: "Blocker", instructions: "Finish" }).task;
+      dbDispatchTask(blocker.id, assignment);
+      const deferStart = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      await dispatcher.handlePrompt("main", released);
+      await dispatcher.handlePrompt("main", valid);
+      expect(deferStart).not.toHaveBeenCalled();
+      const queuedTexts = () =>
+        (dispatcher.deferredAfterTaskStarts.get("main") ?? []).map((start) => start.prompt.prompt.split("\n").at(-1));
+      expect(queuedTexts()).toEqual(["released-behind-task", "valid-behind-task"]);
+      expect(dispatcher.deferredAfterTaskStarts.get("main")?.[0]?.restartMessages).toBeUndefined();
+      deferStart.mockRestore();
+      dbCompleteTask(blocker.id, { ...assignment, message: "done" });
+      // Already due when the task ends: settled before any start.
+      if (at === "beforeRelease" || at === "settleThrows" || at === "pauseReadThrows") now = deadline + 1;
+      const attempts: string[] = [];
+      const started: string[] = [];
+      spyOn(dispatcher, "startStreamingSession").mockImplementation(async (_name, prompt) => {
+        const text = prompt.prompt.split("\n").at(-1) ?? "";
+        if (text === "valid-behind-task") {
+          started.push(text);
+          return;
+        }
+        attempts.push(text);
+        // The deadline passes while the start is prepared: the start refuses before any delivery.
+        now = deadline;
+        throw new RecoveryTargetChanged();
+      });
+      try {
+        if (at === "settleThrows") {
+          const settle = spyOn(dispatcher, "settleReleasedWait").mockImplementationOnce(() => {
+            throw new Error("settling refused");
+          });
+          await expect(dispatcher.startDeferredAfterTaskSessionIfDeliverable("main")).rejects.toThrow(
+            "settling refused",
+          );
+          // The head and the suffix are kept for the next release.
+          expect(queuedTexts()).toEqual(["released-behind-task", "valid-behind-task"]);
+          settle.mockRestore();
+        }
+        if (at === "pauseReadThrows") {
+          const read = spyOn(workPauseModule, "isWorkPaused").mockImplementationOnce(() => {
+            throw new Error("pause read refused");
+          });
+          await expect(dispatcher.startDeferredAfterTaskSessionIfDeliverable("main")).rejects.toThrow(
+            "pause read refused",
+          );
+          // The head and the suffix are kept for the next release.
+          expect(queuedTexts()).toEqual(["released-behind-task", "valid-behind-task"]);
+          read.mockRestore();
+        }
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        // Prepared once only when it was still valid at the task's end; never delivered.
+        expect(attempts).toEqual(
+          at === "beforeRelease" || at === "settleThrows" || at === "pauseReadThrows" ? [] : ["released-behind-task"],
+        );
+        expect(started).toEqual(["valid-behind-task"]);
+        expect(dispatcher.deferredAfterTaskStarts.has("main")).toBe(false);
+        expect(responses.filter((r) => r._emitId === "credential-expired:wait-settled")).toHaveLength(1);
+        expect(reports).toEqual(at === "siblingOwes" || at === "receipt" ? [] : [["lost-settled"]]);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // B1 / CDX-B26.3 of 24b49b2 (Codex): the wait is still valid at the deferred start's last check (D−1) and becomes due
+  // before the generator's first pull, inside the start, while the start is still at the head of the deferred queue.
+  // The first pull settles it (never delivered, its origin told once), the start returns normally, and the restart it
+  // owes goes back exactly once over two passes; the valid input behind it starts. The controls give nothing back:
+  // another paused input still owes the restart (`siblingOwesAtFirstPull`), or the provider took another of its
+  // inputs (`receiptAtFirstPull`). Every step is the dispatcher's own: its deferred queue, the launcher, the generator's first
+  // pull and the host event loop, with a simulated provider.
+  for (const at of ["atFirstPull", "siblingOwesAtFirstPull", "receiptAtFirstPull"] as const) {
+    it(`a released wait due at its deferred start's first pull gives back the restart it owes — ${at}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput } = await import("./work-pause.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const P = "agent:main:relay-sender";
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "first-pull-epoch";
+      recordSessionEvent({
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-first-pull", restartEpoch: E, reason: "reported_by_restart_turn" },
+      });
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 1;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const record = (pendingId: string, due: number) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs: [E],
+      });
+      if (at === "siblingOwesAtFirstPull") {
+        const pauseK = applyWorkControl(SESSION_KEY, "owner", "hold-k", "!pause");
+        expect(
+          holdPausedInput(SESSION_KEY, {
+            prompt: "sibling",
+            source: { ...SOURCE, chatId: "C0RELAY" },
+            _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+            _workOriginal: record("wait-sibling", deadline + 600_000),
+          }),
+        ).toBeTrue();
+        applyWorkControl(P, "owner", "hold-p", "!pause");
+        applyWorkControl(SESSION_KEY, "owner", "resume-k", `!resume ${pauseK.id}`);
+      }
+      if (at === "receiptAtFirstPull")
+        commitRestartLedgerReceipts([{ sessionKey: SESSION_KEY, restartEpoch: E, pendingId: "other-input" }]);
+      const released = {
+        prompt: "released-behind-task",
+        source: SOURCE,
+        deliveryBarrier: "after_task" as const,
+        _workOriginal: record("wait-first-pull", deadline),
+        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt, agentId: "main" },
+      } as RuntimeLaunchPrompt;
+      const valid = { prompt: "valid-behind-task", source: SOURCE, deliveryBarrier: "after_task" as const };
+      const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+      const blocker = dbCreateTask({ title: "Blocker", instructions: "Finish" }).task;
+      dbDispatchTask(blocker.id, assignment);
+      const deferStart = spyOn(dispatcher, "startStreamingSession").mockResolvedValue();
+      await dispatcher.handlePrompt("main", released);
+      await dispatcher.handlePrompt("main", valid);
+      expect(deferStart).not.toHaveBeenCalled();
+      const queuedTexts = () =>
+        (dispatcher.deferredAfterTaskStarts.get("main") ?? []).map((start) => start.prompt.prompt.split("\n").at(-1));
+      expect(queuedTexts()).toEqual(["released-behind-task", "valid-behind-task"]);
+      deferStart.mockRestore();
+      // U ends while the wait is still valid (D−1).
+      dbCompleteTask(blocker.id, { ...assignment, message: "done" });
+      const delivered: string[] = [];
+      const loop = spyOn(hostLoop, "runRuntimeEventLoop");
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+        const session = options.streamingSession;
+        const input = createRuntimeMessageGenerator({
+          sessionName: options.sessionName,
+          session,
+          stashedMessages: options.stashedMessages,
+          beforeStashPull: options.beforeStashPull,
+          judgeFirstPull: options.judgeFirstPull,
+          traceTurnStart: async () => ({
+            turnId: "first-pull",
+            startedAt: Date.now(),
+            crashRecoveryAttemptId: "attempt",
+            userPromptSha256: "user",
+            systemPromptSha256: "system",
+            requestBlobSha256: "blob",
+          }),
+        });
+        spyOn(options.runtimeProvider, "startSession").mockReturnValue({
+          provider: "claude",
+          interrupt: async () => {},
+          events: (async function* () {
+            // The start passed its last check at D−1; the deadline arrives before the first pull.
+            now = deadline;
+            const pulled = input.next();
+            const first = await Promise.race([
+              pulled,
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 50)),
+            ]);
+            if (first && !first.done)
+              delivered.push(
+                ...(session.currentTurnActiveAtoms ?? []).map((a) => a.message.content.split("\n").at(-1)!),
+              );
+            session.done = true;
+            session.pushMessage?.(null);
+            if (!first) await pulled;
+          })(),
+        });
+        return { runtimeRequest: {}, toolContext: {} } as never;
+      });
+      try {
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+        for (const result of loop.mock.results) await result.value;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await dispatcher.startDeferredAfterTaskSessionIfDeliverable("main");
+        for (const result of loop.mock.results) await result.value;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        // The due wait never reached a turn; the valid input did.
+        expect(delivered).toEqual(["valid-behind-task"]);
+        expect(dispatcher.deferredAfterTaskStarts.has("main")).toBe(false);
+        expect(responses.filter((r) => r._emitId === "credential-expired:wait-first-pull")).toHaveLength(1);
+        expect(reports).toEqual(at === "atFirstPull" ? [["lost-first-pull"]] : []);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // CDX-B26.3 of 91e182e (Codex), order A with a task: S leaves P's pause while a task U of K is active, so its start is
+  // deferred behind U and kept as its prompt alone (no restored atoms). W, persisted by E2's stop, expires at E2's boot:
+  // E's attribution stays while the deferred S owes it, and goes back once when U ends after S's deadline. The
+  // dispatcher reads the same list: W expiring on its own timer while S is deferred keeps E too (`timer`). Controls: a
+  // deferred start bound to another session or generation owes nothing, and a restart only W owed goes back.
+  for (const variant of ["boot", "timer", "otherKey", "otherGeneration", "exclusiveToW"] as const) {
+    it(`a released input deferred behind a task keeps an earlier restart's report — ${variant}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, drainReleasedWork } = await import("./work-pause.js");
+      const credential = exhaustedClaudeCredential();
+      const K = SESSION_KEY;
+      const P = "agent:main:relay-sender";
+      const { createdAt } = getOrCreateSession(K, "main", stateDir!, { name: "main" });
+      getOrCreateSession(P, "main", stateDir!, { name: "relay-sender" });
+      const E = "deferred-epoch";
+      const EW = "w-only-epoch";
+      const lost = (taskId: string, restartEpoch: string) =>
+        recordSessionEvent({
+          sessionKey: K,
+          sessionName: "main",
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId, restartEpoch, reason: "reported_by_restart_turn" },
+        });
+      lost("lost-deferred", E);
+      if (variant === "exclusiveToW") lost("lost-w-only", EW);
+      const attributed = (epoch: string) =>
+        (
+          getDb()
+            .query(
+              `SELECT count(*) AS n FROM session_events WHERE session_key=? AND event_type='background_task.lost'
+              AND json_extract(payload_json,'$.restartEpoch')=? AND json_extract(payload_json,'$.reason')='reported_by_restart_turn'`,
+            )
+            .get(K, epoch) as { n: number }
+        ).n;
+      const deadline = Date.now() + 60_000;
+      let now = deadline - 10_000;
+      const reports: unknown[] = [];
+      const options = {
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        runtimeCredentialRecheckMs: 3_600_000,
+        publishBackgroundWake: async (_name: string, data: RuntimeLaunchPrompt) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      };
+      const record = (pendingId: string, due: number, restartEpochs: string[]) => ({
+        agentId: "main",
+        queuedAt: due - RETAINED_REQUEST_TTL_MS,
+        credentialDeadline: due,
+        pendingId,
+        restartEpochs,
+      });
+      const pauseK = applyWorkControl(K, "owner", "hold-k", "!pause");
+      const wEpochs = variant === "exclusiveToW" ? [E, EW] : [E];
+      expect(
+        holdPausedInput(K, { prompt: "W", source: SOURCE, _workOriginal: record("wait-w", deadline, wEpochs) }),
+      ).toBeTrue();
+      expect(
+        holdPausedInput(K, {
+          prompt: "S",
+          source: { ...SOURCE, chatId: "C0RELAY" },
+          deliveryBarrier: "after_task",
+          _turnOrigin: { producer: "session-relay", action: "execute", session: { key: P } } as never,
+          _workOriginal: record("wait-s", deadline + 600_000, [E]),
+        }),
+      ).toBeTrue();
+      const pauseP = applyWorkControl(P, "owner", "hold-p", "!pause");
+      applyWorkControl(K, "owner", "resume-k", `!resume ${pauseK.id}`);
+      const drain = async () => {
+        const released: RuntimeLaunchPrompt[] = [];
+        await drainReleasedWork(async (_name, prompt, _admitted, key, generation) => {
+          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt: generation } });
+        });
+        return released;
+      };
+      const before = dispatcherForRecovery(options as never);
+      const after = dispatcherForRecovery(options as never);
+      const assignment = { sessionName: "main", agentId: "main", assignedBy: "test" };
+      const U = dbCreateTask({ title: "U", instructions: "Finish" }).task;
+      try {
+        // W leaves the pause, finds no credential and waits in a stash.
+        const first = await drain();
+        expect(first.map((p) => p.prompt)).toEqual(["W"]);
+        const holder = variant === "timer" ? after : before;
+        await holder.handlePromptImmediate("main", first[0]!);
+        expect(holder.stashedMessages.get("main")?.[0]?.credentialHeld).toBeTrue();
+        const e2 = { restartEpoch: "deferred-e2", reason: "planned" };
+        if (variant !== "timer") {
+          // E2's stop persists W.
+          dbUpsertDaemonRestartEpoch({ ...e2, createdAt: Date.now() });
+          before.recordDaemonRestartSnapshot({ ...e2, stoppedAt: now });
+          before.shutdownAll();
+        }
+        // U is assigned to K, then P resumes: S's start is deferred behind U as its prompt alone.
+        dbDispatchTask(U.id, assignment);
+        applyWorkControl(P, "owner", "resume-p", `!resume ${pauseP.id}`);
+        const second = await drain();
+        expect(second.map((p) => p.prompt)).toEqual(["S"]);
+        const deferStart = spyOn(after, "startStreamingSession").mockResolvedValue();
+        await after.handlePrompt("main", second[0]!);
+        expect(deferStart).not.toHaveBeenCalled();
+        deferStart.mockRestore();
+        const deferred = after.deferredAfterTaskStarts.get("main") ?? [];
+        expect(deferred.map((start) => [start.prompt.prompt.split("\n").at(-1), start.restartMessages])).toEqual([
+          ["S", undefined],
+        ]);
+        // Controls: the same deferred prompt bound to another session or another generation of this one.
+        if (variant === "otherKey")
+          Object.assign(deferred[0]!.prompt, { [recoveryTarget]: { sessionKey: P, createdAt } });
+        if (variant === "otherGeneration")
+          Object.assign(deferred[0]!.prompt, { [recoveryTarget]: { sessionKey: K, createdAt: createdAt - 1 } });
+        now = deadline + 1;
+        if (variant === "timer") {
+          // W expires on the dispatcher's own timer.
+          await after.credentialWaiter.check("main");
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(reports).toEqual([]);
+        } else {
+          // E2's boot, past W's deadline.
+          await deliverDaemonRestartSessionEvent(
+            {
+              sessionName: "main",
+              sessionKey: K,
+              kind: "active",
+              restartEpoch: e2.restartEpoch,
+              reason: "planned",
+              snapshot: dbGetDaemonRestartSessionSnapshot(e2.restartEpoch, K)!,
+            },
+            {
+              hasDelivery: dbHasDaemonRestartResumeDelivery,
+              markDelivered: dbMarkDaemonRestartResumeDelivered,
+              isTerminalTaskSession: () => false,
+              resolveSource: () => undefined,
+              publish: async () => {},
+              now: () => now,
+              liveRestartEpochsOwed: (key) => after.restartEpochsOwedInMemory(key),
+            },
+          );
+        }
+        if (variant === "otherKey" || variant === "otherGeneration") {
+          // A start bound elsewhere owes nothing here: the boot gives E back to native recovery.
+          expect(attributed(E)).toBe(0);
+          return;
+        }
+        expect(attributed(E)).toBe(1);
+        // A restart only W owed goes back.
+        if (variant === "exclusiveToW") expect(attributed(EW)).toBe(0);
+        // U ends after S's deadline: the deferred queue settles S, and E's report goes back once over two passes.
+        dbCompleteTask(U.id, { ...assignment, message: "done" });
+        now = deadline + 600_000;
+        await after.startDeferredAfterTaskSessionIfDeliverable("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await after.startDeferredAfterTaskSessionIfDeliverable("main");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(after.deferredAfterTaskStarts.has("main")).toBe(false);
+        expect(reports).toEqual([["lost-deferred"]]);
+      } finally {
+        before.shutdownAll();
+        after.shutdownAll();
+        resetRuntimeCredentialHealth(credential);
+      }
+    });
+  }
+
+  // B25 of cddd9ab (Codex): E1's start is confirmed at C1, paused and released, so the launcher's atom carries C1.
+  // E2 stops the daemon before that start's first pull and persists the queue. If a pause takes E2's resume before E2
+  // confirms, the released wait has no confirmation of its own: C1 gives no grace. If E2 confirms at C2 first, the
+  // grace counts from C2. Every step runs through the persisted queue, the pause and the release.
+  for (const secondStart of ["unconfirmed", "confirmed"] as const) {
+    it(`a second restart never lends the first start's confirmation — ${secondStart}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedInput, holdPausedAtom, drainReleasedWork } = await import("./work-pause.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const deadline = Date.now() + 600_000;
+      const c1 = deadline - 120_000;
+      let now = deadline - 100_000;
+      const dispatcher = dispatcherForRecovery({ now: () => now, getConfigModel: () => "sonnet" });
+      const released1 = createQueuedRuntimeUserMessage({
+        prompt: "two-restarts",
+        source: SOURCE,
+        _agentId: "main",
+        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+        _workOriginal: {
+          agentId: "main",
+          queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: deadline,
+          pendingId: "wait-two-restarts",
+          credentialAdmittedAt: c1,
+        },
+      });
+      expect(released1.credentialAdmittedAt).toBe(c1);
+      const restart = { restartEpoch: `second-restart-${secondStart}`, reason: "planned" };
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      try {
+        dispatcher.stashedMessages.set("main", [released1]);
+        dbUpsertDaemonRestartEpoch({ ...restart, createdAt: Date.now() });
+        dispatcher.recordDaemonRestartSnapshot(restart);
+        const [persisted] = dbGetDaemonRestartPendingMessages(
+          restart.restartEpoch,
+          SESSION_KEY,
+        ) as RuntimeUserMessage[];
+        expect(persisted?.credentialAdmittedAt).toBeUndefined();
+        expect(persisted?.launchPrompt?._workOriginal?.credentialAdmittedAt).toBeUndefined();
+        dispatcher.stashedMessages.delete("main");
+        const resume = { restartEpoch: restart.restartEpoch, sessionKey: SESSION_KEY, reason: "planned" };
+        let c2: number | undefined;
+        if (secondStart === "unconfirmed") {
+          applyWorkControl(SESSION_KEY, "owner", "hold-e2", "!pause");
+          expect(
+            holdPausedInput(SESSION_KEY, {
+              prompt: "wake",
+              source: SOURCE,
+              _daemonRestartResume: resume,
+            } as RuntimeLaunchPrompt),
+          ).toBeTrue();
+        } else {
+          // E2 restores the queue and confirms its admission at C2, then a pause takes the atom.
+          c2 = deadline - 60_000;
+          now = c2;
+          await dispatcher.handlePromptImmediate("main", {
+            prompt: "wake",
+            _agentId: "main",
+            _daemonRestartResume: { ...resume, destinationAgentId: "main" },
+          });
+          const restored = [
+            ...(dispatcher.stashedMessages.get("main") ?? []),
+            ...(start.mock.calls[0]?.[0].restartMessages ?? []),
+          ].find((m) => m.message.content.includes("two-restarts"));
+          expect(restored?.credentialAdmittedAt).toBe(c2);
+          applyWorkControl(SESSION_KEY, "owner", "hold-after-e2", "!pause");
+          expect(holdPausedAtom(SESSION_KEY, restored!)).toBeTrue();
+          dispatcher.stashedMessages.delete("main");
+        }
+        const row = getDb()
+          .query("SELECT payload, pause_id FROM work_pause_inputs WHERE session_key=? AND state='waiting'")
+          .all(SESSION_KEY) as Array<{ payload: string; pause_id: string }>;
+        const record = row
+          .map((r) => JSON.parse(r.payload) as RuntimeLaunchPrompt)
+          .find((p) => (p._runtimePrompt ?? p.prompt).includes("two-restarts"));
+        expect(record?._workOriginal?.credentialDeadline).toBe(deadline);
+        expect(record?._workOriginal?.credentialAdmittedAt).toBe(c2);
+        applyWorkControl(SESSION_KEY, "owner", "release-e2", `!resume ${row[0]!.pause_id}`);
+        const released: RuntimeLaunchPrompt[] = [];
+        await drainReleasedWork(async (_name, prompt, _admitted, key, created) => {
+          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt: created } });
+        });
+        const released2 = released.find((p) => (p._runtimePrompt ?? p.prompt).includes("two-restarts"))!;
+        const due = (at: number) => {
+          now = at;
+          return dispatcher.releasedWaitDue("main", released2);
+        };
+        // The deadline itself: kept a millisecond before it.
+        expect(due(deadline - 1)).toBeFalse();
+        if (secondStart === "unconfirmed") {
+          // No confirmation of this start: due at the deadline, and C1's window gives nothing.
+          expect(due(deadline)).toBeTrue();
+          expect(due(c1 + 300_000)).toBeTrue();
+          expect(createQueuedRuntimeUserMessage(released2).credentialAdmittedAt).toBeUndefined();
+        } else {
+          // The grace counts from C2, through C2+300000 and not a millisecond after.
+          expect(due(c2! + 300_000)).toBeFalse();
+          expect(due(c2! + 300_001)).toBeTrue();
+          expect(createQueuedRuntimeUserMessage(released2).credentialAdmittedAt).toBe(c2);
+        }
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // N1 of 6f17a10 (Sonnet): E1 restores a held wait and confirms its start at C1, then a pause takes it before its first
+  // pull, so the pause record keeps C1. The daemon restarts (E2) while the pause stays, and the wait is released with no
+  // confirmation of E2's process. Without a restart the grace counts from C1, through C1+300000 and not a millisecond
+  // after; after the restart C1 gives no grace. Every step runs through the persisted queue, the pause and the release.
+  for (const releasedIn of ["the confirming process", "the process after a restart"] as const) {
+    it(`a paused record keeps its start confirmation only in ${releasedIn}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { holdPausedAtom, drainReleasedWork, startNewDaemonProcessForWorkPauseTests } = await import(
+        "./work-pause.js"
+      );
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const deadline = Date.now() + 600_000;
+      const c1 = deadline - 60_000;
+      let now = deadline - 100_000;
+      const dispatcher = dispatcherForRecovery({ now: () => now, getConfigModel: () => "sonnet" });
+      const waiting = createQueuedRuntimeUserMessage({
+        prompt: "paused-across-restart",
+        source: SOURCE,
+        _agentId: "main",
+        [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+        _workOriginal: {
+          agentId: "main",
+          queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: deadline,
+          pendingId: "wait-paused-across-restart",
+        },
+      });
+      expect(waiting.credentialAdmittedAt).toBeUndefined();
+      const e1 = { restartEpoch: "paused-across-e1", reason: "planned" };
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      try {
+        dispatcher.stashedMessages.set("main", [waiting]);
+        dbUpsertDaemonRestartEpoch({ ...e1, createdAt: Date.now() });
+        dispatcher.recordDaemonRestartSnapshot(e1);
+        dispatcher.stashedMessages.delete("main");
+        // E1 restores the queue and confirms its admission at C1; a pause then takes the atom before its first pull.
+        now = c1;
+        await dispatcher.handlePromptImmediate("main", {
+          prompt: "wake",
+          _agentId: "main",
+          _daemonRestartResume: {
+            restartEpoch: e1.restartEpoch,
+            sessionKey: SESSION_KEY,
+            destinationAgentId: "main",
+          },
+        });
+        const restored = [
+          ...(dispatcher.stashedMessages.get("main") ?? []),
+          ...(start.mock.calls[0]?.[0].restartMessages ?? []),
+        ].find((m) => m.message.content.includes("paused-across-restart"));
+        expect(restored?.credentialAdmittedAt).toBe(c1);
+        applyWorkControl(SESSION_KEY, "owner", "hold-after-e1", "!pause");
+        expect(holdPausedAtom(SESSION_KEY, restored!)).toBeTrue();
+        dispatcher.stashedMessages.delete("main");
+        const rows = getDb()
+          .query("SELECT payload, pause_id FROM work_pause_inputs WHERE session_key=? AND state='waiting'")
+          .all(SESSION_KEY) as Array<{ payload: string; pause_id: string }>;
+        const record = rows
+          .map((r) => JSON.parse(r.payload) as RuntimeLaunchPrompt)
+          .find((p) => (p._runtimePrompt ?? p.prompt).includes("paused-across-restart"));
+        expect(record?._workOriginal?.credentialAdmittedAt).toBe(c1);
+        if (releasedIn === "the process after a restart") {
+          // E2 stops the daemon while the pause stays: the record is not in the queue it persists.
+          const e2 = { restartEpoch: "paused-across-e2", reason: "planned" };
+          dbUpsertDaemonRestartEpoch({ ...e2, createdAt: Date.now() });
+          dispatcher.recordDaemonRestartSnapshot(e2);
+          expect(dbGetDaemonRestartPendingMessages(e2.restartEpoch, SESSION_KEY)).toEqual([]);
+          startNewDaemonProcessForWorkPauseTests();
+        }
+        applyWorkControl(SESSION_KEY, "owner", "release-paused-across", `!resume ${rows[0]!.pause_id}`);
+        const released: RuntimeLaunchPrompt[] = [];
+        await drainReleasedWork(async (_name, prompt, _admitted, key, created) => {
+          released.push({ ...prompt, [recoveryTarget]: { sessionKey: key, createdAt: created } });
+        });
+        const releasedWait = released.find((p) => (p._runtimePrompt ?? p.prompt).includes("paused-across-restart"))!;
+        const due = (at: number) => {
+          now = at;
+          return dispatcher.releasedWaitDue("main", releasedWait);
+        };
+        expect(due(deadline - 1)).toBeFalse();
+        if (releasedIn === "the confirming process") {
+          expect(due(c1 + 300_000)).toBeFalse();
+          expect(due(c1 + 300_001)).toBeTrue();
+          expect(createQueuedRuntimeUserMessage(releasedWait).credentialAdmittedAt).toBe(c1);
+        } else {
+          expect(due(deadline)).toBeTrue();
+          expect(due(c1 + 300_000)).toBeTrue();
+          expect(createQueuedRuntimeUserMessage(releasedWait).credentialAdmittedAt).toBeUndefined();
+        }
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // B25 of c4f0ee1 (Codex): a new credential wait clears the start's confirmation, also from the pause record its atom
+  // carries, so neither the waiting atom nor one rebuilt from its prompt keeps an earlier grace.
+  it("a new credential wait clears the confirmation the released prompt carried", async () => {
+    const deadline = Date.now() + 60_000;
+    const atom = createQueuedRuntimeUserMessage({
+      prompt: "released-then-waits",
+      source: SOURCE,
+      _workOriginal: { agentId: "main", credentialDeadline: deadline, credentialAdmittedAt: deadline - 1 },
+    });
+    expect(atom.credentialAdmittedAt).toBe(deadline - 1);
+    const stashedMessages = new Map<string, RuntimeUserMessage[]>();
+    launcher.holdStartForRuntimeCredential(
+      {
+        sessionName: "main",
+        prompt: atom.launchPrompt!,
+        stashedMessages,
+        holdForRuntimeCredential: () => {},
+      },
+      [atom],
+      { runtimeProvider: "claude", model: "sonnet", agentId: "main" },
+    );
+    const [held] = stashedMessages.get("main")!;
+    expect(held!.credentialAdmittedAt).toBeUndefined();
+    expect(createQueuedRuntimeUserMessage(held!.launchPrompt!).credentialAdmittedAt).toBeUndefined();
+  });
+
+  // B25 of 52cfd84: the dispatcher hands every start its own first-pull judgment.
+  it("the dispatcher hands the start its first-pull judgment", async () => {
+    const deadline = Date.now() + 60_000;
+    const dispatcher = dispatcherForRecovery({ now: () => deadline });
+    let judge: ((messages: RuntimeUserMessage[]) => RuntimeUserMessage[]) | undefined;
+    spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+      judge = options.judgeFirstPull;
+    });
+    try {
+      await dispatcher.startStreamingSession("main", { prompt: "wired-first-pull", source: SOURCE });
+      expect(judge).toBeDefined();
+      const held = createQueuedRuntimeUserMessage({
+        prompt: "held-first-pull",
+        source: SOURCE,
+        _workOriginal: {
+          agentId: "main",
+          queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
+          credentialDeadline: deadline,
+          pendingId: "wired-wait",
+        },
+      });
+      const ordinary = createQueuedRuntimeUserMessage({ prompt: "ordinary-first-pull", source: SOURCE });
+      expect(judge!([held, ordinary])).toEqual([ordinary]);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  // N1 of c4f0ee1: the launcher hands the dispatcher's judgment to the request builder, which hands it to the
+  // generator (runtime-request-builder.context-key.test.ts proves the last hop).
+  it("the launcher hands the first-pull judgment to the request builder", async () => {
+    const judge = (messages: RuntimeUserMessage[]) => messages;
+    let forwarded: unknown;
+    spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+      forwarded = options.judgeFirstPull;
+      throw new Error("stop after the builder");
+    });
+    await startRuntimeSession({
+      sessionName: "main",
+      prompt: { prompt: "forwarded-first-pull", source: SOURCE },
+      configModel: "sonnet",
+      instanceId: "test",
+      streamingSessions: new Map(),
+      stashedMessages: new Map(),
+      safeEmit: async () => {},
+      drainPendingStarts: () => {},
+      crashRecovery: crashRecoveryStub,
+      judgeFirstPull: judge,
+    }).catch(() => undefined);
+    expect(forwarded).toBe(judge);
+  });
+
+  // N8 of 52cfd84: an ordinary input saved by a restart snapshot and moved into the pause by the wake keeps the
+  // restart that published it, so its paused row still counts as owing that restart's report.
+  it("an ordinary input published by a restart and moved into a pause keeps the restart it owes", async () => {
+    const { recoveryTarget } = await import("./message-types.js");
+    const { holdPausedInput, pausedRestartEpochsOwed } = await import("./work-pause.js");
+    const dispatcher = dispatcherForRecovery();
+    const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    const restart = { restartEpoch: "n8-ordinary-published", reason: "planned" };
+    try {
+      dispatcher.stashedMessages.set("main", [
+        createQueuedRuntimeUserMessage({
+          prompt: "ordinary-published",
+          source: SOURCE,
+          [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+        }),
+      ]);
+      dbUpsertDaemonRestartEpoch({ ...restart, createdAt: Date.now() });
+      dispatcher.recordDaemonRestartSnapshot(restart);
+      expect(dbGetDaemonRestartPendingMessages(restart.restartEpoch, SESSION_KEY)).toHaveLength(1);
+      dispatcher.stashedMessages.delete("main");
+      applyWorkControl(SESSION_KEY, "owner", "hold-n8", "!pause");
+      expect(
+        holdPausedInput(SESSION_KEY, {
+          prompt: "wake",
+          source: SOURCE,
+          _daemonRestartResume: { restartEpoch: restart.restartEpoch, sessionKey: SESSION_KEY, reason: "planned" },
+        } as RuntimeLaunchPrompt),
+      ).toBeTrue();
+      const rows = getDb()
+        .query("SELECT payload FROM work_pause_inputs WHERE session_key=? AND state='waiting'")
+        .all(SESSION_KEY) as Array<{ payload: string }>;
+      const ordinary = rows
+        .map((row) => JSON.parse(row.payload) as RuntimeLaunchPrompt)
+        .find((prompt) => prompt.prompt === "ordinary-published");
+      expect(ordinary?._workOriginal?.restartEpochs).toEqual([restart.restartEpoch]);
+      expect(ordinary?._workOriginal?.credentialDeadline).toBeUndefined();
+      expect(pausedRestartEpochsOwed(SESSION_KEY)).toEqual([restart.restartEpoch]);
+      // Released, it still owes that restart: a later credential wait that expires gives its report back (B26.3 of
+      // 52cfd84, Codex), as a restored input does.
+      const pauseId = (
+        getDb().query("SELECT pause_id FROM work_pause_inputs WHERE state='waiting'").get() as { pause_id: string }
+      ).pause_id;
+      expect(applyWorkControl(SESSION_KEY, "owner", "release-n8", "!resume " + pauseId).resumed).toBeTrue();
+      const released: RuntimeLaunchPrompt[] = [];
+      const { drainReleasedWork } = await import("./work-pause.js");
+      await drainReleasedWork(async (_name, prompt) => {
+        released.push(prompt);
+      });
+      expect(released.map((prompt) => prompt.prompt)).toEqual(["ordinary-published"]);
+      expect(createQueuedRuntimeUserMessage(released[0]!).earlierRestartEpochs).toEqual([restart.restartEpoch]);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  // N9 of 52cfd84: the daemon hands the pause the dispatcher's own released-wait rule. The option is optional in the
+  // intake, so only this test notices if the daemon stops passing it (no settlement at selection, no removed-agent check).
+  it("the daemon wires the released-wait rule of the dispatcher into the prompt intake", async () => {
+    const { RaviBot } = await import("../bot.js");
+    const { logger } = await import("../utils/logger.js");
+    spyOn(logger, "setLevel").mockImplementation(() => {});
+    const bot = new RaviBot({
+      config: { apiKey: "", model: "test-model", logLevel: "error" },
+      onFatalRuntimeError: mock(() => {}),
+    });
+    const dispatcher = bot["sessionDispatcher"];
+    try {
+      const expiry = bot["promptSubscription"]["options"].releasedWaitExpiry;
+      expect(expiry).toBeDefined();
+      const due = spyOn(dispatcher, "releasedWaitDue").mockReturnValue(true);
+      const settle = spyOn(dispatcher, "settleReleasedWait").mockReturnValue(true);
+      const available = spyOn(dispatcher, "releasedAgentAvailable").mockReturnValue(false);
+      const prompt = { prompt: "wired", source: SOURCE } as RuntimeLaunchPrompt;
+      expect(expiry!.due("main", prompt, SESSION_KEY)).toBeTrue();
+      expect(expiry!.settle("main", prompt, SESSION_KEY)).toBeTrue();
+      expect(expiry!.agentAvailable?.("gone-agent")).toBeFalse();
+      expect(due).toHaveBeenCalledWith("main", prompt);
+      expect(settle).toHaveBeenCalledWith("main", prompt, SESSION_KEY);
+      expect(available).toHaveBeenCalledWith("gone-agent");
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  it("B24/B25 a published credential hold with a launch binding converts its own receipt on release", async () => {
+    const { wake, id, deadline } = await publishedHold("stable", false, false, true);
+    const dispatcher = dispatcherForRecovery({ now: () => deadline - 2, getConfigModel: () => "sonnet" });
+    const { send, sub } = liveIntake(dispatcher);
+    const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+    try {
+      const pause = applyWorkControl(SESSION_KEY, "owner", "bound-hold", "!pause");
+      await send(wake);
+      const waiting = getDb()
+        .query("SELECT receipt,queue_binding FROM work_pause_inputs WHERE state='waiting'")
+        .get() as { receipt: string; queue_binding: string };
+      expect(JSON.parse(waiting.queue_binding)).toMatchObject({
+        pendingId: id,
+        owner: { agentId: "main", executorId: "main" },
+      });
+      getDb().query("UPDATE sessions SET agent_id='other' WHERE session_key=?").run(SESSION_KEY);
+      expect(applyWorkControl(SESSION_KEY, "owner", "release-hold", "!resume " + pause.id).resumed).toBeTrue();
+      await sub["drainReleased"]();
+      await sub["drainReleased"]();
+      expect(start).not.toHaveBeenCalled();
+      expect(
+        getDb()
+          .query(
+            "SELECT receipt,state,admitted,retained_pending_id FROM work_pause_inputs WHERE retained_pending_id IS NOT NULL",
+          )
+          .all(),
+      ).toEqual([{ receipt: waiting.receipt, state: "recorded", admitted: 0, retained_pending_id: id }]);
+      expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  // N5 (Sonnet b3b94e5, complement): a credential wait held by a pause for agent `main` while the session now runs
+  // another agent (or one that no longer exists) keeps its own deadline. Released before D it waits for `main` and
+  // nothing runs; once D passes it is settled at selection: never run nor redirected, its origin told once, the restart
+  // it carried gives its report back, and a later pass adds nothing. An ordinary sibling held for `main` still waits,
+  // and an active pause past D still holds everything.
+  for (const agent of ["other-agent", "gone-agent", "removed"] as const) {
+    it(`N5 a released credential wait held for another agent expires at its deadline — ${agent}`, async () => {
+      // removed: the session row still names `main`, but `main` is gone from the configuration (B24 of b3b94e5).
+      const base = configStore.getConfig();
+      const withoutMain = {
+        ...base,
+        defaultAgent: "fallback",
+        agents: { fallback: { ...base.agents.main!, id: "fallback" } },
+      };
+      const { wake, epoch, id, deadline } = await publishedHold("stable", false, false, true, true);
+      recordSessionEvent({
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-n5", restartEpoch: epoch, reason: "reported_by_restart_turn" },
+      });
+      let now = deadline - 2;
+      const reports: unknown[] = [];
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const { send, sub } = liveIntake(dispatcher);
+      const started: string[] = [];
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+        started.push(restoredInputText(await deliveredText(options)) ?? "");
+      });
+      const rows = () =>
+        // The restart wake's own row is a `recorded` notice, never released.
+        (
+          getDb()
+            .query("SELECT state, payload FROM work_pause_inputs WHERE state<>'recorded' ORDER BY rowid")
+            .all() as Array<{
+            state: string;
+            payload: string;
+          }>
+        ).map((r) => ({
+          state: r.state,
+          deadline: (JSON.parse(r.payload) as RuntimeLaunchPrompt)._workOriginal?.credentialDeadline,
+        }));
+      const notices = () => responses.filter((r) => r._emitId === "credential-expired:" + id);
+      try {
+        const pauseId = applyWorkControl(SESSION_KEY, "owner", "hold-n5", "!pause").id;
+        await send(wake);
+        await send({ prompt: "ordinary-sibling", source: { ...SOURCE, sourceMessageId: "sib-n5" } });
+        expect(rows().map((r) => r.state)).toEqual(["waiting", "waiting"]);
+        expect(rows()[0]!.deadline).toBe(deadline);
+        expect(
+          getDb().query("SELECT queue_binding FROM work_pause_inputs WHERE state='waiting' ORDER BY rowid").all(),
+        ).toEqual([{ queue_binding: null }, { queue_binding: null }]);
+        if (agent === "removed") spyOn(configStore, "getConfig").mockReturnValue(withoutMain);
+        else getDb().query("UPDATE sessions SET agent_id=? WHERE session_key=?").run(agent, SESSION_KEY);
+        // other-agent is a configured agent the session now runs; gone-agent exists only in the session row.
+        if (agent === "other-agent")
+          spyOn(configStore, "getConfig").mockReturnValue({
+            ...base,
+            agents: { ...base.agents, "other-agent": { ...base.agents.main!, id: "other-agent" } },
+          });
+        // An active pause past D still holds the wait: nothing is judged before the release.
+        now = deadline + 1;
+        await sub["drainReleased"]();
+        expect(rows().map((r) => r.state)).toEqual(["waiting", "waiting"]);
+        now = deadline - 2;
+        expect(applyWorkControl(SESSION_KEY, "owner", "release-n5", "!resume " + pauseId).resumed).toBeTrue();
+        // Released before D: both wait for `main`, nothing runs and nobody is told.
+        await sub["drainReleased"]();
+        expect(started).toEqual([]);
+        expect(rows().map((r) => r.state)).toEqual(["waiting", "waiting"]);
+        expect(notices()).toHaveLength(0);
+        // D passes with the agent still diverging: the wait is settled, never run nor redirected.
+        now = deadline + 1;
+        await sub["drainReleased"]();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(started).toEqual([]);
+        expect(rows().map((r) => r.state)).toEqual(["accepted", "waiting"]);
+        expect(notices()).toHaveLength(1);
+        // The restart's report belongs to `main`: the session's current agent is never woken with it.
+        expect(reports).toEqual([]);
+        // Reprocessing adds nothing.
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(notices()).toHaveLength(1);
+        expect(reports).toEqual([]);
+        expect(started).toEqual([]);
+        // The ordinary sibling still waits for its own agent and runs once it is back.
+        if (agent === "removed") spyOn(configStore, "getConfig").mockReturnValue(base);
+        else getDb().query("UPDATE sessions SET agent_id='main' WHERE session_key=?").run(SESSION_KEY);
+        await sub["drainReleased"]();
+        expect(started.join("\n")).toContain("ordinary-sibling");
+        expect(started.join("\n")).not.toContain("held-original");
+        expect(rows().map((r) => r.state)).toEqual(["accepted", "accepted"]);
+        // The report was left unclaimed for `main`, not consumed by an empty release for the other agent.
+        expect(
+          takeRestartTaskReport({
+            sessionKey: SESSION_KEY,
+            sessionName: "main",
+            agentId: "main",
+            restartEpoch: epoch,
+            at: now,
+          }).map((t) => t.taskId),
+        ).toEqual(["lost-n5"]);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // COR-B1 (Sonnet b3b94e5): a credential wait restored by restart E1, still held, restored again by E2 and then
+  // taken by an owner pause. The pause keeps both restarts it owes; released past its deadline it never runs and each
+  // restart's task report goes back exactly once, across two releases.
+  // B26.3 (Codex b3b94e5) is the same defect: `e1Sibling` keeps E1's report while another paused wait still owes E1,
+  // `e1Delivered` gives back only E2 when E1's report already went out; a second pause and release adds nothing.
+  for (const mode of ["alone", "e1Sibling", "e1Delivered"] as const)
+    it(`COR-B1 a wait restored by two restarts and paused gives each restart's report back once at expiry — ${mode}`, async () => {
+      const credential = exhaustedClaudeCredential();
+      const deliver = async (dispatcher: RuntimeSessionDispatcher, restartEpoch: string) => {
+        dbUpsertDaemonRestartEpoch({ restartEpoch, reason: "test", createdAt: Date.now() });
+        dispatcher.stopPoolReclaimer();
+        dispatcher.recordDaemonRestartSnapshot({ restartEpoch, reason: "test" });
+        dispatcher.shutdownAll();
+        const sent: RuntimeLaunchPrompt[] = [];
+        await deliverDaemonRestartSessionEvent(
+          {
+            sessionName: "main",
+            sessionKey: SESSION_KEY,
+            kind: "active",
+            restartEpoch,
+            reason: "test",
+            snapshot: dbGetDaemonRestartSessionSnapshot(restartEpoch, SESSION_KEY)!,
+          },
+          {
+            hasDelivery: dbHasDaemonRestartResumeDelivery,
+            markDelivered: dbMarkDaemonRestartResumeDelivered,
+            isTerminalTaskSession: () => false,
+            resolveSource: () => undefined,
+            publish: async (_name, payload) => {
+              if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
+              sent.push(payload);
+            },
+          },
+        );
+        expect(sent).toHaveLength(1);
+        return sent[0]!;
+      };
+      const lost = (taskId: string, restartEpoch: string) =>
+        recordSessionEvent({
+          sessionKey: SESSION_KEY,
+          sessionName: "main",
+          agentId: "main",
+          eventType: "background_task.lost",
+          eventGroup: "session",
+          timestamp: Date.now(),
+          payloadJson: { taskId, restartEpoch, reason: "reported_by_restart_turn" },
+        });
+      // The wait is held for a credential, then restart E1 restores it while the pool is still empty.
+      const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      await liveIntake(first).send({ prompt: "held-twice", source: SOURCE, deliveryBarrier: "after_response" });
+      const held = first.stashedMessages.get("main")![0]!;
+      const deadline = held.queuedAt! + RETAINED_REQUEST_TTL_MS;
+      const wake1 = await deliver(first, "E1");
+      lost("lost-e1", "E1");
+      const second = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      await liveIntake(second).send(wake1);
+      expect(second.stashedMessages.get("main")?.map((m) => m.restoredRestartEpoch)).toEqual(["E1"]);
+      // Restart E2 restores the same wait again; this time an owner pause takes it.
+      const wake2 = await deliver(second, "E2");
+      lost("lost-e2", "E2");
+      let now = Date.now();
+      const reports: unknown[] = [];
+      const third = dispatcherForRecovery({
+        now: () => now,
+        getConfigModel: () => "sonnet",
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      const { send, sub } = liveIntake(third);
+      const started: string[] = [];
+      const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+        started.push(String(createQueuedRuntimeUserMessage(options.prompt).message.content));
+      });
+      const { holdPausedInput } = await import("./work-pause.js");
+      try {
+        const pauseId = applyWorkControl(SESSION_KEY, "owner", "hold-b1", "!pause").id;
+        await send(wake2);
+        if (mode === "e1Sibling")
+          expect(
+            holdPausedInput(SESSION_KEY, {
+              prompt: "sibling-e1",
+              source: { ...SOURCE, sourceMessageId: "sib-e1" },
+              _workOriginal: {
+                agentId: "main",
+                queuedAt: now,
+                credentialDeadline: deadline + 10 * RETAINED_REQUEST_TTL_MS,
+                restartEpochs: ["E1"],
+              },
+            } as RuntimeLaunchPrompt),
+          ).toBeTrue();
+        if (mode === "e1Delivered")
+          expect(
+            takeRestartTaskReport({
+              sessionKey: SESSION_KEY,
+              sessionName: "main",
+              agentId: "main",
+              restartEpoch: "E1",
+              at: now,
+            }).map((t) => t.taskId),
+          ).toEqual(["lost-e1"]);
+        const owed = getDb()
+          .query(
+            "SELECT json_extract(payload,'$._workOriginal.restartEpochs') AS epochs FROM work_pause_inputs WHERE json_extract(payload,'$._workOriginal.pendingId')=?",
+          )
+          .all(held.pendingId!) as Array<{ epochs: string }>;
+        expect(owed.map((row) => JSON.parse(row.epochs).sort())).toEqual([["E1", "E2"]]);
+        resetRuntimeCredentialHealth(credential);
+        now = deadline + 1;
+        expect(applyWorkControl(SESSION_KEY, "owner", "release-b1", "!resume " + pauseId).resumed).toBeTrue();
+        await sub["drainReleased"]();
+        await sub["drainReleased"]();
+        // A second pause and release adds nothing.
+        const again = applyWorkControl(SESSION_KEY, "owner", "hold-b1-again", "!pause").id;
+        expect(applyWorkControl(SESSION_KEY, "owner", "release-b1-again", "!resume " + again).resumed).toBeTrue();
+        await sub["drainReleased"]();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(started.join("\n")).not.toContain("held-twice");
+        if (mode !== "e1Sibling") expect(start).not.toHaveBeenCalled();
+        expect(responses.filter((r) => r._emitId === "credential-expired:" + held.pendingId)).toHaveLength(1);
+        expect(reports.map((ids) => JSON.stringify(ids)).sort()).toEqual(
+          mode === "alone" ? ['["lost-e1"]', '["lost-e2"]'] : ['["lost-e2"]'],
+        );
+      } finally {
+        first.shutdownAll();
+        second.shutdownAll();
+        third.shutdownAll();
+      }
+    });
+
+  // COR-B1 (Sonnet b3b94e5, variant): a released wait that waits for a credential again lost its start confirmation;
+  // paused again, it is stored from the host atom, so the earlier record inside its envelope cannot bring the grace
+  // back and the release past its deadline never runs it.
+  for (const confirmed of [false, true] as const) {
+    it(`COR-B1 a second pause keeps the atom's own confirmation — ${confirmed ? "confirmed" : "cleared"}`, async () => {
+      const { scheduleWorkSuccessors } = await import("./work-pause.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const deadline = Date.now() + 60_000;
+      const atom = {
+        ...createQueuedRuntimeUserMessage({
+          prompt: "released-wait",
+          source: SOURCE,
+          // The record of the first pause, still inside the envelope.
+          _workOriginal: { agentId: "main", credentialDeadline: deadline, credentialAdmittedAt: deadline - 1 },
+        }),
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      };
+      // A new wait cleared the confirmation on the atom itself.
+      if (!confirmed) delete atom.credentialAdmittedAt;
+      else atom.credentialAdmittedAt = deadline - 1;
+      applyWorkControl(SESSION_KEY, "owner", "hold-variant", "!pause");
+      scheduleWorkSuccessors(SESSION_KEY, [atom], undefined, createdAt);
+      const row = getDb().query("SELECT payload FROM work_pause_inputs WHERE session_key=?").get(SESSION_KEY) as {
+        payload: string;
+      };
+      const stored = JSON.parse(row.payload) as RuntimeLaunchPrompt;
+      expect(stored._workOriginal?.credentialAdmittedAt).toBe(confirmed ? deadline - 1 : undefined);
+      const dispatcher = dispatcherForRecovery({ now: () => deadline + 1 });
+      try {
+        const expired = (
+          dispatcher as unknown as { expireReleasedCredentialWait(n: string, p: RuntimeLaunchPrompt): boolean }
+        ).expireReleasedCredentialWait("main", stored);
+        // Without a confirmation there is no grace: one millisecond past the deadline it never runs.
+        expect(expired).toBe(!confirmed);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // COR-N3 (Sonnet b3b94e5): a released wait whose record names no agent still gives the restart it owes back for
+  // its own session at expiry.
+  for (const named of [false, true] as const) {
+    it(`COR-N3 a released wait without a recorded agent gives its report back — ${named ? "named" : "unnamed"}`, async () => {
+      const { recoveryTarget } = await import("./message-types.js");
+      const { createdAt } = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      recordSessionEvent({
+        sessionKey: SESSION_KEY,
+        sessionName: "main",
+        agentId: "main",
+        eventType: "background_task.lost",
+        eventGroup: "session",
+        timestamp: Date.now(),
+        payloadJson: { taskId: "lost-n3", restartEpoch: "E-n3", reason: "reported_by_restart_turn" },
+      });
+      const reports: unknown[] = [];
+      const now = Date.now();
+      const dispatcher = dispatcherForRecovery({
+        now: () => now,
+        publishBackgroundWake: async (_name, data) => {
+          reports.push((data._backgroundTask as { taskIds?: unknown } | undefined)?.taskIds);
+        },
+      });
+      try {
+        const release = dispatcher as unknown as {
+          expireReleasedCredentialWait(name: string, prompt: RuntimeLaunchPrompt): boolean;
+        };
+        const prompt: RuntimeLaunchPrompt = {
+          prompt: "released-wait",
+          source: SOURCE,
+          _workOriginal: {
+            ...(named ? { agentId: "main" } : {}),
+            credentialDeadline: now - 1,
+            restartEpochs: ["E-n3"],
+            pendingId: "wait-n3",
+          },
+          [recoveryTarget]: { sessionKey: SESSION_KEY, createdAt },
+        };
+        expect(release.expireReleasedCredentialWait("main", prompt)).toBeTrue();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(reports).toEqual([["lost-n3"]]);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // B25: a wait whose start was confirmed before D keeps the start's grace, up to five minutes from the confirmation,
+  // at the release as at the admission; without a confirmation (or one at D) there is no grace.
+  for (const [admittedAt, offset, runs] of [
+    [-1, CREDENTIAL_ADMISSION_GRACE_MS - 2, true],
+    [-1, CREDENTIAL_ADMISSION_GRACE_MS, false],
+    [0, 1, false],
+    [undefined, 0, false],
+    [undefined, -1, true],
+  ] as const) {
+    it(`B25 the release judges a confirmed wait by the start's grace — admitted D${admittedAt ?? "∅"} — offset ${offset} ms`, () => {
+      const deadline = Date.now() + 60_000;
+      const dispatcher = dispatcherForRecovery({ now: () => deadline + offset });
+      try {
+        const expired = (
+          dispatcher as unknown as { expireReleasedCredentialWait(n: string, p: RuntimeLaunchPrompt): boolean }
+        ).expireReleasedCredentialWait("main", {
+          prompt: "released-wait",
+          source: SOURCE,
+          _workOriginal: {
+            agentId: "main",
+            credentialDeadline: deadline,
+            ...(admittedAt === undefined ? {} : { credentialAdmittedAt: deadline + admittedAt }),
+          },
+        });
+        expect(expired).toBe(!runs);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  // B25: a released credential wait that has to wait for a credential again keeps D, and the existing prune judges it
+  // by D: kept at D-1, expired from D with the wait's own notice ID.
+  for (const offset of [-1, 0, 1]) {
+    it(`B25 a released credential wait waiting again keeps its first deadline — offset ${offset} ms`, async () => {
+      const deadline = Date.now() + 60_000;
+      const now = deadline + offset;
+      const dispatcher = dispatcherForRecovery({ now: () => now });
+      try {
+        const atom = createQueuedRuntimeUserMessage({
+          prompt: "released-wait",
+          source: SOURCE,
+          _workOriginal: {
+            agentId: "main",
+            queuedAt: deadline - RETAINED_REQUEST_TTL_MS,
+            credentialDeadline: deadline,
+            pendingId: "wait-1",
+          },
+        });
+        expect(atom.credentialHeld).toBeTrue();
+        expect(atom.credentialDeadline).toBe(deadline);
+        const target = dispatcher as unknown as {
+          readyForTransfer(n: string, m: RuntimeUserMessage[]): RuntimeUserMessage[];
+        };
+        expect(target.readyForTransfer("main", [atom])).toEqual(offset < 0 ? [atom] : []);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
   for (const phase of ["intake", "planning", "recreated"]) {
     for (const offset of [-1, 1]) {
       it(`B11 pause after publication — ${phase} — offset ${offset} ms`, async () => {
-        const { wake, epoch, id, deadline } = await publishedHold();
+        const { wake, epoch, id, deadline } = await publishedHold("reuse", false, false, true);
         let now = deadline - 2;
         const dispatcher = dispatcherForRecovery({ now: () => now });
         const { send, msg, sub } = liveIntake(dispatcher);
@@ -7564,7 +13890,24 @@ describe("recovery admission under contention", () => {
           await sub["drainReleased"]();
           await sub["drainReleased"]();
           await send(wake);
-          expect(seen).toEqual(phase === "recreated" ? [] : ["moved/held-original"]);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          // The pause holds the wait without expiring it; its release judges it by the original deadline (B25,
+          // Codex 80a90e0): before D it runs once, from D on it never runs and the person is told once.
+          const expiredNotices = responses.filter((r) => r._emitId === "credential-expired:" + id);
+          if (phase === "recreated") expect(seen).toEqual([]);
+          else if (offset < 0) {
+            expect(seen).toEqual(["moved/held-original"]);
+            expect(expiredNotices).toHaveLength(0);
+          } else {
+            expect(seen).toEqual([]);
+            expect(expiredNotices).toHaveLength(1);
+            // The release consumed the wait's own row: a later release or redelivery cannot run it.
+            expect(
+              getDb()
+                .query("SELECT state FROM work_pause_inputs WHERE json_extract(payload,'$._workOriginal.pendingId')=?")
+                .all(id),
+            ).toEqual([{ state: "accepted" }]);
+          }
         } finally {
           dispatcher.shutdownAll();
         }
@@ -7573,9 +13916,12 @@ describe("recovery admission under contention", () => {
   }
 
   for (const path of ["planned", "deferred"]) {
-    for (const offset of [-1, 0, 1]) {
+    // B26.1 (Codex 8f29bbd, dec_4b0685a6): the admission is confirmed at D-1; the transfer at D+offset keeps the
+    // start's grace up to five minutes from that confirmation, the same as at the admission, and prunes after it.
+    for (const offset of [-1, 0, 1, CREDENTIAL_ADMISSION_GRACE_MS - 1, CREDENTIAL_ADMISSION_GRACE_MS]) {
       it(`live restore at planning deadline — ${path} — offset ${offset} ms`, async () => {
-        const { wake, epoch, id, deadline } = await publishedHold();
+        const { wake, epoch, id, deadline } = await publishedHold("reuse", false, false, true);
+        const keeps = offset < CREDENTIAL_ADMISSION_GRACE_MS;
         let now = deadline - 1;
         const dispatcher = dispatcherForRecovery({ now: () => now, getConfigModel: () => "sonnet" });
         const live = {
@@ -7618,10 +13964,10 @@ describe("recovery admission under contention", () => {
           expect(plan).toHaveBeenCalledTimes(1);
           expect(cold).not.toHaveBeenCalled();
           expect(intake.msg.ack).toHaveBeenCalledTimes(1);
-          expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(offset < 0 ? [id] : []);
+          expect(live.pendingMessages.map((m) => m.pendingId)).toEqual(keeps ? [id] : []);
           live.turnActive = false;
           dispatcher.wakeStreamingSessionIfDeliverable("moved");
-          if (offset < 0) {
+          if (keeps) {
             expect(restoredInputText((await waiting).value?.message.content)).toBe("held-original");
             live.onTurnComplete?.();
             // The generator only removes the yielded input when the consumer resumes it.
@@ -7632,7 +13978,7 @@ describe("recovery admission under contention", () => {
           expect(dbGetDaemonRestartSessionSnapshot(epoch, SESSION_KEY)?.metadata?.claimedHeldInputs).toEqual([id]);
           await intake.send(wake);
           expect(intake.msg.ack).toHaveBeenCalledTimes(2);
-          expect(responses.map((m) => m._emitId)).toEqual(offset < 0 ? [] : ["credential-expired:" + id]);
+          expect(responses.map((m) => m._emitId)).toEqual(keeps ? [] : ["credential-expired:" + id]);
           expect(live.pendingMessages).toHaveLength(0);
           live.done = true;
           live.pushMessage?.(null);
@@ -7704,6 +14050,8 @@ describe("recovery admission under contention", () => {
                 isTerminalTaskSession: () => false,
                 resolveSource: () => undefined,
                 publish: async (name, payload) => {
+                  // The production publisher (restart-boot) names the destination agent on every restart wake.
+                  if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
                   expect(name).toBe("main");
                   sent.push(payload);
                 },
@@ -7715,7 +14063,11 @@ describe("recovery admission under contention", () => {
             expect(dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })).toHaveLength(0);
             if (phase === "published") changeOwner(change);
             if (mixed) {
-              const prepared = next["prepareDaemonRestartResumePrompt"]("moved", sent[0]!, null);
+              const prepared = next["prepareDaemonRestartResumePrompt"](
+                "moved",
+                sent[0]!,
+                getSessionByName("moved") ?? null,
+              );
               expect(prepared?.messages.map((m) => restoredInputText(m.launchPrompt?.prompt))).toEqual([
                 "held-original",
               ]);
@@ -7746,6 +14098,66 @@ describe("recovery admission under contention", () => {
       }
     }
   }
+  // G10 (#1528, 80a90e0): a wake published before a rename follows the session to its new name only while that
+  // session still runs the wake's destination agent. With another agent there, nothing is routed to the new name.
+  for (const agent of ["main", "other-agent"]) {
+    it(`a renamed session's wake follows it only with the same agent — ${agent}`, async () => {
+      const credential = exhaustedClaudeCredential();
+      const first = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const next = dispatcherForRecovery();
+      const epoch = "stale-name-agent";
+      try {
+        await liveIntake(first).send({ prompt: "held-original", source: SOURCE });
+        dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: Date.now() });
+        first.stopPoolReclaimer();
+        first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+        first.shutdownAll();
+        resetRuntimeCredentialHealth(credential);
+        closeSessionStore();
+        closeRouterDb();
+        const snapshot = dbListEligibleDaemonRestartSessionSnapshots({ restartEpoch: epoch })[0]!;
+        snapshot.metadata = { ...snapshot.metadata, crashRecoveryRestartResumeMode: "pending_only" };
+        const sent: RuntimeLaunchPrompt[] = [];
+        await deliverDaemonRestartSessionEvent(
+          {
+            sessionName: snapshot.sessionName,
+            sessionKey: SESSION_KEY,
+            kind: "active",
+            restartEpoch: epoch,
+            reason: "test",
+            snapshot,
+          },
+          {
+            hasDelivery: dbHasDaemonRestartResumeDelivery,
+            markDelivered: dbMarkDaemonRestartResumeDelivered,
+            isTerminalTaskSession: () => false,
+            resolveSource: () => undefined,
+            publish: async (_name, payload) => {
+              if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
+              sent.push(payload);
+            },
+          },
+        );
+        expect(sent).toHaveLength(1);
+        changeOwner("vacant");
+        if (agent !== "main")
+          getDb().query("UPDATE sessions SET agent_id=? WHERE session_key=?").run(agent, SESSION_KEY);
+        const routed: string[] = [];
+        const handle = next.handlePrompt.bind(next);
+        spyOn(next, "handlePrompt").mockImplementation(async (name, prompt, ...rest) => {
+          routed.push(name);
+          return handle(name, prompt, ...rest);
+        });
+        spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+        await liveIntake(next).send(sent[0]!);
+        expect(routed.includes("moved")).toBe(agent === "main");
+      } finally {
+        first.shutdownAll();
+        next.shutdownAll();
+      }
+    });
+  }
+
   for (const paused of [false, true]) {
     it(`COR-B2 restart beyond deadline with owner pause — ${paused}`, async () => {
       const credential = exhaustedClaudeCredential();
@@ -7757,9 +14169,12 @@ describe("recovery admission under contention", () => {
         await liveIntake(first).send({ prompt: "held-original", source: SOURCE });
         const atom = first.stashedMessages.get("main")![0]!;
         const pause = paused ? applyWorkControl(SESSION_KEY, "owner", "hold", "!pause") : undefined;
-        dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: now });
+        // The daemon stops half an hour before the hold's original deadline, on the test's clock: the wake below
+        // stays within #1464's one-hour window while the hold keeps its own deadline.
+        const stoppedAt = atom.queuedAt! + RETAINED_REQUEST_TTL_MS - 30 * 60_000;
+        dbUpsertDaemonRestartEpoch({ restartEpoch: epoch, reason: "test", createdAt: stoppedAt });
         first.stopPoolReclaimer();
-        first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test" });
+        first.recordDaemonRestartSnapshot({ restartEpoch: epoch, reason: "test", stoppedAt });
         first.shutdownAll();
         resetRuntimeCredentialHealth(credential);
         now = atom.queuedAt! + RETAINED_REQUEST_TTL_MS + 1;
@@ -7771,7 +14186,7 @@ describe("recovery admission under contention", () => {
         });
         // Isolate the restore predicate as well as the normal pause transfer,
         // which happens at publication before any wake reaches this predicate.
-        const prepared = next["prepareDaemonRestartResumePrompt"]("main", wake, null);
+        const prepared = next["prepareDaemonRestartResumePrompt"]("main", wake, getSessionByName("main") ?? null);
         expect(prepared?.messages.map((m) => m.pendingId) ?? []).toEqual(paused ? [atom.pendingId] : []);
         const seen: string[] = [];
         spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
@@ -7791,7 +14206,11 @@ describe("recovery admission under contention", () => {
             markDelivered: dbMarkDaemonRestartResumeDelivered,
             isTerminalTaskSession: () => false,
             resolveSource: () => undefined,
-            publish: async (name, payload) => next.handlePrompt(name, payload),
+            publish: async (name, payload) => {
+              // The production publisher (restart-boot) names the destination agent on every restart wake.
+              if (payload._daemonRestartResume) payload._daemonRestartResume.destinationAgentId ??= "main";
+              return next.handlePrompt(name, payload);
+            },
           },
         );
         expect(event.status).toBe(paused ? "paused" : "delivered");
@@ -7799,7 +14218,12 @@ describe("recovery admission under contention", () => {
         if (pause) expect(applyWorkControl(SESSION_KEY, "owner", "release", "!resume " + pause.id).resumed).toBeTrue();
         const { drainReleasedWork } = await import("./work-pause.js");
         for (let i = 0; i < 2; i++) await drainReleasedWork((name, prompt) => next.handlePrompt(name, prompt));
-        expect(seen).toEqual(paused ? ["held-original"] : []);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        // The pause kept the hold past its deadline without expiring it; the release judges it by that deadline
+        // (B25, Codex 80a90e0): it never runs and its origin is told once, even across two releases.
+        expect(seen).toEqual([]);
+        if (paused)
+          expect(responses.filter((r) => r._emitId === "credential-expired:" + atom.pendingId)).toHaveLength(1);
       } finally {
         first.shutdownAll();
         next.shutdownAll();
@@ -7843,8 +14267,11 @@ describe("recovery admission under contention", () => {
     });
   }
 
-  for (const offset of [-1, 0, 1]) {
-    it(`arrival beats credential timer — offset ${offset} ms`, async () => {
+  // "preparation": the arrival is admitted 1 ms before the deadline, which passes while the provider prepares; only
+  // the check before the first stash pull can still drop the hold.
+  for (const offset of [-1, 0, 1, "preparation"] as const) {
+    const crossing = offset === "preparation";
+    it(`arrival beats credential timer — ${crossing ? "deadline crossed during preparation" : `offset ${offset} ms`}`, async () => {
       const credential = exhaustedClaudeCredential();
       let now = Date.now();
       const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet", now: () => now });
@@ -7856,16 +14283,18 @@ describe("recovery admission under contention", () => {
         resetRuntimeCredentialHealth(credential);
         const seen: string[] = [];
         spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+          if (crossing) now++;
           seen.push(...((await deliveredText(options)).match(/first-held|second-new/g) ?? []));
         });
-        now = held.queuedAt! + RETAINED_REQUEST_TTL_MS + offset;
+        now = held.queuedAt! + RETAINED_REQUEST_TTL_MS + (crossing ? -1 : offset);
         responses.length = 0;
         intake.msg.info.streamSequence++;
         await intake.send({ prompt: "second-new", source: SOURCE }, "moved");
         await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(seen).toEqual(offset < 0 ? ["first-held", "second-new"] : ["second-new"]);
-        expect(responses).toHaveLength(offset < 0 ? 0 : 1);
-        if (offset >= 0) expect(responses[0]?._emitId).toBe("credential-expired:" + held.pendingId);
+        const kept = !crossing && offset < 0;
+        expect(seen).toEqual(kept ? ["first-held", "second-new"] : ["second-new"]);
+        expect(responses).toHaveLength(kept ? 0 : 1);
+        if (!kept) expect(responses[0]?._emitId).toBe("credential-expired:" + held.pendingId);
         expect(dispatcher.stashedMessages.size).toBe(0);
       } finally {
         dispatcher.shutdownAll();
@@ -7943,6 +14372,190 @@ describe("recovery admission under contention", () => {
       dispatcher.shutdownAll();
     }
   });
+
+  it("SEG-N1 a capacity-blocked restart starts with the current owner's envelope and keeps another owner's inputs", async () => {
+    const dispatcher = dispatcherForRecovery();
+    const mine = {
+      ...createQueuedRuntimeUserMessage({ prompt: "mine", source: { ...SOURCE, sourceMessageId: "mine" } }),
+      restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+    };
+    // Newer than mine: without the owner filter it would choose the start's envelope (source, chat, agent).
+    const foreign = {
+      ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: { ...SOURCE, sourceMessageId: "foreign" } }),
+      restoredFor: { sessionKey: "agent:main:gone", agentId: "main" },
+    };
+    dispatcher.stashedMessages.set("main", [mine, foreign]);
+    const blocked = dispatcher as unknown as { capacityBlockedRestarts: Map<string, unknown> };
+    blocked.capacityBlockedRestarts.set("main", undefined);
+    const envelopes: Array<string | undefined> = [];
+    const start = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (_name, prompt) => {
+      envelopes.push(prompt.source?.sourceMessageId);
+    });
+    try {
+      (dispatcher as unknown as { drainBlockedRestarts(): void }).drainBlockedRestarts();
+      await Promise.resolve();
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(envelopes).toEqual(["mine"]);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toEqual([
+        mine.pendingId,
+        foreign.pendingId,
+      ]);
+      // Only another owner's inputs left: nothing starts, and they stay for their owner.
+      start.mockClear();
+      dispatcher.stashedMessages.set("main", [foreign]);
+      blocked.capacityBlockedRestarts.set("main", undefined);
+      (dispatcher as unknown as { drainBlockedRestarts(): void }).drainBlockedRestarts();
+      expect(start).not.toHaveBeenCalled();
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toEqual([foreign.pendingId]);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  // COR-N1 (Sonnet 80a90e0): another owner's input sits first in the stash and the start fails before its runtime
+  // registers. The retry belongs to the current owner's first input: it starts again with no new arrival, with only
+  // that owner's inputs, and the other owner's input stays in the stash.
+  for (const order of ["foreignFirst", "ownFirst"] as const) {
+    it(`COR-N1 a capacity-blocked restart that fails before registering retries for the current owner — ${order}`, async () => {
+      getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+      const mine = {
+        ...createQueuedRuntimeUserMessage({ prompt: "mine", source: { ...SOURCE, sourceMessageId: "mine" } }),
+        restoredFor: { sessionKey: SESSION_KEY, agentId: "main" },
+      };
+      const foreign = {
+        ...createQueuedRuntimeUserMessage({ prompt: "foreign", source: { ...SOURCE, sourceMessageId: "foreign" } }),
+        restoredFor: { sessionKey: "agent:other-agent:gone", agentId: "other-agent" },
+      };
+      dispatcher.stashedMessages.set("main", order === "foreignFirst" ? [foreign, mine] : [mine, foreign]);
+      const blocked = dispatcher as unknown as {
+        capacityBlockedRestarts: Map<string, unknown>;
+        drainBlockedRestarts(): void;
+      };
+      blocked.capacityBlockedRestarts.set("main", undefined);
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      const starts: Array<{ envelope?: string; text?: string }> = [];
+      let fail = true;
+      spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+        if (fail) {
+          fail = false;
+          starts.push({ envelope: options.prompt.source?.sourceMessageId });
+          // Fails before the runtime registers: the retry stays owed.
+          throw new Error("launch failed before registration");
+        }
+        // The first turn the started runtime takes: the generator pulls only the current owner's inputs.
+        const live = {
+          sessionKey: SESSION_KEY,
+          agentId: "main",
+          queryHandle: { provider: "codex" },
+          abortController: new AbortController(),
+          pendingMessages: [],
+          starting: false,
+          done: false,
+          turnActive: false,
+          lastActivity: Date.now(),
+        } as unknown as RuntimeHostStreamingSession;
+        const generator = createRuntimeMessageGenerator({
+          sessionName: options.sessionName,
+          session: live,
+          stashedMessages: options.stashedMessages,
+        });
+        const first = await generator.next();
+        starts.push({ envelope: options.prompt.source?.sourceMessageId, text: String(first.value?.message.content) });
+        live.done = true;
+        void generator.return(undefined);
+      });
+      const settle = async (count: number) => {
+        for (let i = 0; i < 200 && starts.length < count; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+      };
+      try {
+        blocked.drainBlockedRestarts();
+        await settle(1);
+        expect(starts.map((s) => s.envelope)).toEqual(["mine"]);
+        // The next release retries it, with no new arrival.
+        blocked.drainBlockedRestarts();
+        await settle(2);
+        expect(starts.map((s) => s.envelope)).toEqual(["mine", "mine"]);
+        // The retry delivers the current owner's input only; the other owner's input stays in the stash.
+        expect(starts[1]?.text).toContain("mine");
+        expect(starts[1]?.text).not.toContain("foreign");
+        expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toContain(foreign.pendingId);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
+
+  it("COR-N3 a name without a session at the transport restart starts only its own inputs for its first owner", async () => {
+    // No session row for "main" when the restart begins: there is no previous owner to protect.
+    const dispatcher = dispatcherForRecovery();
+    const recovery = dispatcher as unknown as {
+      waitForTransportRestartBackoff(ms: number): Promise<void>;
+      restartStashedSession(name: string, reason: string): Promise<void>;
+    };
+    const ownerless = createQueuedRuntimeUserMessage({
+      prompt: "ownerless-input",
+      source: { ...SOURCE, sourceMessageId: "ownerless" },
+    });
+    // Newer than the ownerless input: without the owner filter it would choose the start's envelope.
+    const foreign = {
+      ...createQueuedRuntimeUserMessage({ prompt: "gone-input", source: { ...SOURCE, sourceMessageId: "gone" } }),
+      restoredFor: { sessionKey: "agent:main:gone", agentId: "main" },
+    };
+    dispatcher.stashedMessages.set("main", [ownerless, foreign]);
+    spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+    const envelopes: Array<string | undefined> = [];
+    const start = spyOn(launcher, "startRuntimeSession").mockImplementation(async (options) => {
+      envelopes.push(options.prompt.source?.sourceMessageId);
+    });
+    spyOn(recovery, "waitForTransportRestartBackoff").mockImplementation(async () => {
+      // The name gains its first session while the restart sleeps.
+      getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+    });
+    try {
+      if (getSessionByName("main")) expect(deleteSession(SESSION_KEY)).toBeTrue();
+      expect(getSessionByName("main")).toBeNull();
+      await recovery.restartStashedSession("main", "provider_transport_failure");
+      // The first owner starts with the input accepted for the name; the input stamped for another owner neither
+      // chooses the envelope nor leaves the stash.
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(envelopes).toEqual(["ownerless"]);
+      expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toContain(foreign.pendingId);
+    } finally {
+      dispatcher.shutdownAll();
+    }
+  });
+
+  // G12 (#1528, 80a90e0): the name had a session when the transport restart began and has none after the backoff. Its
+  // inputs were accepted for that session: nothing starts them under the name, and they stay in the stash.
+  for (const during of ["deleted", "kept"] as const) {
+    it(`a transport restart whose session is gone after the backoff starts nothing — ${during}`, async () => {
+      getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
+      const dispatcher = dispatcherForRecovery();
+      const recovery = dispatcher as unknown as {
+        waitForTransportRestartBackoff(ms: number): Promise<void>;
+        restartStashedSession(name: string, reason: string): Promise<void>;
+      };
+      const input = createQueuedRuntimeUserMessage({
+        prompt: "accepted-input",
+        source: { ...SOURCE, sourceMessageId: "accepted" },
+      });
+      dispatcher.stashedMessages.set("main", [input]);
+      spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+      const start = spyOn(launcher, "startRuntimeSession").mockResolvedValue();
+      spyOn(recovery, "waitForTransportRestartBackoff").mockImplementation(async () => {
+        if (during === "deleted") expect(deleteSession(SESSION_KEY)).toBeTrue();
+      });
+      try {
+        await recovery.restartStashedSession("main", "provider_transport_failure");
+        expect(start).toHaveBeenCalledTimes(during === "deleted" ? 0 : 1);
+        if (during === "deleted")
+          expect(dispatcher.stashedMessages.get("main")?.map((m) => m.pendingId)).toEqual([input.pendingId]);
+      } finally {
+        dispatcher.shutdownAll();
+      }
+    });
+  }
 
   for (const change of ["stable", "reuse", "cold replacement"]) {
     it(`SEC-N3 transport backoff keeps each accepted input with its generation — ${change}`, async () => {
@@ -9183,11 +15796,15 @@ describe("recovery admission under contention", () => {
         expect(held?.[0]?.pendingId).toBe(earlier.pendingId);
         expect(held?.[1]?.pendingId).not.toBe(earlier.pendingId);
         dispatcher.credentialWaiter.cancel(name);
-        const text = await deliveredText({
-          sessionName: name,
-          prompt: { prompt: "resume", _resumeStashedMessages: true },
-          stashedMessages: dispatcher.stashedMessages,
-        });
+        // The stash belongs to this session's key; another session's runtime never takes it.
+        const text = await deliveredText(
+          {
+            sessionName: name,
+            prompt: { prompt: "resume", _resumeStashedMessages: true },
+            stashedMessages: dispatcher.stashedMessages,
+          },
+          target.sessionKey,
+        );
         expect(text.match(/earlier|note-alpha|note-beta|within-batch|fresh/g)).toEqual([
           "earlier",
           ...notes,
@@ -9457,7 +16074,13 @@ describe("recovery admission under contention", () => {
               prompt: "held",
               source: SOURCE,
               ...(flag === "_daemonRestartResume"
-                ? { _daemonRestartResume: { restartEpoch: "original" } }
+                ? {
+                    _daemonRestartResume: {
+                      restartEpoch: "original",
+                      sessionKey: SESSION_KEY,
+                      destinationAgentId: "main",
+                    },
+                  }
                 : { _resumeStashedMessages: true }),
             },
             { retainReleasedSlot: true },
@@ -9592,6 +16215,8 @@ describe("recovery admission under contention", () => {
 // Disposable CI copies exercise the production guards. This parent must not
 // acquire the state lock needed by the child suite's own fixture.
 if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credential-wait-dispatcher.test.ts")) {
+  // Each control starts two isolated processes. The 285th pair hit the
+  // former ten-minute suite deadline. Keep the enclosing CI job at 20 min.
   it("checks planning and recovery mutants in isolated processes", async () => {
     const { writeFileSync, mkdtempSync, rmSync } = await import("node:fs");
     const { join } = await import("node:path");
@@ -9642,6 +16267,534 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const cases = [
+      [
+        "mixed-restart-metadata",
+        "session-dispatcher",
+        "return restart ? { ...rebuilt, _agentId: prompt._agentId, _daemonRestartResume: restart } : rebuilt;",
+        "return rebuilt;",
+        "AD-N2 rebuilds a reserved restart after ownership changes — admitted",
+        "toBeGreaterThan",
+      ],
+      [
+        "mixed-restart-withdrawal",
+        "session-dispatcher",
+        "if (!this.confirmRestart(sessionName, prompt)) return void this.refusedRestarts.add(restart);",
+        "",
+        "AD-N2 rebuilds a reserved restart after ownership changes — withdrawn",
+        "toHaveBeenCalled",
+      ],
+      [
+        "wake-agent",
+        "session-dispatcher",
+        "agentId: queueAgentOf(session),",
+        "agentId: session.agentId,",
+        "REV-B2 fences the prepared fallback when its configured executor returns — after publication",
+        "toHaveLength",
+      ],
+      [
+        "restored-owner",
+        "host-session",
+        "target.agentId === queueAgentOf(owner)",
+        "target.agentId === owner.agentId",
+        "REV-owner compares the stored agent independently of the live fallback — generator",
+        "toEqual",
+      ],
+      [
+        "wake-reservation",
+        "restart-boot",
+        "meta.reservationOwner = agentId;",
+        "meta.reservationOwner = 'main';",
+        "REV-B2 fences the prepared fallback when its configured executor returns — after publication",
+        "toMatchObject",
+      ],
+      [
+        "wake-publisher",
+        "restart-boot",
+        "meta.destinationAgentId = agentId;",
+        "meta.destinationAgentId = 'main';",
+        "REV-B2 fences the prepared fallback when its configured executor returns — after publication",
+        "toMatchObject",
+      ],
+      [
+        "admission-executor",
+        "session-dispatcher",
+        "live.agentId !== configuredQueueExecutor(live.sessionAgentId)?.id",
+        "false",
+        "REV-owner checks both the wake destination and its live executor before hydration",
+        "toThrow",
+      ],
+      [
+        "admission-owner",
+        "session-dispatcher",
+        "queueAgentOf(live) !== (meta.destinationAgentId ?? meta.reservationOwner ?? prompt._agentId)",
+        "false",
+        "REV-owner checks both the wake destination and its live executor before hydration",
+        "toThrow",
+      ],
+      [
+        "live-owner",
+        "session-dispatcher",
+        "target.agentId === queueAgentOf(live)",
+        "target.agentId === live.agentId",
+        "REV-owner compares the stored agent independently of the live fallback — transfer",
+        "toEqual",
+      ],
+      [
+        "pull-owner",
+        "delivery-queue",
+        "target.agentId === queueAgentOf(session)",
+        "target.agentId === session.agentId",
+        "REV-owner compares the stored agent independently of the live fallback — generator",
+        "toEqual",
+      ],
+      [
+        "bound-after-claim",
+        "work-pause",
+        "if (retainReleasedInput(prompt)) return;",
+        "",
+        "B24/B25 pause distinguishes bound parts from ordinary input — after claim",
+        "toEqual",
+      ],
+      [
+        "bound-refusal",
+        "work-pause",
+        "if (row.queue_binding && retainReleasedInput(prompt)) return;",
+        "",
+        "B24/B25 bound credential hold preserves the deadline and converts a refused start",
+        "toEqual",
+      ],
+      [
+        "stash-atomic",
+        "session-dispatcher",
+        "queue.length > 1 ? getDb().transaction(filter).immediate() : filter()",
+        "filter()",
+        "REV-B2 rolls back all stash records if the second write fails",
+        "toEqual",
+      ],
+      [
+        "ordinary-handoff",
+        "delivery-queue",
+        "if (retainChangedOwner(copy)) return true;",
+        "",
+        "REV-B2 fences an ordinary executor change at handoff — single",
+        "toBeTrue",
+      ],
+      [
+        "folded-prepared",
+        "delivery-queue",
+        "if (merged.foldedFrom)",
+        "if (false)",
+        "REV-N2 keeps the standalone input during interruption and records folded parts once — prepared",
+        "toBe",
+      ],
+      [
+        "live-parts",
+        "delivery-queue",
+        "if (parts?.length && (mixedOwners || parts.some((part) => part.pauseReceipt)))",
+        "if (false)",
+        "REV-B2 converts the original receipts of both folded parts after preparation",
+        "toEqual",
+      ],
+      [
+        "live-append",
+        "session-dispatcher",
+        "appendUniqueRuntimeMessages(live.pendingMessages, bindQueueOwner(live, messages));",
+        "appendUniqueRuntimeMessages(live.pendingMessages, messages);",
+        "REV-B2 live pause keeps its receipt — direct",
+        "toEqual",
+      ],
+      [
+        "live-receipt",
+        "delivery-queue",
+        "pauseReceipt: prompt[releasedInput].receipt,",
+        "",
+        "REV-B2 live pause keeps its receipt — occupied",
+        "toBe",
+      ],
+      [
+        "live-clone",
+        "session-dispatcher",
+        "if (cloned.pauseReceipt && cloned.queueOwner && cloned.pendingId)",
+        "if (false)",
+        "REV-B2 live pause keeps its receipt — handoff",
+        "toBeTrue",
+      ],
+      [
+        "reassigned-rehold-miss",
+        "work-pause",
+        "updated.changes !== 1 &&",
+        "false &&",
+        "SEG-N4 refuses a missing or unrelated receipt",
+        "toThrow",
+      ],
+      [
+        "protected-steering",
+        "delivery-queue",
+        "message.bootstrapInput ||",
+        "",
+        "SEG-N6 keeps independent steering envelopes through a pause — bootstrap",
+        "toHaveLength",
+      ],
+      [
+        "cold-boot-replay",
+        "work-pause",
+        "if (transferred) return true;",
+        "if (transferred && owner) return true;",
+        "REV-B2 prelaunch snapshot keeps late retention terminal — boot",
+        "toBe",
+      ],
+      [
+        "cold-restore",
+        "work-pause",
+        "part.queueOwner ?? carrier.queueOwner ?? part.restartTarget ?? carrier.restartTarget",
+        "part.queueOwner ?? carrier.queueOwner",
+        "REV-B2 prelaunch snapshot keeps late retention terminal — direct",
+        "toEqual",
+      ],
+      [
+        "cold-pause",
+        "work-pause",
+        "if (generation !== undefined && isRetainedInput(key, generation, id)) continue;",
+        "",
+        "REV-B2 prelaunch snapshot keeps late retention terminal — paused",
+        "toEqual",
+      ],
+      [
+        "cold-boot",
+        "work-pause",
+        "isRetainedInput(key, generation, atom.pendingId)",
+        "false",
+        "REV-B2 prelaunch snapshot keeps late retention terminal — boot",
+        "toEqual",
+      ],
+      [
+        "traced-split",
+        "delivery-queue",
+        "session.durableTurnPreparationFailed = true;\n        }\n        return;",
+        "}\n        return;",
+        "SEG-N7 restores a split input only to its original session — provider_event_only",
+        "toBeTrue",
+      ],
+      [
+        "split-live-target",
+        "work-pause",
+        "const target = carrier.launchPrompt?.[recoveryTarget];",
+        "const target = undefined;",
+        "SEG-N7 restores a split input only to its original session — host_write_ahead",
+        "toEqual",
+      ],
+      [
+        "mixed-executors",
+        "delivery-queue",
+        "mixedOwners || parts.some((part) => part.pauseReceipt)",
+        "parts.some((part) => part.pauseReceipt)",
+        "COR-N1 separates mixed executors without pause receipts",
+        "toBe",
+      ],
+      [
+        "mixed-inherit",
+        "delivery-queue",
+        "owed.map((part) => restoreQueuePart(message, part))",
+        "owed",
+        "COR-N1 separates mixed executors without pause receipts",
+        "toBe",
+      ],
+      [
+        "split-target",
+        "work-pause",
+        "restartTarget: part.restartTarget ?? carrier.restartTarget,",
+        "restartTarget: part.restartTarget,",
+        "SEG-N7 restores a split input only to its original session — movable",
+        "toBe",
+      ],
+      [
+        "split-conflict",
+        "session-dispatcher",
+        "if (target && (own?.sessionKey !== target.sessionKey || own.createdAt !== target.createdAt)) return false;",
+        "",
+        "SEG-N7 restores a split input only to its original session — conflict",
+        "toBe",
+      ],
+      [
+        "retention-source",
+        "work-pause",
+        "AND retained_pending_id=?",
+        "AND json_extract(payload,'$.reason')='agent_changed' AND json_extract(payload,'$.pendingId')=?",
+        "SEG-N8 ignores terminal-looking fields on an ordinary recorded envelope",
+        "toBeUndefined",
+      ],
+      [
+        "late-restore",
+        "session-dispatcher",
+        "const remaining = remainingQueueParts(carrier);",
+        "const remaining = undefined;",
+        "REV-B2 a late retention survives transport redelivery — ordinary",
+        "toBe",
+      ],
+      [
+        "late-prepare",
+        "delivery-queue",
+        "const remaining = remainingQueueParts(message);",
+        "const remaining = undefined;",
+        "REV-B2 keeps the sibling of a terminal folded part — prepare",
+        "toBe",
+      ],
+      [
+        "reassigned-rehold",
+        "work-pause",
+        "if (previous && binding) {",
+        "if (false) {",
+        "REV-B2 live pause keeps its receipt — repause",
+        "toEqual",
+      ],
+      [
+        "reassigned-claim",
+        "work-pause",
+        "if (changed && retainReleasedInput(prompt)) return false;",
+        "",
+        "B24/B25 pause distinguishes bound parts from ordinary input — before claim",
+        "toEqual",
+      ],
+      [
+        "live-handoff",
+        "delivery-queue",
+        "else if (retainReleasedInput(message.launchPrompt)) return true;",
+        "",
+        "REV-B2 live pause keeps its receipt — handoff",
+        "toBeTrue",
+      ],
+      [
+        "reassigned-notice",
+        "work-pause",
+        "if (binding.recoveryNotice) {",
+        "if (false) {",
+        "REV-B2 claim fences changed owners and never notifies for recovery context",
+        "toHaveLength",
+      ],
+      [
+        "terminal-prior",
+        "host-session",
+        "message.queueOwner ??= { sessionKey,",
+        "message.queueOwner = { sessionKey,",
+        "REV-N12 preserves earlier owners when binding a folded queue",
+        "toEqual",
+      ],
+      [
+        "terminal-part",
+        "host-session",
+        "queueOwner: part.queueOwner ?? message.queueOwner,",
+        "queueOwner: message.queueOwner,",
+        "REV-N12 preserves earlier owners when binding a folded queue",
+        "toEqual",
+      ],
+      [
+        "writer-provider_change",
+        "host-event-loop",
+        "copyTerminalQueue(streaming, pending)",
+        "pending",
+        "REV-N11 binds successors before restart — provider_change",
+        "toEqual",
+      ],
+      [
+        "writer-runtime_event_loop_closed",
+        "host-event-loop",
+        "copyTerminalQueue(streaming, successors)",
+        "successors",
+        "REV-N11 binds successors before restart — runtime_event_loop_closed",
+        "toEqual",
+      ],
+      [
+        "writer-runtime_context_window_exhausted",
+        "host-event-loop",
+        "copyTerminalQueue(streaming, [recoveredMessage, ...queuedSuccessors])",
+        "[recoveredMessage, ...queuedSuccessors]",
+        "REV-N11 binds successors before restart — runtime_context_window_exhausted",
+        "toMatchObject",
+      ],
+      [
+        "terminal-capacity",
+        "session-dispatcher",
+        "this.retainReassignedStash(name);\n      const stash = this.stashedMessages.get(name)?.filter(isCurrentBootstrapInput) ?? [];",
+        "const stash = this.stashedMessages.get(name)?.filter(isCurrentBootstrapInput) ?? [];",
+        "REV-N12 rechecks the terminal owner after waiting for capacity",
+        "toHaveBeenCalled",
+      ],
+      [
+        "terminal-credential",
+        "session-dispatcher",
+        "this.retainReassignedStash(sessionName);\n    const current = this.stashedMessages.get(sessionName);",
+        "const current = this.stashedMessages.get(sessionName);",
+        "REV-N12 rechecks the terminal owner after waiting for credential",
+        "toHaveBeenCalled",
+      ],
+      [
+        "credential-owner",
+        "session-launcher",
+        "bindQueueOwner(streamingSession, streamingSession.pendingMessages);",
+        "",
+        "keeps the message, tells the chat once with the outage",
+        "toEqual",
+      ],
+      [
+        "reassigned-fold",
+        "work-pause",
+        "part.queueOwner || !carrier.queueOwner ? part : { ...part, queueOwner: carrier.queueOwner }",
+        "part",
+        "REV-B2 a late executor change converts each claimed part just once",
+        "toEqual",
+      ],
+      [
+        "terminal-owner",
+        "host-event-loop",
+        "return bindQueueOwner(streaming, copies);",
+        "return copies;",
+        "REV-B1 terminal successor keeps the launch owner — restart",
+        "toEqual",
+      ],
+      [
+        "reassigned-pause-storage",
+        "work-pause",
+        "const binding = opts.binding ?? prompt[releasedInput];",
+        "const binding = undefined;",
+        "REV-B2 rechecks a transferred pause — published — return",
+        "toEqual",
+      ],
+      [
+        "reassigned-pause-executor",
+        "work-pause",
+        "executor?.id === owner.executorId",
+        "true",
+        "REV-B2 rechecks a transferred pause — boot — return",
+        "toHaveBeenCalled",
+      ],
+      [
+        "reassigned-record",
+        "work-pause",
+        "VALUES (?,?,?,?,?,'recorded',0)",
+        "VALUES (?,?,?,?,?,'waiting',1)",
+        "REV-N2 never releases retained task input — allowed",
+        "toEqual",
+      ],
+      [
+        "reassigned-fallback",
+        "work-pause",
+        "if (stopping) {",
+        "if (false) {",
+        "REV-N2 keeps one private input through two cold restarts — snapshot write failure",
+        "toEqual",
+      ],
+      [
+        "reassigned-stash",
+        "session-dispatcher",
+        "                retainChangedOwner(message, true);",
+        "",
+        "REV-N2 keeps one private input through two cold restarts — stash capture",
+        "toEqual",
+      ],
+      [
+        "reassigned-publication",
+        "daemon-restart-resume",
+        "retainReassignedSnapshot(restartEpoch, sessionKey, snapshot.metadata)",
+        "false",
+        "REV-B2 fences the prepared fallback when its configured executor returns — before publication",
+        "toHaveLength",
+      ],
+      [
+        "live-agent-stash",
+        "session-dispatcher",
+        "this.retainReassignedQueue(live);",
+        "stashPendingRuntimeMessages(sessionName, live, this.stashedMessages);",
+        "REV-N2 preserves an unattempted successor across agent reassignment — live",
+        "toContain",
+      ],
+      [
+        "snapshot-reassigned-input",
+        "session-dispatcher",
+        "owedRestartAtoms(sessionKey, unattempted),",
+        "[],",
+        "REV-N2 preserves an unattempted successor across agent reassignment — snapshot",
+        "toHaveLength",
+      ],
+      [
+        "snapshot-returned-agent",
+        "session-dispatcher",
+        "executor?.id !== session.agentId",
+        "false",
+        "REV-N1 fences the old fallback when its configured agent returns",
+        "toBeNull",
+      ],
+      [
+        "snapshot-persisted-agent",
+        "session-launcher",
+        "sessionAgentId: session.agentId,",
+        "sessionAgentId: agent.id,",
+        "REV-N1 snapshots a fallback executor while the persisted agent is unchanged",
+        "toBeTrue",
+      ],
+      [
+        "snapshot-binding",
+        "session-launcher",
+        "sessionCreatedAt: session.createdAt,",
+        "",
+        "REV-N1 snapshots a fallback executor while the persisted agent is unchanged",
+        "toBeTrue",
+      ],
+      [
+        "snapshot-reassigned-agent",
+        "session-dispatcher",
+        "liveOwner.agentId !== session.sessionAgentId ||",
+        "",
+        "SEC-N25 replacement excludes the old live snapshot — agent",
+        "toEqual",
+      ],
+      [
+        "snapshot-deleted-owner",
+        "session-dispatcher",
+        "const liveOwner = getSession(session.sessionKey);",
+        "const liveOwner = getSession(session.sessionKey) ?? { ...getSessionByName(sessionName), createdAt: session.sessionCreatedAt };",
+        "SEC-N25 replacement excludes the old live snapshot — replacement",
+        "toHaveBeenCalled",
+      ],
+      [
+        "snapshot-retry-owner",
+        "session-dispatcher",
+        "for (const owner of snapshot.retryOwners) owner.capacityRetrySnapshotSaved = true;",
+        "const other = this.streamingSessions.get(snapshot.sessionName); if (other) other.capacityRetrySnapshotSaved = true;",
+        "REV-N3 only the retry owner gets the saved flag — foreign",
+        "toBeTrue",
+      ],
+      [
+        "snapshot-retry-idle",
+        "session-dispatcher",
+        "snapshot.retryOwners.push(session);",
+        "snapshot.retryOwners.push(this.streamingSessions.get(snapshot.sessionName) ?? session);",
+        "REV-N3 only the retry owner gets the saved flag — idle",
+        "toBeTrue",
+      ],
+      [
+        "snapshot-renamed-metadata",
+        "session-dispatcher",
+        'const snapshot = queuedOwner(sessionName, message, "renamedLive");',
+        'const snapshot = queuedOwner(sessionName, message, "renamedLive"); if (snapshot) snapshot.metadata.currentTurnPendingIds = session.currentTurnPendingIds;',
+        "SEC-N26 live rename retains each prepared input exactly once — reverse",
+        "toEqual",
+      ],
+      [
+        "snapshot-launch-generation",
+        "session-dispatcher",
+        "liveOwner.createdAt !== session.sessionCreatedAt ||",
+        "",
+        "SEC-N25 replacement excludes the old live snapshot — recreate",
+        "toBeNull",
+      ],
+      [
+        "snapshot-prepared-copy",
+        "session-dispatcher",
+        "pendingMessages.filter((atom) => atom.clientMessageId)",
+        "[]",
+        "SEC-N26 live rename retains each prepared input exactly once — idle",
+        "toEqual",
+      ],
       [
         "confirmed-replan",
         "session-dispatcher",
@@ -9760,7 +16913,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "host-event-loop",
         "markUnhandedAfterFailure(streaming, stash);",
         "",
-        "SEC-N18 occupied recovery slot — boot missing target",
+        "SEC-N18 occupied recovery slot — boot queued",
         'Received: "host unmarked"',
       ],
       [
@@ -9807,7 +16960,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "clear-on-pull",
         "delivery-queue",
         "delete message.unhandedAfterFailure;",
-        "",
+        "{}",
         "SEC-N18 failed group evidence",
         "toBeUndefined",
       ],
@@ -9865,7 +17018,9 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         " || hasPendingRestartReceipt(message)",
         "",
         "CONC-N1 failed claim keeps the preparing input ahead of a fresh interrupt",
-        'Received: "claim failure: interrupt, kept=1"',
+        // A failed claim clears the active IDs before stashing. Even with the
+        // interrupt guard removed both inputs survive, but the interrupt won.
+        'Received: "claim failure: interrupt, kept=2"',
       ],
       [
         "interrupt-unacknowledged",
@@ -10158,8 +17313,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "paused-abandonment",
         "session-launcher",
-        "await abandonOrDefer(staleTask",
-        "await abandonRuntimeStartAttempt(runtimeCredentialAttempt, staleTask",
+        "await abandonOrDefer(\n        staleRun",
+        "await abandonRuntimeStartAttempt(runtimeCredentialAttempt, staleRun",
         "COR-N5 reconciles abandonment",
         "toEqual",
       ],
@@ -10206,8 +17361,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "restart-spent-late",
         "delivery-queue",
-        "|| heldOrSettled(message),",
-        "|| holdPausedAtom(session.sessionKey, message),",
+        "|| heldOrSettled(message);",
+        "|| holdPausedAtom(session.sessionKey, message);",
         "COR-N2 checks restart ownership — handoff",
         "toEqual",
       ],
@@ -10254,8 +17409,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       [
         "paused-wake",
         "work-pause",
-        "transferPausedRestartInputs(wake.restartEpoch, key);",
-        "",
+        "disposition = transferPausedRestartInputs(wake.restartEpoch, key, scope, requiredRun);",
+        'disposition = "transferred";',
         "B11 pause after publication — intake — offset -1 ms",
         "toEqual",
       ],
@@ -10264,7 +17419,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "session-dispatcher",
         "\n          ? this.readyForTransfer(sessionName, daemonRestartMessages)",
         " ? daemonRestartMessages",
-        "live restore at planning deadline — planned — offset 0 ms",
+        "live restore at planning deadline — planned — offset 300000 ms",
         "toEqual",
       ],
       [
@@ -10272,7 +17427,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "session-dispatcher",
         "\n      ? this.readyForTransfer(sessionName, daemonRestartMessages)",
         " ? daemonRestartMessages",
-        "live restore at planning deadline — deferred — offset 0 ms",
+        "live restore at planning deadline — deferred — offset 300000 ms",
         "toEqual",
       ],
       [
@@ -10336,7 +17491,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "session-dispatcher",
         "current?.createdAt !== target.createdAt ||",
         "!current ||",
-        "B11 stopped waiter restores only the saved generation — recreate after snapshot",
+        "B11 rejects a stale input target inside a current snapshot",
         "toBeNull",
       ],
       [
@@ -10344,7 +17499,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "session-dispatcher",
         "beforeStashPull: () => this.expireBeforeTransfer(sessionName),",
         "",
-        "arrival beats credential timer — offset 0 ms",
+        "arrival beats credential timer — deadline crossed during preparation",
         "toEqual",
       ],
       [
@@ -10433,7 +17588,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "session-dispatcher",
         "const resolved = this.resolveStashedName(name, message);",
         "const resolved = name;",
-        "stopped waiter restores only the saved generation — reuse",
+        "stopped waiter restores only the saved generation — reuse unstamped",
         "toEqual",
       ],
       ["bot-boot", "bot", "releaseDebounce();", "", "stages live bot input before ACK", "toEqual"],
@@ -10461,7 +17616,14 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "debounce — capacity",
         "toHaveLength",
       ],
-      ["page-wrap", "work-pause", "return drainReleasedWork(run, lane);", "return;", "reaches release 101", "toEqual"],
+      [
+        "page-wrap",
+        "work-pause",
+        "return drainReleasedWork(run, lane, expiry);",
+        "return;",
+        "reaches release 101",
+        "toEqual",
+      ],
       ["page-busy", "work-pause", "if (lane?.busy(name)) continue;", "", "reaches release 101", "toEqual"],
       [
         "restart-order",
@@ -10529,9 +17691,562 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
         "toHaveBeenCalled",
       ],
       [
+        "agent-target",
+        "prompt-subscription",
+        "              ...(prompt._workOriginal?.agentId ? { agentId: prompt._workOriginal.agentId } : {}),\n",
+        "",
+        "never starts for an agent changed after its claim — afterClaim",
+        "toEqual",
+      ],
+      [
+        "agent-generator",
+        "delivery-queue",
+        "(!target.agentId || target.agentId === queueAgentOf(session))",
+        "true",
+        "stays out of a live runtime of another agent — generator — other-agent",
+        "toContain",
+      ],
+      [
+        "agent-transfer",
+        "session-dispatcher",
+        "(!target.agentId || target.agentId === queueAgentOf(live))",
+        "true",
+        "stays out of a live runtime of another agent — transferToLive — other-agent",
+        "toContain",
+      ],
+      [
+        "release-expiry",
+        "session-dispatcher",
+        "    if (this.expireReleasedCredentialWait(sessionName, prompt)) return;\n",
+        "",
+        "B25 a released credential wait keeps its deadline — offset 1 ms — available",
+        "toContain",
+      ],
+      [
+        "release-grace-review",
+        "session-dispatcher",
+        "    const admitted = this.graceBase(sessionName, atom);",
+        "    const admitted = atom.credentialAdmittedAt;",
+        "release grace keep an authenticated review",
+        "toBeTrue",
+      ],
+      [
+        "report-key",
+        "session-dispatcher",
+        "      sessionKey: batch.sessionKey,\n",
+        "",
+        "COR-N3 a released wait without a recorded agent gives its report back — unnamed",
+        "toEqual",
+      ],
+      [
+        "retry-leader",
+        "session-dispatcher",
+        "        const first = owned[0];",
+        "        const first = stash[0];",
+        "fails before registering retries for the current owner — foreignFirst",
+        "toEqual",
+      ],
+      [
+        "pause-epoch",
+        "work-pause",
+        "        const prior = atom.restoredRestartEpoch;\n        if (prior && prior !== epoch)\n          atom.earlierRestartEpochs = [...new Set([...(atom.earlierRestartEpochs ?? []), prior])];\n        atom.restoredRestartEpoch = epoch;",
+        "      atom.restoredRestartEpoch ??= epoch;",
+        "COR-B1 a wait restored by two restarts and paused gives each restart's report back once at expiry — alone",
+        "toEqual",
+      ],
+      [
+        "pause-record",
+        "work-pause",
+        "...credentialHold(opts.original ?? prompt._workOriginal),",
+        "...credentialHold(prompt._workOriginal ?? opts.original),",
+        "COR-B1 a second pause keeps the atom's own confirmation — cleared",
+        "toBe",
+      ],
+      [
+        "rename-agent",
+        "prompt-subscription",
+        "if (current && name && name !== sessionName && owner && current.agentId === owner) {",
+        "if (current && name && name !== sessionName && owner) {",
+        "a renamed session's wake follows it only with the same agent — other-agent",
+        "toBe",
+      ],
+      [
+        "gone-owner",
+        "session-dispatcher",
+        "      if (owner && !currentOwner) return;\n",
+        "",
+        "a transport restart whose session is gone after the backoff starts nothing — deleted",
+        "toHaveBeenCalledTimes",
+      ],
+      [
+        "b24-removed-select",
+        "work-pause",
+        "  if (available && !available(expected)) return false;\n",
+        "",
+        "N5 a released credential wait held for another agent expires at its deadline — removed",
+        "toEqual",
+      ],
+      [
+        "b24-removed-report",
+        "session-dispatcher",
+        "!configStore.getConfig().agents[owner.agentId]",
+        "false",
+        "N5 a released credential wait held for another agent expires at its deadline — removed",
+        "toEqual",
+      ],
+      [
+        "b25-cross-bind",
+        "session-dispatcher",
+        "      releasedTarget.expired = () => this.releasedWaitDue(sessionName, released);",
+        "      void released;",
+        "B25 a released credential wait that crosses its deadline before the start never runs — planning — offset 1 ms",
+        "not.toContain",
+      ],
+      [
+        "pause-sibling",
+        "session-dispatcher",
+        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
+        "",
+        "COR-N3 a released wait expiring beside a paused input that owes its restart keeps the report — owes",
+        "toEqual",
+      ],
+      [
+        "b25-task-settle",
+        "session-dispatcher",
+        "        if (settleDue()) continue;\n",
+        "",
+        "B25 a released wait deferred behind a task never starts past its deadline — beforeRelease",
+        "toHaveLength",
+      ],
+      [
+        "b25-task-refused",
+        "session-dispatcher",
+        "            queued[0] === start &&\n            settleDue()",
+        "            queued[0] === start &&\n            false",
+        "B25 a released wait deferred behind a task never starts past its deadline — duringStart",
+        "toBe(",
+      ],
+      [
+        "b25-task-grace",
+        "session-dispatcher",
+        "      if (prompt._workOriginal?.credentialDeadline !== undefined) delete prompt._workOriginal.credentialAdmittedAt;\n",
+        "",
+        "B25 a released wait deferred behind a task never starts past its deadline — beforeRelease",
+        "toBe(",
+      ],
+      [
+        "b25-first-pull",
+        "delivery-queue",
+        "  if (judgeFirstPull && session.pendingMessages.length)\n    session.pendingMessages = judgeFirstPull(session.pendingMessages);\n",
+        "",
+        "B25 the first pull judges a released wait queued with the start — unconfirmed",
+        "toBe(",
+      ],
+      [
+        "b25-first-pull-wiring",
+        "session-dispatcher",
+        "        judgeFirstPull: (messages) => this.readyForTransfer(sessionName, messages),\n",
+        "",
+        "the dispatcher hands the start its first-pull judgment",
+        "toBeDefined",
+      ],
+      [
+        "b1-atom-grace",
+        "delivery-queue",
+        "      ? { credentialAdmittedAt: prompt._workOriginal.credentialAdmittedAt }\n",
+        "      ? {}\n",
+        "B25 the first pull judges a released wait queued with the start — confirmed",
+        "toBe(",
+      ],
+      [
+        "n3-first-pull-wait-id",
+        "session-dispatcher",
+        "      if (held.pendingId) m.pendingId = held.pendingId;\n",
+        "",
+        "B25 the first pull judges a released wait queued with the start — unconfirmed",
+        "toHaveLength",
+      ],
+      [
+        "b1-first-pull-owed",
+        "session-dispatcher",
+        '      if (!m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId ?? "" };\n',
+        "",
+        "B25 the first pull judges a released wait queued with the start — graceOver",
+        "toEqual",
+      ],
+      [
+        "b25-new-wait-record",
+        "session-launcher",
+        "      if (message.launchPrompt?._workOriginal) delete message.launchPrompt._workOriginal.credentialAdmittedAt;\n",
+        "",
+        "a new credential wait clears the confirmation the released prompt carried",
+        "toBeUndefined",
+      ],
+      [
+        "n1-unnamed-first-pull",
+        "session-dispatcher",
+        '      if (!m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId ?? "" };\n',
+        "      if (held.agentId && !m.restoredFor) m.restoredFor = { sessionKey: accepted, agentId: held.agentId };\n",
+        "B25 the first pull judges a released wait queued with the start — unnamed",
+        "toEqual",
+      ],
+      [
+        "n2-paused-sibling-first-pull",
+        "session-dispatcher",
+        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
+        "",
+        "B25 the first pull judges a released wait queued with the start — pausedSiblingOwesFirst",
+        "toEqual",
+      ],
+      [
+        "n3-accepted-key-first-pull",
+        "session-dispatcher",
+        "      const accepted = m.launchPrompt?.[recoveryTarget]?.sessionKey;\n",
+        "      const accepted = sessionKeyForWork(name);\n",
+        "B25 the first pull judges a released wait queued with the start — nameMoved",
+        "toEqual",
+      ],
+      [
+        "cdx-b26-3-two-pauses",
+        "session-dispatcher",
+        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
+        "",
+        "keeps a restart's report while another paused input of the session owes it, through two independent pauses",
+        "toEqual",
+      ],
+      [
+        "cdx-b25-second-restart",
+        "session-dispatcher",
+        "          const message = withoutStartConfirmation(stashed);\n",
+        "          const message = stashed;\n",
+        "a second restart never lends the first start's confirmation — unconfirmed",
+        "toBeUndefined",
+      ],
+      [
+        "n3-paused-generation",
+        "work-pause",
+        "      JOIN sessions s ON s.session_key=i.session_key AND s.created_at=i.session_created_at\n      WHERE i.session_key=? AND i.state='waiting'`)\n",
+        "      WHERE i.session_key=? AND i.state='waiting'`)\n",
+        "a paused input of the earlier generation keeps a restart's report only while it can be released",
+        "toEqual",
+      ],
+      [
+        "n2-confirming-process-stamp",
+        "work-pause",
+        "          credentialAdmittedIn: from.credentialAdmittedIn ?? confirmingProcess,\n",
+        "          credentialAdmittedIn: from.credentialAdmittedIn,\n",
+        "a paused record keeps its start confirmation only in the confirming process",
+        "toBeFalse",
+      ],
+      [
+        "n2-foreign-process-compare",
+        "work-pause",
+        "  if (held?.credentialAdmittedAt !== undefined && held.credentialAdmittedIn !== confirmingProcess) {\n",
+        "  if (held?.credentialAdmittedAt !== undefined && !held.credentialAdmittedIn) {\n",
+        "a paused record keeps its start confirmation only in the process after a restart",
+        "toBeTrue",
+      ],
+      [
+        "cdx-b26-3-order-b",
+        "delivery-queue",
+        "            registerRestartHandoff(session.sessionKey, input.pendingId, epoch);\n",
+        "            void epoch;\n",
+        "a released input the provider took keeps its restart's report from a later sibling expiry — acknowledged",
+        "toEqual",
+      ],
+      [
+        "b1-folded-part",
+        "delivery-queue",
+        "        for (const input of [message, ...(message.foldedFrom ?? [])]) {\n",
+        "        for (const input of [message]) {\n",
+        "a released input folded under a newer carrier keeps its restart's report once the provider took the turn — acknowledged",
+        "toEqual",
+      ],
+      [
+        "b-own-epochs",
+        "delivery-queue",
+        "          for (const epoch of restartEpochsOfInput(input))\n",
+        "          for (const epoch of [message, ...(message.foldedFrom ?? [])].flatMap(restartEpochsOfInput))\n",
+        "two released inputs in one turn each keep their own restart's report — acknowledged",
+        "toEqual",
+      ],
+      [
+        "b-host-ack",
+        "host-event-loop",
+        "        acknowledgeRestartHandoffs(streaming);\n",
+        "",
+        "a released carrier keeps its restart's report and a fresh part takes none — acknowledged",
+        "toEqual",
+      ],
+      [
+        "a-judged-id",
+        "session-dispatcher",
+        "          .filter((m) => !restartInputIds(m).some((id) => judgedIds.has(id)))\n",
+        "",
+        "B26.3 keeps the earlier restart an ordinary input was restored for when a later one restores it again — alone",
+        "toEqual",
+      ],
+      [
+        "n2-settle-throws",
+        "session-dispatcher",
+        "          } finally {\n            if (!settled) queued.unshift(start);\n          }\n",
+        "          } catch (error) {\n            throw error;\n          }\n          if (!settled) queued.unshift(start);\n",
+        "a released wait settled by the deferred queue gives back the restart it owes — settleThrows",
+        "toEqual",
+      ],
+      [
+        "n1-dispatcher",
+        "session-dispatcher",
+        "    if (\n      releasedRestartEpochsInFlight(sessionKey, new Set(judged.flatMap(restartInputIds))).includes(restart.restartEpoch)\n    )\n      return;\n",
+        "",
+        "in its handover keeps a sibling's restart report on the dispatcher's give-back — sibling",
+        "toEqual",
+      ],
+      [
+        "n1-self",
+        "work-pause",
+        "    release.pendingId && judged.has(release.pendingId) ? [] : release.epochs,\n",
+        "    release.epochs,\n",
+        "in its handover keeps a sibling's restart report on the dispatcher's give-back — self",
+        "toEqual",
+      ],
+      [
+        "b1-first-pull",
+        "session-dispatcher",
+        "      if (held?.pendingId && judgedIds.has(held.pendingId)) return [];\n",
+        "",
+        "due at its deferred start's first pull gives back the restart it owes — atFirstPull",
+        "toEqual",
+      ],
+      [
+        "n2-pause-read",
+        "session-dispatcher",
+        "          if (restartMessages || isWorkPaused(sessionKeyForWork(sessionName))) return false;\n          queued.shift();\n",
+        "          if (restartMessages) return false;\n          queued.shift();\n          if (isWorkPaused(sessionKeyForWork(sessionName))) return false;\n",
+        "settled by the deferred queue gives back the restart it owes — pauseReadThrows",
+        "toEqual",
+      ],
+      [
+        "cor-n3-boot-read",
+        "daemon-restart-resume",
+        '        log.error("Could not give an expired hold\'s earlier restart report back", { ...logContext, error });\n',
+        '        log.error("Could not give an expired hold\'s earlier restart report back", { ...logContext, error });\n        throw error;\n',
+        "B2, readFails",
+        "toBe",
+      ],
+      [
+        "a-deferred-prompt",
+        "session-dispatcher",
+        "      return held?.restartEpochs ?? [];\n",
+        "      return [];\n",
+        "deferred behind a task keeps an earlier restart's report — boot",
+        "toBe",
+      ],
+      [
+        "a-deferred-timer",
+        "session-dispatcher",
+        "    if (this.deferredRestartEpochsOwed(sessionKey, judged).includes(restart.restartEpoch)) return;\n",
+        "",
+        "deferred behind a task keeps an earlier restart's report — timer",
+        "toEqual",
+      ],
+      [
+        "a-deferred-self",
+        "session-dispatcher",
+        "          queued.shift();\n          let settled = false;\n",
+        "          let settled = false;\n",
+        "deferred behind a task keeps an earlier restart's report — exclusiveToW",
+        "toBe",
+      ],
+      [
+        "a-deferred-generation",
+        "session-dispatcher",
+        "      if (target?.sessionKey !== sessionKey || target.createdAt !== generation) return [];\n",
+        "      if (target?.sessionKey !== sessionKey) return [];\n",
+        "deferred behind a task keeps an earlier restart's report — otherGeneration",
+        "toBe",
+      ],
+      [
+        "a-deferred-key",
+        "session-dispatcher",
+        "      if (target?.sessionKey !== sessionKey || target.createdAt !== generation) return [];\n",
+        "      if (target?.createdAt !== generation) return [];\n",
+        "deferred behind a task keeps an earlier restart's report — otherKey",
+        "toBe",
+      ],
+      [
+        "b2-boot-wiring",
+        "restart-boot",
+        "        liveRestartEpochsOwed: input.liveRestartEpochsOwed,\n",
+        "",
+        "B2, stash",
+        "toEqual",
+      ],
+      [
+        "b2-stash",
+        "session-dispatcher",
+        "    const queued = [...(this.stashedMessages.get(name) ?? []), ...(live && !live.done ? live.pendingMessages : [])];\n",
+        "    const queued = [...(live && !live.done ? live.pendingMessages : [])];\n",
+        "B2, stash",
+        "toEqual",
+      ],
+      [
+        "b2-live",
+        "session-dispatcher",
+        "    const queued = [...(this.stashedMessages.get(name) ?? []), ...(live && !live.done ? live.pendingMessages : [])];\n",
+        "    const queued = [...(this.stashedMessages.get(name) ?? [])];\n",
+        "B2, live",
+        "toEqual",
+      ],
+      [
+        "b2-deferred",
+        "session-dispatcher",
+        "          .filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey)\n          .flatMap(restartEpochsOwedBy);\n",
+        "          .filter(() => false)\n          .flatMap(restartEpochsOwedBy);\n",
+        "B2, deferred",
+        "toEqual",
+      ],
+      [
+        "b2-foreign",
+        "session-dispatcher",
+        "queued.filter((m) => (m.restoredFor?.sessionKey ?? sessionKey) === sessionKey).flatMap(restartEpochsOwedBy)",
+        "queued.flatMap(restartEpochsOwedBy)",
+        "B2, foreign",
+        "toEqual",
+      ],
+      [
+        "n1-boot",
+        "daemon-restart-resume",
+        "        ...releasedRestartEpochsInFlight(sessionKey),\n",
+        "",
+        "N1, releasing",
+        "toEqual",
+      ],
+      [
+        "n1-register",
+        "work-pause",
+        "          inFlight.set(token, { ...(pendingId ? { pendingId } : {}), epochs: [...owed] }),\n",
+        "          inFlight,\n",
+        "N1, releasing",
+        "toEqual",
+      ],
+      ["n1-forget", "work-pause", "        inFlight?.delete(token);\n", "", "N1, released", "toEqual"],
+      [
+        "cdx-b26-3-order-a",
+        "daemon-restart-resume",
+        "        ...(deps.liveRestartEpochsOwed?.(sessionKey) ?? []),\n",
+        "",
+        "a boot keeps an earlier restart's report a released input in memory still owes — in memory",
+        "toBe",
+      ],
+      [
+        "cdx-b26-3-boot",
+        "daemon-restart-resume",
+        "        ...pausedRestartEpochsOwed(sessionKey),\n",
+        "",
+        "pausedSiblingOwes",
+        "toEqual",
+      ],
+      [
+        "cdx-b26-3-timer",
+        "session-dispatcher",
+        "    if (pausedRestartEpochsOwed(sessionKey).includes(restart.restartEpoch)) return;\n",
+        "",
+        "the credential timer keeps a restart's report another paused input owes — S expires",
+        "toEqual",
+      ],
+      [
+        "cor-n2a-snapshot-atom-confirmation",
+        "session-dispatcher",
+        "  const { credentialAdmittedAt: _admitted, ...rest } = message;\n",
+        "  const rest = message;\n",
+        "a second restart never lends the first start's confirmation — unconfirmed",
+        "toBeUndefined",
+      ],
+      [
+        "cor-n2a-snapshot-record-confirmation",
+        "session-dispatcher",
+        "  if (record?.credentialAdmittedAt === undefined) return rest;\n",
+        "  return rest;\n",
+        "a second restart never lends the first start's confirmation — unconfirmed",
+        "toBeUndefined",
+      ],
+      [
+        "cor-n1-paused-record-restart",
+        "work-pause",
+        "    const prompt = withoutForeignConfirmation(stored);\n",
+        "    const prompt = stored;\n",
+        "a paused record keeps its start confirmation only in the process after a restart",
+        "toBeTrue",
+      ],
+      [
+        "n1-launcher-first-pull",
+        "session-launcher",
+        "      judgeFirstPull: options.judgeFirstPull,\n",
+        "",
+        "the launcher hands the first-pull judgment to the request builder",
+        "toBe(",
+      ],
+      [
+        "b25-own-survivor",
+        "session-dispatcher",
+        "...(live && !live.done ? live.pendingMessages : []).filter((m) => !removed.has(m)),",
+        "...(live && !live.done ? live.pendingMessages : []),",
+        "B25 the first pull judges a released wait queued with the start — unconfirmed",
+        "toEqual",
+      ],
+      [
+        "n8-ordinary-epochs",
+        "work-pause",
+        "    return from?.restartEpochs?.length ? { restartEpochs: [...from.restartEpochs] } : {};",
+        "    return {};",
+        "COR-N3 a released wait expiring beside a paused input that owes its restart keeps the report — ordinary",
+        "toEqual",
+      ],
+      [
+        "n8-published-epoch",
+        "work-pause",
+        "      epoch ? [epoch] : [],",
+        "      [],",
+        "an ordinary input published by a restart and moved into a pause keeps the restart it owes",
+        "toEqual",
+      ],
+      [
+        "expiry-wiring",
+        "bot",
+        "      releasedWaitExpiry: {\n        due: (name, prompt) => this.sessionDispatcher.releasedWaitDue(name, prompt),\n        settle: (name, prompt, key) => this.sessionDispatcher.settleReleasedWait(name, prompt, key),\n        agentAvailable: (agentId) => this.sessionDispatcher.releasedAgentAvailable(agentId),\n      },\n",
+        "",
+        "the daemon wires the released-wait rule of the dispatcher into the prompt intake",
+        "toBeDefined",
+      ],
+      [
+        "n5-select",
+        "work-pause",
+        "      if (\n        expiry &&\n",
+        "      if (\n        false &&\n        expiry &&\n",
+        "N5 a released credential wait held for another agent expires at its deadline — other-agent",
+        "toEqual",
+      ],
+      [
+        "n5-report",
+        "session-dispatcher",
+        "(restart.agentId && owner.agentId !== restart.agentId)",
+        "false",
+        "N5 a released credential wait held for another agent expires at its deadline — other-agent",
+        "toEqual",
+      ],
+      [
+        "n5-accept",
+        "work-pause",
+        'settled ? "accepted" : "waiting"',
+        '"waiting"',
+        "N5 a released credential wait held for another agent expires at its deadline — other-agent",
+        "toEqual",
+      ],
+      [
         "broker-release",
         "prompt-subscription",
-        "[recoveryTarget]: { sessionKey, createdAt },",
+        "[recoveryTarget]: {\n              sessionKey,\n              createdAt,\n              ...(prompt._workOriginal?.agentId ? { agentId: prompt._workOriginal.agentId } : {}),\n            },",
         "",
         "through broker planning — release",
         "toHaveBeenCalled",
@@ -10766,30 +18481,63 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       const original = await read(source);
       if (original.split(before).length !== 2)
         throw new Error(`Recovery control ${label} needs one match in ${source}.ts for ${JSON.stringify(before)}`);
-      const suite =
-        label === "busy-reschedule"
+      const suite = label.startsWith("writer-")
+        ? "host-event-loop.reset-failure"
+        : label === "busy-reschedule"
           ? "credential-wait"
-          : label.startsWith("page")
-            ? "prompt-subscription"
-            : source.startsWith("codex-")
-              ? source
-              : "credential-wait-dispatcher";
+          : label === "cdx-b26-3-boot" ||
+              label.startsWith("b2-") ||
+              label.startsWith("mixed-restart-") ||
+              ["n1-boot", "n1-register", "n1-forget", "cor-n3-boot-read"].includes(label)
+            ? "update-recovery"
+            : label === "a-judged-id"
+              ? "session-dispatcher"
+              : label.startsWith("page")
+                ? "prompt-subscription"
+                : source.startsWith("codex-")
+                  ? source
+                  : "credential-wait-dispatcher";
       const bridge =
         label === "epoch-spent" || label === "renamed-live"
           ? "bot"
-          : label === "snapshot-stash"
-            ? "daemon-restart-resume"
-            : label === "restart-prepare-attempt" || label === "prepared-attempt"
-              ? "session-dispatcher"
-              : label === "paused-atomic"
-                ? "delivery-queue"
-                : source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
-                  ? "session-dispatcher"
-                  : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
-                    ? "prompt-subscription"
-                    : undefined;
+          : label === "cdx-b26-3-boot" || label === "n1-boot" || label === "cor-n3-boot-read"
+            ? "restart-boot"
+            : label === "snapshot-stash" || label === "cold-boot"
+              ? "daemon-restart-resume"
+              : label === "restart-prepare-attempt" ||
+                  label === "prepared-attempt" ||
+                  label === "n3-paused-generation" ||
+                  label === "n1-self"
+                ? "session-dispatcher"
+                : label === "paused-atomic"
+                  ? "delivery-queue"
+                  : source === "session-launcher" || (source === "credential-wait" && suite !== "credential-wait")
+                    ? "session-dispatcher"
+                    : source === "debounce-store" || source === "start-admission-resume" || source === "work-pause"
+                      ? "prompt-subscription"
+                      : undefined;
+      // A pause-store mutation must also reach the consumer under test.
       const bridges =
-        source === "host-event-loop" ? ["session-dispatcher", "session-launcher"] : bridge ? [bridge] : [];
+        label === "reassigned-publication"
+          ? ["restart-boot"]
+          : label === "restored-owner"
+            ? ["delivery-queue"]
+            : label === "cold-restore" || label === "cold-boot-replay" || label === "split-target"
+              ? ["session-dispatcher"]
+              : label === "split-live-target"
+                ? ["delivery-queue"]
+                : label === "live-receipt"
+                  ? ["session-dispatcher", "session-launcher"]
+                  : label.startsWith("reassigned-") && source === "work-pause"
+                    ? ["session-dispatcher", "prompt-subscription"]
+                    : source === "host-event-loop"
+                      ? ["session-dispatcher", "session-launcher"]
+                      : label === "n1-register" || label === "n1-forget"
+                        ? // The boot reads the in-flight releases through the mutated work-pause.
+                          ["restart-boot", "daemon-restart-resume"]
+                        : bridge
+                          ? [bridge]
+                          : [];
       // Mirror just the path under test outside src. All other imports point at the
       // same real modules so spies, error identities and fixture state stay shared.
       const dir = mkdtempSync(join(import.meta.dir, "../../recovery-probe-"));
@@ -10820,5 +18568,5 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/credent
       }
     }
     if (failures.length) throw new AggregateError(failures, "Recovery controls failed");
-  }, 600000);
+  }, 720_000);
 }

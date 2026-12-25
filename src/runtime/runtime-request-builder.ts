@@ -72,6 +72,8 @@ import {
 } from "./host-session.js";
 import { bootstrapBinding, type RuntimeLaunchPrompt } from "./message-types.js";
 import { runtimeChannelsMatch, runtimeChatIdsOverlap, sourceMatchesChat } from "./session-chat-identity.js";
+import { bindIsolatedReply } from "../cron/isolated-reply.js";
+import { admittedIsolatedReply } from "../cron/run-db.js";
 import { resolveSessionOutputTargetPreserving } from "./session-output-target.js";
 import { isObserverRuntimeSessionName } from "./session-pool.js";
 import {
@@ -342,6 +344,7 @@ export interface RuntimeStartRequestBuildOptions {
   streamingSession: RuntimeHostStreamingSession;
   stashedMessages: Map<string, RuntimeUserMessage[]>;
   beforeStashPull?: () => void;
+  judgeFirstPull?: (messages: RuntimeUserMessage[]) => RuntimeUserMessage[];
   restartNotices?: RuntimeRestartNotices;
   defaultRuntimeProviderId: RuntimeProviderId;
   crashRecovery: RuntimeCrashRecoveryCoordinator;
@@ -1306,6 +1309,11 @@ async function buildRuntimeStartRequestInternal(
             ...(input.deliverableMessages.some((message) => message.launchPrompt?._daemonRestartResume)
               ? { [RESTART_RESUME_ATTEMPT_METADATA_KEY]: true }
               : {}),
+            ...(input.deliverableMessages.length === 1 &&
+            firstMessage?.launchPrompt?._daemonRestartResume?.updateContinuation === true &&
+            !firstMessage.launchPrompt._daemonRestartResume.noticeOnly
+              ? { updateContinuation: true }
+              : {}),
             // The authority this turn acts with beyond its source (relay narrowing,
             // message context): a restart resume restores it and never more.
             [RESTART_TURN_AUTHORITY_METADATA_KEY]: captureRestartTurnAuthority(streamingSession.currentTurnAuthority),
@@ -1370,6 +1378,7 @@ async function buildRuntimeStartRequestInternal(
     session: streamingSession,
     stashedMessages,
     beforeStashPull: options.beforeStashPull,
+    judgeFirstPull: options.judgeFirstPull,
     restartNotices: options.restartNotices,
     onCapacityRetryExhausted: options.onCapacityRetryExhausted,
     onCapacityRetryCancelled: options.onCapacityRetryCancelled,
@@ -1435,19 +1444,37 @@ async function buildRuntimeStartRequestInternal(
       const queuedTurnPrompt = findRuntimeTurnPrompt(input.deliverableMessages);
       // A trigger's owner goes only with the one fire it was published with.
       let turnPrompt = withoutSharedTriggerAuthority(queuedTurnPrompt ?? prompt, input.deliverableMessages.length);
+      const cronJobId = turnPrompt._jobId;
+      const isolatedReply =
+        turnPrompt._cron &&
+        turnPrompt._cronReplyExpected &&
+        cronJobId &&
+        dbSessionKey === `agent:${agent.id}:cron:${cronJobId}`;
+      let replyTarget: RuntimeMessageTarget | null = null;
+      if (isolatedReply) {
+        const snapshot =
+          turnPrompt._cronRunId && !turnPrompt._cronReplyMissing && !turnPrompt._cliDestination
+            ? admittedIsolatedReply(turnPrompt._cronRunId, cronJobId, sessionName)
+            : undefined;
+        replyTarget = bindIsolatedReply(snapshot, agent.id, turnPrompt.source);
+        // Do not let a failed bind fall through to a previous target at emit.
+        if (!replyTarget) turnPrompt = { ...turnPrompt, source: undefined, _cronReplyMissing: true };
+      }
       const turnSource =
         queuedTurnPrompt || turnPrompt._cronReplyMissing
           ? resolveRuntimePromptSource(turnPrompt, session)
           : resolvedSource;
       streamingSession.currentSource = turnSource ? { ...turnSource } : undefined;
-      const replyResolution = resolveSessionOutputTargetPreserving({
-        sessionKey: dbSessionKey,
-        fallback: streamingSession.currentSource,
-        // CLI-only turns stay on the waiting CLI. Other session-relay continues
-        // rebind the existing primary/default output so replies reach the chat.
-        allowDefaultOutput: !turnPrompt._cliDestination && !turnPrompt._cronReplyMissing,
-        previous: streamingSession.lastBoundReplyTarget ?? streamingSession.currentReplyTarget,
-      });
+      if (!isolatedReply) {
+        replyTarget = resolveSessionOutputTargetPreserving({
+          sessionKey: dbSessionKey,
+          fallback: streamingSession.currentSource,
+          // CLI-only turns stay on the waiting CLI. Other session-relay continues
+          // rebind the existing primary/default output so replies reach the chat.
+          allowDefaultOutput: !turnPrompt._cliDestination && !turnPrompt._cronReplyMissing,
+          previous: streamingSession.lastBoundReplyTarget ?? streamingSession.currentReplyTarget,
+        }).target;
+      }
       // A turn that lends its trigger's owner's authority (in the session the
       // runner sent the fire to) is bound, from the start, to where it
       // answers: with no chat bound it posts nowhere, so a chat attached to
@@ -1455,7 +1482,7 @@ async function buildRuntimeStartRequestInternal(
       let pinsNoAnswer =
         triggerAuthorityLendsOwner(turnPrompt._triggerAuthority) &&
         turnPrompt._triggerAuthority?.ownSessionKey === dbSessionKey &&
-        !replyResolution.target;
+        !replyTarget;
       // What that turn reads stays in the session's history, and a later turn
       // answers from it. So the audience is fixed for the history, not for one
       // turn: the session is marked before the turn starts, and a turn whose
@@ -1472,10 +1499,10 @@ async function buildRuntimeStartRequestInternal(
       // after such a turn receives nothing from this session, this turn or
       // any later one, until a reset drops the history.
       const holdsOwnerHistory = pinsNoAnswer || holdsTriggerOwnerHistory(dbSessionKey);
-      if (holdsOwnerHistory && replyResolution.target) {
+      if (holdsOwnerHistory && replyTarget) {
         runtimeRequestLog.warn("Turn answers no chat: its session's history holds what a trigger read for its owner", {
           sessionName,
-          channel: replyResolution.target.channel,
+          channel: replyTarget.channel,
           hint: "attach the chat before the trigger's first fire, or reset the session",
         });
       }
@@ -1484,7 +1511,7 @@ async function buildRuntimeStartRequestInternal(
         Boolean(turnPrompt._observation) ||
         isObserverRuntimeSessionName(sessionName) ||
         holdsOwnerHistory;
-      const turnReplyTarget = holdsOwnerHistory ? null : replyResolution.target;
+      const turnReplyTarget = holdsOwnerHistory ? null : replyTarget;
       streamingSession.currentReplyTarget = turnReplyTarget ? { ...turnReplyTarget } : null;
       if (turnReplyTarget) {
         streamingSession.lastBoundReplyTarget = { ...turnReplyTarget };

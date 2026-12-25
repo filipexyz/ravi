@@ -178,6 +178,7 @@ describe("trigger thread mode", () => {
     expect(String(fire.payload.prompt)).toContain("read the event and report what matters");
     expect(String(fire.payload.prompt)).toContain("ravi sessions close-thread --return");
     const [run] = listChildRunsForOrigin("trigger", trigger.id);
+    expect(fire.payload._automationChildRunId).toBe(run!.id);
     expect(run).toMatchObject({
       status: "open",
       parentSessionKey: PARENT_KEY,
@@ -347,6 +348,7 @@ describe("trigger thread mode", () => {
       const bound = bindChildRunSession("slack-thread", run!.surfaceRef!, `${PARENT_KEY}:thread:5.6`, "parent-dm-t-56");
       // The trigger's snapshot, never lending its owner: what a run reads goes back to its parent.
       expect(bound?.launch).toMatchObject({
+        _automationChildRunId: run!.id,
         _trigger: true,
         _triggerId: trigger.id,
         _triggerAuthority: { triggerId: trigger.id, ownSessionKey: null },

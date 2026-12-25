@@ -1,4 +1,9 @@
-import { loadRestartTransfers, removeRestartTransfer, saveRestartTransfer } from "./restart-transfer-store.js";
+import {
+  loadRestartTransfers,
+  removeRestartTransfer,
+  restartTransferIdentity,
+  saveRestartTransfer,
+} from "./restart-transfer-store.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import { isDeepStrictEqual } from "node:util";
 import { listLocalInboxEvents } from "../inbox/local-db.js";
@@ -38,12 +43,19 @@ import { admitTaskDispatch } from "../tasks/dispatch-admission.js";
 import { admitDecisionAnswer } from "../decisions/delivery.js";
 import { admitReviewBootstrap } from "../channels/slack/thread-review-admission.js";
 import { admitThreadAttention } from "../channels/slack/thread-attention-admission.js";
+import { admitThreadWaitBlocked } from "../threads/wait-blocked-admission.js";
 import {
   PendingRestartTransfer,
+  RejectedRestartScope,
+  restartTransferRefused,
+  restartTransferScope,
   completeWorkStop,
   drainReleasedWork,
+  type ReleasedWaitExpiry,
   holdPausedInput,
   sessionKeyForWork,
+  recoverReassignedInputs,
+  retainReleasedInput,
   workInputRecorded,
 } from "./work-pause.js";
 import { consumeWorkControl } from "./work-control.js";
@@ -61,6 +73,7 @@ import { logger } from "../utils/logger.js";
 import {
   bootstrapBinding,
   recoveryTarget,
+  releasedInput,
   heldNoteId,
   isThreadAttentionPrompt,
   isBoundToSessionName,
@@ -105,6 +118,8 @@ export interface RuntimePromptSubscriptionOptions {
   markConsumerReady(): void;
   stopPausedWork?(keys: string[]): void;
   retryPausedSuccessors?(): void;
+  /** The deadline rule for a released credential wait held for an agent the session no longer runs (N5 of b3b94e5). */
+  releasedWaitExpiry?: ReleasedWaitExpiry;
   /** `receipt` is the local admission receipt; `supplement` binds a retained note to its bootstrap. */
   handlePrompt(
     sessionName: string,
@@ -241,6 +256,7 @@ export class RuntimePromptSubscription {
               prompt = JSON.parse(raw) as RuntimeLaunchPrompt;
               delete prompt._workReceipt;
               delete prompt._workRetry;
+              delete prompt._workOriginal;
             } catch (err) {
               log.error("Failed to parse session prompt", {
                 error: err,
@@ -356,11 +372,15 @@ export class RuntimePromptSubscription {
   }
 
   recoverPendingRestarts(): void {
-    for (const [epoch, key] of loadRestartTransfers()) {
-      const identity = JSON.stringify([epoch, key]);
+    recoverReassignedInputs();
+    for (const pointer of loadRestartTransfers()) {
+      const [epoch, key, ...fields] = pointer;
+      const requiredRun = typeof fields[0] === "object" ? fields[0].runId : undefined;
+      const scope = fields.flatMap((field) => (typeof field === "string" ? [field] : []));
+      const identity = JSON.stringify(pointer);
       if (!this.pendingRestarts.has(identity))
         this.pendingRestarts.set(identity, {
-          pending: new PendingRestartTransfer(epoch, key, undefined),
+          pending: new PendingRestartTransfer(epoch, key, undefined, scope, requiredRun),
           deliveries: new Set(),
           saved: true,
         });
@@ -426,12 +446,21 @@ export class RuntimePromptSubscription {
     return drainReleasedWork(
       async (name, prompt, admitted, sessionKey, createdAt) => {
         // This queue owns the next retry. Never wait out live intake backoff.
-        const run = (accepted: RuntimeLaunchPrompt) =>
-          this.options.handlePrompt(name, {
+        const run = async (accepted: RuntimeLaunchPrompt) => {
+          if (retainReleasedInput(prompt)) return;
+          await this.options.handlePrompt(name, {
             ...accepted,
+            ...(prompt[releasedInput] && { [releasedInput]: prompt[releasedInput] }),
             ...(prompt._workRetry ? { _workRetry: prompt._workRetry } : {}),
-            [recoveryTarget]: { sessionKey, createdAt },
+            // The claim checked the agent, but admission awaits before the start: every start check refuses
+            // another agent too, and the input waits for its own one (B24, SEG-N1 of 80a90e0).
+            [recoveryTarget]: {
+              sessionKey,
+              createdAt,
+              ...(prompt._workOriginal?.agentId ? { agentId: prompt._workOriginal.agentId } : {}),
+            },
           });
+        };
         if (admitted && prompt._taskAssignmentId) await admitTaskDispatch(name, prompt, run, "resume_admitted");
         else if (admitted) await run(prompt);
         else await this.admitAndRun(name, prompt, run);
@@ -451,6 +480,7 @@ export class RuntimePromptSubscription {
         },
         canClaim: (name) => this.options.isRunning() && this.options.canAcceptPrompt(name),
       },
+      this.options.releasedWaitExpiry,
     ).catch((error) => log.error("Held work dispatch failed", { error }));
   }
 
@@ -599,7 +629,7 @@ export class RuntimePromptSubscription {
     void dispatch;
   }
 
-  /** The same admission owners as live intake (thread attention, task, decision), then the session itself. */
+  /** The same admission owners as live intake (thread attention, blocked-wait reminder, task, decision), then the session itself. */
   private async admitAndRun(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
@@ -607,6 +637,7 @@ export class RuntimePromptSubscription {
   ): Promise<"accepted" | "superseded"> {
     if (
       !(await admitThreadAttention(sessionName, prompt, run)) &&
+      !(await admitThreadWaitBlocked(sessionName, prompt, run)) &&
       !(await admitTaskDispatch(sessionName, prompt, run)) &&
       !(await admitDecisionAnswer(sessionName, prompt, run))
     ) {
@@ -812,6 +843,16 @@ export class RuntimePromptSubscription {
     }
   }
 
+  private joinPendingRestart(identity: string, msg: JsMsg): boolean {
+    const group = this.pendingRestarts.get(identity);
+    if (!group) return false;
+    // Bound live transport handles, not durable work. Older handles expire
+    // unacknowledged and redelivery rejoins the same scoped transfer.
+    group.deliveries.add(msg);
+    if (group.deliveries.size > 64) group.deliveries.delete(group.deliveries.values().next().value!);
+    return true;
+  }
+
   private async dispatchPrompt(
     sessionName: string,
     prompt: RuntimeLaunchPrompt,
@@ -824,9 +865,35 @@ export class RuntimePromptSubscription {
     // producer text, caller authority or a continuation to another name.
     const wake = prompt._daemonRestartResume;
     if (wake?.sessionKey && !wake.noticeOnly) {
+      // A redelivery must not bypass an outstanding retry when a pause ends,
+      // the name changes, or the original execution disappears.
+      const scope = restartTransferScope(prompt);
+      if (!scope) {
+        // A contradictory destination cannot be represented by a valid
+        // retry pointer. Reject it before a rename can rewrite the owner.
+        log.warn("Restart publication rejected", { reason: "invalid_scope" });
+        msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+        return;
+      }
+      const requiredRun = prompt._automationChildRunId;
+      if (requiredRun !== undefined && (typeof requiredRun !== "string" || !requiredRun)) {
+        log.warn("Restart publication rejected", { reason: "invalid_execution" });
+        msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+        return;
+      }
+      // An older scope-only retry cannot take custody of a run-bound wake.
+      const identity = restartTransferIdentity(wake.restartEpoch, wake.sessionKey, scope, requiredRun);
+      if (this.joinPendingRestart(identity, msg)) return;
+      if (restartTransferRefused(restartTransferIdentity(wake.restartEpoch, wake.sessionKey, scope), requiredRun)) {
+        msg.ack();
+        return;
+      }
       const current = getSession(wake.sessionKey);
       const name = current?.name ?? current?.sessionKey;
-      if (current && name && name !== sessionName) {
+      // The wake's destination agent must be the persisted session's agent: the redirected wake keeps it, or the
+      // dispatcher refuses a wake that names no destination (daemon/restart/crash-recovery).
+      const owner = wake.destinationAgentId ?? wake.reservationOwner;
+      if (current && name && name !== sessionName && owner && current.agentId === owner) {
         const snapshot = dbGetDaemonRestartSessionSnapshot(wake.restartEpoch, wake.sessionKey);
         if (
           snapshot?.sessionName === sessionName &&
@@ -854,6 +921,13 @@ export class RuntimePromptSubscription {
             sessionKey: current.sessionKey,
             mode: "pending_only",
           });
+          if (requiredRun !== undefined) prompt._automationChildRunId = requiredRun;
+          prompt._daemonRestartResume = {
+            ...wake,
+            ...prompt._daemonRestartResume!,
+            destinationAgentId: owner,
+            updateContinuation: undefined,
+          };
           presence = promptPresence(prompt);
         }
       }
@@ -1106,11 +1180,13 @@ export class RuntimePromptSubscription {
     deferred = false,
     intakeTarget?: ReturnType<typeof captureStartTarget>,
   ): Promise<void> {
+    if (error instanceof RejectedRestartScope) {
+      msg.nak(PROMPT_DISPATCH_RETRY_DELAY_MS);
+      return;
+    }
     if (error instanceof PendingRestartTransfer) {
-      const identity = JSON.stringify([error.epoch, error.key]);
-      const group = this.pendingRestarts.get(identity);
-      if (group) group.deliveries.add(msg);
-      else {
+      const identity = restartTransferIdentity(error.epoch, error.key, error.scope, error.requiredRun);
+      if (!this.joinPendingRestart(identity, msg)) {
         const entry = { pending: error, deliveries: new Set([msg]), saved: false };
         this.pendingRestarts.set(identity, entry);
         try {

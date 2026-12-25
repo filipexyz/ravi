@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { createIsolatedRaviState, cleanupIsolatedRaviState } from "../test/ravi-state.js";
+import { configStore } from "../config-store.js";
 import { closeRouterDb, getDb } from "../router/router-db.js";
 import { closeSessionStore, getOrCreateSession } from "../router/sessions.js";
 import { openHandoff, getHandoff } from "../handoffs/store.js";
@@ -16,6 +17,7 @@ import {
   drainReleasedWork,
   holdPausedInput,
   isWorkPaused,
+  scheduleWorkSuccessors,
   workControl,
 } from "./work-pause.js";
 import { consumeWorkControl } from "./work-control.js";
@@ -348,4 +350,242 @@ it("distinguishes a prepared client id from a provider handoff on restart", asyn
     sent.push(prompt.prompt);
   });
   expect(sent).toEqual(["prepared"]);
+});
+
+// COR-N2 (Sonnet 80a90e0): a full page of inputs held for an agent their sessions no longer run must not hide a
+// released input of another session: it runs within the same pass, and the held inputs stay waiting.
+for (const blocked of [100, 0]) {
+  it(`reaches a released input behind ${blocked} inputs held for another agent`, async () => {
+    for (let i = 0; i < blocked; i++) {
+      const key = `agent:main:held-${i}`;
+      getOrCreateSession(key, "main", "/tmp", { name: `held-${i}` });
+      const pause = applyWorkControl(key, "owner", `hold-${i}`, "!pause");
+      expect(holdPausedInput(key, { prompt: `held-${i}` })).toBeTrue();
+      getDb().query("UPDATE sessions SET agent_id='other-agent' WHERE session_key=?").run(key);
+      applyWorkControl(key, "owner", `release-${i}`, `!resume ${pause.id}`);
+    }
+    const pause = applyWorkControl(child, "owner", "hold-eligible", "!pause");
+    expect(holdPausedInput(child, { prompt: "eligible" })).toBeTrue();
+    applyWorkControl(child, "owner", "release-eligible", `!resume ${pause.id}`);
+    const ran: string[] = [];
+    const cursor = { position: 0, id: 0 };
+    const lane = {
+      cursor,
+      busy: () => false,
+      beforeNext: async () => {},
+      canClaim: () => true,
+      inLane: async (_name: string, work: () => Promise<void>) => work(),
+    };
+    await drainReleasedWork(async (_name, prompt) => {
+      ran.push(prompt.prompt);
+    }, lane);
+    expect(ran).toEqual(["eligible"]);
+    const states = getDb()
+      .query("SELECT state, count(*) AS n FROM work_pause_inputs GROUP BY state ORDER BY state")
+      .all();
+    expect(states).toEqual(
+      blocked
+        ? [
+            { state: "accepted", n: 1 },
+            { state: "waiting", n: blocked },
+          ]
+        : [{ state: "accepted", n: 1 }],
+    );
+  });
+}
+
+// COR-N4 (Sonnet 80a90e0): the receipt of a held input without an explicit one comes from the input itself, never from
+// the queue time recorded with it: the same envelope held twice, a millisecond apart, is one row and runs once.
+it("holds the same envelope twice as one input when no receipt is given", async () => {
+  const now = spyOn(Date, "now");
+  try {
+    applyWorkControl(child, "owner", "hold-twice", "!pause");
+    const envelope = {
+      prompt: "same",
+      source: { channel: "slack", accountId: "a", chatId: "C1", sourceMessageId: "m1" },
+    };
+    now.mockReturnValue(1_000);
+    holdPausedInput(child, structuredClone(envelope));
+    now.mockReturnValue(1_001);
+    holdPausedInput(child, structuredClone(envelope));
+    expect(getDb().query("SELECT count(*) AS n FROM work_pause_inputs WHERE session_key=?").get(child)).toEqual({
+      n: 1,
+    });
+    // The row keeps the first hold's queue time.
+    const row = getDb().query("SELECT payload FROM work_pause_inputs WHERE session_key=?").get(child) as {
+      payload: string;
+    };
+    expect((JSON.parse(row.payload) as RuntimeLaunchPrompt)._workOriginal?.queuedAt).toBe(1_000);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+// COR-N5 (Sonnet 80a90e0): a restored atom moved into a pause keeps the agent it was restored for and its own first
+// queue time, not the session's current agent nor the time of the move.
+it("keeps a transferred restored atom's agent and first queue time", async () => {
+  const { createQueuedRuntimeUserMessage } = await import("./delivery-queue.js");
+  const pause = applyWorkControl(child, "owner", "hold-transfer", "!pause");
+  const atom = {
+    ...createQueuedRuntimeUserMessage({ prompt: "restored" }),
+    queuedAt: 1_234,
+    restoredFor: { sessionKey: child, agentId: "main" },
+  };
+  getDb().query("UPDATE sessions SET agent_id='other-agent' WHERE session_key=?").run(child);
+  scheduleWorkSuccessors(child, [atom]);
+  const rows = getDb().query("SELECT payload FROM work_pause_inputs WHERE session_key=?").all(child) as Array<{
+    payload: string;
+  }>;
+  expect(rows).toHaveLength(1);
+  expect((JSON.parse(rows[0]!.payload) as RuntimeLaunchPrompt)._workOriginal).toEqual({
+    agentId: "main",
+    queuedAt: 1_234,
+  });
+  expect(pause.id).toBeDefined();
+});
+
+// B24 (Codex 80a90e0, second read): the agent changes while the claim runs its lane check, after the claim's first
+// read. The read right after the claim puts the row back to waiting; nothing runs; it runs once when the agent returns.
+for (const change of ["afterClaim", "stable"] as const) {
+  it(`keeps a claimed input waiting when the agent changes during its claim — ${change}`, async () => {
+    const pause = applyWorkControl(child, "owner", "hold-claim", "!pause");
+    expect(holdPausedInput(child, { prompt: "ordinary" })).toBeTrue();
+    applyWorkControl(child, "owner", "release-claim", `!resume ${pause.id}`);
+    const assign = (agent: string) =>
+      getDb().query("UPDATE sessions SET agent_id=? WHERE session_key=?").run(agent, child);
+    let switched = false;
+    const ran: string[] = [];
+    const lane = {
+      busy: () => false,
+      beforeNext: async () => {},
+      inLane: async (_name: string, work: () => Promise<void>) => work(),
+      canClaim: () => {
+        if (
+          change === "afterClaim" &&
+          !switched &&
+          getDb().query("SELECT 1 FROM work_pause_inputs WHERE state='claimed'").get()
+        ) {
+          assign("other-agent");
+          switched = true;
+        }
+        return true;
+      },
+    };
+    const run = async (_name: string, prompt: RuntimeLaunchPrompt) => {
+      ran.push(prompt.prompt);
+    };
+    await drainReleasedWork(run, lane);
+    const states = () => getDb().query("SELECT state FROM work_pause_inputs WHERE session_key=?").all(child);
+    if (change === "afterClaim") {
+      expect(switched).toBeTrue();
+      expect(ran).toEqual([]);
+      expect(states()).toEqual([{ state: "waiting" }]);
+      assign("main");
+      await drainReleasedWork(run, lane);
+    }
+    expect(ran).toEqual(["ordinary"]);
+    expect(states()).toEqual([{ state: "accepted" }]);
+  });
+}
+
+// B24 (Codex 80a90e0, first read): the agent changes after the release selected the row and before its claim. The
+// claim's own read refuses it: the row is never claimed, stays waiting and runs once when the agent returns.
+it("never claims an input whose agent changed between its selection and its claim", async () => {
+  const pause = applyWorkControl(child, "owner", "hold-select", "!pause");
+  expect(holdPausedInput(child, { prompt: "ordinary" })).toBeTrue();
+  applyWorkControl(child, "owner", "release-select", `!resume ${pause.id}`);
+  const db = getDb();
+  // The lane check runs once before the claim and once more only after a row was claimed.
+  let laneChecks = 0;
+  const assign = (agent: string) => db.query("UPDATE sessions SET agent_id=? WHERE session_key=?").run(agent, child);
+  const ran: string[] = [];
+  let switched = false;
+  const lane = {
+    busy: () => false,
+    beforeNext: async () => {},
+    inLane: async (_name: string, work: () => Promise<void>) => {
+      // Selected, not yet claimed: the agent changes here.
+      if (!switched) {
+        assign("other-agent");
+        switched = true;
+      }
+      return work();
+    },
+    canClaim: () => {
+      laneChecks++;
+      return true;
+    },
+  };
+  const run = async (_name: string, prompt: RuntimeLaunchPrompt) => {
+    ran.push(prompt.prompt);
+  };
+  await drainReleasedWork(run, lane);
+  expect(ran).toEqual([]);
+  expect(laneChecks).toBe(1);
+  expect(db.query("SELECT state FROM work_pause_inputs WHERE session_key=?").all(child)).toEqual([
+    { state: "waiting" },
+  ]);
+  assign("main");
+  await drainReleasedWork(run, lane);
+  expect(ran).toEqual(["ordinary"]);
+});
+
+// COR-N1 (Sonnet b3b94e5): a paused prompt that names its agent records that agent; its release runs it as that
+// agent whatever the session's agent is now, instead of waiting for a change that never comes.
+it("releases a paused input that names its agent as that agent", async () => {
+  // The named agent exists; a removed one would keep the input waiting (B24 of b3b94e5).
+  const config = configStore.getConfig();
+  const configured = spyOn(configStore, "getConfig").mockReturnValue({
+    ...config,
+    agents: { ...config.agents, "other-agent": { id: "other-agent", cwd: "/tmp" } },
+  });
+  const pause = applyWorkControl(child, "owner", "hold-pinned", "!pause");
+  expect(holdPausedInput(child, { prompt: "pinned", _agentId: "other-agent" })).toBeTrue();
+  const row = getDb().query("SELECT payload FROM work_pause_inputs WHERE session_key=?").get(child) as {
+    payload: string;
+  };
+  expect((JSON.parse(row.payload) as RuntimeLaunchPrompt)._workOriginal?.agentId).toBe("other-agent");
+  applyWorkControl(child, "owner", "release-pinned", `!resume ${pause.id}`);
+  getDb().query("UPDATE sessions SET agent_id='third-agent' WHERE session_key=?").run(child);
+  const ran: Array<string | undefined> = [];
+  try {
+    await drainReleasedWork(async (_name, prompt) => {
+      ran.push(prompt._agentId);
+    });
+  } finally {
+    configured.mockRestore();
+  }
+  expect(ran).toEqual(["other-agent"]);
+});
+
+// SEG-N1 of 52cfd84: a thread child opened to run as its chosen agent runs as it whatever agent the prompt names, so a
+// paused input there is recorded for the chosen agent, not the one the prompt names.
+it("records a paused input of a thread child for the child's chosen agent", async () => {
+  const { runThreadMutation } = await import("../threads/schema-fence.js");
+  const threadChild = "agent:reviewer:slack:dm:D1:thread:222";
+  getOrCreateSession(threadChild, "reviewer", "/tmp", { name: "reviewer-thread-222" });
+  runThreadMutation(
+    getDb(),
+    `INSERT INTO slack_thread_lifecycle (request_id, source, status, parent_session_key, parent_session_name,
+       account_id, instance_id, platform_chat_id, initial_prompt, child_session_key, child_agent_id, created_at,
+       updated_at)
+     VALUES ('req-seg-n1-pause', 'action', 'open', 'agent:main:main', 'main', 'ravi-slack', 'ravi-slack', 'D1',
+       'review', ?, 'reviewer', ?, ?)`,
+    threadChild,
+    Date.now(),
+    Date.now(),
+  );
+  const pause = applyWorkControl(threadChild, "owner", "hold-thread", "!pause");
+  expect(holdPausedInput(threadChild, { prompt: "relayed", _agentId: "main" })).toBeTrue();
+  const row = getDb().query("SELECT payload FROM work_pause_inputs WHERE session_key=?").get(threadChild) as {
+    payload: string;
+  };
+  expect((JSON.parse(row.payload) as RuntimeLaunchPrompt)._workOriginal?.agentId).toBe("reviewer");
+  // N2 of c4f0ee1: the release selects it by the same precedence, so it starts once, as the child's agent.
+  applyWorkControl(threadChild, "owner", "release-thread", `!resume ${pause.id}`);
+  const released: Array<string | undefined> = [];
+  await drainReleasedWork(async (_name, prompt) => {
+    released.push(prompt._workOriginal?.agentId);
+  });
+  expect(released).toEqual(["reviewer"]);
 });

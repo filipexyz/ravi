@@ -1021,6 +1021,26 @@ describe("ConsoleApiClient", () => {
     expect(credentials.installationId).toBe("ins_console");
   });
 
+  it("names a login the Console just accepted, and only a renewal carries the name of the login it renews", () => {
+    const answer = {
+      accessToken: "access-secret",
+      refreshToken: "refresh-secret",
+      localInstallation: { id: "ins_console" },
+    };
+    const first = credentialsFromConsoleResponse(answer, "https://console.example", "x");
+    const second = credentialsFromConsoleResponse(answer, "https://console.example", "x");
+    // Two logins of the same machine (the Console gives both the same installation) never share a name.
+    expect(first.loginId).toBeTruthy();
+    expect(second.loginId).toBeTruthy();
+    expect(second.loginId).not.toBe(first.loginId);
+    expect(second.installationId).toBe(first.installationId);
+    // A renewal is the login it renews.
+    expect(credentialsFromConsoleResponse(answer, "https://console.example", "x", first).loginId).toBe(first.loginId);
+    // A login saved before names existed has none to carry: its renewal does not invent one (it would name a login nobody saved).
+    const { loginId: _none, ...legacy } = first;
+    expect("loginId" in credentialsFromConsoleResponse(answer, "https://console.example", "x", legacy)).toBe(false);
+  });
+
   it("treats a null Console binding as unresolved", async () => {
     const client = new ConsoleApiClient({
       consoleUrl: "https://console.example",

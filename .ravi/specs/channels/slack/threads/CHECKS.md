@@ -170,6 +170,7 @@ bun run typecheck
 bun run build
 ```
 
+- `src/channels/outbound-consumer.test.ts` MUST verify a managed `chat.update` refused with `is_inactive` stays failed after SQLite reopen, including a failed claim release. A failed card write rolls back the refusal. Transient errors can still succeed. `src/channels/slack/socket-mode.test.ts` MUST verify a newer revision remains due.
 - `bun test src/decisions/decisions.test.ts src/channels/slack/thread-card.test.ts` MUST verify pending close refusal, one admission, sibling isolation, retry and pending-card fallback.
 
 - `src/channels/slack/thread-lifecycle.test.ts` MUST classify human-requested bootstraps as interactive while keeping agent/cron/observer bootstraps background and actor authority unchanged.
@@ -199,6 +200,7 @@ bun run build
 - The runtime provider-activity test MUST prove that real activity updates the matching canonical turn's signal without emitting a public activity event.
 - A completed automatic media-only reply with a frozen final manifest MUST remain `idle` after the delivery grace. Media in commentary, errors, failed delivery or an unfinished turn MUST NOT satisfy final-reply evidence.
 - `src/runtime/session-trace.test.ts` MUST preserve a successor's live signal when an old provider emits activity after ownership changes, while retaining the current-owner control.
+- `src/channels/slack/thread-wait-blocked.test.ts` checks that a thread whose latest turn stays failed while it waits gets bounded `thread.wait_blocked` reminders on the observed-turn authority, without touching the failed-turn receipt of `slack_thread_turn_health`.
 
 ## Durable subscribers at close
 

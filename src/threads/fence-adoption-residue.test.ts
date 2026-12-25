@@ -388,9 +388,20 @@ describe("restart snapshots (CodeRabbit r4595928941)", () => {
   it("the reason file, the window and the eligibility match this release's daemon and router", () => {
     const daemon = readFileSync(join(import.meta.dir, "..", "daemon.ts"), "utf8");
     expect(daemon).toContain("const RESTART_REASON_FILE = getRestartReasonPath();");
-    expect(daemon).toContain("const RESTART_RESUME_WINDOW_MS = 60 * 60 * 1000;");
+    expect(daemon).toContain("await recoverDaemonRestart(");
+    // B2 of 91e182e: the boot gets the restarts the dispatcher's in-memory inputs still owe (order A of CDX-B26.3).
+    expect(daemon).toContain(
+      "liveRestartEpochsOwed: (sessionKey) => bot?.restartEpochsOwedInMemory(sessionKey) ?? [],",
+    );
+    const bot = readFileSync(join(import.meta.dir, "..", "bot.ts"), "utf8");
+    expect(bot).toContain("return this.sessionDispatcher.restartEpochsOwedInMemory(sessionKey);");
+    const boot = readFileSync(join(import.meta.dir, "..", "runtime", "restart-boot.ts"), "utf8");
+    expect(boot).toContain("windowMs: RESTART_RESUME_WINDOW_MS");
+    expect(RESTART_RESUME_WINDOW_MS).toBe(60 * 60 * 1000);
     expect(RESTART_REASON_FILE).toBe(getRestartReasonPath());
     const router = readFileSync(join(import.meta.dir, "..", "router", "router-db.ts"), "utf8");
+    expect(router).toContain("export const RESTART_RESUME_WINDOW_MS = 60 * 60 * 1000;");
+    expect(router).toContain("input.windowMs ?? RESTART_RESUME_WINDOW_MS");
     for (const fragment of [
       "JOIN sessions live_sessions ON live_sessions.session_key = snapshots.session_key",
       "AND snapshots.non_idle = 1",

@@ -4,6 +4,7 @@
 // restart snapshot: after a graceful restart they must still be redelivered, with their text.
 import { spawnSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { configStore } from "../config-store.js";
 import * as pricing from "../costs/pricing-catalog.js";
 import { nats } from "../nats.js";
 import {
@@ -14,6 +15,7 @@ import {
   getDb,
 } from "../router/router-db.js";
 import { getOrCreateSession, resolveSession } from "../router/sessions.js";
+import type { SessionEntry } from "../router/types.js";
 import { acknowledgeRestartHandoffs, registerRestartHandoff, settleRestartHandoffs } from "./restart-handoff.js";
 import { runRuntimeEventLoop } from "./host-event-loop.js";
 import * as inbox from "./start-admission-inbox.js";
@@ -61,16 +63,18 @@ function queueWithoutRuntime(dispatcher: RuntimeSessionDispatcher, kind: Kind, s
   }
 }
 
+// The dispatcher passes the stored session, as in production: a restored input stamped for
+// its owner only hydrates for that owner.
 function hydrate(dispatcher: RuntimeSessionDispatcher, sessionName: string, payload: RuntimeLaunchPrompt) {
   return (
     dispatcher as unknown as {
       prepareDaemonRestartResumePrompt(
         requestedSessionName: string,
         prompt: RuntimeLaunchPrompt,
-        sessionEntry: null,
+        sessionEntry: SessionEntry | null,
       ): { prompt: RuntimeLaunchPrompt; messages: RuntimeUserMessage[] } | null;
     }
-  ).prepareDaemonRestartResumePrompt(sessionName, payload, null);
+  ).prepareDaemonRestartResumePrompt(sessionName, payload, resolveSession(sessionName));
 }
 
 // The first test pays the state-database bootstrap; under load it can pass bun's 5 s default.
@@ -597,6 +601,7 @@ describe("B8: a restored input survives a start signal, an interruption and a se
 
   beforeEach(() => {
     dbCreateAgent({ id: "agent-a", name: "Agent A", cwd: stateDir! });
+    configStore.refresh();
     const emit = spyOn(nats, "emit").mockImplementation(async () => {});
     const prewarm = spyOn(pricing, "prewarmPricingCatalog").mockImplementation(() => {});
     cleanups.push(
@@ -658,6 +663,8 @@ describe("B8: a restored input survives a start signal, an interruption and a se
 
   const streamingFor = (sessionKey: string, pendingMessages: RuntimeUserMessage[]): RuntimeHostStreamingSession => ({
     sessionKey,
+    sessionCreatedAt: resolveSession(sessionKey)!.createdAt,
+    sessionAgentId: resolveSession(sessionKey)!.agentId,
     agentId: "agent-a",
     queryHandle: { provider: "claude", events: (async function* () {})(), async interrupt() {} },
     starting: false,

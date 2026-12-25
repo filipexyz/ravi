@@ -9,6 +9,7 @@ import {
   markLocalInboxItem,
   projectMailMessageToInbox,
   readLocalInboxItem,
+  recordLocalInboxSystemEvent,
   upsertLocalInboxItem,
 } from "./local-db.js";
 
@@ -28,6 +29,37 @@ describe("local inbox db", () => {
     setLocalInboxEventPublisherForTests();
     await cleanupIsolatedRaviState(stateDir);
     stateDir = null;
+  });
+
+  it("rolls a note transfer back with its host transaction and still supports standalone writes", async () => {
+    const { getDb } = await import("../router/router-db.js");
+    const { item } = upsertLocalInboxItem({
+      sourceDomain: "system",
+      sourceType: "runtime_start_rejected",
+      sourceId: "notes",
+      dedupeKey: "test:notes",
+    });
+    const event = "bootstrap_notes_waiting";
+    const ids = () =>
+      listLocalInboxEvents(item.id)
+        .filter((e) => e.eventType === event)
+        .map((e) => e.payload.ids);
+    recordLocalInboxSystemEvent(item.id, event, { ids: ["first"] });
+    const transfer = () => recordLocalInboxSystemEvent(item.id, event, { ids: [] });
+    const db = getDb();
+    expect(() =>
+      db
+        .transaction(() => {
+          transfer();
+          expect(db.inTransaction).toBe(true);
+          throw new Error("abort handoff");
+        })
+        .immediate(),
+    ).toThrow("abort handoff");
+    expect(ids()).toEqual([["first"]]);
+    db.transaction(transfer).immediate();
+    expect(ids()).toEqual([["first"], []]);
+    expect(db.inTransaction).toBe(false);
   });
 
   it("dedupes local inbox items by source event", () => {

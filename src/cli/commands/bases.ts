@@ -83,7 +83,12 @@ import {
   type BasesUserRef,
   type BaseView,
 } from "../../bases/schemas.js";
-import { CloudAuthError, isCloudAuthError } from "../../cloud-auth/errors.js";
+import {
+  CloudAuthError,
+  ConsoleRequestInterruptedError,
+  isAwaitingLoginError,
+  isCloudAuthError,
+} from "../../cloud-auth/errors.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
 import { INBOX_NATS_SUBJECT } from "../../inbox/types.js";
 import { nats } from "../../nats.js";
@@ -3061,6 +3066,24 @@ function normalizeChartBody(input: BasesJsonObject): BasesJsonObject {
 }
 
 export function withImportProgress(error: CloudAuthError, progress: Record<string, unknown>): CloudAuthError {
+  // A wait that ended here is this process's own outcome (the contract reads the class, never a field of a response):
+  // keep the class, with `mayHaveRun`, `retryable` and the words of the interruption, and add only the progress.
+  if (error instanceof ConsoleRequestInterruptedError) {
+    const kept = new ConsoleRequestInterruptedError(
+      error.code === "CONSOLE_REQUEST_TIMEOUT" ? "timeout" : "cancelled",
+      {
+        method: error.method,
+        timeoutMs: error.timeoutMs,
+        cause: error.cause,
+        mayHaveRun: error.mayHaveRun,
+        beforeSend: error.beforeSend,
+        repeatable: error.repeatable,
+        purpose: error.purpose,
+        deferred: error.deferred,
+      },
+    );
+    return Object.assign(kept, { details: { ...(error.details ?? {}), importProgress: progress } });
+  }
   return new CloudAuthError(error.code, error.message, {
     status: error.status,
     issues: error.issues,
@@ -3102,7 +3125,7 @@ async function runBasesCommand<T>(
   }
 }
 
-function basesContractError(op: string, error: CloudAuthError, deps: BasesCommandDeps): ContractError {
+export function basesContractError(op: string, error: CloudAuthError, deps: BasesCommandDeps): ContractError {
   const base = cloudErrorToContractError(op, error);
   const details = (error.details ?? {}) as BaseApiErrorDetails & { importProgress?: Record<string, unknown> };
   const consoleError = typeof details.error === "string" ? details.error : undefined;
@@ -3131,10 +3154,40 @@ function basesContractError(op: string, error: CloudAuthError, deps: BasesComman
       ...(details.importProgress ? { importProgress: details.importProgress } : {}),
       ...(missingScopes.length > 0 ? { missingScopes } : {}),
       ...(issues ? { issues } : {}),
-      suggestedAction:
-        basesSuggestedAction(error.code, consoleError, details, missingScopes) ?? base.details.suggestedAction,
+      suggestedAction: isAwaitingLoginError(error)
+        ? awaitingLoginImportAction(base.details.suggestedAction, details.importProgress)
+        : (basesSuggestedAction(error.code, consoleError, details, missingScopes) ?? base.details.suggestedAction),
     },
   });
+}
+
+/**
+ * A wait for a new login: the login comes first (re-running the import meets the same wall), and the progress says where
+ * to resume (finished batches replay without duplicates, their idempotency keys are stable).
+ */
+function awaitingLoginImportAction(
+  loginStep: unknown,
+  progress: Record<string, unknown> | undefined,
+): string | undefined {
+  if (typeof loginStep !== "string") return undefined;
+  if (!progress) return loginStep;
+  const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+  // `failedBatch` is the zero-based index of the batch that met the wall (the structured field of the JSON); the words
+  // count from one, as a person does: the first batch is batch 1.
+  const failedIndex = number(progress.failedBatch);
+  const failed = failedIndex === null ? null : failedIndex + 1;
+  const total = number(progress.batches);
+  const created = number(progress.rowsCreated);
+  // The import is not "the command that did not run": earlier batches were applied, only the one that met the wall was
+  // not. Said with the numbers, then the login, then where to resume (finished batches replay without duplicates).
+  const where = `${failed !== null ? `at batch ${failed}${total !== null ? ` of ${total}` : ""}` : "part way"}`;
+  const done =
+    created !== null
+      ? `${created} row(s) from the earlier batches were created and are kept`
+      : "the earlier batches were created and are kept";
+  // The login step starts with the command-level words ("the command did not run: ..."); for an import only the renewal part applies.
+  const renewal = loginStep.replace(/^the command did not run: /, "");
+  return `the import stopped ${where}: ${done}, and that batch was not applied; ${renewal}. Once the login is back, re-run the same import command with the same file, --map, and --batch (finished batches replay without duplicates)`;
 }
 
 function basesSuggestedAction(

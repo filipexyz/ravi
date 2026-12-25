@@ -41,6 +41,7 @@ export async function notifyRetainedRequestExpired(
     prompt: RuntimeLaunchPrompt;
     receipt: string;
     cause: RetainedRequestCause;
+    /** True when this person's conversation was already told: only the runtime event. */
     suppressNotice?: boolean;
   },
 ): Promise<{ notified: boolean }> {
@@ -68,4 +69,66 @@ export async function notifyRetainedRequestExpired(
     return { notified: false };
   }
   return { notified: true };
+}
+
+/**
+ * How long a confirmed restart admission's judgment covers its own immediate start.
+ * It never renews the deadline: past this, or after a deferral, the clock decides.
+ */
+export const CREDENTIAL_ADMISSION_GRACE_MS = 5 * 60_000;
+
+/**
+ * A credential hold at or past its four-hour deadline. The clock decides, except that
+ * an input a confirmed restart admission kept is not lost to the seconds its own
+ * immediate start takes (B26). Nothing resets the four hours.
+ */
+export function credentialHoldExpired(
+  message: { credentialHeld?: true; queuedAt?: number; credentialAdmittedAt?: number },
+  now: number,
+): boolean {
+  if (message.credentialHeld !== true || message.queuedAt === undefined) return false;
+  const admitted = message.credentialAdmittedAt;
+  const reference =
+    typeof admitted === "number" &&
+    Number.isFinite(admitted) &&
+    admitted <= now &&
+    now - admitted <= CREDENTIAL_ADMISSION_GRACE_MS
+      ? admitted
+      : now;
+  return message.queuedAt <= reference - RETAINED_REQUEST_TTL_MS;
+}
+
+/**
+ * Tell expired credential holds apart, as one notice per person's conversation.
+ * Every receipt gets its runtime event. A conversation counts as told only after a
+ * notice to a person was emitted, so a bot's or automation's input never uses up
+ * the person's notice in the same conversation.
+ */
+export async function notifyExpiredRetainedMessages(
+  emit: (topic: string, payload: Record<string, unknown>) => Promise<void>,
+  sessionName: string,
+  messages: Array<{ pendingId?: string; launchPrompt?: RuntimeLaunchPrompt; message: { content: string } }>,
+  fallbackReceipt: () => string,
+  /** Shared across one recheck, so a sibling expiring later in it does not tell the same person again. */
+  told = new Set<string>(),
+): Promise<void> {
+  for (const message of messages) {
+    const prompt = message.launchPrompt ?? { prompt: message.message.content };
+    const person = failureNoticeSource(prompt);
+    // One notice per person in each conversation: a second person in the same thread is told too.
+    const sender = person
+      ? (person.contactId ?? person.platformIdentityId ?? person.normalizedSenderId ?? person.rawSenderId)
+      : undefined;
+    const chat = person
+      ? JSON.stringify([person.channel, person.accountId, person.instanceId, person.chatId, person.threadId, sender])
+      : undefined;
+    const { notified } = await notifyRetainedRequestExpired(emit, {
+      sessionName,
+      prompt,
+      receipt: message.pendingId ?? fallbackReceipt(),
+      cause: "credential",
+      suppressNotice: chat !== undefined && told.has(chat),
+    });
+    if (notified && chat) told.add(chat);
+  }
 }

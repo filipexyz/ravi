@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "bun";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { UPDATE_EPOCH_ENV } from "./planned-update.js";
 import * as writer from "./ravi-env-file.js";
 
 // Execute the actual consumer without importing daemon.ts and starting services.
@@ -32,13 +33,14 @@ const daemonLoader = new Function(
   "existsSync",
   "readFileSync",
   "log",
+  "UPDATE_EPOCH_ENV",
   `${daemonSource.slice(loaderStart, loaderEnd)}\nloadEnvFile();`,
 );
 const writerPath = new URL("./ravi-env-file.ts", import.meta.url).pathname;
 
 function loadWithDaemon(stateDir: string): Record<string, string> {
   const processFixture = { env: {} as Record<string, string> };
-  daemonLoader(processFixture, join, () => stateDir, existsSync, readFileSync, { info() {} });
+  daemonLoader(processFixture, join, () => stateDir, existsSync, readFileSync, { info() {} }, UPDATE_EPOCH_ENV);
   return processFixture.env;
 }
 

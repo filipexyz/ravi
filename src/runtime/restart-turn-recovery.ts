@@ -25,7 +25,7 @@
  */
 import { isSessionPromptPublishTimeoutError } from "../omni/session-stream.js";
 import { isRestartWorkPaused } from "./work-pause.js";
-import { getSession } from "../router/sessions.js";
+import { getUnexpiredSession } from "../router/sessions.js";
 import { logger } from "../utils/logger.js";
 import {
   buildDaemonRestartNoticePrompt,
@@ -77,6 +77,7 @@ export function isRestartResumeAttempt(attempt: Pick<RuntimeTurnAttemptRecord, "
 }
 
 export type RestartAttemptSkipReason =
+  | "update_held"
   | "attempt_missing"
   | "turn_completed"
   | "superseded"
@@ -108,6 +109,7 @@ export type RestartAttemptVerdict =
 export function judgeRestartInterruptedAttempt(
   attempt: RuntimeTurnAttemptRecord | null,
   reader: { hasLaterAttempt(attempt: RuntimeTurnAttemptRecord): boolean },
+  plannedUpdate = false,
 ): RestartAttemptVerdict {
   if (!attempt) {
     return { kind: "skip", reason: "attempt_missing" };
@@ -124,7 +126,9 @@ export function judgeRestartInterruptedAttempt(
     attempt,
     restoreRestartTurnAuthority(attempt.metadata?.[RESTART_TURN_AUTHORITY_METADATA_KEY]),
   );
-  if (isRestartResumeAttempt(attempt)) {
+  const continuingUpdate =
+    plannedUpdate && isRestartResumeAttempt(attempt) && attempt.metadata?.updateContinuation === true;
+  if (isRestartResumeAttempt(attempt) && !continuingUpdate) {
     // This turn was itself a restart resume and the daemon went down again:
     // resuming once more could loop on whatever brought the daemon down.
     return {
@@ -137,7 +141,10 @@ export function judgeRestartInterruptedAttempt(
   if (SCHEDULED_TURN_ORIGINS.has(attempt.originKind)) {
     return { kind: "skip", reason: "origin_scheduled", attempt };
   }
-  if (!RESUMABLE_TURN_ORIGINS.has(attempt.originKind)) {
+  if (
+    !RESUMABLE_TURN_ORIGINS.has(attempt.originKind) &&
+    !(continuingUpdate && attempt.originKind === "daemon-restart")
+  ) {
     return { kind: "skip", reason: "origin_not_resumable", attempt };
   }
   if (!restored.ok) {
@@ -170,7 +177,7 @@ export function resolveOrphanedTurnSessionName(
 export function resolveOrphanedTurnSessionNameFromStore(
   attempt: Pick<RuntimeTurnAttemptRecord, "sessionKey" | "agentId" | "sessionName">,
 ): string | null {
-  return resolveOrphanedTurnSessionName(attempt, { getSessionByKey: (sessionKey) => getSession(sessionKey) });
+  return resolveOrphanedTurnSessionName(attempt, { getSessionByKey: (sessionKey) => getUnexpiredSession(sessionKey) });
 }
 
 /** Whether the deferred pass would resume this waiting attempt (what the caller notice may list). */
@@ -199,6 +206,7 @@ function crossCheckTurnOrigin(
  * notice) with the turn's recorded authority envelope and its recorded source.
  */
 export function buildOrphanedRestartTurnInput(input: {
+  plannedUpdate?: boolean;
   restartEpoch: string;
   reason: string;
   verdict: RestartAttemptVerdict & { kind: "resume" | "notice" };
@@ -213,6 +221,9 @@ export function buildOrphanedRestartTurnInput(input: {
           reason: input.reason,
           sessionKey: attempt.sessionKey,
           mode: "verify_continue",
+          plannedUpdate: input.plannedUpdate,
+          // Shutdown can leave both a live attempt and a snapshot for this epoch.
+          excludePendingIds: input.plannedUpdate ? attempt.pendingIds : undefined,
           runtimeProvider,
           evidence: describeInterruptedAttemptEvidence(attempt),
           taskBarrierTaskId: attempt.taskBarrierTaskId ?? undefined,
@@ -248,6 +259,11 @@ interface RecoveryPlan {
 }
 
 export interface OrphanedRestartTurnDeps {
+  updatePredecessorPid?: number;
+  updatePredecessorBootEpoch?: string | null;
+  updateState?(attempt: RuntimeTurnAttemptRecord): "held" | "planned" | undefined;
+  observeLease?(attempt: RuntimeTurnAttemptRecord): void;
+  hasBoundPublication?(attemptId: string): boolean;
   now(): number;
   /** Boots that may own orphaned attempts: `active` and `abandoned`. */
   listBootEpochs(): RuntimeBootEpochRecord[];
@@ -283,6 +299,8 @@ export interface OrphanedRestartTurnOutcome {
   recoveryRunId: string | null;
   resumed: string[];
   noticed: string[];
+  /** Stable recipients for both kinds of accepted delivery. Names are display only. */
+  deliveredSessionKeys: string[];
   skipped: Array<{ sessionKey: string; attemptId: string; reason: string }>;
   /** When a candidate boot is still inside its lease, its lease expiry. */
   retryAt: number | null;
@@ -312,12 +330,23 @@ function isOrphanCandidate(attempt: RuntimeTurnAttemptRecord, now: number): bool
 
 function scanOrphanedRestartTurns(
   input: { currentBootEpoch: string; windowMs: number },
-  deps: Pick<OrphanedRestartTurnDeps, "now" | "listBootEpochs" | "abandonBootEpoch" | "listRunningAttempts">,
+  deps: Pick<
+    OrphanedRestartTurnDeps,
+    | "updatePredecessorPid"
+    | "updatePredecessorBootEpoch"
+    | "now"
+    | "listBootEpochs"
+    | "abandonBootEpoch"
+    | "listRunningAttempts"
+  >,
   options: { fence: boolean },
 ): OrphanScan {
   const now = deps.now();
   const scan: OrphanScan = { ready: [], waitingBoots: [], waitingAttempts: [] };
   for (const boot of deps.listBootEpochs()) {
+    // Out-of-scope boots must not be fenced, awaited or claimed by this update.
+    if (deps.updatePredecessorPid !== undefined && boot.pid !== deps.updatePredecessorPid) continue;
+    if (deps.updatePredecessorBootEpoch !== undefined && boot.bootEpoch !== deps.updatePredecessorBootEpoch) continue;
     if (!isWithinWindow(boot, input, now)) continue;
     if (boot.status === "active") {
       if (boot.leaseExpiresAt > now) {
@@ -350,7 +379,10 @@ function scanOrphanedRestartTurns(
 /** Whether any recent dead or still-leased boot left a turn running (no writes). */
 export function hasOrphanedRestartTurns(
   input: { currentBootEpoch: string | null; windowMs: number },
-  deps: Pick<OrphanedRestartTurnDeps, "now" | "listBootEpochs" | "abandonBootEpoch" | "listRunningAttempts">,
+  deps: Pick<
+    OrphanedRestartTurnDeps,
+    "updatePredecessorPid" | "now" | "listBootEpochs" | "abandonBootEpoch" | "listRunningAttempts"
+  >,
 ): boolean {
   if (!input.currentBootEpoch) return false;
   const scan = scanOrphanedRestartTurns({ currentBootEpoch: input.currentBootEpoch, windowMs: input.windowMs }, deps, {
@@ -371,6 +403,7 @@ export async function recoverOrphanedRestartTurns(
     recoveryRunId: null,
     resumed: [],
     noticed: [],
+    deliveredSessionKeys: [],
     skipped: [],
     retryAt: null,
     pending: [],
@@ -387,7 +420,9 @@ export async function recoverOrphanedRestartTurns(
     outcome.retryAt = Math.max(outcome.retryAt ?? 0, boot.leaseExpiresAt);
   }
   for (const attempt of scan.waitingAttempts) {
-    if (!wouldResumeWaitingAttempt(attempt)) continue;
+    deps.observeLease?.(attempt);
+    const update = deps.updateState?.(attempt);
+    if (update === "held" || (!wouldResumeWaitingAttempt(attempt) && update !== "planned")) continue;
     if (!outcome.pendingSessionKeys.includes(attempt.sessionKey)) {
       outcome.pendingSessionKeys.push(attempt.sessionKey);
       outcome.pending.push(attempt.sessionName ?? attempt.sessionKey);
@@ -411,25 +446,33 @@ export async function recoverOrphanedRestartTurns(
 
   const { recoveryRunId } = deps.startRecoveryRun();
   outcome.recoveryRunId = recoveryRunId;
-  const plans: Array<{ attempt: RuntimeTurnAttemptRecord; plan: RecoveryPlan; sessionName: string | null }> = [];
-  for (const attempt of superseded) {
-    plans.push({
-      attempt,
-      sessionName: null,
-      plan: { decision: "ignore_stale", reasonCode: "superseded", action: "none" },
-    });
-  }
-  for (const attempt of newestBySession.values()) {
-    const sessionName = deps.resolveSessionName(attempt);
-    plans.push({ attempt, sessionName, plan: planRecovery(input.restartEpoch, attempt, sessionName, deps) });
-  }
-
-  for (const { attempt, plan, sessionName } of plans) {
+  const resolve = (attempt: RuntimeTurnAttemptRecord) => {
+    const stale = newestBySession.get(attempt.sessionKey) !== attempt;
+    const sessionName = stale ? null : deps.resolveSessionName(attempt);
+    const plan: RecoveryPlan = stale
+      ? { decision: "ignore_stale", reasonCode: "superseded", action: "none" }
+      : planRecovery(input.restartEpoch, attempt, sessionName, deps);
+    return { sessionName, plan };
+  };
+  // Each previous publish yielded to other sessions. Resolve the live
+  // owner and eligibility at this claim, including on ordinary restarts.
+  for (const attempt of [...superseded, ...newestBySession.values()]) {
     try {
+      // The reservation owns this attempt across restart epochs. Only its
+      // settled outcome can produce a claim, never a lease timer alone.
+      if (deps.hasBoundPublication?.(attempt.attemptId)) {
+        outcome.skipped.push({
+          sessionKey: attempt.sessionKey,
+          attemptId: attempt.attemptId,
+          reason: "restart_publication_bound",
+        });
+        continue;
+      }
       if (isRestartWorkPaused(attempt.sessionKey, attempt.taskBarrierTaskId)) {
         outcome.skipped.push({ sessionKey: attempt.sessionKey, attemptId: attempt.attemptId, reason: "work_paused" });
         continue;
       }
+      const { sessionName, plan } = resolve(attempt);
       deps.recordCandidate({
         recoveryRunId,
         attempt,
@@ -449,6 +492,7 @@ export async function recoverOrphanedRestartTurns(
       const publication =
         plan.verdict && sessionName ? await deps.deliver({ verdict: plan.verdict, sessionName }) : true;
       const delivered = publication === true;
+      if (delivered && plan.verdict && sessionName) outcome.deliveredSessionKeys.push(attempt.sessionKey);
       // A missing ACK is not proof of delivery. A later consumer can still
       // prove the exact interrupted input against the original host claim.
       const uncertain = publication === "uncertain";
@@ -471,10 +515,9 @@ export async function recoverOrphanedRestartTurns(
           attemptId: attempt.attemptId,
           reason: uncertain ? "publish_uncertain" : "publish_failed",
         });
-      } else if (plan.verdict.kind === "resume") {
-        outcome.resumed.push(sessionName as string);
-      } else {
-        outcome.noticed.push(sessionName as string);
+      } else if (sessionName) {
+        if (plan.verdict.kind === "resume") outcome.resumed.push(sessionName);
+        else outcome.noticed.push(sessionName);
       }
     } catch (error) {
       outcome.skipped.push({
@@ -511,7 +554,7 @@ function planRecovery(
   restartEpoch: string,
   attempt: RuntimeTurnAttemptRecord,
   sessionName: string | null,
-  deps: Pick<OrphanedRestartTurnDeps, "hasDelivery" | "isTerminalTaskSession" | "hasLaterAttempt">,
+  deps: Pick<OrphanedRestartTurnDeps, "hasDelivery" | "isTerminalTaskSession" | "hasLaterAttempt" | "updateState">,
 ): RecoveryPlan {
   if (deps.hasDelivery(restartEpoch, attempt.sessionKey)) {
     // The restart snapshot already resumed or notified this session.
@@ -523,7 +566,9 @@ function planRecovery(
   if (deps.isTerminalTaskSession(sessionName, attempt.taskBarrierTaskId)) {
     return { decision: "ignore_stale", reasonCode: "terminal_task", action: "none" };
   }
-  const verdict = judgeRestartInterruptedAttempt(attempt, deps);
+  const update = deps.updateState?.(attempt);
+  if (update === "held") return { decision: "ignore_stale", reasonCode: "update_held", action: "none" };
+  const verdict = judgeRestartInterruptedAttempt(attempt, deps, update === "planned");
   switch (verdict.kind) {
     case "resume":
       return { decision: "resume", reasonCode: "verify_continue", action: "publish_verify_continue", verdict };
@@ -548,7 +593,8 @@ function planRecovery(
   }
 }
 
-function isLaterAttempt(candidate: RuntimeTurnAttemptRecord, current: RuntimeTurnAttemptRecord): boolean {
+type AttemptOrder = Pick<RuntimeTurnAttemptRecord, "startedAt" | "attemptId">;
+export function isLaterAttempt(candidate: AttemptOrder, current: AttemptOrder): boolean {
   return (
     candidate.startedAt > current.startedAt ||
     (candidate.startedAt === current.startedAt && candidate.attemptId > current.attemptId)

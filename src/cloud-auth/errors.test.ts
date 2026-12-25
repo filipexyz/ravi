@@ -14,6 +14,7 @@ import {
   cloudAuthErrorFromUnknown,
   isConnectorPolicyCode,
   isRetryableCloudAuthError,
+  LocalLoginStoreError,
   normalizeCloudAuthErrorCode,
   type CloudAuthErrorCode,
 } from "./errors.js";
@@ -658,5 +659,74 @@ describe("ACTOR_UNKNOWN copy", () => {
     expect(next).toContain("do not disable the trigger");
     expect(next).toContain("only when its turns answer to no chat");
     expect(next).toContain("ravi triggers show trg_1");
+  });
+});
+
+describe("the saved selection that cannot be read (a local failure, never the Console's)", () => {
+  const contract = (error: CloudAuthError) => cloudErrorToContractError("logout", error);
+
+  it("a selection that does not parse or names nobody: its own words, not retryable, exit 1, and the next step that works", () => {
+    const error = contract(new LocalLoginStoreError("unreadable"));
+    const envelope = error.envelope().error;
+    expect(error.exitCode).toBe(1);
+    expect(envelope.code).toBe("CREDENTIALS_INVALID");
+    expect(envelope.retryable).toBe(false);
+    expect(envelope.message).toContain("cannot be read, so the logout was not completed");
+    expect(envelope.message).toContain("no saved login was removed and no session was revoked");
+    expect(envelope.message).not.toContain("Console service is unavailable");
+    expect(envelope.suggestedAction).toContain("repeating the logout does not help");
+    expect(envelope.suggestedAction).toContain("'ravi login'");
+    expect(envelope.suggestedAction).not.toContain("retry when the provider is available");
+    // It is a failure of this machine, said so, and it carries no cause text (no path, id, e-mail or token can ride on it).
+    expect(envelope.context).toMatchObject({ operation: "logout", provider: "local", code: "CREDENTIALS_INVALID" });
+    expect(String(envelope.cause)).toBe(envelope.message);
+  });
+
+  it("a selection this user cannot open: not retryable, and the next step is the access, not a login", () => {
+    const envelope = contract(new LocalLoginStoreError("denied")).envelope().error;
+    expect(envelope.code).toBe("CREDENTIALS_INVALID");
+    expect(envelope.retryable).toBe(false);
+    expect(envelope.message).toContain("cannot be opened with the access of this user");
+    expect(envelope.suggestedAction).toContain("restore the access of this user");
+    expect(envelope.suggestedAction).not.toContain("'ravi login'");
+  });
+
+  it("the lock file this user cannot open is permanent, never said to be another process, and a lock held by another process passes", () => {
+    const lockfile = contract(new LocalLoginStoreError("lockfile")).envelope().error;
+    expect(lockfile.code).toBe("CREDENTIALS_INVALID");
+    expect(lockfile.retryable).toBe(false);
+    expect(lockfile.message).toContain("lock file of the saved logins");
+    expect(lockfile.message).not.toContain("another process");
+    expect(lockfile.suggestedAction).toContain("restore the access of this user");
+    const busy = contract(new LocalLoginStoreError("busy")).envelope().error;
+    expect(busy.code).toBe("SERVER_UNAVAILABLE");
+    expect(busy.retryable).toBe(true);
+    expect(busy.message).toContain("being changed by another process");
+    expect(busy.suggestedAction).toContain("again in a moment");
+    expect(busy.message).not.toContain("Console service is unavailable");
+  });
+
+  it("a failure that passes: retryable, with local words and not the Console's", () => {
+    const envelope = contract(new LocalLoginStoreError("transient")).envelope().error;
+    expect(envelope.code).toBe("SERVER_UNAVAILABLE");
+    expect(envelope.retryable).toBe(true);
+    expect(envelope.message).toContain("could not be read just now");
+    expect(envelope.message).not.toContain("Console service is unavailable");
+    expect(envelope.suggestedAction).toContain("run 'ravi logout' again");
+    expect(envelope.context).toMatchObject({ provider: "local" });
+  });
+
+  it("control: a genuine outage of the Console keeps the catalog words, retryable, and is not taken for a local failure", () => {
+    const envelope = contract(new CloudAuthError("SERVER_UNAVAILABLE", "upstream said 503")).envelope().error;
+    expect(envelope.message).toBe("Console service is unavailable.");
+    expect(envelope.retryable).toBe(true);
+    expect(envelope.suggestedAction).toBe("retry when the provider is available");
+    expect(envelope.context).toMatchObject({ provider: "console" });
+    // A Console response carrying the same words never gets the local copy: the class is the mark.
+    const lookalike = contract(
+      new CloudAuthError("CREDENTIALS_INVALID", new LocalLoginStoreError("unreadable").message),
+    ).envelope().error;
+    expect(lookalike.message).toBe("Console credentials are invalid.");
+    expect(lookalike.suggestedAction).toBe("run 'ravi login' and retry");
   });
 });

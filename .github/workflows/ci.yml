@@ -272,6 +272,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
           echo "NATS_SERVER_BIN=$RUNNER_TEMP/nats-server-v${NATS_VERSION}-linux-amd64/nats-server" >> "$GITHUB_ENV"
 
+      # The secret-store tests prove the protocol with stand-ins; this runs the few that need the REAL Linux `secret-tool`
+      # against a disposable keyring in a throwaway session bus (synthetic data, nothing of anyone's). One shard is enough.
+      - name: Real Secret Service evidence
+        if: matrix.shard == 1
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libsecret-tools gnome-keyring dbus-x11
+          dbus-run-session -- bash scripts/verify-real-secret-service.sh
+
       - name: Test
         run: bun run test:shard-${{ matrix.shard }}
 
