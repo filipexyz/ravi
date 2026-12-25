@@ -3,6 +3,7 @@ import {
   type SlugRejectionReason,
   type SlugValidationResult,
 } from "@/server/console/slug-policy";
+import { trimTrailingRuns } from "@/lib/console/trim-runs";
 
 export type PageRouteMatchType = "exact" | "prefix" | "spa";
 export type RoutePathRejectionReason =
@@ -141,7 +142,7 @@ export function validateRoutePath(path: unknown): RoutePathValidationResult {
   const decoded = decodePath(normalized);
   if (!decoded.ok) return routePathFailure("invalid_encoding");
 
-  const withoutTrailingSlash = decoded.path === "/" ? "/" : decoded.path.replace(/\/+$/g, "");
+  const withoutTrailingSlash = decoded.path === "/" ? "/" : trimTrailingRuns(decoded.path, "/");
   const segments = withoutTrailingSlash.split("/");
   if (
     withoutTrailingSlash !== "/" &&

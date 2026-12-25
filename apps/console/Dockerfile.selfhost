@@ -17,8 +17,8 @@ RUN bun install --frozen-lockfile
 FROM dependencies AS build
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1 RAVI_SELFHOST_BUILD=1 NODE_OPTIONS=--max-old-space-size=3072
-# The open distribution: compose the oss root and delete the files of the cut cloud modules, the two commands the CI job
-# "Open distribution" runs before its typecheck. The committed composition root is the cloud one.
+# The open distribution: compose the oss root and delete the files of the cut cloud modules before the build. The committed
+# composition root is the cloud one.
 ARG DISTRIBUTION=oss
 RUN if [ "$DISTRIBUTION" = "oss" ]; then bun run modules:generate --distribution oss && bun run modules:prune; fi
 # CI-only proof that the origin is not baked in: with a probe in the build environment (and only then) the build sees

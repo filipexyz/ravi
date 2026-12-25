@@ -1,0 +1,23 @@
+import { describe, expect, test } from "bun:test";
+
+import { extractPageText } from "./read-extract";
+
+describe("link text escaping", () => {
+  test("a backslash at the end of the link text cannot escape the closing bracket", () => {
+    const extraction = extractPageText({
+      baseUrl: "https://demo.servico.example.test/",
+      path: "index.html",
+      source: `<html><body><p><a href="https://docs.example.test/">C:\\</a></p></body></html>`,
+    });
+    expect(extraction.markdown).toContain("[C:\\\\](https://docs.example.test/)");
+  });
+
+  test("brackets in the link text stay escaped", () => {
+    const extraction = extractPageText({
+      baseUrl: "https://demo.servico.example.test/",
+      path: "index.html",
+      source: `<html><body><p><a href="https://docs.example.test/">a [b] c</a></p></body></html>`,
+    });
+    expect(extraction.markdown).toContain("[a \\[b\\] c](https://docs.example.test/)");
+  });
+});

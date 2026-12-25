@@ -8,9 +8,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    # No maximo 3 PRs de version update abertas ao mesmo tempo: cada PR de
-    # dependencia passa pela revisao por lentes antes do merge.
-    open-pull-requests-limit: 3
+    # No maximo 3 PRs de version update abertas ao mesmo tempo no repo inteiro
+    # (2 aqui + 1 do Console): cada PR de dependencia passa pela revisao por
+    # lentes antes do merge. O Dependabot aplica o limite por entrada.
+    open-pull-requests-limit: 2
     # Espera 7 dias antes de propor uma versao recem-publicada (defesa contra
     # pacote malicioso logo apos a publicacao, como no incidente do npm de 15/12).
     cooldown:
@@ -24,12 +25,12 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
   # O Console em apps/console tem package.json e bun.lock proprios: mesma regra,
-  # mesmo cooldown, e um limite proprio de PRs abertas.
+  # mesmo cooldown. O limite de 1 completa o teto de 3 PRs abertas do repo.
   - package-ecosystem: "bun"
     directory: "/apps/console"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 1
     cooldown:
       default-days: 7
     commit-message:

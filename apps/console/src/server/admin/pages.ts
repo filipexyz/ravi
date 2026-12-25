@@ -9,6 +9,7 @@ import { validateConsoleSlug } from "@/server/console/slugs";
 import { db, schema } from "@/server/db";
 import { isUniqueViolation } from "@/server/db/postgres-errors";
 import { isPageSiteDefaultConflict, isPageSiteSlugConflict } from "@/server/console/pages/site-constraints";
+import { trimTrailingRuns } from "@/lib/console/trim-runs";
 
 const pageVisibilitySchema = z.enum(["public", "private", "protected_link"]);
 
@@ -441,7 +442,7 @@ function normalizePageSiteRef(siteRef: string) {
   try {
     value = new URL(value.includes("://") ? value : `https://${value}`).hostname.toLowerCase();
   } catch {
-    value = raw.toLowerCase().replace(/\/+$/, "");
+    value = trimTrailingRuns(raw.toLowerCase(), "/");
   }
 
   const hostname = value.endsWith(".ravi.page") ? value : `${value}.ravi.page`;

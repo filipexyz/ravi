@@ -36,9 +36,10 @@ trail.
 
 ## Product Boundary
 
-- This is a closed Ravi Console / Ravi Cloud capability.
+- This is a Ravi Console capability.
 - Full server storage, product policy, artifact publish rules, quotas, billing,
-  hosted URLs, and private asset auth MUST live in this private repo.
+  hosted URLs, and private asset auth MUST live in the Console app
+  (`apps/console`), never in the CLI.
 - Open-source `ravi.bot` MAY contain the public CLI client contract needed to
   request a link, store local credentials, refresh a Ravi API token, and call
   stable Console APIs.

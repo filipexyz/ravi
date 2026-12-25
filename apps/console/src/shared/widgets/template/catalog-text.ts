@@ -384,5 +384,5 @@ function oneLine(text: string) {
 }
 
 function cell(text: string) {
-  return oneLine(text).replace(/\|/g, "\\|");
+  return oneLine(text).replace(/[\\|]/g, "\\$&");
 }
