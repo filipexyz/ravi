@@ -158,6 +158,8 @@ type RenderState = {
   linkKeys: Set<string>;
   raviElements: Set<string>;
   scripts: number;
+  /** Set while the children of a link render: Markdown has no nested links, so an inner link is plain text. */
+  inLink?: boolean;
 };
 
 function collectHead(document: DomNode) {
@@ -314,14 +316,14 @@ function renderTable(node: DomNode, state: RenderState) {
 }
 
 /**
- * Escapes backslashes and brackets in link text, outside code spans. Inside a code span backslash escapes do not apply,
- * so its text stays as it is. The code spans here come from `renderInline`, which never leaves a backtick inside one.
+ * Escapes the whole rendered link text once: every backslash and bracket, wherever it came from (text, attribute, block
+ * or nested link), so nothing in it can close the link. Inside a code span the escapes show as written; that cost is
+ * cosmetic and accepted.
  */
 function escapeLinkText(text: string): string {
-  return text
-    .split(/(`[^`]*`)/)
-    .map((part, index) => (index % 2 === 1 ? part : part.replace(/([\\[\]])/g, "\\$1")))
-    .join("");
+  // NFKC first: the page text is normalized later, and full-width forms ("］", "＼") would turn into the characters the
+  // escape is for after it ran.
+  return text.normalize("NFKC").replace(/([\\[\]])/g, "\\$1");
 }
 
 function renderInlineChildren(nodes: DomNode[], state: RenderState): string {
@@ -342,9 +344,22 @@ function renderInline(node: DomNode, state: RenderState): string {
     case "br":
       return "\n";
     case "a": {
-      const text = collapse(renderInlineChildren(children, state));
+      // The children render once, and an inner link stays plain text so only the outer link escapes. A second pass
+      // per level, or an escape per level (each one doubles the backslashes below it), costs 2^depth.
       const url = absoluteUrl(node.attribs?.href, state.baseUrl);
-      if (!url) return text;
+      if (!url) return collapse(renderInlineChildren(children, state));
+      const outer = !state.inLink;
+      state.inLink = true;
+      let text: string;
+      try {
+        text = collapse(renderInlineChildren(children, state));
+      } finally {
+        state.inLink = !outer;
+      }
+      if (!outer) {
+        rememberLink(state, text || url, url);
+        return text;
+      }
       rememberLink(state, text || url, url);
       if (!text) return `<${url}>`;
       // Parentheses or spaces would end a bare destination early.

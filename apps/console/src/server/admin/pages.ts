@@ -9,7 +9,7 @@ import { validateConsoleSlug } from "@/server/console/slugs";
 import { db, schema } from "@/server/db";
 import { isUniqueViolation } from "@/server/db/postgres-errors";
 import { isPageSiteDefaultConflict, isPageSiteSlugConflict } from "@/server/console/pages/site-constraints";
-import { trimTrailingRuns } from "@/lib/console/trim-runs";
+import { normalizePageSiteRef } from "@/server/admin/page-site-ref";
 
 const pageVisibilitySchema = z.enum(["public", "private", "protected_link"]);
 
@@ -434,20 +434,6 @@ async function findPageSite(tx: Tx, siteRef: string) {
     .where(or(...predicates))
     .limit(1);
   return site ?? null;
-}
-
-function normalizePageSiteRef(siteRef: string) {
-  const raw = siteRef.trim();
-  let value = raw.toLowerCase();
-  try {
-    value = new URL(value.includes("://") ? value : `https://${value}`).hostname.toLowerCase();
-  } catch {
-    value = trimTrailingRuns(raw.toLowerCase(), "/");
-  }
-
-  const hostname = value.endsWith(".ravi.page") ? value : `${value}.ravi.page`;
-  const slug = value.endsWith(".ravi.page") ? value.slice(0, -".ravi.page".length) : value;
-  return { hostname, raw, slug };
 }
 
 async function findOrganization(tx: Tx, organizationRef: string) {

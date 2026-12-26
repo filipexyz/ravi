@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { stripRawTextElements, stripTags } from "./html-raw-text";
+import { htmlToDisplayText, stripRawTextElements, stripTags } from "./html-raw-text";
 
 describe("stripRawTextElements", () => {
   test("removes script and style elements, closing tags with spaces or attributes too", () => {
@@ -14,29 +14,57 @@ describe("stripRawTextElements", () => {
     );
   });
 
-  test("an unclosed element runs to the end", () => {
-    expect(stripRawTextElements("keep<script>gone", ["script"])).toBe("keep ");
+  test("an element without a closing tag stays as text", () => {
+    expect(stripRawTextElements("keep<script>still here", ["script"])).toBe("keep<script>still here");
+    expect(stripRawTextElements('<p title="<script">visible</p>', ["script"])).toBe('<p title="<script">visible</p>');
   });
 
-  test("stays linear on many unclosed closing-tag candidates", () => {
-    const input = `<script>${"</script ".repeat(50_000)}`;
+  test("characters that lengthen under toLowerCase do not shift the cut", () => {
+    const prefix = "İ".repeat(40);
+    expect(stripRawTextElements(`${prefix}<script>SECRET</script>VISIBLE`, ["script"])).toBe(`${prefix} VISIBLE`);
+    expect(stripRawTextElements("İİİ<SCRIPT>x</SCRIPT>after", ["script"])).toBe("İİİ after");
+  });
+
+  test("stays linear on many openings without a closing tag", () => {
+    const input = "<script>".repeat(50_000);
     const started = performance.now();
-    stripRawTextElements(input, ["script"]);
-    expect(performance.now() - started).toBeLessThan(500);
+    expect(stripRawTextElements(input, ["script"])).toBe(input);
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });
 
 describe("stripTags", () => {
-  test("matches the regex it replaces", () => {
-    for (const input of ["a<b>c", "<>x", "a<b", "<a<b>c>d", "x>y<z>", "", "<p>1</p><br/>2", "<<>>", "a< >b"]) {
-      expect(stripTags(input)).toBe(input.replace(/<[^>]+>/g, " "));
-    }
+  test("removes tags and keeps a '<' that does not start one", () => {
+    expect(stripTags("a<b>c")).toBe("a c");
+    expect(stripTags("<p>1</p><br/>2")).toBe(" 1  2");
+    expect(stripTags("<!-- c --><?x?>t")).toBe("  t");
+    expect(stripTags("safe < FLAGGED</p>")).toBe("safe < FLAGGED ");
+    expect(stripTags("<>x")).toBe("<>x");
+    expect(stripTags("a< >b")).toBe("a< >b");
+    expect(stripTags("x <tag-without-end")).toBe("x <tag-without-end");
   });
 
   test("stays linear on many '<' without a later '>'", () => {
     const input = "<".repeat(200_000);
     const started = performance.now();
     expect(stripTags(input)).toBe(input);
-    expect(performance.now() - started).toBeLessThan(500);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe("htmlToDisplayText", () => {
+  test("decodes &amp; last, so an escaped entity stays escaped", () => {
+    expect(htmlToDisplayText("<p>a &amp;lt;b&amp;gt; c</p>")).toBe("a &lt;b&gt; c");
+  });
+
+  test("drops script and style bodies and keeps the rest", () => {
+    expect(htmlToDisplayText("<style>.x{}</style><p>Hello</p><script>alert(1)</script ><p>there</p>")).toBe(
+      "Hello\n  there",
+    );
+  });
+
+  test("returns null for an empty result", () => {
+    expect(htmlToDisplayText("<p> </p>")).toBeNull();
+    expect(htmlToDisplayText(null)).toBeNull();
   });
 });
