@@ -14,6 +14,9 @@
 - Hidden elements, scripts and styles never reach `content.text`; password
   fields and field values never appear.
 - Envelope-like line starts are escaped, including full-width brackets.
+- A bracket, a trailing backslash, a full-width bracket or backslash, block content and an attribute
+  value inside a link never close it; a nested link renders as plain text and enters `links`; nested
+  links render in linear time (`read-extract-escape.test.ts`).
 - `cursor`/`maxChars` page through long content and `nextCursor` is null on the
   last window.
 - Non-text files answer `PAGE_CONTENT_UNSUPPORTED`.

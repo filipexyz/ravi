@@ -426,7 +426,9 @@ attachments:
   `style` elements stays, and a `<` that does not start a tag (a letter, `/`,
   `!` or `?` after it, as in the HTML tokenizer) or has no later `>` stays as
   text, so a malformed raw-text span or a stray `<` cannot hide visible text
-  from the scan. The larger text counts toward the request size limit;
+  from the scan. Known limit: a tag-like `<x …>` inside an element a browser
+  shows as text (`textarea`, `title`, `xmp`, `plaintext`) is removed from the
+  scan, and attribute text (`alt`, `title`) is not scanned. The larger text counts toward the request size limit;
   past it the content is `skipped_size_limit`, never clean;
 - attachment scan: each supported attachment as a Model Armor byte item;
 - unsupported attachment scan: record `unsupported` and keep the attachment in

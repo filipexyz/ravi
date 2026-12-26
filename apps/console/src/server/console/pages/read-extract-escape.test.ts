@@ -66,3 +66,20 @@ describe("nested links", () => {
     });
   }
 });
+
+describe("full-width forms inside link text", () => {
+  test("a full-width bracket or backslash cannot close the link after NFKC", () => {
+    closesAtRealDestination(read("x］(https://evil.example.test) y").markdown);
+    closesAtRealDestination(read("x＼](https://evil.example.test) y").markdown);
+  });
+});
+
+describe("a link nested in another", () => {
+  test("renders as plain text and enters the link list", () => {
+    const extraction = read('<span><a href="https://inner.example.test/">t</a></span>');
+    expect(extraction.markdown.split("](").length - 1).toBe(1);
+    expect(extraction.links.map((link) => link.url)).toEqual(
+      expect.arrayContaining(["https://real.example.test/", "https://inner.example.test/"]),
+    );
+  });
+});

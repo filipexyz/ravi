@@ -321,7 +321,9 @@ function renderTable(node: DomNode, state: RenderState) {
  * cosmetic and accepted.
  */
 function escapeLinkText(text: string): string {
-  return text.replace(/([\\[\]])/g, "\\$1");
+  // NFKC first: the page text is normalized later, and full-width forms ("］", "＼") would turn into the characters the
+  // escape is for after it ran.
+  return text.normalize("NFKC").replace(/([\\[\]])/g, "\\$1");
 }
 
 function renderInlineChildren(nodes: DomNode[], state: RenderState): string {
