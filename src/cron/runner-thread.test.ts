@@ -748,3 +748,203 @@ describe("cron thread mode", () => {
     expect(listChildRunsForOrigin("cron", job.id).map((run) => run.id)).toEqual([runs[2], runs[1]]);
   });
 });
+
+describe("a run whose turn a daemon restart dropped", () => {
+  const MIN = 60_000;
+
+  /**
+   * The production path: the run's turn attempt belonged to a boot that died; the next boot's
+   * orphaned-turn recovery judges it (a scheduled turn is never resumed) and records the verdict.
+   */
+  async function restartDropsTurn(sessionKey: string, sessionName: string, startedAt: number, recoveredAt: number) {
+    const { createRuntimeBootEpoch, createRuntimeTurnAttempt } = await import("../runtime/crash-recovery-store.js");
+    const { createLedgerOrphanedRestartTurnDeps, recoverOrphanedRestartTurns } = await import(
+      "../runtime/restart-turn-recovery.js"
+    );
+    const deadHeartbeat = startedAt + 10 * MIN;
+    createRuntimeBootEpoch({
+      bootEpoch: `boot-dead-${startedAt}`,
+      instanceId: "instance-dead",
+      pid: 4242,
+      startedAt: startedAt - 60 * MIN,
+      lastHeartbeatAt: deadHeartbeat,
+      leaseExpiresAt: deadHeartbeat + 120_000,
+    });
+    createRuntimeBootEpoch({
+      bootEpoch: `boot-live-${recoveredAt}`,
+      instanceId: "instance-live",
+      pid: 4343,
+      startedAt: recoveredAt - MIN,
+      lastHeartbeatAt: recoveredAt,
+      leaseExpiresAt: recoveredAt + 120_000,
+    });
+    createRuntimeTurnAttempt({
+      attemptId: `attempt-${startedAt}`,
+      turnId: `turn-${startedAt}`,
+      runId: `run-${startedAt}`,
+      sessionKey,
+      sessionName,
+      agentId: "test-agent",
+      provider: "claude",
+      model: "opus",
+      bootEpoch: `boot-dead-${startedAt}`,
+      startedAt,
+      lastHeartbeatAt: deadHeartbeat,
+      leaseExpiresAt: deadHeartbeat + 120_000,
+      requestBlobSha256: `request-${startedAt}`,
+      originKind: "cron",
+      source: null,
+      taskBarrierTaskId: null,
+      deliveryBarrier: "after_response",
+      pendingIds: [],
+      metadata: {},
+    });
+    const outcome = await recoverOrphanedRestartTurns(
+      { restartEpoch: `restart-${recoveredAt}`, currentBootEpoch: `boot-live-${recoveredAt}`, windowMs: 60 * MIN },
+      {
+        ...createLedgerOrphanedRestartTurnDeps(`boot-live-${recoveredAt}`, { now: () => recoveredAt }),
+        hasDelivery: () => false,
+        resolveSessionName: (attempt) => attempt.sessionName ?? null,
+        isTerminalTaskSession: () => false,
+        deliver: async () => {
+          throw new Error("a scheduled turn is never resumed");
+        },
+      },
+    );
+    return outcome;
+  }
+
+  function dispatchCount(jobId: string) {
+    return publishCalls.filter((call) => call.payload._jobId === jobId).length;
+  }
+
+  it("holds the slot until the restart's recovery drops the turn, then closes it and runs (35/50/65 min)", async () => {
+    createParent();
+    const t0 = Date.now();
+    let now = t0;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const runner = new CronRunner();
+    try {
+      const job = createThreadJob({ schedule: { type: "every", every: 15 * MIN } });
+      await runner.triggerJob(job.id);
+      const first = runDispatch(job.id);
+      const run = getChildRun(first.runId)!;
+      expect(run.status).toBe("open");
+
+      // 35 min: the turn is still running as far as anyone knows; the open run holds the slot.
+      now = t0 + 35 * MIN;
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(getChildRun(first.runId)?.status).toBe("open");
+      expect(dispatchCount(job.id)).toBe(1);
+
+      // The daemon died mid-turn; the next boot's recovery defers the scheduled turn.
+      const outcome = await restartDropsTurn(run.childSessionKey, run.childSessionName, t0 + 5_000, t0 + 40 * MIN);
+      expect(outcome.skipped.map((entry) => entry.reason)).toEqual(["origin_scheduled"]);
+
+      // 50 min: well inside the 120 min stale limit, the dropped run is closed and the slot runs.
+      now = t0 + 50 * MIN;
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(getChildRun(first.runId)).toMatchObject({ status: "closed", returnState: "error" });
+      expect(getChildRun(first.runId)?.returnText).toContain("A daemon restart interrupted the run's turn");
+      expect(getCronRun(first.runId)?.status).toBe("error");
+      expect(getCronRun(first.runId)?.error).toContain("A daemon restart interrupted the run's turn");
+      expect(dispatchCount(job.id)).toBe(2);
+      const second = runDispatch(job.id);
+      expect(second.runId).not.toBe(first.runId);
+
+      // 65 min: the new run has no restart verdict of its own; it holds the slot as usual.
+      now = t0 + 65 * MIN;
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(getChildRun(second.runId)?.status).toBe("open");
+      expect(dispatchCount(job.id)).toBe(2);
+
+      // Idempotent: another pass changes nothing about the closed run.
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(getChildRun(first.runId)).toMatchObject({ status: "closed", returnState: "error" });
+      expect(getCronRun(first.runId)?.status).toBe("error");
+    } finally {
+      clock.mockRestore();
+      await runner.stop();
+    }
+  });
+
+  it("keeps the run open when its session ran another turn after the recovery verdict", async () => {
+    const { createRuntimeTurnAttempt } = await import("../runtime/crash-recovery-store.js");
+    createParent();
+    const t0 = Date.now();
+    let now = t0;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const runner = new CronRunner();
+    try {
+      const job = createThreadJob({ schedule: { type: "every", every: 15 * MIN } });
+      await runner.triggerJob(job.id);
+      const first = runDispatch(job.id);
+      const run = getChildRun(first.runId)!;
+      await restartDropsTurn(run.childSessionKey, run.childSessionName, t0 + 5_000, t0 + 40 * MIN);
+      // Something woke the run's session again: that turn may still end the run.
+      createRuntimeTurnAttempt({
+        attemptId: "attempt-later",
+        turnId: "turn-later",
+        runId: "run-later",
+        sessionKey: run.childSessionKey,
+        sessionName: run.childSessionName,
+        agentId: "test-agent",
+        provider: "claude",
+        model: "opus",
+        bootEpoch: `boot-live-${t0 + 40 * MIN}`,
+        // Inside the live boot's lease (it ends at recovery + 120 s).
+        startedAt: t0 + 40 * MIN + 30_000,
+        lastHeartbeatAt: t0 + 40 * MIN + 30_000,
+        leaseExpiresAt: t0 + 40 * MIN + 90_000,
+        requestBlobSha256: "request-later",
+        originKind: "cron",
+        source: null,
+        taskBarrierTaskId: null,
+        deliveryBarrier: "after_response",
+        pendingIds: [],
+        metadata: {},
+      });
+
+      now = t0 + 50 * MIN;
+      await runner["executeJob"](dbGetCronJob(job.id)!, true);
+      expect(getChildRun(first.runId)?.status).toBe("open");
+      expect(dispatchCount(job.id)).toBe(1);
+    } finally {
+      clock.mockRestore();
+      await runner.stop();
+    }
+  });
+
+  it("is closed by the background reconcile too, with its cron admission failed", async () => {
+    const { reconcileChildRuns } = await import("../automation/child-runs.js");
+    createParent();
+    const t0 = Date.now();
+    let now = t0;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    const runner = new CronRunner();
+    try {
+      const job = createThreadJob({ schedule: { type: "every", every: 15 * MIN } });
+      await runner.triggerJob(job.id);
+      const first = runDispatch(job.id);
+      const run = getChildRun(first.runId)!;
+
+      // Before any restart verdict the reconcile leaves a young run alone.
+      now = t0 + 35 * MIN;
+      expect((await reconcileChildRuns({ now, releaseSource: "test" })).staleClosed).toHaveLength(0);
+
+      await restartDropsTurn(run.childSessionKey, run.childSessionName, t0 + 5_000, t0 + 40 * MIN);
+      now = t0 + 50 * MIN;
+      const result = await reconcileChildRuns({ now, releaseSource: "test" });
+      expect(result.staleClosed.map((closed) => closed.id)).toEqual([first.runId]);
+      expect(getChildRun(first.runId)?.returnText).toContain("A daemon restart interrupted the run's turn");
+      await runner["failUnsettledCronRun"](result.staleClosed[0]!, result.staleClosed[0]!.returnText!);
+      expect(getCronRun(first.runId)?.status).toBe("error");
+
+      // A second pass finds nothing left to close.
+      expect((await reconcileChildRuns({ now, releaseSource: "test" })).staleClosed).toHaveLength(0);
+    } finally {
+      clock.mockRestore();
+      await runner.stop();
+    }
+  });
+});

@@ -31,6 +31,7 @@ import { dbPruneVisibleRun, getDb } from "../router/router-db.js";
 import { nats } from "../nats.js";
 import { deleteSession, getSession, getSessionByName } from "../router/index.js";
 import type { SessionEntry } from "../router/types.js";
+import { scheduledTurnDeferredByRestart } from "../runtime/crash-recovery-store.js";
 import { logger } from "../utils/logger.js";
 
 const log = logger.child("automation:child-runs");
@@ -56,6 +57,29 @@ export const CHILD_RUNS_KEPT_PER_ORIGIN = 20;
 export const CHILD_RUN_RETURN_MAX_CHARS = 4000;
 /** A run open longer than this (its turn's end was never seen) is closed as failed. */
 export const CHILD_RUN_STALE_MS = 2 * 60 * 60_000;
+
+/** The error a run gets when a daemon restart dropped its scheduled turn (scheduled turns are never resumed). */
+export const CHILD_RUN_RESTART_INTERRUPTED_TEXT =
+  "A daemon restart interrupted the run's turn, and scheduled turns are not resumed; it was closed so its origin can run again.";
+
+/**
+ * Whether an open run's turn was dropped by a daemon restart: the boot's turn recovery deferred
+ * it to the next schedule (`defer_next_schedule`) and nothing ran in its session since. Such a
+ * turn never ends, so waiting for `CHILD_RUN_STALE_MS` only holds its origin's next slots.
+ */
+export function childRunInterruptedByRestart(run: AutomationChildRun): boolean {
+  if (run.status !== "open" || !run.childSessionKey) return false;
+  try {
+    return scheduledTurnDeferredByRestart(run.childSessionKey, run.createdAt);
+  } catch (error) {
+    // Unreadable evidence never closes a run: the stale limit still does.
+    log.warn("Could not read restart recovery evidence for an open run", {
+      runId: run.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
 /** A return still undelivered this long after its run closed is given up, and the owner told. */
 export const CHILD_RUN_RETURN_GIVE_UP_MS = 24 * 60 * 60_000;
 
@@ -793,16 +817,25 @@ export async function reconcileChildRuns(options: {
     }
   }
   const staleOpen = db()
-    .query<ChildRunRow, [number]>("SELECT * FROM automation_child_runs WHERE status = 'open' AND created_at <= ?")
-    .all(now - CHILD_RUN_STALE_MS)
-    .map(fromRow);
-  for (const run of staleOpen) {
+    .query<ChildRunRow, []>("SELECT * FROM automation_child_runs WHERE status = 'open' ORDER BY created_at, rowid")
+    .all()
+    .map(fromRow)
+    .flatMap((run) =>
+      now - run.createdAt >= CHILD_RUN_STALE_MS
+        ? [
+            {
+              run,
+              text: `The run did not end within ${CHILD_RUN_STALE_MS / 60_000} min; it was closed so its origin can run again.`,
+            },
+          ]
+        : childRunInterruptedByRestart(run)
+          ? [{ run, text: CHILD_RUN_RESTART_INTERRUPTED_TEXT }]
+          : [],
+    );
+  for (const { run, text } of staleOpen) {
     if (!running()) return result;
     try {
-      const closed = await closeChildRun(run, {
-        kind: "error",
-        text: `The run did not end within ${CHILD_RUN_STALE_MS / 60_000} min; it was closed so its origin can run again.`,
-      });
+      const closed = await closeChildRun(run, { kind: "error", text });
       if (closed.changed) result.staleClosed.push(closed.run);
     } catch (error) {
       log.warn("Failed to return a stale run's error to its parent", {

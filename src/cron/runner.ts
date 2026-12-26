@@ -55,7 +55,9 @@ import type { CronJob, JobOutcomeUpdate } from "./types.js";
 import type { SessionEntry } from "../router/types.js";
 import {
   type AutomationChildRun,
+  CHILD_RUN_RESTART_INTERRUPTED_TEXT,
   CHILD_RUN_STALE_MS,
+  childRunInterruptedByRestart,
   childRunParentRefusal,
   childRunSurfaceFor,
   childRunSurfaceRef,
@@ -1135,11 +1137,16 @@ export class CronRunner {
   private async threadRunStillOpen(job: CronJob, now: number): Promise<boolean> {
     let stillOpen = false;
     for (const run of listOpenChildRuns("cron", job.id)) {
-      if (now - run.createdAt < THREAD_RUN_STALE_MS) {
+      const stale = now - run.createdAt >= THREAD_RUN_STALE_MS;
+      // A run whose turn a daemon restart dropped never ends either: it does not hold the slot.
+      const interrupted = !stale && childRunInterruptedByRestart(run);
+      if (!stale && !interrupted) {
         stillOpen = true;
         continue;
       }
-      const reason = `The run did not end within ${THREAD_RUN_STALE_MS / 60_000} min; it was closed so the job can run again.`;
+      const reason = interrupted
+        ? CHILD_RUN_RESTART_INTERRUPTED_TEXT
+        : `The run did not end within ${THREAD_RUN_STALE_MS / 60_000} min; it was closed so the job can run again.`;
       try {
         await closeChildRun(run, { kind: "error", text: reason });
       } catch (error) {
