@@ -1865,13 +1865,6 @@
       "count": 1
     },
     {
-      "id": "src/cloud-auth/client.ts:4e745b0916c31cab654c5a3f",
-      "file": "src/cloud-auth/client.ts",
-      "boundary": "cloud-auth",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/cloud-auth/client.ts:b136e7e09d10a9cc2a89680f",
       "file": "src/cloud-auth/client.ts",
       "boundary": "cloud-auth",
@@ -5534,7 +5527,7 @@
     }
   ],
   "totals": {
-    "violations": 827,
+    "violations": 826,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5555,7 +5548,7 @@
       "src/cli": 32,
       "src/cli/commands": 136,
       "src/cloud-agents": 30,
-      "src/cloud-auth": 11,
+      "src/cloud-auth": 10,
       "src/console-scope": 5,
       "src": 36,
       "src/costs": 2,

@@ -1267,9 +1267,10 @@ async function readJsonBody(response: Response, observe?: ConsoleAnswerShape): P
   if (!text.trim()) return null;
   try {
     return JSON.parse(text) as unknown;
-  } catch {
+  } catch (parseError) {
     if (response.ok) {
       throw new CloudAuthError("PAYLOAD_INVALID", "Console returned invalid JSON.", {
+        cause: parseError,
         status: response.status,
         // Only the shape of the answer, for a diagnostic: never its text.
         details: {
