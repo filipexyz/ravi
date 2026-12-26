@@ -158,8 +158,8 @@ type RenderState = {
   linkKeys: Set<string>;
   raviElements: Set<string>;
   scripts: number;
-  /** True while rendering the text of a link: text nodes escape the characters that would end or split it. */
-  escapeText?: boolean;
+  /** Set while the children of a link render: Markdown has no nested links, so an inner link is plain text. */
+  inLink?: boolean;
 };
 
 function collectHead(document: DomNode) {
@@ -316,57 +316,19 @@ function renderTable(node: DomNode, state: RenderState) {
 }
 
 /**
- * Renders the text of a link with each text node escaped (`\`, `` ` ``, `[`, `]`), so no text can close the link or open
- * a code span. The code spans `renderInline` builds read the element text directly and stay as they are, where backslash
- * escapes do not apply.
+ * Escapes the whole rendered link text once: every backslash and bracket, wherever it came from (text, attribute, block
+ * or nested link), so nothing in it can close the link. Inside a code span the escapes show as written; that cost is
+ * cosmetic and accepted.
  */
-function renderLinkText(nodes: DomNode[], state: RenderState): string {
-  const previous = state.escapeText;
-  state.escapeText = true;
-  try {
-    return collapse(renderInlineChildren(nodes, state));
-  } finally {
-    state.escapeText = previous;
-  }
-}
-
-const LINK_TEXT_SPECIAL = /([\\`[\]])/g;
-
-/** Escapes text (from a text node or an attribute) while link text is rendered, so it cannot close the link. */
-function escapeIfLinkText(state: RenderState, text: string): string {
-  return state.escapeText ? text.replace(LINK_TEXT_SPECIAL, "\\$1") : text;
-}
-
-/**
- * The plain label of escaped link text, for the link list. Escapes outside code spans are undone; a code span (built from
- * a `<code>` element, which never holds a backtick) is copied as is, backslashes included.
- */
-function unescapeLinkText(text: string): string {
-  let out = "";
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index];
-    if (char === "\\" && index + 1 < text.length) {
-      index += 1;
-      out += text[index];
-    } else if (char === "`") {
-      const close = text.indexOf("`", index + 1);
-      const end = close === -1 ? text.length : close + 1;
-      out += text.slice(index, end);
-      index = end - 1;
-    } else {
-      out += char;
-    }
-  }
-  return out;
+function escapeLinkText(text: string): string {
+  return text.replace(/([\\[\]])/g, "\\$1");
 }
 
 function renderInlineChildren(nodes: DomNode[], state: RenderState): string {
   let out = "";
   for (const node of nodes) {
-    if (node.type === "text") {
-      const data = node.data ?? "";
-      out += escapeIfLinkText(state, data);
-    } else if (isElement(node) && !isHidden(node)) out += renderInline(node, state);
+    if (node.type === "text") out += node.data ?? "";
+    else if (isElement(node) && !isHidden(node)) out += renderInline(node, state);
   }
   return out;
 }
@@ -374,35 +336,36 @@ function renderInlineChildren(nodes: DomNode[], state: RenderState): string {
 function renderInline(node: DomNode, state: RenderState): string {
   const name = node.name ?? "";
   if (SKIPPED_ELEMENTS.has(name)) return "";
-  if (isBlockLike(name)) {
-    // Inside link text a block renders inline, so its text nodes are escaped too and cannot close the link.
-    if (state.escapeText) return ` ${collapse(renderInlineChildren(node.children ?? [], state))} `;
-    return ` ${collapse(renderBlock(node, state, 0))} `;
-  }
+  if (isBlockLike(name)) return ` ${collapse(renderBlock(node, state, 0))} `;
   const children = node.children ?? [];
   switch (name) {
     case "br":
       return "\n";
     case "a": {
-      // Each branch renders the children once: a second pass per level made nested links cost 2^depth.
+      // The children render once, and an inner link stays plain text so only the outer link escapes. A second pass
+      // per level, or an escape per level (each one doubles the backslashes below it), costs 2^depth.
       const url = absoluteUrl(node.attribs?.href, state.baseUrl);
       if (!url) return collapse(renderInlineChildren(children, state));
-      if (state.escapeText) {
-        // A link inside link text: Markdown has no nested links, so it stays escaped text.
-        const nested = collapse(renderInlineChildren(children, state));
-        rememberLink(state, unescapeLinkText(nested) || url, url);
-        return nested;
+      const outer = !state.inLink;
+      state.inLink = true;
+      let text: string;
+      try {
+        text = collapse(renderInlineChildren(children, state));
+      } finally {
+        state.inLink = !outer;
       }
-      const escaped = renderLinkText(children, state);
-      const text = unescapeLinkText(escaped);
+      if (!outer) {
+        rememberLink(state, text || url, url);
+        return text;
+      }
       rememberLink(state, text || url, url);
       if (!text) return `<${url}>`;
       // Parentheses or spaces would end a bare destination early.
       const destination = /[\s()<>]/.test(url) ? `<${url}>` : url;
-      return `[${escaped}](${destination})`;
+      return `[${escapeLinkText(text)}](${destination})`;
     }
     case "img": {
-      const alt = escapeIfLinkText(state, collapse(node.attribs?.alt ?? ""));
+      const alt = collapse(node.attribs?.alt ?? "");
       return alt ? `[image: ${alt}]` : "";
     }
     case "strong":
@@ -418,7 +381,7 @@ function renderInline(node: DomNode, state: RenderState): string {
     case "time": {
       // The machine-readable date is what a reader may need when the text is relative ("ontem").
       const text = collapse(renderInlineChildren(children, state));
-      const datetime = escapeIfLinkText(state, collapse(node.attribs?.datetime ?? ""));
+      const datetime = collapse(node.attribs?.datetime ?? "");
       if (!datetime || datetime === text) return text;
       return text ? `${text} (${datetime})` : datetime;
     }
@@ -427,24 +390,22 @@ function renderInline(node: DomNode, state: RenderState): string {
       return text ? `\`${text.replace(/`/g, "'")}\`` : "";
     }
     case "button": {
-      const text =
-        collapse(renderInlineChildren(children, state)) ||
-        escapeIfLinkText(state, collapse(node.attribs?.["aria-label"] ?? ""));
+      const text = collapse(renderInlineChildren(children, state)) || collapse(node.attribs?.["aria-label"] ?? "");
       return text ? ` [button: ${text}] ` : "";
     }
     case "input": {
       const type = (node.attribs?.type ?? "text").toLowerCase();
       if (type === "hidden" || type === "password") return "";
       if (type === "submit" || type === "button") {
-        const value = escapeIfLinkText(state, collapse(node.attribs?.value ?? ""));
+        const value = collapse(node.attribs?.value ?? "");
         return value ? ` [button: ${value}] ` : "";
       }
-      const label = escapeIfLinkText(state, fieldLabel(node));
+      const label = fieldLabel(node);
       return label ? ` [input: ${label}] ` : "";
     }
     case "textarea":
     case "select": {
-      const label = escapeIfLinkText(state, fieldLabel(node));
+      const label = fieldLabel(node);
       return label ? ` [${name}: ${label}] ` : "";
     }
     default:

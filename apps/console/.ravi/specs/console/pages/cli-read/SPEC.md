@@ -101,8 +101,9 @@ the member check, so a public-only read never reveals private route paths.
   envelope (`[System`, `[Trigger`, `[Replying to`, `[from:`, `[+<digits>`,
   full-width brackets included) MUST have its bracket escaped. `entry_source`
   stays byte for byte; the OSS client fences it as untrusted data.
-- Link text escapes `\`, `` ` ``, `[` and `]` in its text nodes, so no text closes the link or opens a code span;
-  a code span built from a `code` element keeps its text as is. A destination with spaces, parentheses or
+- Link text is escaped once as a whole: every `\`, `[` and `]` in the rendered text (text,
+  attributes, blocks, nested links), so nothing in it closes the link; inside a code span the escapes
+  show as written. A destination with spaces, parentheses or
   angle brackets is wrapped in `<...>` so Markdown keeps the whole URL.
 - `signals.renderSuggested` is true when the static text has fewer than 200
   non-space characters and the file has scripts or `ravi-*` elements. A future
