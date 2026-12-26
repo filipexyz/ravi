@@ -244,11 +244,14 @@ body that breaks while it is read, other than this process's own deadline or can
 is NOT a refusal: the Console rotates the refresh token when it accepts a renewal, so
 it may already have renewed the login. It is a renewal that did not finish
 (`RenewalAnswerUnreadableError`, a `ConsoleRequestInterruptedError` with
-`CONSOLE_REQUEST_TIMEOUT`, `purpose: "login_refresh"` and `mayHaveRun: true`): the CLI
+`CONSOLE_REQUEST_TIMEOUT`, `purpose: "login_refresh"`, `mayHaveRun: false` and not
+transient, the same pair as every wait for a new login: the command that needed the
+login did not run, and the doubt about the rotation lives in the marked token): the CLI
 MUST keep the saved login, MUST NOT send that refresh token again, MUST record the
 lost-login notice for the owner, and queued work keeps its attempt as for any wait for
-a new login. Its words carry only the HTTP status, the content type and the body
-size, never the body, and the CLI contract points to approving a new login. Covered by
+a new login. Its words carry only the HTTP status, a content type that passes the
+MIME `type/subtype` token grammar (anything else is named "an unexpected content type")
+and the body size, never the body, and the CLI contract points to approving a new login. Covered by
 the `keeps the saved login when the renewal answers a success status with ...` cases in
 `src/cloud-auth/client.test.ts`, the rotating test Console case in
 `src/cloud-auth/refresh-race.test.ts` and `src/cli/console-refusal.test.ts`.

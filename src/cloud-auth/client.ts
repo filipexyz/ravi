@@ -12,6 +12,7 @@ import {
   ConsoleRequestInterruptedError,
   isConsoleRequestInterruptedError,
   RenewalAnswerUnreadableError,
+  mimeTypeOrNull,
 } from "./errors.js";
 import {
   canRememberUncertainRefresh,
@@ -465,7 +466,7 @@ export class ConsoleApiClient {
     if (response.status === 402) throw await consolePaymentRequiredError(response);
     if (limits.observe) {
       limits.observe.status = response.status;
-      limits.observe.contentType = response.headers.get("content-type");
+      limits.observe.contentType = mimeTypeOrNull(response.headers.get("content-type"));
     }
     // The wait covers the body: a 200 whose body stalls ends as the same interruption as a silent Console.
     const payload = await readJsonBodyOfRequest(response, {
@@ -1274,7 +1275,7 @@ async function readJsonBody(response: Response, observe?: ConsoleAnswerShape): P
         status: response.status,
         // Only the shape of the answer, for a diagnostic: never its text.
         details: {
-          contentType: response.headers.get("content-type"),
+          contentType: mimeTypeOrNull(response.headers.get("content-type")),
           bodyBytes: new TextEncoder().encode(text).byteLength,
         },
       });

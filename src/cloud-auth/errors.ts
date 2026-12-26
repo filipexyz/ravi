@@ -281,6 +281,15 @@ export class ConsoleRequestInterruptedError extends CloudAuthError {
  * login: the saved login is kept, its token is not sent again, queued work keeps its attempt and the owner sweep knows it.
  * The words carry only the status, the content type and the size made here, never the text of the answer.
  */
+/** `type/subtype` only, by the MIME token grammar (no parameters, no free text); anything else is not repeated. */
+const MIME_TYPE = /^[a-z0-9!#$&^_.+-]{1,40}\/[a-z0-9!#$&^_.+-]{1,40}$/i;
+
+export function mimeTypeOrNull(value: string | null | undefined): string | null {
+  const type = value?.split(";")[0]?.trim();
+  if (!type) return null;
+  return MIME_TYPE.test(type) ? type.toLowerCase() : "an unexpected content type";
+}
+
 export class RenewalAnswerUnreadableError extends ConsoleRequestInterruptedError {
   /** HTTP status of the answer, when this process saw it (always a success status). */
   readonly httpStatus: number | null;
@@ -293,9 +302,11 @@ export class RenewalAnswerUnreadableError extends ConsoleRequestInterruptedError
     bodyBytes?: number | null;
     cause?: unknown;
   }) {
-    super("timeout", { method: "POST", purpose: "login_refresh", mayHaveRun: true, cause: input.cause });
+    // A wait for a new login, like every other one: the command that needed the login did not run (`mayHaveRun: false`,
+    // not transient). The doubt about the rotation lives in the renewal's own state (the token is marked uncertain).
+    super("timeout", { method: "POST", purpose: "login_refresh", mayHaveRun: false, cause: input.cause });
     const status = typeof input.status === "number" ? input.status : null;
-    const contentType = input.contentType?.split(";")[0]?.trim().slice(0, 80) || null;
+    const contentType = mimeTypeOrNull(input.contentType);
     const bodyBytes = typeof input.bodyBytes === "number" ? input.bodyBytes : null;
     const seen = [
       status !== null ? `HTTP ${status}` : "a success status",
