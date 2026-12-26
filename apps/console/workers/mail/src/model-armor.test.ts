@@ -294,6 +294,44 @@ function modelArmorEnv(overrides: Partial<MailModelArmorEnv> = {}): MailModelArm
   };
 }
 
+describe("HTML body scan input", () => {
+  test("keeps text that a malformed script or style span would hide", async () => {
+    const bodies: Array<{ userPromptData?: { text?: string } }> = [];
+    const fetchImpl = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ sanitizationResult: { filterMatchState: "NO_MATCH_FOUND", invocationResult: "SUCCESS" } });
+    }) as unknown as typeof fetch;
+
+    await scanParsedMailWithModelArmor({
+      env: modelArmorEnv(),
+      fetchImpl,
+      input: {
+        ...parsedMailInput(),
+        bodyText: "",
+        bodyHtml: "<style><script></style><p>FLAGGED TEXT</p><script></script ><p>after</p>",
+        attachments: [],
+      },
+    });
+
+    const text = bodies[0]?.userPromptData?.text ?? "";
+    expect(text).toContain("FLAGGED TEXT");
+    expect(text).toContain("after");
+  });
+
+  test("builds the scan input in linear time for a crafted body", async () => {
+    const fetchImpl = mock(async () =>
+      Response.json({ sanitizationResult: { filterMatchState: "NO_MATCH_FOUND", invocationResult: "SUCCESS" } }),
+    ) as unknown as typeof fetch;
+    const started = performance.now();
+    await scanParsedMailWithModelArmor({
+      env: modelArmorEnv(),
+      fetchImpl,
+      input: { ...parsedMailInput(), bodyText: "", bodyHtml: `<script>${"</script ".repeat(50_000)}`, attachments: [] },
+    });
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
+
 function parsedMailInput() {
   return {
     schemaVersion: 1 as const,

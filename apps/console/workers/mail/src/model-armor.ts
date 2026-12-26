@@ -2,6 +2,7 @@ import type {
   MailParsedGuardrailInput,
   MailParsedGuardrailResult,
 } from "../../../src/server/console/mail/parser";
+import { stripTags } from "../../../src/server/console/html-raw-text";
 
 export type ModelArmorByteDataType =
   | "PLAINTEXT_UTF8"
@@ -631,12 +632,16 @@ function buildPromptText(input: MailParsedGuardrailInput): string {
     .join("\n");
 }
 
+/**
+ * Scanner input from the HTML body: every text node, tags removed, nothing else dropped.
+ *
+ * The text inside script and style elements stays. The scan has to see at least what any reader or renderer of the
+ * message can show. Dropping raw-text elements with a pattern lets a malformed span (an unclosed `<script>`, or one
+ * nested in `<style>`) hide visible text from the scanner while a renderer still shows it.
+ */
 function htmlToText(value: string | null): string {
   if (!value) return "";
-  return value
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
+  return stripTags(value)
     .replace(/\s+/g, " ")
     .trim();
 }

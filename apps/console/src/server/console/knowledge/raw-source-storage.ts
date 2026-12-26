@@ -1,6 +1,7 @@
 import * as Sentry from "@sentry/nextjs";
 import { AwsClient } from "aws4fetch";
 import { createHash } from "node:crypto";
+import { trimRuns } from "@/lib/console/trim-runs";
 
 export type KnowledgeRawSourceStatus = "pending" | "stored" | "external";
 export type KnowledgeRawStorageBackend = "none" | "object_storage" | "external";
@@ -301,13 +302,12 @@ function encodeSegment(value: string) {
 }
 
 function safeFilename(value: string | null | undefined) {
-  const filename = value
+  const base = value
     ?.trim()
     .split("/")
     .pop()
-    ?.replace(/[^a-zA-Z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 120);
+    ?.replace(/[^a-zA-Z0-9._-]+/g, "-");
+  const filename = base === undefined ? undefined : trimRuns(base, "-").slice(0, 120);
   return filename || null;
 }
 

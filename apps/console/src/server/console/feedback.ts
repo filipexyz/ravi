@@ -20,6 +20,7 @@ import {
   type ProjectAccessRecord,
 } from "./project-access";
 import type { MemberRole } from "@/server/console/authorization";
+import { trimRuns } from "@/lib/console/trim-runs";
 
 const FEEDBACK_ACTION = "feedback.submitted";
 const FEEDBACK_TARGET_TYPE = "feedback";
@@ -203,12 +204,13 @@ function normalizeTags(value: string[] | string | undefined): string[] {
 }
 
 function normalizeTag(value: string) {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._:-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 40);
+  return trimRuns(
+    value
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._:-]+/g, "-"),
+    "-",
+  ).slice(0, 40);
 }
 
 function nullableText(value: string | null | undefined) {
