@@ -315,7 +315,7 @@ export class RenewalAnswerUnreadableError extends ConsoleRequestInterruptedError
     ]
       .filter(Boolean)
       .join(", ");
-    this.message = `The Console answered the login renewal (${seen}) but the answer held no readable credentials. The Console may have renewed this login, so the saved one is not sent again; a new login is needed.`;
+    this.message = `The Console answered the login renewal (${seen}) but the answer held no readable credentials. The Console may have renewed this login, so the saved one is held back from renewal; a new login is needed.`;
     this.name = "RenewalAnswerUnreadableError";
     this.httpStatus = status;
     this.contentType = contentType;
