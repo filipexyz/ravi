@@ -879,6 +879,7 @@ describe("ConsoleApiClient", () => {
         new Response("<html>gateway</html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }),
     ],
     ["JSON without the tokens", () => jsonResponse({ user: { email: "alice@example.com" } }, 200)],
+    ["text that names a secret", () => new Response("PRIVATE_RESPONSE", { status: 200 })],
     [
       "a body that breaks while it is read",
       () =>
@@ -933,6 +934,14 @@ describe("ConsoleApiClient", () => {
       expect((first as RenewalAnswerUnreadableError).httpStatus).toBe(200);
       expect((first as RenewalAnswerUnreadableError).code).toBe("CONSOLE_REQUEST_TIMEOUT");
       expect(isAwaitingLoginError(first)).toBe(true);
+      // No text of the answer anywhere in the chain of causes (a JSON parse error quotes what it failed on).
+      let link: unknown = first;
+      while (link instanceof Error) {
+        expect(link.message).not.toContain("gateway");
+        expect(link.message).not.toContain("accessToken");
+        expect(link.message).not.toContain("PRIVATE_RESPONSE");
+        link = link.cause;
+      }
       if (name === "a body that is not JSON") {
         expect((first as RenewalAnswerUnreadableError).contentType).toBe("text/html");
         expect((first as RenewalAnswerUnreadableError).bodyBytes).toBe(20);

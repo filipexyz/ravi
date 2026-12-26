@@ -1271,7 +1271,8 @@ async function readJsonBody(response: Response, observe?: ConsoleAnswerShape): P
   } catch (parseError) {
     if (response.ok) {
       throw new CloudAuthError("PAYLOAD_INVALID", "Console returned invalid JSON.", {
-        cause: parseError,
+        // The parse error's message can quote the answer (a token, a page): only its name is kept.
+        cause: parseFailureWithoutText(parseError),
         status: response.status,
         // Only the shape of the answer, for a diagnostic: never its text.
         details: {
@@ -1575,6 +1576,11 @@ function objectValue(value: unknown): Record<string, unknown> | null {
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
+}
+
+/** A JSON parse failure without its message, which can quote the text that failed to parse. */
+function parseFailureWithoutText(error: unknown): Error {
+  return new Error(`The answer is not JSON (${error instanceof Error ? error.name : "unknown error"}).`);
 }
 
 function isSuccessStatus(status: number | undefined): status is number {
