@@ -44,27 +44,29 @@ export function stripRawTextElements(value: string, names: string[]): string {
   return result;
 }
 
+const TAG_START = /[A-Za-z/!?]/;
+
 /**
- * Replaces each tag (`<` up to the next `>`, at least one character between) with a space, in linear time.
- *
- * Same output as `value.replace(/<[^>]+>/g, " ")`, which rescans to the end of the input for every `<` that has no
- * later `>`.
+ * Replaces each tag with a space, in linear time. As in the HTML tokenizer, a tag starts at a `<` followed by a letter,
+ * `/`, `!` or `?` and runs to the next `>`; any other `<` (as in `a < b`) is text. A tag start with no later `>` stays
+ * as text too, so nothing a reader can see is dropped by a missing `>`.
  */
 export function stripTags(value: string): string {
   let out = "";
   let cursor = 0;
+  let from = 0;
   for (;;) {
-    const open = value.indexOf("<", cursor);
+    const open = value.indexOf("<", from);
     if (open === -1) break;
-    const close = value.indexOf(">", open + 1);
-    if (close === -1) break;
-    if (close === open + 1) {
-      out += value.slice(cursor, close);
-      cursor = close;
+    if (!TAG_START.test(value[open + 1] ?? "")) {
+      from = open + 1;
       continue;
     }
+    const close = value.indexOf(">", open + 1);
+    if (close === -1) break;
     out += `${value.slice(cursor, open)} `;
     cursor = close + 1;
+    from = cursor;
   }
   return out + value.slice(cursor);
 }

@@ -374,7 +374,11 @@ function renderInlineChildren(nodes: DomNode[], state: RenderState): string {
 function renderInline(node: DomNode, state: RenderState): string {
   const name = node.name ?? "";
   if (SKIPPED_ELEMENTS.has(name)) return "";
-  if (isBlockLike(name)) return ` ${collapse(renderBlock(node, state, 0))} `;
+  if (isBlockLike(name)) {
+    // Inside link text a block renders inline, so its text nodes are escaped too and cannot close the link.
+    if (state.escapeText) return ` ${collapse(renderInlineChildren(node.children ?? [], state))} `;
+    return ` ${collapse(renderBlock(node, state, 0))} `;
+  }
   const children = node.children ?? [];
   switch (name) {
     case "br":

@@ -34,10 +34,14 @@ describe("stripRawTextElements", () => {
 });
 
 describe("stripTags", () => {
-  test("matches the regex it replaces", () => {
-    for (const input of ["a<b>c", "<>x", "a<b", "<a<b>c>d", "x>y<z>", "", "<p>1</p><br/>2", "<<>>", "a< >b"]) {
-      expect(stripTags(input)).toBe(input.replace(/<[^>]+>/g, " "));
-    }
+  test("removes tags and keeps a '<' that does not start one", () => {
+    expect(stripTags("a<b>c")).toBe("a c");
+    expect(stripTags("<p>1</p><br/>2")).toBe(" 1  2");
+    expect(stripTags("<!-- c --><?x?>t")).toBe("  t");
+    expect(stripTags("safe < FLAGGED</p>")).toBe("safe < FLAGGED ");
+    expect(stripTags("<>x")).toBe("<>x");
+    expect(stripTags("a< >b")).toBe("a< >b");
+    expect(stripTags("x <tag-without-end")).toBe("x <tag-without-end");
   });
 
   test("stays linear on many '<' without a later '>'", () => {

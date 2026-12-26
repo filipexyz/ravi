@@ -318,6 +318,20 @@ describe("HTML body scan input", () => {
     expect(text).toContain("after");
   });
 
+  test("keeps text after a '<' that does not start a tag", async () => {
+    const bodies: Array<{ userPromptData?: { text?: string } }> = [];
+    const fetchImpl = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ sanitizationResult: { filterMatchState: "NO_MATCH_FOUND", invocationResult: "SUCCESS" } });
+    }) as unknown as typeof fetch;
+    await scanParsedMailWithModelArmor({
+      env: modelArmorEnv(),
+      fetchImpl,
+      input: { ...parsedMailInput(), bodyText: "", bodyHtml: "<p>safe < FLAGGED</p>", attachments: [] },
+    });
+    expect(bodies[0]?.userPromptData?.text ?? "").toContain("FLAGGED");
+  });
+
   test("builds the scan input in linear time for a crafted body", async () => {
     const fetchImpl = mock(async () =>
       Response.json({ sanitizationResult: { filterMatchState: "NO_MATCH_FOUND", invocationResult: "SUCCESS" } }),

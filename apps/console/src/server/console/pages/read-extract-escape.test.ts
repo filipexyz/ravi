@@ -102,3 +102,15 @@ describe("link list labels", () => {
     expect(extraction.links[0]).toEqual({ text: "`C:\\[name]` see [1]", url: "https://docs.example.test/" });
   });
 });
+
+describe("block content inside link text", () => {
+  test("cannot close the link", () => {
+    const extraction = extractPageText({
+      baseUrl: "https://demo.servico.example.test/",
+      path: "index.html",
+      source: `<html><body><a href="https://real.example.test/"><div>go](https://evil.example.test)</div></a></body></html>`,
+    });
+    expect(extraction.markdown).toContain("go\\](https://evil.example.test)");
+    expect(extraction.markdown).not.toContain("[go](https://evil.example.test)");
+  });
+});
