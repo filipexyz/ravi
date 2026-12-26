@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runLogout, runWhoami } from "../cli/commands/cloud-auth.js";
 import { ConsoleApiClient, RENEWAL_NOT_WRITTEN, refreshCredentialsForStore, savedRefreshTokens } from "./client.js";
-import { CloudAuthError, isConsoleRequestInterruptedError, keepsQueuedAttempt } from "./errors.js";
+import {
+  CloudAuthError,
+  isConsoleRequestInterruptedError,
+  keepsQueuedAttempt,
+  RenewalAnswerUnreadableError,
+} from "./errors.js";
 import { readCloudLastIdentity, rememberCloudIdentity } from "./last-identity.js";
 import {
   clearCloudLoginLostIf,
@@ -189,6 +194,50 @@ describe("one Console login refresh per machine", () => {
     expect(consoleServer.refreshCalls()).toBe(1);
     expect(consoleServer.revoked()).toBe(false);
     expect(readCloudCredentials()?.refreshToken).toBe("refresh-1");
+  });
+
+  test("a renewal the Console accepted but answered unreadably keeps the login and never sends the rotated token again", async () => {
+    consoleServer = startRotatingConsole({
+      refreshToken: "refresh-0",
+      installationId: INSTALLATION,
+      unreadableAnswer: true,
+    });
+    const held = login(consoleServer.url, "refresh-0");
+    writeCloudCredentials(held);
+
+    const first = await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: held,
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(first).toBeInstanceOf(RenewalAnswerUnreadableError);
+    expect(consoleServer.refreshCalls()).toBe(1);
+    // The Console rotated: the saved login is kept as it was, not removed as a refusal.
+    expect(readCloudCredentials()?.refreshToken).toBe("refresh-0");
+    const lost = readCloudLoginLost();
+    expect(lost?.reason).toContain("HTTP 200");
+    expect(lost?.reason).toContain("text/html");
+    expect(lost?.reason).not.toContain("upstream");
+
+    // After the race grace, sending the old token would revoke the session: the next renewal must not send it.
+    consoleServer.expireRaceGrace();
+    const second = await refreshCredentialsForStore({
+      client: client(consoleServer.url),
+      credentials: held,
+      write: writeCloudCredentials,
+      delete: deleteCloudCredentials,
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(second).toBeInstanceOf(CloudAuthError);
+    expect(consoleServer.refreshCalls()).toBe(1);
+    expect(consoleServer.revoked()).toBe(false);
   });
 
   test("a refusal never deletes a newer login another process stored meanwhile", async () => {
