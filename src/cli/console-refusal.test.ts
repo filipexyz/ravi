@@ -767,10 +767,11 @@ describe("a renewal answer that could not be read keeps its recovery step", () =
       "pages ship",
       new RenewalAnswerUnreadableError({ status: 200, contentType: "text/html", bodyBytes: 20 }),
     );
-    expect(contract.code).toBe("SERVER_UNAVAILABLE");
+    expect(contract.code).toBe("CONSOLE_REQUEST_TIMEOUT");
     expect(contract.message).toContain("HTTP 200");
     expect(contract.message).toContain("no readable credentials");
     expect(contract.message).not.toContain("Console service is unavailable");
+    expect(contract.message).not.toContain("did not answer");
     expect(contract.details?.suggestedAction).toBe(LOGIN_RENEWAL_UNREADABLE_NEXT_STEP);
     expect(contract.details?.retryable).toBe(false);
   });

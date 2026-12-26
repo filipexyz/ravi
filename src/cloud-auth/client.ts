@@ -92,6 +92,15 @@ export interface ConsoleRequestLimits {
    * (`mayHaveRun: false`) and what to do about the login; the refresh itself is never repeated by the code.
    */
   purpose?: "login_refresh";
+  /** Filled with the shape of the answer (status, content type, body size), never its text. */
+  observe?: ConsoleAnswerShape;
+}
+
+/** The shape of a Console answer, for a diagnostic: never its text. */
+export interface ConsoleAnswerShape {
+  status?: number;
+  contentType?: string | null;
+  bodyBytes?: number;
 }
 
 /** Same name as `ACTOR_CONTACT_HEADER` in `turn-actor.ts`, kept here so this module never loads it eagerly. */
@@ -202,6 +211,8 @@ export class ConsoleApiClient {
   }
 
   async refresh(input: CredentialRefreshInput, previous?: CloudCredentials | null): Promise<CloudCredentials> {
+    // Only the shape of the answer (status, content type, size), for the words of an unreadable answer: never its text.
+    const seen: ConsoleAnswerShape = {};
     let response: unknown;
     try {
       response = await this.requestJson<unknown>(
@@ -212,17 +223,13 @@ export class ConsoleApiClient {
         {},
         {
           purpose: "login_refresh",
+          observe: seen,
         },
       );
     } catch (error) {
       // A success status whose body is not JSON: the Console may have accepted the renewal and rotated the token.
-      if (error instanceof CloudAuthError && error.code === "PAYLOAD_INVALID" && isSuccessStatus(error.status)) {
-        throw new RenewalAnswerUnreadableError({
-          status: error.status,
-          contentType: stringValue(error.details?.contentType) ?? null,
-          bodyBytes: numberValue(error.details?.bodyBytes) ?? null,
-          cause: error,
-        });
+      if (error instanceof CloudAuthError && error.code === "PAYLOAD_INVALID" && isSuccessStatus(seen.status)) {
+        throw new RenewalAnswerUnreadableError({ ...seen, cause: error });
       }
       throw error;
     }
@@ -231,7 +238,7 @@ export class ConsoleApiClient {
     } catch (error) {
       // `requestJson` only returns for a success status: an empty body or JSON without the tokens is the same unknown.
       if (error instanceof CloudAuthError && error.code === "PAYLOAD_INVALID") {
-        throw new RenewalAnswerUnreadableError({ cause: error });
+        throw new RenewalAnswerUnreadableError({ ...seen, cause: error });
       }
       throw error;
     }
@@ -456,6 +463,10 @@ export class ConsoleApiClient {
     }
 
     if (response.status === 402) throw await consolePaymentRequiredError(response);
+    if (limits.observe) {
+      limits.observe.status = response.status;
+      limits.observe.contentType = response.headers.get("content-type");
+    }
     // The wait covers the body: a 200 whose body stalls ends as the same interruption as a silent Console.
     const payload = await readJsonBodyOfRequest(response, {
       method,
@@ -463,6 +474,7 @@ export class ConsoleApiClient {
       repeatable: limits.repeatable,
       readOnly: limits.readOnly,
       purpose: limits.purpose,
+      observe: limits.observe,
     });
     if (!response.ok) {
       const error = mapConsoleError(response.status, payload, response.headers, path);
@@ -874,14 +886,6 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
         // about the token this caller held is remembered or reported.
         return latest;
       }
-      // The Console answered with a success status but the credentials could not be read: it may have rotated the token.
-      // The saved login is kept (this is not a refusal) and its token is not sent again, like a renewal that did not finish.
-      if (cloudError instanceof RenewalAnswerUnreadableError) {
-        const remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
-        if (!remembered) log.warn("A login renewal answer could not be read and this could not be remembered on disk");
-        noteLoginLost(input, cloudError, base, read);
-        throw cloudError;
-      }
       if (isConsoleRequestInterruptedError(cloudError) && cloudError.purpose === "login_refresh") {
         const remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
         // A failed write still holds in this process; another process could send the token. Said, not swallowed.
@@ -1204,12 +1208,29 @@ const UNEXPLAINED_401_BODY = { error: { code: "AUTH_EXPIRED" } } as const;
 /** Reads a JSON body inside the request's wait: a deadline or a cancel that ends the read is classified like one on the headers. */
 async function readJsonBodyOfRequest(
   response: Response,
-  request: { method: string; repeatable?: boolean; readOnly?: boolean; purpose?: "login_refresh"; path?: string },
+  request: {
+    method: string;
+    repeatable?: boolean;
+    readOnly?: boolean;
+    purpose?: "login_refresh";
+    path?: string;
+    observe?: ConsoleAnswerShape;
+  },
 ): Promise<unknown> {
   try {
-    return await readJsonBody(response);
+    return await readJsonBody(response, request.observe);
   } catch (error) {
+    if (error instanceof CloudAuthError && error.code === "PAYLOAD_INVALID") throw error;
     const interrupted = classifyConsoleNetworkError(error, inspectExecutionPlane(), request);
+    // A renewal the Console answered with a success status whose body broke while it was read (a reset, not a deadline or
+    // a cancel, which stay what they are): the Console may have rotated the token, so it is a renewal that did not finish.
+    if (response.ok && request.purpose === "login_refresh" && !isConsoleRequestInterruptedError(interrupted)) {
+      throw new RenewalAnswerUnreadableError({
+        status: response.status,
+        contentType: response.headers.get("content-type"),
+        cause: error,
+      });
+    }
     // A failure the Console already answered by status (a 503, a 429) stays that failure when its body is slow or cut:
     // the status is known, the body is only its explanation. Any other status is an interruption when its body does not come.
     // The status alone decides for an outage or a throttle (429, 5xx), and for a 401 (below). A 403 is classified by the code
@@ -1240,8 +1261,9 @@ async function readJsonBodyOfRequest(
   }
 }
 
-async function readJsonBody(response: Response): Promise<unknown> {
+async function readJsonBody(response: Response, observe?: ConsoleAnswerShape): Promise<unknown> {
   const text = await response.text();
+  if (observe) observe.bodyBytes = new TextEncoder().encode(text).byteLength;
   if (!text.trim()) return null;
   try {
     return JSON.parse(text) as unknown;

@@ -239,15 +239,19 @@ If refresh fails with revoked, reused, or invalid credentials, the CLI MUST
 delete local credentials and require `ravi login`.
 
 A renewal the Console answers with a success status whose body holds no readable
-credentials (an empty body, a body that is not JSON, or JSON without both tokens) is
-NOT a refusal: the Console rotates the refresh token when it accepts a renewal, so it
-may already have renewed the login. The CLI MUST keep the saved login, MUST NOT send
-that refresh token again (it is marked like a renewal that did not finish), MUST
-record the lost-login notice for the owner, and MUST answer `RenewalAnswerUnreadableError`
-(`SERVER_UNAVAILABLE`, not retryable) whose words carry only the HTTP status, the
-content type and the body size, never the body. Covered by the
-`keeps the saved login when the renewal answers a success status with ...` cases in
-`src/cloud-auth/client.test.ts`.
+credentials (an empty body, a body that is not JSON, JSON without both tokens, or a
+body that breaks while it is read, other than this process's own deadline or cancel)
+is NOT a refusal: the Console rotates the refresh token when it accepts a renewal, so
+it may already have renewed the login. It is a renewal that did not finish
+(`RenewalAnswerUnreadableError`, a `ConsoleRequestInterruptedError` with
+`CONSOLE_REQUEST_TIMEOUT`, `purpose: "login_refresh"` and `mayHaveRun: true`): the CLI
+MUST keep the saved login, MUST NOT send that refresh token again, MUST record the
+lost-login notice for the owner, and queued work keeps its attempt as for any wait for
+a new login. Its words carry only the HTTP status, the content type and the body
+size, never the body, and the CLI contract points to approving a new login. Covered by
+the `keeps the saved login when the renewal answers a success status with ...` cases in
+`src/cloud-auth/client.test.ts`, the rotating test Console case in
+`src/cloud-auth/refresh-race.test.ts` and `src/cli/console-refusal.test.ts`.
 
 ### One Refresh Per Machine
 

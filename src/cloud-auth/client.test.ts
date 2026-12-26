@@ -9,7 +9,12 @@ import {
   refreshCredentialsForStore,
 } from "./client.js";
 import { cloudAgentsErrorToContract } from "../cli/cloud-agents-contract.js";
-import { CloudAuthError, isRetryableCloudAuthError, RenewalAnswerUnreadableError } from "./errors.js";
+import {
+  CloudAuthError,
+  isAwaitingLoginError,
+  isRetryableCloudAuthError,
+  RenewalAnswerUnreadableError,
+} from "./errors.js";
 import { cloudLoginLostPath } from "./login-lost.js";
 import type { CloudCredentials } from "./types.js";
 
@@ -874,6 +879,19 @@ describe("ConsoleApiClient", () => {
         new Response("<html>gateway</html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }),
     ],
     ["JSON without the tokens", () => jsonResponse({ user: { email: "alice@example.com" } }, 200)],
+    [
+      "a body that breaks while it is read",
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"accessToken":"a",'));
+              controller.error(new TypeError("connection reset"));
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    ],
   ] as const) {
     it(`keeps the saved login when the renewal answers a success status with ${name}`, async () => {
       let deleted = false;
@@ -911,11 +929,19 @@ describe("ConsoleApiClient", () => {
       expect(first).toBeInstanceOf(RenewalAnswerUnreadableError);
       expect((first as CloudAuthError).code).not.toBe("CREDENTIALS_INVALID");
       expect((first as CloudAuthError).message).not.toContain("gateway");
+      // Every unreadable answer keeps the status it came with; the size is known when the body was read whole.
+      expect((first as RenewalAnswerUnreadableError).httpStatus).toBe(200);
+      expect((first as RenewalAnswerUnreadableError).code).toBe("CONSOLE_REQUEST_TIMEOUT");
+      expect(isAwaitingLoginError(first)).toBe(true);
       if (name === "a body that is not JSON") {
-        expect((first as RenewalAnswerUnreadableError).httpStatus).toBe(200);
         expect((first as RenewalAnswerUnreadableError).contentType).toBe("text/html");
         expect((first as RenewalAnswerUnreadableError).bodyBytes).toBe(20);
       }
+      if (name === "JSON without the tokens") {
+        expect((first as RenewalAnswerUnreadableError).contentType).toBe("application/json");
+        expect((first as RenewalAnswerUnreadableError).bodyBytes).toBeGreaterThan(0);
+      }
+      if (name === "an empty body") expect((first as RenewalAnswerUnreadableError).bodyBytes).toBe(0);
       expect(deleted).toBe(false);
       expect(onLoginLost).toHaveBeenCalledTimes(1);
       expect(calls).toBe(1);

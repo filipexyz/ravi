@@ -115,10 +115,10 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
         ...(issues ? { issues } : {}),
         suggestedAction:
           (refusal && consoleRefusalNextStep(refusal)) ??
-          (error instanceof ConsoleRequestInterruptedError
-            ? interruptedSuggestedAction(error)
-            : error instanceof RenewalAnswerUnreadableError
-              ? LOGIN_RENEWAL_UNREADABLE_NEXT_STEP
+          (error instanceof RenewalAnswerUnreadableError
+            ? LOGIN_RENEWAL_UNREADABLE_NEXT_STEP
+            : error instanceof ConsoleRequestInterruptedError
+              ? interruptedSuggestedAction(error)
               : (localLoginStoreCopy(error)?.suggestedAction ?? suggestedAction(error.code))),
         ...(domainSetup ? { domainSetup } : {}),
         // The structured fact that the Console refused this (whatever reason it named): what a reader of the envelope
@@ -282,9 +282,9 @@ function connectorTurnCopy(
  * here from a method and a number, so they carry no provider text.
  */
 function interruptedCopy(error: CloudAuthError): string | null {
-  // A renewal answer that could not be read keeps its own words (status, content type and size made here), not the
-  // generic outage text of `SERVER_UNAVAILABLE`: the login stays blocked until a new one is approved.
-  return error instanceof ConsoleRequestInterruptedError || error instanceof RenewalAnswerUnreadableError
+  // A renewal answer that could not be read is one of these: it keeps its own words (status, content type and size made
+  // here), and the login stays blocked until a new one is approved.
+  return error instanceof ConsoleRequestInterruptedError
     ? (sanitizePublicContractMessage(error.message) ?? null)
     : null;
 }
