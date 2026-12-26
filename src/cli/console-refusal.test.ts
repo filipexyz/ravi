@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { ConsoleApiClient } from "../cloud-auth/client.js";
-import { CloudAuthError } from "../cloud-auth/errors.js";
-import { cloudErrorToContractError } from "./cloud-error-contract.js";
+import { CloudAuthError, RenewalAnswerUnreadableError } from "../cloud-auth/errors.js";
+import { cloudErrorToContractError, LOGIN_RENEWAL_UNREADABLE_NEXT_STEP } from "./cloud-error-contract.js";
 import { remoteGatewayErrorToContractError } from "./remote-gateway.js";
 import { contractErrorResponse } from "../sdk/gateway/errors.js";
 import { CONTRACT_EXIT_ERROR, CONTRACT_EXIT_USAGE, ContractError } from "./agent-contract.js";
@@ -758,5 +758,25 @@ describe("only the CLI stamps: a Console `details` never carries the stamp", () 
       new CloudAuthError("PAYLOAD_INVALID", "x", { status: 400, details: { reason: "slug_unavailable" } }),
     ).envelope().error;
     expect(envelope.consoleRefusal).toBe(true);
+  });
+});
+
+describe("a renewal answer that could not be read keeps its recovery step", () => {
+  it("says the login waits for a new approval, not that the Console is down", () => {
+    const contract = cloudErrorToContractError(
+      "pages ship",
+      new RenewalAnswerUnreadableError({ status: 200, contentType: "text/html", bodyBytes: 20 }),
+    );
+    expect(contract.code).toBe("SERVER_UNAVAILABLE");
+    expect(contract.message).toContain("HTTP 200");
+    expect(contract.message).toContain("no readable credentials");
+    expect(contract.message).not.toContain("Console service is unavailable");
+    expect(contract.details?.suggestedAction).toBe(LOGIN_RENEWAL_UNREADABLE_NEXT_STEP);
+    expect(contract.details?.retryable).toBe(false);
+  });
+
+  it("keeps the outage words for an ordinary SERVER_UNAVAILABLE", () => {
+    const contract = cloudErrorToContractError("pages ship", new CloudAuthError("SERVER_UNAVAILABLE", "boom"));
+    expect(contract.details?.suggestedAction).not.toBe(LOGIN_RENEWAL_UNREADABLE_NEXT_STEP);
   });
 });
