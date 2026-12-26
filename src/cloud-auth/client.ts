@@ -11,6 +11,7 @@ import {
   normalizeCloudAuthErrorCode,
   ConsoleRequestInterruptedError,
   isConsoleRequestInterruptedError,
+  RenewalAnswerUnreadableError,
 } from "./errors.js";
 import {
   canRememberUncertainRefresh,
@@ -201,17 +202,39 @@ export class ConsoleApiClient {
   }
 
   async refresh(input: CredentialRefreshInput, previous?: CloudCredentials | null): Promise<CloudCredentials> {
-    const response = await this.requestJson<unknown>(
-      "POST",
-      "/api/cli/auth/refresh",
-      input,
-      undefined,
-      {},
-      {
-        purpose: "login_refresh",
-      },
-    );
-    return credentialsFromConsoleResponse(response, this.consoleUrl, input.installationId, previous);
+    let response: unknown;
+    try {
+      response = await this.requestJson<unknown>(
+        "POST",
+        "/api/cli/auth/refresh",
+        input,
+        undefined,
+        {},
+        {
+          purpose: "login_refresh",
+        },
+      );
+    } catch (error) {
+      // A success status whose body is not JSON: the Console may have accepted the renewal and rotated the token.
+      if (error instanceof CloudAuthError && error.code === "PAYLOAD_INVALID" && isSuccessStatus(error.status)) {
+        throw new RenewalAnswerUnreadableError({
+          status: error.status,
+          contentType: stringValue(error.details?.contentType) ?? null,
+          bodyBytes: numberValue(error.details?.bodyBytes) ?? null,
+          cause: error,
+        });
+      }
+      throw error;
+    }
+    try {
+      return credentialsFromConsoleResponse(response, this.consoleUrl, input.installationId, previous);
+    } catch (error) {
+      // `requestJson` only returns for a success status: an empty body or JSON without the tokens is the same unknown.
+      if (error instanceof CloudAuthError && error.code === "PAYLOAD_INVALID") {
+        throw new RenewalAnswerUnreadableError({ cause: error });
+      }
+      throw error;
+    }
   }
 
   async logout(input: LogoutInput, accessToken?: string): Promise<{ success: true }> {
@@ -851,6 +874,14 @@ export async function refreshCredentialsForStore(input: RefreshCredentialsForSto
         // about the token this caller held is remembered or reported.
         return latest;
       }
+      // The Console answered with a success status but the credentials could not be read: it may have rotated the token.
+      // The saved login is kept (this is not a refusal) and its token is not sent again, like a renewal that did not finish.
+      if (cloudError instanceof RenewalAnswerUnreadableError) {
+        const remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
+        if (!remembered) log.warn("A login renewal answer could not be read and this could not be remembered on disk");
+        noteLoginLost(input, cloudError, base, read);
+        throw cloudError;
+      }
       if (isConsoleRequestInterruptedError(cloudError) && cloudError.purpose === "login_refresh") {
         const remembered = recordUncertainRefresh(base.refreshToken, now(), process.env, savedRefreshTokens(read));
         // A failed write still holds in this process; another process could send the token. Said, not swallowed.
@@ -1216,7 +1247,14 @@ async function readJsonBody(response: Response): Promise<unknown> {
     return JSON.parse(text) as unknown;
   } catch {
     if (response.ok) {
-      throw new CloudAuthError("PAYLOAD_INVALID", "Console returned invalid JSON.");
+      throw new CloudAuthError("PAYLOAD_INVALID", "Console returned invalid JSON.", {
+        status: response.status,
+        // Only the shape of the answer, for a diagnostic: never its text.
+        details: {
+          contentType: response.headers.get("content-type"),
+          bodyBytes: new TextEncoder().encode(text).byteLength,
+        },
+      });
     }
     return { message: text };
   }
@@ -1513,6 +1551,10 @@ function objectValue(value: unknown): Record<string, unknown> | null {
 
 function stringValue(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
+}
+
+function isSuccessStatus(status: number | undefined): status is number {
+  return typeof status === "number" && status >= 200 && status < 300;
 }
 
 function numberValue(value: unknown): number | null {

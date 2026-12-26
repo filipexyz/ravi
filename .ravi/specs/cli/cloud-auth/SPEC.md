@@ -238,6 +238,17 @@ the server returns an auth-expired response.
 If refresh fails with revoked, reused, or invalid credentials, the CLI MUST
 delete local credentials and require `ravi login`.
 
+A renewal the Console answers with a success status whose body holds no readable
+credentials (an empty body, a body that is not JSON, or JSON without both tokens) is
+NOT a refusal: the Console rotates the refresh token when it accepts a renewal, so it
+may already have renewed the login. The CLI MUST keep the saved login, MUST NOT send
+that refresh token again (it is marked like a renewal that did not finish), MUST
+record the lost-login notice for the owner, and MUST answer `RenewalAnswerUnreadableError`
+(`SERVER_UNAVAILABLE`, not retryable) whose words carry only the HTTP status, the
+content type and the body size, never the body. Covered by the
+`keeps the saved login when the renewal answers a success status with ...` cases in
+`src/cloud-auth/client.test.ts`.
+
 ### One Refresh Per Machine
 
 The Console rotates the refresh token on every use and revokes the whole CLI
@@ -276,7 +287,7 @@ machine (`refreshCredentialsForStore`, `src/cloud-auth/client.ts`):
 
 When a refusal loses the login, or a renewal does not finish and is not sent again
 (the local interruption `CONSOLE_REQUEST_TIMEOUT` or `CONSOLE_REQUEST_CANCELLED`, see
-the cloud error codes below), the CLI MUST record it in
+the cloud error codes below, or a renewal answer that could not be read), the CLI MUST record it in
 `<state>/cloud-auth/login-lost.json` (code, time, user id, user email,
 organization; no token). No record is made while another account is the saved
 login: nothing was lost for the owner, and the link would make the old account

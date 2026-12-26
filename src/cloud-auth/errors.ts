@@ -183,6 +183,47 @@ export class CloudAuthError extends Error {
 }
 
 /**
+ * The Console answered a login renewal with a success status, but the answer held no readable credentials (an empty
+ * body, a body that is not JSON, or JSON without the two tokens). The Console rotates the refresh token when it accepts a
+ * renewal, so it may already have renewed this login: the saved login is kept (it is not a refusal) and its token is not
+ * sent again, exactly like a renewal that did not finish. The words carry only numbers and the content type made here,
+ * never the text of the answer.
+ */
+export class RenewalAnswerUnreadableError extends CloudAuthError {
+  /** HTTP status of the answer, when this process saw it (always a success status). */
+  readonly httpStatus: number | null;
+  readonly contentType: string | null;
+  readonly bodyBytes: number | null;
+
+  constructor(input: {
+    status?: number | null;
+    contentType?: string | null;
+    bodyBytes?: number | null;
+    cause?: unknown;
+  }) {
+    const status = typeof input.status === "number" ? input.status : null;
+    const contentType = input.contentType?.split(";")[0]?.trim().slice(0, 80) || null;
+    const bodyBytes = typeof input.bodyBytes === "number" ? input.bodyBytes : null;
+    const seen = [
+      status !== null ? `HTTP ${status}` : "a success status",
+      contentType ?? "no content type",
+      bodyBytes !== null ? `${bodyBytes} bytes` : null,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    super(
+      "SERVER_UNAVAILABLE",
+      `The Console answered the login renewal (${seen}) but the answer held no readable credentials. The Console may have renewed this login, so the saved one is not sent again; a new login is needed.`,
+      { ...(status !== null ? { status } : {}), cause: input.cause, retryable: false },
+    );
+    this.name = "RenewalAnswerUnreadableError";
+    this.httpStatus = status;
+    this.contentType = contentType;
+    this.bodyBytes = bodyBytes;
+  }
+}
+
+/**
  * This process stopped waiting for the Console: its local deadline elapsed (`CONSOLE_REQUEST_TIMEOUT`) or its caller
  * cancelled (`CONSOLE_REQUEST_CANCELLED`). The Console is not known to be down, and for a request that changes state
  * it is not known to have refused or skipped it: `mayHaveRun` says whether the request was sent as a change.
