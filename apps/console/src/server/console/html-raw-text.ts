@@ -18,9 +18,9 @@ function indexOfTag(lower: string, prefix: string, from: number) {
 
 /**
  * Removes each `<name …>…</name …>` element of the given raw-text tags in linear time. The name must end at whitespace,
- * `/` or `>`, so `<style-guide>` stays. An element without a closing tag stays as text: a textual search cannot tell a
- * real tag from `<script` inside a comment or an attribute value, and hiding the rest of the body would show the reader
- * less than a renderer does.
+ * `/` or `>`, so `<style-guide>` stays. An element without a closing tag stays as text, so an unclosed `<script` no longer
+ * hides the rest of the body. This is a textual search: an opener inside a comment or an attribute value that is followed
+ * by a real closing tag still removes the text between them. Use a DOM parser when that matters.
  */
 export function stripRawTextElements(value: string, names: string[]): string {
   let result = value;

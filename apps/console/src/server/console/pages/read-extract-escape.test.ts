@@ -56,3 +56,38 @@ describe("stray backticks in link text", () => {
     expect(extraction.markdown).not.toContain("[`](https://evil.example.test)");
   });
 });
+
+describe("nested links", () => {
+  const page = (depth: number) =>
+    // htmlparser2 closes an <a> when another <a> opens directly inside it, but keeps the nesting through a <span>.
+    `<html><body><p>${'<a href="https://docs.example.test/x"><span>'.repeat(depth)}deep${"</span></a>".repeat(depth)}</p></body></html>`;
+
+  for (const depth of [1, 16, 30, 40]) {
+    test(`render each level once (depth ${depth})`, () => {
+      const started = performance.now();
+      const extraction = extractPageText({ baseUrl: "https://demo.servico.example.test/", path: "index.html", source: page(depth) });
+      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(extraction.markdown).toContain("[deep](https://docs.example.test/x)");
+    });
+  }
+});
+
+describe("attribute values inside link text", () => {
+  const read = (inner: string) =>
+    extractPageText({
+      baseUrl: "https://demo.servico.example.test/",
+      path: "index.html",
+      source: `<html><body><p><a href="https://real.example.test/">${inner}</a></p></body></html>`,
+    }).markdown;
+
+  test("an image alt cannot close the link", () => {
+    const markdown = read('<img alt="x](https://evil.example.test) y">');
+    expect(markdown).toContain("[[image: x\\](https://evil.example.test) y]](https://real.example.test/)");
+  });
+
+  test("a button aria-label cannot close the link", () => {
+    const markdown = read('<button aria-label="go](https://evil.example.test)"></button>');
+    expect(markdown).toContain("go\\](https://evil.example.test)");
+    expect(markdown).toContain("](https://real.example.test/)");
+  });
+});

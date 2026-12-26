@@ -330,14 +330,25 @@ function renderLinkText(nodes: DomNode[], state: RenderState): string {
   }
 }
 
+const LINK_TEXT_SPECIAL = /([\\`[\]])/g;
+
+/** Escapes text (from a text node or an attribute) while link text is rendered, so it cannot close the link. */
+function escapeIfLinkText(state: RenderState, text: string): string {
+  return state.escapeText ? text.replace(LINK_TEXT_SPECIAL, "\\$1") : text;
+}
+
+/** The plain label of escaped link text, for the link list. */
+function unescapeLinkText(text: string): string {
+  return text.replace(/\\([\\`[\]])/g, "$1");
+}
+
 function renderInlineChildren(nodes: DomNode[], state: RenderState): string {
   let out = "";
   for (const node of nodes) {
     if (node.type === "text") {
       const data = node.data ?? "";
-      out += state.escapeText ? data.replace(/([\\`[\]])/g, "\\$1") : data;
-    }
-    else if (isElement(node) && !isHidden(node)) out += renderInline(node, state);
+      out += escapeIfLinkText(state, data);
+    } else if (isElement(node) && !isHidden(node)) out += renderInline(node, state);
   }
   return out;
 }
@@ -351,17 +362,25 @@ function renderInline(node: DomNode, state: RenderState): string {
     case "br":
       return "\n";
     case "a": {
-      const text = collapse(renderInlineChildren(children, state));
+      // Each branch renders the children once: a second pass per level made nested links cost 2^depth.
       const url = absoluteUrl(node.attribs?.href, state.baseUrl);
-      if (!url) return text;
+      if (!url) return collapse(renderInlineChildren(children, state));
+      if (state.escapeText) {
+        // A link inside link text: Markdown has no nested links, so it stays escaped text.
+        const nested = collapse(renderInlineChildren(children, state));
+        rememberLink(state, unescapeLinkText(nested) || url, url);
+        return nested;
+      }
+      const escaped = renderLinkText(children, state);
+      const text = unescapeLinkText(escaped);
       rememberLink(state, text || url, url);
       if (!text) return `<${url}>`;
       // Parentheses or spaces would end a bare destination early.
       const destination = /[\s()<>]/.test(url) ? `<${url}>` : url;
-      return `[${renderLinkText(children, state)}](${destination})`;
+      return `[${escaped}](${destination})`;
     }
     case "img": {
-      const alt = collapse(node.attribs?.alt ?? "");
+      const alt = escapeIfLinkText(state, collapse(node.attribs?.alt ?? ""));
       return alt ? `[image: ${alt}]` : "";
     }
     case "strong":
@@ -377,7 +396,7 @@ function renderInline(node: DomNode, state: RenderState): string {
     case "time": {
       // The machine-readable date is what a reader may need when the text is relative ("ontem").
       const text = collapse(renderInlineChildren(children, state));
-      const datetime = collapse(node.attribs?.datetime ?? "");
+      const datetime = escapeIfLinkText(state, collapse(node.attribs?.datetime ?? ""));
       if (!datetime || datetime === text) return text;
       return text ? `${text} (${datetime})` : datetime;
     }
@@ -386,22 +405,24 @@ function renderInline(node: DomNode, state: RenderState): string {
       return text ? `\`${text.replace(/`/g, "'")}\`` : "";
     }
     case "button": {
-      const text = collapse(renderInlineChildren(children, state)) || collapse(node.attribs?.["aria-label"] ?? "");
+      const text =
+        collapse(renderInlineChildren(children, state)) ||
+        escapeIfLinkText(state, collapse(node.attribs?.["aria-label"] ?? ""));
       return text ? ` [button: ${text}] ` : "";
     }
     case "input": {
       const type = (node.attribs?.type ?? "text").toLowerCase();
       if (type === "hidden" || type === "password") return "";
       if (type === "submit" || type === "button") {
-        const value = collapse(node.attribs?.value ?? "");
+        const value = escapeIfLinkText(state, collapse(node.attribs?.value ?? ""));
         return value ? ` [button: ${value}] ` : "";
       }
-      const label = fieldLabel(node);
+      const label = escapeIfLinkText(state, fieldLabel(node));
       return label ? ` [input: ${label}] ` : "";
     }
     case "textarea":
     case "select": {
-      const label = fieldLabel(node);
+      const label = escapeIfLinkText(state, fieldLabel(node));
       return label ? ` [${name}: ${label}] ` : "";
     }
     default:
