@@ -20,7 +20,7 @@ import {
   type ProjectAccessRecord,
 } from "./project-access";
 import type { MemberRole } from "@/server/console/authorization";
-import { trimRuns } from "@/lib/console/trim-runs";
+import { normalizeTags } from "@/server/console/feedback-tags";
 
 const FEEDBACK_ACTION = "feedback.submitted";
 const FEEDBACK_TARGET_TYPE = "feedback";
@@ -196,21 +196,6 @@ function actorTypeFor(workspace: FeedbackWorkspace, source: FeedbackSource) {
   if (source === "cli") return "cli";
   if (source === "agent") return "agent";
   return "user";
-}
-
-function normalizeTags(value: string[] | string | undefined): string[] {
-  const raw = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
-  return [...new Set(raw.map(normalizeTag).filter(Boolean))].slice(0, 12);
-}
-
-function normalizeTag(value: string) {
-  return trimRuns(
-    value
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9._:-]+/g, "-"),
-    "-",
-  ).slice(0, 40);
 }
 
 function nullableText(value: string | null | undefined) {

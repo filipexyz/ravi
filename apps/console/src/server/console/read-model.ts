@@ -69,7 +69,7 @@ import {
 import { consolePlanForOrganization, consolePlansForOrganizations } from "@/server/console/feature-access";
 import type { ConsoleOrganizationMembership, ConsoleWorkspace } from "./workspace";
 import { roleAllows, withRoles, type MemberRole } from "@/server/console/authorization";
-import { stripRawTextElements, stripTags } from "@/server/console/html-raw-text";
+import { htmlToDisplayText } from "@/server/console/html-raw-text";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -1533,7 +1533,7 @@ function parseMailBodyPayload(value: string | null) {
     const html = typeof parsed.html === "string" ? parsed.html : null;
     return {
       html,
-      htmlText: text ? null : htmlToText(html),
+      htmlText: text ? null : htmlToDisplayText(html),
       text,
     };
   } catch {
@@ -1668,7 +1668,7 @@ function decodeMimeBody(value: string, headers: MailAddressHeader[]) {
       : encoding === "base64"
         ? decodeBase64Body(value)
         : value;
-  return mediaType(contentType) === "text/html" ? htmlToText(decoded) : cleanText(decoded);
+  return mediaType(contentType) === "text/html" ? htmlToDisplayText(decoded) : cleanText(decoded);
 }
 
 function decodeQuotedPrintable(value: string) {
@@ -1695,24 +1695,6 @@ function decodeBase64Body(value: string) {
   } catch {
     return value;
   }
-}
-
-function htmlToText(value: string | null) {
-  if (!value) return null;
-  return cleanText(
-    stripTags(
-      stripRawTextElements(value, ["style", "script"])
-        .replace(/<br\s*\/?>/gi, "\n")
-        .replace(/<\/p>/gi, "\n"),
-    )
-      .replace(/&nbsp;/g, " ")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;/g, "'")
-      // Last, so "&amp;lt;" stays "&lt;" instead of becoming "<".
-      .replace(/&amp;/g, "&"),
-  );
 }
 
 function cleanText(value: string | null) {

@@ -422,7 +422,11 @@ The guardrail gate MUST evaluate both message content and supported
 attachments:
 
 - content scan: subject, decoded text body, and a normalized text projection of
-  HTML body;
+  HTML body. The projection removes tags only: the text inside `script` and
+  `style` elements stays, so the scan always sees at least what any reader or
+  renderer of the message can show (a malformed raw-text span cannot hide
+  visible text from it). The larger text counts toward the request size limit;
+  past it the content is `skipped_size_limit`, never clean;
 - attachment scan: each supported attachment as a Model Armor byte item;
 - unsupported attachment scan: record `unsupported` and keep the attachment in
   `unscanned` or `quarantined` state according to policy.

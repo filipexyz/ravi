@@ -158,6 +158,8 @@ type RenderState = {
   linkKeys: Set<string>;
   raviElements: Set<string>;
   scripts: number;
+  /** True while rendering the text of a link: text nodes escape the characters that would end or split it. */
+  escapeText?: boolean;
 };
 
 function collectHead(document: DomNode) {
@@ -314,20 +316,27 @@ function renderTable(node: DomNode, state: RenderState) {
 }
 
 /**
- * Escapes backslashes and brackets in link text, outside code spans. Inside a code span backslash escapes do not apply,
- * so its text stays as it is. The code spans here come from `renderInline`, which never leaves a backtick inside one.
+ * Renders the text of a link with each text node escaped (`\`, `` ` ``, `[`, `]`), so no text can close the link or open
+ * a code span. The code spans `renderInline` builds read the element text directly and stay as they are, where backslash
+ * escapes do not apply.
  */
-function escapeLinkText(text: string): string {
-  return text
-    .split(/(`[^`]*`)/)
-    .map((part, index) => (index % 2 === 1 ? part : part.replace(/([\\[\]])/g, "\\$1")))
-    .join("");
+function renderLinkText(nodes: DomNode[], state: RenderState): string {
+  const previous = state.escapeText;
+  state.escapeText = true;
+  try {
+    return collapse(renderInlineChildren(nodes, state));
+  } finally {
+    state.escapeText = previous;
+  }
 }
 
 function renderInlineChildren(nodes: DomNode[], state: RenderState): string {
   let out = "";
   for (const node of nodes) {
-    if (node.type === "text") out += node.data ?? "";
+    if (node.type === "text") {
+      const data = node.data ?? "";
+      out += state.escapeText ? data.replace(/([\\`[\]])/g, "\\$1") : data;
+    }
     else if (isElement(node) && !isHidden(node)) out += renderInline(node, state);
   }
   return out;
@@ -349,7 +358,7 @@ function renderInline(node: DomNode, state: RenderState): string {
       if (!text) return `<${url}>`;
       // Parentheses or spaces would end a bare destination early.
       const destination = /[\s()<>]/.test(url) ? `<${url}>` : url;
-      return `[${escapeLinkText(text)}](${destination})`;
+      return `[${renderLinkText(children, state)}](${destination})`;
     }
     case "img": {
       const alt = collapse(node.attribs?.alt ?? "");

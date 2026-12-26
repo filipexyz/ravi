@@ -57,6 +57,11 @@ describe("catalogText", () => {
     expect(catalogText({ widgets: [] })).toContain("None yet.");
   });
 
+  test("a field label escapes its backslash before the pipe escape", () => {
+    const widget: CatalogWidget = { ...PEDIDO, fields: { caminho: { type: "text", required: true, label: "C:\\dir|x" } } };
+    expect(catalogText({ widgets: [widget], locale: "pt-BR" })).toContain("| C:\\\\dir\\|x |");
+  });
+
   test("table rows never break on a stray pipe", () => {
     for (const line of text.split("\n").filter((row) => row.startsWith("| `ravi-"))) {
       expect(line.replace(/\\\|/g, "").split("|").length).toBe(6);

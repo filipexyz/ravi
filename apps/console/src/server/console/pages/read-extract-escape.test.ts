@@ -43,3 +43,16 @@ describe("consecutive backslashes in a code span inside link text", () => {
     expect(extraction.markdown).toContain("[`C:\\\\tmp` and x\\\\\\\\](https://docs.example.test/)");
   });
 });
+
+describe("stray backticks in link text", () => {
+  test("cannot hide a closing bracket from the escape", () => {
+    const extraction = extractPageText({
+      baseUrl: "https://demo.servico.example.test/",
+      path: "index.html",
+      source:
+        "<html><body><p><a href=\"https://real.example.test/\">`](https://evil.example.test)``</a></p></body></html>",
+    });
+    expect(extraction.markdown).toContain("[\\`\\](https://evil.example.test)\\`\\`](https://real.example.test/)");
+    expect(extraction.markdown).not.toContain("[`](https://evil.example.test)");
+  });
+});

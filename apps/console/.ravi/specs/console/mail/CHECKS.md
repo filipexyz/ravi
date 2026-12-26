@@ -61,6 +61,11 @@
   default.
 - When Model Armor is enabled, inbound content is scanned after MIME parse and
   before agent/trigger/local inbox delivery.
+- The HTML projection Model Armor scans keeps the text inside `script` and
+  `style` elements (tags removed only), so a malformed raw-text span cannot
+  hide reader-visible text from the scan (`model-armor.test.ts`, "keeps text
+  that a malformed script or style span would hide"), and it is built in linear
+  time ("builds the scan input in linear time for a crafted body").
 - Model Armor scans subject/body text and every supported attachment; unsupported
   attachments are recorded as unsupported and remain unscanned or quarantined by
   policy.

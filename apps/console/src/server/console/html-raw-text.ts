@@ -1,5 +1,9 @@
 const TAG_NAME_END = /[\s/>]/;
 
+function asciiLower(value: string) {
+  return value.replace(/[A-Z]/g, (char) => char.toLowerCase());
+}
+
 function isTagAt(lower: string, index: number, prefix: string) {
   if (!lower.startsWith(prefix, index)) return false;
   const next = lower[index + prefix.length];
@@ -14,25 +18,26 @@ function indexOfTag(lower: string, prefix: string, from: number) {
 
 /**
  * Removes each `<name …>…</name …>` element of the given raw-text tags in linear time. The name must end at whitespace,
- * `/` or `>`, so `<style-guide>` stays. An element without a closing tag runs to the end of the input, as in a browser.
+ * `/` or `>`, so `<style-guide>` stays. An element without a closing tag stays as text: a textual search cannot tell a
+ * real tag from `<script` inside a comment or an attribute value, and hiding the rest of the body would show the reader
+ * less than a renderer does.
  */
 export function stripRawTextElements(value: string, names: string[]): string {
   let result = value;
   for (const name of names) {
-    const lower = result.toLowerCase();
+    // ASCII-only lowercase keeps every index the same; toLowerCase() can lengthen a string ("İ" becomes two units).
+    const lower = asciiLower(result);
     let out = "";
     let cursor = 0;
     for (;;) {
       const open = indexOfTag(lower, `<${name}`, cursor);
       if (open === -1) break;
-      out += `${result.slice(cursor, open)} `;
       const close = indexOfTag(lower, `</${name}`, open + name.length + 1);
-      if (close === -1) {
-        cursor = result.length;
-        break;
-      }
+      if (close === -1) break;
       const end = lower.indexOf(">", close);
-      cursor = end === -1 ? result.length : end + 1;
+      if (end === -1) break;
+      out += `${result.slice(cursor, open)} `;
+      cursor = end + 1;
     }
     result = out + result.slice(cursor);
   }
@@ -62,4 +67,24 @@ export function stripTags(value: string): string {
     cursor = close + 1;
   }
   return out + value.slice(cursor);
+}
+
+/** Display text of an HTML mail body: raw-text elements and tags removed, the common entities decoded. */
+export function htmlToDisplayText(value: string | null): string | null {
+  if (!value) return null;
+  const text =
+    stripTags(
+      stripRawTextElements(value, ["style", "script"])
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/p>/gi, "\n"),
+    )
+      .replace(/&nbsp;/g, " ")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      // Last, so "&amp;lt;" stays "&lt;" instead of becoming "<".
+      .replace(/&amp;/g, "&");
+  const cleaned = text.replace(/\u0000/g, "").trim();
+  return cleaned || null;
 }
