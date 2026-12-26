@@ -91,3 +91,14 @@ describe("attribute values inside link text", () => {
     expect(markdown).toContain("](https://real.example.test/)");
   });
 });
+
+describe("link list labels", () => {
+  test("keep the backslashes of a code span and drop only the escapes", () => {
+    const extraction = extractPageText({
+      baseUrl: "https://demo.servico.example.test/",
+      path: "index.html",
+      source: `<html><body><p><a href="https://docs.example.test/"><code>C:\\[name]</code> see [1]</a></p></body></html>`,
+    });
+    expect(extraction.links[0]).toEqual({ text: "`C:\\[name]` see [1]", url: "https://docs.example.test/" });
+  });
+});

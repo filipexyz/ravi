@@ -337,9 +337,27 @@ function escapeIfLinkText(state: RenderState, text: string): string {
   return state.escapeText ? text.replace(LINK_TEXT_SPECIAL, "\\$1") : text;
 }
 
-/** The plain label of escaped link text, for the link list. */
+/**
+ * The plain label of escaped link text, for the link list. Escapes outside code spans are undone; a code span (built from
+ * a `<code>` element, which never holds a backtick) is copied as is, backslashes included.
+ */
 function unescapeLinkText(text: string): string {
-  return text.replace(/\\([\\`[\]])/g, "$1");
+  let out = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "\\" && index + 1 < text.length) {
+      index += 1;
+      out += text[index];
+    } else if (char === "`") {
+      const close = text.indexOf("`", index + 1);
+      const end = close === -1 ? text.length : close + 1;
+      out += text.slice(index, end);
+      index = end - 1;
+    } else {
+      out += char;
+    }
+  }
+  return out;
 }
 
 function renderInlineChildren(nodes: DomNode[], state: RenderState): string {
