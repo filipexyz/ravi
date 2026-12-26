@@ -3,7 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConsoleApiClient } from "../../cloud-auth/client.js";
-import { CloudAuthError, ConsoleRequestInterruptedError } from "../../cloud-auth/errors.js";
+import {
+  CloudAuthError,
+  ConsoleRequestInterruptedError,
+  RenewalAnswerUnreadableError,
+} from "../../cloud-auth/errors.js";
 import { cloudErrorToContractError } from "../cloud-error-contract.js";
 import type { CloudCredentials } from "../../cloud-auth/types.js";
 import type { ContextRecord } from "../../router/router-db.js";
@@ -516,6 +520,15 @@ describe("the import progress wrapper keeps what the Console said about the fail
     expect(wrapped.consoleCode).toBe("A_NEW_CONSOLE_CODE");
     expect(wrapped.details?.importProgress).toEqual({ batch: 2 });
     expect(wrapped.status).toBe(422);
+  });
+
+  it("keeps an unreadable renewal answer as itself (the Console answered, it did not time out), and adds the progress", () => {
+    const original = new RenewalAnswerUnreadableError({ status: 200, contentType: "text/html", bodyBytes: 20 });
+    const wrapped = withImportProgress(original, { batch: 2 });
+    expect(wrapped).toBeInstanceOf(RenewalAnswerUnreadableError);
+    expect(wrapped.message).toBe(original.message);
+    expect(wrapped.message).not.toContain("did not answer");
+    expect(wrapped.details?.importProgress).toEqual({ batch: 2 });
   });
 
   it("keeps a wait that ended as the interruption it is, with what may have run, and adds the progress", () => {

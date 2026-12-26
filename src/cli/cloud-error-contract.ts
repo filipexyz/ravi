@@ -9,6 +9,7 @@ import {
   isConnectorPolicyCode,
   isRetryableCloudAuthError,
   isAwaitingLoginError,
+  RenewalAnswerUnreadableError,
 } from "../cloud-auth/errors.js";
 import {
   ContractError,
@@ -114,9 +115,11 @@ export function cloudErrorToContractError(op: string, error: CloudAuthError): Co
         ...(issues ? { issues } : {}),
         suggestedAction:
           (refusal && consoleRefusalNextStep(refusal)) ??
-          (error instanceof ConsoleRequestInterruptedError
-            ? interruptedSuggestedAction(error)
-            : (localLoginStoreCopy(error)?.suggestedAction ?? suggestedAction(error.code))),
+          (error instanceof RenewalAnswerUnreadableError
+            ? LOGIN_RENEWAL_UNREADABLE_NEXT_STEP
+            : error instanceof ConsoleRequestInterruptedError
+              ? interruptedSuggestedAction(error)
+              : (localLoginStoreCopy(error)?.suggestedAction ?? suggestedAction(error.code))),
         ...(domainSetup ? { domainSetup } : {}),
         // The structured fact that the Console refused this (whatever reason it named): what a reader of the envelope
         // decides on, never a phrase in the message.
@@ -279,10 +282,16 @@ function connectorTurnCopy(
  * here from a method and a number, so they carry no provider text.
  */
 function interruptedCopy(error: CloudAuthError): string | null {
+  // A renewal answer that could not be read is one of these: it keeps its own words (status, content type and size made
+  // here), and the login stays blocked until a new one is approved.
   return error instanceof ConsoleRequestInterruptedError
     ? (sanitizePublicContractMessage(error.message) ?? null)
     : null;
 }
+
+/** What a renewal answer that could not be read says to do. Fixed local words. */
+export const LOGIN_RENEWAL_UNREADABLE_NEXT_STEP =
+  "the command did not run: the Console answered the login renewal but the answer could not be read, and the Console may have renewed the saved login, so it is not sent again; the owner is told in the chat with a link to approve a new login (or run `ravi login` in a terminal)";
 
 /** What a wait for a new login says to do. Fixed local words: the remote relay selects them, it never copies remote text. */
 export const LOGIN_RENEWAL_NEXT_STEP =
