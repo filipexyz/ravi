@@ -892,9 +892,10 @@ describe("a run whose turn a daemon restart dropped", () => {
         provider: "claude",
         model: "opus",
         bootEpoch: `boot-live-${t0 + 40 * MIN}`,
-        startedAt: t0 + 41 * MIN,
-        lastHeartbeatAt: t0 + 41 * MIN,
-        leaseExpiresAt: t0 + 43 * MIN,
+        // Inside the live boot's lease (it ends at recovery + 120 s).
+        startedAt: t0 + 40 * MIN + 30_000,
+        lastHeartbeatAt: t0 + 40 * MIN + 30_000,
+        leaseExpiresAt: t0 + 40 * MIN + 90_000,
         requestBlobSha256: "request-later",
         originKind: "cron",
         source: null,
