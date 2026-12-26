@@ -247,7 +247,9 @@ it may already have renewed the login. It is a renewal that did not finish
 `CONSOLE_REQUEST_TIMEOUT`, `purpose: "login_refresh"`, `mayHaveRun: false` and not
 transient, the same pair as every wait for a new login: the command that needed the
 login did not run, and the doubt about the rotation lives in the marked token): the CLI
-MUST keep the saved login, MUST NOT send that refresh token again, MUST record the
+MUST keep the saved login, MUST NOT send that refresh token again (limit, shared with
+the interrupted renewal: the mark is written to disk after the answer; if that write
+fails, only this process holds it and another process could send the token), MUST record the
 lost-login notice for the owner, and queued work keeps its attempt as for any wait for
 a new login. Its words carry only the HTTP status, a content type that passes the
 MIME `type/subtype` token grammar (anything else is named "an unexpected content type")
