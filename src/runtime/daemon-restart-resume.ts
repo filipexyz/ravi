@@ -18,6 +18,7 @@ import {
   releasedRestartEpochsInFlight,
 } from "./work-pause.js";
 import { credentialHoldExpired } from "./retained-request-expiry.js";
+import { DEFAULT_CRASH_RECOVERY_LEASE_MS } from "./crash-recovery.js";
 import { logger } from "../utils/logger.js";
 import type { RuntimeTurnAuthorityEnvelope } from "./delivery-queue.js";
 import type { MessageTarget, RuntimeLaunchPrompt } from "./message-types.js";
@@ -319,7 +320,7 @@ export function buildDaemonRestartNoticePrompt(input: {
       "Não continue nem repita trabalho interrompido por conta própria: avise o operador sobre o restart e o que ficou pendente, e aguarde instrução.",
       ...(resumedSessionNames.length > 0
         ? [
-            `O daemon tenta retomar sozinho o turno interrompido destas sessões (agora ou em até ~2 min, quando o lease do boot anterior expirar), com nota para conferir o estado antes de repetir: ${resumedSessionNames.join(", ")}. Só volta a rodar o turno que tem a autoridade gravada; turno sem ela (por exemplo, gravado antes desta versão) não é retomado e recebe só um aviso. Antes de mandar retomar alguma, confira se ela já voltou.`,
+            `O daemon tenta retomar sozinho o turno interrompido destas sessões (agora ou em até ~${Math.ceil(DEFAULT_CRASH_RECOVERY_LEASE_MS / 60_000)} min, quando o lease do boot anterior expirar), com nota para conferir o estado antes de repetir: ${resumedSessionNames.join(", ")}. Só volta a rodar o turno que tem a autoridade gravada; turno sem ela (por exemplo, gravado antes desta versão) não é retomado e recebe só um aviso. Antes de mandar retomar alguma, confira se ela já voltou.`,
           ]
         : []),
     ].join(" "),
