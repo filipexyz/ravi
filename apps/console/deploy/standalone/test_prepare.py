@@ -338,7 +338,8 @@ class PagesInstallationTest(unittest.TestCase):
             self.assertFalse((self.tmp / "half").exists())
 
     def test_the_domain_must_be_a_dns_name(self):
-        for value in ["localhost", "203.0.113.10", "a..b", "-a.b", "pages.ravi-standalone.invalid", "under_score.test", "x" * 64 + ".test"]:
+        for value in ["localhost", "203.0.113.10", "a..b", "-a.b", "pages.ravi-standalone.invalid", "under_score.test", "x" * 64 + ".test",
+                      "pages.123", "pages.0x1f", "pages.1internal"]:
             with self.subTest(value), self.assertRaises(prepare.PrepareError):
                 prepare.pages_domain_name(value)
         self.assertEqual(prepare.pages_domain_name("Pages.Acme.Internal."), self.DOMAIN)

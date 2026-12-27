@@ -117,8 +117,10 @@ def pages_domain_name(value: str) -> str:
     labels = domain.split(".")
     if len(labels) < 2 or len(domain) > 200 or not all(LABEL.fullmatch(label) for label in labels):
         raise PrepareError(f"--pages-domain must be a DNS name with at least two labels, got {value!r}")
-    if all(label.isdigit() for label in labels):
-        raise PrepareError("--pages-domain must be a DNS name, not an address")
+    # A browser (WHATWG URL) reads a host whose last label is numeric or hex (`pages.123`, `pages.0x1f`) as an IPv4 address and
+    # refuses it, so every site host would be unreachable. The top-level label must start with a letter.
+    if not labels[-1][0].isalpha():
+        raise PrepareError("--pages-domain must end in a label that starts with a letter (a site host must not parse as an address)")
     if domain == NO_DNS_NAME or domain.endswith("." + NO_DNS_NAME):
         raise PrepareError(f"--pages-domain cannot be under {NO_DNS_NAME}")
     return domain
@@ -420,7 +422,7 @@ def tls(root: Path, address: str, run=None, pages_domain: str | None = None) -> 
     The server certificate has no CN: OpenSSL checks a CN that looks like a host name against the DNS constraint.
 
     With a Pages domain the constraint also permits that domain (and so its subdomains), and the server certificate adds
-    `*.<pages-domain>`: still no DNS name outside the domain the operator gave.
+    `*.<pages-domain>`: still no DNS name outside the domain the operator gave (IP addresses stay unconstrained, as above).
     """
     run = run or (lambda args: subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     directory = root / "secrets/tls"

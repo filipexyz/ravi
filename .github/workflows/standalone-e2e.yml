@@ -163,14 +163,27 @@ jobs:
           set -euo pipefail
           compose() { sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
           # From here on, nothing a container sends leaves the runner. The host's own traffic is not touched.
+          # The probe is a TLS request to an address (so DNS is not what stops it), made by each container's own runtime: node
+          # in the Console, bun in the Pages runtime. It prints `reached` or `blocked <code>`, or fails on its own.
+          probe() {
+            local service="$1" runtime
+            case "$service" in console) runtime=node ;; pages) runtime=bun ;; esac
+            compose exec -T "$service" "$runtime" -e "fetch('https://1.1.1.1/', { signal: AbortSignal.timeout(8000) }).then(() => console.log('reached'), (e) => console.log('blocked', e.cause?.code || e.name))"
+          }
+          # Positive control: before the rule both reach it, so a probe that cannot run is never read as isolation.
+          for service in console pages; do
+            out="$(probe "$service")"
+            echo "$service before: $out"
+            test "$out" = reached
+          done
           iface="$(ip -4 route show default | awk '{ print $5; exit }')"
           test -n "$iface"
           sudo iptables -I DOCKER-USER -o "$iface" -j DROP
           sudo iptables -L DOCKER-USER -n -v | tee /dev/stderr | grep -q "DROP"
-          # By address, so DNS is not what stops it: the Console and the Pages runtime cannot reach the internet.
           for service in console pages; do
-            compose exec -T "$service" sh -c 'exec 3<>/dev/tcp/1.1.1.1/443' >/dev/null 2>&1 && { echo "$service reached 1.1.1.1"; exit 1; }
-            echo "$service: no route out"
+            out="$(probe "$service")"
+            echo "$service after: $out"
+            case "$out" in "blocked "*) ;; *) echo "$service still reaches the internet"; exit 1 ;; esac
           done
 
       - name: Tools for the CLI and the browser

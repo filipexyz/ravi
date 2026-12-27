@@ -246,6 +246,11 @@ verify_pages() {
   wait_for_http "https://${ADDRESS}:9443/" "200 403" || return 1
 }
 
+# The same normalization prepare.py applies before it records the domain (trim, lower case, no trailing dot).
+normalized_pages_domain() {
+  python3 -c 'import sys; print(sys.argv[1].strip().lower().rstrip("."))' "$1"
+}
+
 installed_pages_domain() {
   python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("pages") or {}).get("domain", ""))' "$ROOT/installation.json"
 }
@@ -444,7 +449,7 @@ else
 fi
 # What runs is what the files say, not the flags of this run: a run that resumes keeps the choice of the first one.
 INSTALLED_PAGES_DOMAIN="$(installed_pages_domain)"
-if [ -n "$PAGES_DOMAIN" ] && [ "$(printf '%s' "$PAGES_DOMAIN" | tr '[:upper:]' '[:lower:]' | sed 's/\.$//')" != "$INSTALLED_PAGES_DOMAIN" ]; then
+if [ -n "$PAGES_DOMAIN" ] && [ "$(normalized_pages_domain "$PAGES_DOMAIN")" != "$INSTALLED_PAGES_DOMAIN" ]; then
   fail "$ROOT was generated with Pages domain '${INSTALLED_PAGES_DOMAIN:-none}', not '$PAGES_DOMAIN'. Nothing was changed."
 fi
 LOG_DIR="$ROOT/logs"

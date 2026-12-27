@@ -150,8 +150,8 @@ The domain:
 - **Browsers must resolve each site to the address.** Add a wildcard record `*.<pages-domain>` in the DNS the people who
   open the pages use, or one hosts line per site. Nothing on this machine needs it.
 - **Pick a name you control, or a private one** (`pages.ravi.internal`, `.internal` is reserved for private use). The
-  installation's CA is then also allowed to sign for that domain and its subdomains, and still for nothing else: a stolen
-  CA key cannot sign for any other site.
+  installation's CA is then also allowed to sign for that domain and its subdomains, and still for no other DNS name: a
+  stolen CA key cannot sign for a site with any other name (it can still sign for a literal IP address, see Limits).
 - The server certificate carries `*.<pages-domain>` next to the address. The capture browser of the Pages runtime trusts
   that certificate by its exact key (`RAVI_PAGES_BROWSER_TLS_SPKI`), not the whole CA.
 
