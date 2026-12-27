@@ -145,4 +145,13 @@ test("the capture server needs a secret path and a valid pin, and keeps the sand
   expect(options.wsPath).toBe(SECRET_PATH);
   expect(options.port).toBe(9223);
   expect(options.args).toEqual([`--ignore-certificate-errors-spki-list=${"b".repeat(43)}=`]);
+  const mapped = captureServerOptions(
+    env({ RAVI_PAGES_CAPTURE_WS_PATH: SECRET_PATH, RAVI_PAGES_CAPTURE_HOST_RULES: "MAP *.pages.acme.internal 172.30.232.10" }),
+  );
+  expect(mapped.args).toEqual(["--host-resolver-rules=MAP *.pages.acme.internal 172.30.232.10"]);
+  for (const bad of ["MAP * 1.2.3.4", "MAP *.pages.acme.internal proxy", "MAP *.a 1.2.3.4, EXCLUDE x", "MAP *.a 1.2.3.4\nMAP *.b 5.6.7.8"]) {
+    expect(() => captureServerOptions(env({ RAVI_PAGES_CAPTURE_WS_PATH: SECRET_PATH, RAVI_PAGES_CAPTURE_HOST_RULES: bad }))).toThrow(
+      "pages_capture_host_rules_invalid",
+    );
+  }
 });

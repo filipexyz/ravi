@@ -34,8 +34,10 @@ and removal. See [Limits](#limits).
 - Outbound internet during the install (Docker, the third-party images, `bun`, `ravi.bot`, `pm2`, one `nats-server`
   release from GitHub, and Node.js 18 or newer from the distribution when the machine has none).
 - Ports 443 and 8443 (and 9443 with Pages) open to whoever administers it, and only to them.
-- With Pages, the Docker range `172.30.231.0/24` free on the host: the backend network takes it, so the proxy and the resolver
-  have fixed addresses. A host already using it makes `compose up` fail on every run; there is no override yet.
+- With Pages, the Docker ranges `172.30.231.0/24` (backend) and `172.30.232.0/24` (capture) free on the host, so the proxy
+  and the resolver have fixed addresses. A host already using one makes `compose up` fail on every run; there is no override
+  yet. Also `python3` already installed: the installer checks `--pages-domain` with it before it changes the host, and
+  stops with that message when it is missing.
 - The Console image, built from this repository by `Dockerfile.selfhost`. It is private, so it travels as an archive.
 
 ## Install
@@ -156,10 +158,13 @@ The domain:
   installation's CA is then also allowed to sign for that domain and its subdomains, and still for no other DNS name: a
   stolen CA key cannot sign for a site with any other name (it can still sign for a literal IP address, see Limits).
 - **Never a public suffix.** On a public TLD the domain needs at least three labels (`pages.example.com`, not
-  `example.com`), a known shared suffix (`com.br`, `co.uk`, `github.io`, ...) is refused as the domain and one label below
-  it, and two labels pass only under a private TLD (`.internal`, `.test`, `.lan`, `.localhost`, `home.arpa`). This is a
-  short list, not the full Public Suffix List. The domain is at most 190 characters, the Console's limit. The installer
-  checks it before it changes anything on the host.
+  `example.com`), and a name one label below a known shared suffix (`acme.com.br`, `acme.github.io`) is refused too. Under
+  a private TLD (`.internal`, `.test`, `.lan`, `.localhost`, `.home.arpa`) it needs one label above the TLD
+  (`acme.internal`, `pages.home.arpa`, never `home.arpa` itself). The domain is at most 190 characters, the Console's
+  limit. The installer checks it before it changes anything on the host.
+- **Known limit: the shared-suffix list is short, not the full Public Suffix List.** A three-label name under a shared
+  suffix that is not on the list (`pages.duckdns.org`, for example) passes, and the CA may then sign for it. Pick a
+  domain you control.
 - The server certificate carries `*.<pages-domain>` next to the address. The capture browser trusts that certificate by
   its exact key (`RAVI_PAGES_BROWSER_TLS_SPKI`), not the whole CA.
 
@@ -168,8 +173,13 @@ How the pieces are separated:
 - **The capture browser has a container of its own.** Chromium's sandbox needs user and network namespaces, and the seccomp
   profile that allows them (`chromium-seccomp.json`: `clone`, `unshare`, `setns`, `chroot`, ...) applies to every process
   of a container. So only the `capture` container gets it: it runs a Playwright browser server
-  (`workers/pages/selfhost/capture-server.ts`), on the backend network only, with no route out, no storage credentials and
-  no access to the store. The Pages runtime connects to it by a secret path and keeps Docker's default profile.
+  (`workers/pages/selfhost/capture-server.ts`), with no route out, no storage credentials and no access to the store. The
+  Pages runtime connects to it and keeps Docker's default profile.
+- **The capture browser also has a network of its own.** A Playwright browser server answers `GET /json` with its
+  WebSocket path, so whoever reaches its port can drive the browser; the path is not a secret. Its `capture` network is
+  internal and only the Pages runtime (which drives it) and the proxy (through which it opens sites; the browser maps
+  every site host to the proxy's address there) join it. The Console, the scheduler, Keycloak, Postgres and the resolver
+  cannot reach it, and the end-to-end run proves that for the Console and the scheduler.
 - **The store has a network of its own.** SeaweedFS runs its master, volume and filer without authentication next to the S3
   gateway, so the store is on an internal `storage` network that only the proxy (which routes the S3 port alone) and the
   Pages runtime join. The Console reaches it like any client, through `https://<address>:9443`.
@@ -232,10 +242,12 @@ node --test deploy/standalone/scheduler.check.mjs
 shellcheck -x deploy/standalone/install.sh
 ```
 
-`.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner: it builds both images,
-installs at a TEST-NET address, cuts the containers off from the internet, signs in through the browser flows of
-`e2e/flows.mjs`, links the CLI of the checkout, publishes a private page and reads it back. It installs with `--skip-ravi`,
-so the daemon bring-up is not part of that run.
+`.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner. `ci.yml` calls it, and
+its Quality Gate requires it, when a change touches what the install depends on. It builds both images, installs at a
+TEST-NET address, proves the store and the capture browser are reachable only by the services that need them, cuts the
+containers off from the internet, signs in through the browser flows of `e2e/flows.mjs`, links the CLI of the checkout,
+publishes a private page, reads it back and takes a thumbnail capture of it. It installs with `--skip-ravi`, so the daemon
+bring-up is not part of that run.
 
 ## Limits
 

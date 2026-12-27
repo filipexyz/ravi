@@ -22,9 +22,9 @@ on:
   workflow_call:
   workflow_dispatch:
 
-concurrency:
-  group: standalone-e2e-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group here: when ci.yml calls this workflow, ci.yml's own group (split by event, so a manual run never
+# replaces the push run) is the one that applies, and a group keyed only by the ref would let a manual run cancel the
+# end-to-end run of a push and turn that commit's Quality Gate red.
 
 permissions:
   contents: read
@@ -170,6 +170,17 @@ jobs:
             out="$(tcp pages bun s3 "$port")"
             echo "pages -> s3:$port: $out"
             test "$out" = reached
+          done
+          # The capture browser has a network of its own: only the Pages runtime (positive control) and the proxy reach its
+          # port. Its browser server tells its path to anyone who reaches it (GET /json), so this is the boundary.
+          out="$(tcp pages bun capture 9223)"
+          echo "pages -> capture:9223: $out"
+          test "$out" = reached
+          for target in "console node" "scheduler node"; do
+            read -r service runtime <<<"$target"
+            out="$(tcp "$service" "$runtime" capture 9223)"
+            echo "$service -> capture:9223: $out"
+            case "$out" in "blocked "*) ;; *) echo "$service reaches the capture browser"; exit 1 ;; esac
           done
           # The Console and the capture browser do not reach the store at all (the name does not even resolve for them).
           for target in "console node" "capture bun"; do

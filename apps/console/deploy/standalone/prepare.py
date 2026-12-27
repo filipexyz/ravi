@@ -56,6 +56,11 @@ PAGES_BUCKET = "pages"
 BACKEND_SUBNET = "172.30.231.0/24"
 PROXY_IP = "172.30.231.10"
 RESOLVER_IP = "172.30.231.11"
+# The capture browser's own network: only the Pages runtime (which drives it) and the proxy (through which it opens sites)
+# join. A Playwright browser server answers `GET /json` with its WebSocket path, so its path is no secret to anyone who
+# reaches it: the boundary is this network, not the path. The browser maps every site host to the proxy's address here.
+CAPTURE_SUBNET = "172.30.232.0/24"
+CAPTURE_PROXY_IP = "172.30.232.10"
 
 # Third-party images are pinned by digest. The Console image is the one this
 # repository builds (Dockerfile.selfhost); the installer receives it by name.
@@ -133,16 +138,22 @@ def pages_domain_name(value: str) -> str:
     pick a name no one outside the organization can be tricked into trusting, never someone else's public domain.
 
     So the domain may never be a public suffix (a name under which anyone registers their own: `com.br`, `co.uk`,
-    `github.io`): on a public TLD it needs at least three labels (a subdomain of a registrable domain), and the shared
-    suffixes of PUBLIC_SUFFIXES are refused at any length. Two labels pass only under a TLD reserved for private use.
-    This is not the whole Public Suffix List: it closes the cases where the CA would sign for strangers' sites.
+    `github.io`): on a public TLD it needs at least three labels (a subdomain of a registrable domain), and a name one
+    label below a shared suffix of PUBLIC_SUFFIXES (someone's whole domain there) is refused too. Under a TLD reserved for
+    private use it needs one label above that TLD (`acme.internal`, `pages.home.arpa`, never `home.arpa`). This is not
+    the whole Public Suffix List: a three-label name under a shared suffix that is not listed still passes.
     """
     domain = normalized_pages_domain(value)
     labels = domain.split(".")
     if len(labels) < 2 or len(domain) > PAGES_DOMAIN_MAX or not all(LABEL.fullmatch(label) for label in labels):
         raise PrepareError(f"--pages-domain must be a DNS name of at most {PAGES_DOMAIN_MAX} characters and two or more labels, got {value!r}")
-    private = ".".join(labels[-2:]) in PRIVATE_TLDS or labels[-1] in PRIVATE_TLDS
-    if domain in PUBLIC_SUFFIXES or (not private and len(labels) < 3):
+    private_tld = next((tld for tld in PRIVATE_TLDS if domain == tld or domain.endswith("." + tld)), None)
+    # Under a private TLD at least one label above it (`acme.internal`, `pages.home.arpa`): `home.arpa` itself would be every
+    # home network's namespace.
+    if private_tld is not None and len(labels) <= private_tld.count(".") + 1:
+        raise PrepareError(f"--pages-domain {domain!r} is a private TLD itself; add a label above it (pages.{domain})")
+    # On a public TLD at least three labels: two would be a whole registrable domain, or a two-label public suffix itself.
+    if private_tld is None and len(labels) < 3:
         raise PrepareError(
             f"--pages-domain {domain!r} is a public suffix or a whole registrable domain on a public TLD; use a subdomain you "
             "control (pages.example.com) or a private name (pages.ravi.internal)"
@@ -396,7 +407,10 @@ def compose(root: Path, address: str, console_image: str, pages_image: str | Non
         # The store's master, volume and filer listen without authentication next to its S3 gateway, so the store sits
         # on a network of its own: only the proxy (which routes the S3 port alone) and the Pages runtime reach it.
         networks["storage"] = {"internal": True}
-        services["proxy"]["networks"] = {"backend": {"ipv4_address": PROXY_IP}, "front": {}, "storage": {}}
+        networks["capture"] = {"internal": True, "ipam": {"config": [{"subnet": CAPTURE_SUBNET}]}}
+        services["proxy"]["networks"] = {
+            "backend": {"ipv4_address": PROXY_IP}, "front": {}, "storage": {}, "capture": {"ipv4_address": CAPTURE_PROXY_IP},
+        }
         services["proxy"]["ports"].append({"target": STORAGE_PORT, "published": str(STORAGE_PORT), "protocol": "tcp", "mode": "host"})
         services["proxy"]["depends_on"] = {"console": {"condition": "service_healthy"}, "pages": {"condition": "service_started"}, "s3": {"condition": "service_started"}}
         resolver_dns = [RESOLVER_IP]
@@ -423,7 +437,7 @@ def compose(root: Path, address: str, console_image: str, pages_image: str | Non
             init=True,
             # The Console is reached at the address, like the IdP; the store on its own network. No browser runs here, so
             # the runtime that serves sites keeps Docker's default seccomp profile.
-            networks=["backend", "egress", "storage"],
+            networks=["backend", "egress", "storage", "capture"],
             dns=resolver_dns,
             env_file=[str(root / "secrets/pages.env")],
             volumes=[ca, mount("data/pages", "/var/lib/ravi-pages")],
@@ -436,16 +450,15 @@ def compose(root: Path, address: str, console_image: str, pages_image: str | Non
             command=["bun", "workers/pages/selfhost/capture-server.ts"],
             # Chromium's sandbox needs user and network namespaces (clone, unshare, setns, chroot): this profile allows them,
             # for every process of this container. That is why the browser has a container of its own, with no route out,
-            # no storage credentials and no store network: only the backend, where it opens sites through the proxy.
+            # no storage credentials, no store network and no backend: only the capture network, shared with the Pages
+            # runtime and the proxy. It needs no resolver: the browser maps every site host to the proxy (capture.env).
             security_opt=["no-new-privileges:true", "seccomp=" + str(root / "config/chromium-seccomp.json")],
-            networks=["backend"],
-            dns=resolver_dns,
+            networks=["capture"],
             env_file=[str(root / "secrets/capture.env")],
             tmpfs=["/tmp:uid=10001,gid=10001,mode=1777"],
             shm_size="256m",
             pids_limit=512,
             mem_limit="1536m",
-            depends_on={"resolver": {"condition": "service_started"}},
         )
     return {
         "name": PROJECT,
@@ -638,11 +651,13 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
             # Reads stay inside the backend network; only the Console's signed upload URLs use the public host.
             "RAVI_PAGES_R2_ENDPOINT": "http://s3:8333",
             **{key: value for key, value in pages_console_env.items() if key.startswith("RAVI_PAGES_R2_") and key != "RAVI_PAGES_R2_ENDPOINT"},
-            # Captures run in the capture container's browser, reached by a secret path on the backend network.
+            # Captures run in the capture container's browser, reached on the capture network (the path is not a secret:
+            # the browser server tells it to anyone who reaches it; the network is the boundary).
             "RAVI_PAGES_BROWSER_WS_ENDPOINT": f"ws://capture:9223{capture_path}",
         })
         env("capture", {
             "RAVI_PAGES_CAPTURE_WS_PATH": capture_path,
+            "RAVI_PAGES_CAPTURE_HOST_RULES": f"MAP *.{pages_domain} {CAPTURE_PROXY_IP}",
             # The capture browser trusts the server certificate by its exact key, not the whole CA.
             "RAVI_PAGES_BROWSER_TLS_SPKI": spki_pin(root / "secrets/tls/server.crt", tls_run),
         })

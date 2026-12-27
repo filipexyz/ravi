@@ -347,7 +347,7 @@ class PagesInstallationTest(unittest.TestCase):
     def test_the_domain_is_never_a_public_suffix(self):
         # The CA may sign for the domain and everything under it: a public suffix would let it sign strangers' sites.
         for value in ["com", "co.uk", "com.br", "github.io", "example.com", "acme.com.br", "acme.github.io", "x.ravi.page",
-                      "ravi.page", "x" * 63 + "." + "y" * 63 + "." + "z" * 63 + ".internal"]:
+                      "ravi.page", "x" * 63 + "." + "y" * 63 + "." + "z" * 63 + ".internal", "home.arpa", "Home.Arpa."]:
             with self.subTest(value), self.assertRaises(prepare.PrepareError):
                 prepare.pages_domain_name(value)
         for value in ["pages.example.com", "pages.acme.com.br", "pages.acme.github.io", "acme.internal", "pages.home.arpa", "acme.test"]:
@@ -391,7 +391,7 @@ class PagesInstallationTest(unittest.TestCase):
         self.assertEqual(services["pages"]["dns"], [prepare.RESOLVER_IP])
         self.assertEqual(compose["networks"]["backend"]["ipam"]["config"][0]["subnet"], prepare.BACKEND_SUBNET)
         self.assertTrue(compose["networks"]["backend"]["internal"])
-        self.assertEqual(services["capture"]["dns"], [prepare.RESOLVER_IP])
+        self.assertNotIn("dns", services["capture"])
         self.assertTrue((self.root / "config/chromium-seccomp.json").is_file())
 
     def test_only_the_capture_container_gets_the_browser_profile(self):
@@ -401,7 +401,7 @@ class PagesInstallationTest(unittest.TestCase):
             expected = ["seccomp=" + str(self.root / "config/chromium-seccomp.json")] if name == "capture" else []
             self.assertEqual(seccomp, expected, name)
         self.assertEqual(services["capture"]["command"], ["bun", "workers/pages/selfhost/capture-server.ts"])
-        self.assertEqual(services["capture"]["networks"], ["backend"])
+        self.assertEqual(services["capture"]["networks"], ["capture"])
         self.assertNotIn("volumes", services["capture"])
 
     def test_the_store_is_on_a_network_of_its_own(self):
@@ -412,9 +412,22 @@ class PagesInstallationTest(unittest.TestCase):
         on_storage = {name for name, service in services.items() if "storage" in list(service["networks"])}
         self.assertEqual(on_storage, {"s3", "proxy", "pages"})
 
+    def test_the_capture_browser_is_on_a_network_of_its_own(self):
+        # Its browser server tells its path to anyone who reaches it (GET /json): the network is the boundary.
+        compose = json.loads(self.read("compose.json"))
+        services = compose["services"]
+        self.assertTrue(compose["networks"]["capture"]["internal"])
+        self.assertEqual(compose["networks"]["capture"]["ipam"]["config"][0]["subnet"], prepare.CAPTURE_SUBNET)
+        on_capture = {name for name, service in services.items() if "capture" in list(service["networks"])}
+        self.assertEqual(on_capture, {"capture", "pages", "proxy"})
+        self.assertEqual(services["proxy"]["networks"]["capture"]["ipv4_address"], prepare.CAPTURE_PROXY_IP)
+        for name in ["console", "scheduler", "keycloak", "postgres", "resolver", "s3"]:
+            self.assertNotIn("capture", list(services[name]["networks"]), name)
+
     def test_the_capture_browser_holds_no_storage_credentials(self):
         capture, pages = self.env("capture"), self.env("pages")
-        self.assertEqual(set(capture), {"RAVI_PAGES_CAPTURE_WS_PATH", "RAVI_PAGES_BROWSER_TLS_SPKI"})
+        self.assertEqual(set(capture), {"RAVI_PAGES_CAPTURE_WS_PATH", "RAVI_PAGES_CAPTURE_HOST_RULES", "RAVI_PAGES_BROWSER_TLS_SPKI"})
+        self.assertEqual(capture["RAVI_PAGES_CAPTURE_HOST_RULES"], f"MAP *.{self.DOMAIN} {prepare.CAPTURE_PROXY_IP}")
         self.assertRegex(capture["RAVI_PAGES_CAPTURE_WS_PATH"], r"^/[0-9a-f]{64}$")
         self.assertEqual(pages["RAVI_PAGES_BROWSER_WS_ENDPOINT"], "ws://capture:9223" + capture["RAVI_PAGES_CAPTURE_WS_PATH"])
         self.assertNotIn("RAVI_PAGES_BROWSER_TLS_SPKI", pages)
