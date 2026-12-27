@@ -2,7 +2,7 @@
 
 This is an adapter for the existing Pages handler, not a static server. Console
 still owns sites, releases, publish, sessions, Bases, chat messages and policy.
-Use only on the isolated staging branch; this document does not authorize a deploy.
+The standalone installer (`deploy/standalone`, `--pages-domain`) runs it; any other deployment is the operator's to validate.
 
 ## Start and configuration
 
@@ -36,8 +36,14 @@ All adapter settings support either the named environment variable or its
 - `RAVI_PAGES_STATE_DIR=/var/lib/ravi-pages`.
 - `RAVI_PAGES_CAPTURE_PROVIDER=playwright` in Console. Optional adapter settings:
   `RAVI_PAGES_BROWSER_EXECUTABLE`, `RAVI_PAGES_BROWSER_TLS_SPKI` (comma-separated
-  exact base64 SHA-256 SPKI pins, only for explicit isolated test certificates).
+  exact base64 SHA-256 SPKI pins of the installation's own server certificate, never a wildcard).
   Chromium runs sandboxed. Do not fix a container sandbox error with `--no-sandbox`.
+- `RAVI_PAGES_BROWSER_WS_ENDPOINT=ws://capture:9223/<path>`: optional. Captures then run in a separate
+  browser server (`bun workers/pages/selfhost/capture-server.ts`, same image, with `RAVI_PAGES_CAPTURE_WS_PATH`,
+  the TLS pin and `RAVI_PAGES_CAPTURE_HOST_RULES`), so Chromium's seccomp profile is given to that container alone.
+  The browser server tells its path to anyone who reaches its port (`GET /json`): put it on a network only the
+  runtime and the proxy join, as the standalone installer does. Without the setting the runtime launches Chromium
+  itself and needs that profile.
 - `RAVI_PAGES_CHAT_ORIGIN` is optional; default keeps panel within each Page's
   own origin. Distinct site origins must never share a wildcard Pages cookie.
 - Voice API code is preserved. `OPENAI_API_KEY` remains unset unless separately

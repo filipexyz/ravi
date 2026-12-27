@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { S3Assets } from "./storage";
 import { UsageOutbox } from "./outbox";
 import { canonicalProxyRequest } from "./server";
-import { CaptureBrowser } from "./browser";
+import { CaptureBrowser, isCaptureEndpoint } from "./browser";
+import { captureServerOptions } from "./capture-server";
 import type { PagesUsageQueueMessage } from "../src/index";
 
 const cleanups: Array<() => void> = [];
@@ -105,4 +106,52 @@ test("trusted proxy reconstruction retains canonical origin/body and discards CF
 test("capture rejects broad/invalid TLS exceptions", () => {
   expect(() => new CaptureBrowser({ tlsSpki: "*" })).toThrow("pages_capture_tls_pin_invalid");
   expect(() => new CaptureBrowser({ tlsSpki: "a".repeat(43) + "=" })).not.toThrow();
+});
+
+const SECRET_PATH = "/" + "a".repeat(48);
+
+test("a remote capture browser is reached only by a private ws endpoint with a secret path", () => {
+  expect(isCaptureEndpoint(`ws://capture:9223${SECRET_PATH}`)).toBe(true);
+  for (const bad of [
+    `wss://capture:9223${SECRET_PATH}`,
+    `http://capture:9223${SECRET_PATH}`,
+    "ws://capture:9223/",
+    "ws://capture:9223/short",
+    `ws://user:pass@capture:9223${SECRET_PATH}`,
+    `ws://capture:9223${SECRET_PATH}?x=1`,
+    `ws://capture:9223${SECRET_PATH}/more`,
+    "not a url",
+  ]) {
+    expect(isCaptureEndpoint(bad)).toBe(false);
+    expect(() => new CaptureBrowser({ wsEndpoint: bad })).toThrow("pages_capture_ws_endpoint_invalid");
+  }
+  expect(() => new CaptureBrowser({ wsEndpoint: `ws://capture:9223${SECRET_PATH}` })).not.toThrow();
+});
+
+test("the capture server needs a secret path and a valid pin, and keeps the sandbox on", () => {
+  const env = (values: Record<string, string>) => (name: string, required?: boolean) => {
+    const value = values[name];
+    if (required && !value) throw new Error(`Missing ${name}`);
+    return value;
+  };
+  expect(() => captureServerOptions(env({}))).toThrow("Missing RAVI_PAGES_CAPTURE_WS_PATH");
+  expect(() => captureServerOptions(env({ RAVI_PAGES_CAPTURE_WS_PATH: "/short" }))).toThrow("pages_capture_ws_path_invalid");
+  expect(() => captureServerOptions(env({ RAVI_PAGES_CAPTURE_WS_PATH: SECRET_PATH, RAVI_PAGES_BROWSER_TLS_SPKI: "*" }))).toThrow(
+    "pages_capture_tls_pin_invalid",
+  );
+  const options = captureServerOptions(env({ RAVI_PAGES_CAPTURE_WS_PATH: SECRET_PATH, RAVI_PAGES_BROWSER_TLS_SPKI: "b".repeat(43) + "=" }));
+  expect(options.chromiumSandbox).toBe(true);
+  expect(options.headless).toBe(true);
+  expect(options.wsPath).toBe(SECRET_PATH);
+  expect(options.port).toBe(9223);
+  expect(options.args).toEqual([`--ignore-certificate-errors-spki-list=${"b".repeat(43)}=`]);
+  const mapped = captureServerOptions(
+    env({ RAVI_PAGES_CAPTURE_WS_PATH: SECRET_PATH, RAVI_PAGES_CAPTURE_HOST_RULES: "MAP *.pages.acme.internal 172.30.232.10" }),
+  );
+  expect(mapped.args).toEqual(["--host-resolver-rules=MAP *.pages.acme.internal 172.30.232.10"]);
+  for (const bad of ["MAP * 1.2.3.4", "MAP *.pages.acme.internal proxy", "MAP *.a 1.2.3.4, EXCLUDE x", "MAP *.a 1.2.3.4\nMAP *.b 5.6.7.8"]) {
+    expect(() => captureServerOptions(env({ RAVI_PAGES_CAPTURE_WS_PATH: SECRET_PATH, RAVI_PAGES_CAPTURE_HOST_RULES: bad }))).toThrow(
+      "pages_capture_host_rules_invalid",
+    );
+  }
 });

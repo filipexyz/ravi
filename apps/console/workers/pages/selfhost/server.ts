@@ -58,7 +58,11 @@ export function startPagesServer() {
       region: setting("RAVI_PAGES_R2_REGION") ?? "us-east-1",
     }),
     RAVI_PAGES_CHAT_ROOMS: rooms,
-    RAVI_PAGES_BROWSER: new CaptureBrowser({ executablePath: setting("RAVI_PAGES_BROWSER_EXECUTABLE"), tlsSpki: setting("RAVI_PAGES_BROWSER_TLS_SPKI") }),
+    RAVI_PAGES_BROWSER: new CaptureBrowser({
+      executablePath: setting("RAVI_PAGES_BROWSER_EXECUTABLE"),
+      tlsSpki: setting("RAVI_PAGES_BROWSER_TLS_SPKI"),
+      wsEndpoint: setting("RAVI_PAGES_BROWSER_WS_ENDPOINT"),
+    }),
     OPENAI_API_KEY: aiEnabled ? setting("OPENAI_API_KEY") : undefined,
   };
   const outbox = new UsageOutbox(db, (messages) => worker.queue({ messages: messages.map((body) => ({ body })) }, env));

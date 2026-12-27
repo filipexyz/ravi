@@ -243,12 +243,13 @@ verify_pages() {
     sleep 3
   done
   case "$code" in 2?? | 3?? | 4??) ;; *) echo "https://${probe}/ answered '$code' through the proxy" >&2; return 1 ;; esac
-  wait_for_http "https://${ADDRESS}:9443/" "200 403" || return 1
+  # The store must refuse an unsigned request for the Pages bucket: a 200 would mean it serves without credentials.
+  wait_for_http "https://${ADDRESS}:9443/pages/" "403" || return 1
 }
 
-# The same normalization prepare.py applies before it records the domain (trim, lower case, no trailing dot).
-normalized_pages_domain() {
-  python3 -c 'import sys; print(sys.argv[1].strip().lower().rstrip("."))' "$1"
+# prepare.py's own rules and normalization (one implementation): prints the domain as it will be recorded, or refuses.
+checked_pages_domain() {
+  python3 "$HERE/prepare.py" --check-pages-domain "$1"
 }
 
 installed_pages_domain() {
@@ -424,6 +425,13 @@ enable_pm2_startup() {
 if [ "${RAVI_STANDALONE_LIB:-0}" = 1 ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 log "installing a standalone Ravi Console from $SOURCE_ROOT"
+# The Pages domain is checked before anything changes on the host (packages, the address unit, the images): a domain
+# prepare.py would refuse stops here. The check is prepare.py's own, so it needs python3 already on the host.
+if [ -n "$PAGES_DOMAIN" ]; then
+  command -v python3 >/dev/null 2>&1 \
+    || fail "--pages-domain is checked with python3 before the installer changes the host, and this host has none. Install python3 (apt-get install -y python3) and run the same command again. Nothing was changed."
+  PAGES_DOMAIN="$(checked_pages_domain "$PAGES_DOMAIN")" || fail "--pages-domain was refused (see above). Nothing was changed."
+fi
 step host-packages ensure_packages
 step docker ensure_docker
 
@@ -449,7 +457,7 @@ else
 fi
 # What runs is what the files say, not the flags of this run: a run that resumes keeps the choice of the first one.
 INSTALLED_PAGES_DOMAIN="$(installed_pages_domain)"
-if [ -n "$PAGES_DOMAIN" ] && [ "$(normalized_pages_domain "$PAGES_DOMAIN")" != "$INSTALLED_PAGES_DOMAIN" ]; then
+if [ -n "$PAGES_DOMAIN" ] && [ "$PAGES_DOMAIN" != "$INSTALLED_PAGES_DOMAIN" ]; then
   fail "$ROOT was generated with Pages domain '${INSTALLED_PAGES_DOMAIN:-none}', not '$PAGES_DOMAIN'. Nothing was changed."
 fi
 LOG_DIR="$ROOT/logs"
@@ -462,7 +470,7 @@ step workflow-schema compose run --rm -T --no-deps console node node_modules/@wo
 step identity compose run --rm -T --no-deps -e RAVI_SINGLE_TENANT_BOOTSTRAP=true \
   -v "$ROOT/secrets/bootstrap.json:/run/bootstrap.json:ro" console bun scripts/bootstrap-single-tenant.ts /run/bootstrap.json
 if [ -n "$INSTALLED_PAGES_DOMAIN" ]; then
-  step applications compose up -d --wait --wait-timeout 300 resolver s3 console scheduler pages proxy
+  step applications compose up -d --wait --wait-timeout 300 resolver s3 capture console scheduler pages proxy
 else
   step applications compose up -d --wait --wait-timeout 240 console scheduler proxy
 fi

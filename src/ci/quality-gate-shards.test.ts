@@ -149,17 +149,21 @@ const gateVerdict = (needs: Record<string, { result: string; outputs?: object }>
   const run = spawnSync("jq", ["-e", program], { input: JSON.stringify(needs) });
   return run.status === 0;
 };
-const codeNeeds = (docs: string | undefined, over: Record<string, string> = {}) => {
+const codeNeeds = (docs: string | undefined, over: Record<string, string> = {}, standalone = "false") => {
   const result = (id: string, base: string) => ({ result: over[id] ?? base });
   const docsSide = docs === "true";
   return {
-    changes: { result: over.changes ?? "success", outputs: docs === undefined ? {} : { "docs-only": docs } },
+    changes: {
+      result: over.changes ?? "success",
+      outputs: docs === undefined ? { standalone } : { "docs-only": docs, standalone },
+    },
     "fast-checks": result("fast-checks", "success"),
     tests: result("tests", docsSide ? "skipped" : "success"),
     swift: result("swift", docsSide ? "skipped" : "success"),
     "whatsapp-native-loop": result("whatsapp-native-loop", docsSide ? "skipped" : "success"),
     console: result("console", docsSide ? "skipped" : "success"),
     "docs-tests": result("docs-tests", docsSide ? "success" : "skipped"),
+    "standalone-e2e": result("standalone-e2e", standalone === "true" ? "success" : "skipped"),
   };
 };
 
@@ -186,6 +190,64 @@ it("Quality Gate verdict: a code pull request needs every test job; a documentat
   expect(gateVerdict(codeNeeds("true", { console: "success" }))).toBe(false);
   // The code side never passes with `docs-tests` as the only job that ran.
   expect(gateVerdict(codeNeeds("false", { "docs-tests": "success" }))).toBe(false);
+});
+
+it("the standalone path rule matches what the end-to-end run depends on, and nothing else", () => {
+  const changes = workflow.jobs.changes!.steps!.find((step) => step.run?.includes("standalone="))!.run!;
+  const source = changes.match(/standalone='([^']+)'/)![1]!;
+  const rule = new RegExp(source);
+  for (const file of [
+    "apps/console/deploy/standalone/install.sh",
+    "apps/console/deploy/standalone/prepare.py",
+    "apps/console/workers/pages/selfhost/capture-server.ts",
+    "apps/console/workers/pages/Dockerfile",
+    "apps/console/Dockerfile.selfhost",
+    "apps/console/package.json",
+    "apps/console/bun.lock",
+    "apps/console/drizzle/0080_example.sql",
+    "apps/console/scripts/bootstrap-single-tenant.ts",
+    "apps/console/src/server/console/pages/captures.ts",
+    "apps/console/src/app/api/cli/projects/[projectRef]/pages/captures/route.ts",
+    "apps/console/src/app/api/cli/auth/device/route.ts",
+    "src/cli/commands/pages.ts",
+    "src/cli/commands/cloud-auth.ts",
+    "src/cli/commands/projects.ts",
+    "src/cloud-projects/client.ts",
+    "apps/console/src/server/console/pages.ts",
+    "src/pages/client.ts",
+    "src/cloud-auth/client.ts",
+    "src/artifacts/publish-client.ts",
+    ".github/workflows/standalone-e2e.yml",
+  ]) {
+    expect(rule.test(file), file).toBe(true);
+  }
+  for (const file of [
+    "apps/console/README.md.bak/x",
+    "apps/console/src/server/console/bases/rows.ts",
+    "apps/console/src/app/api/cli/projects/[projectRef]/bases/route.ts",
+    "apps/console/Dockerfile.selfhost.old",
+    "apps/console/package.json.orig",
+    "apps/console/scripts/other.ts",
+    "src/cli/commands/pages-extra.ts",
+    "src/cli/commands/sessions.ts",
+    "apps/console/src/server/console/pages-extra.ts",
+    "src/artifacts/store.ts",
+    "packages/ravi-os-sdk/index.ts",
+    "docs/standalone.md",
+  ]) {
+    expect(rule.test(file), file).toBe(false);
+  }
+});
+
+it("Quality Gate verdict: the standalone end-to-end run is required exactly when the change touches what it depends on", () => {
+  expect(gateVerdict(codeNeeds("false", {}, "true"))).toBe(true);
+  expect(gateVerdict(codeNeeds("false", {}, "false"))).toBe(true);
+  for (const outcome of ["skipped", "failure", "cancelled"]) {
+    expect(gateVerdict(codeNeeds("false", { "standalone-e2e": outcome }, "true")), outcome).toBe(false);
+  }
+  // Only "true" asks for it (a run with any doubt writes "true"); otherwise it must have been skipped, not passed.
+  expect(gateVerdict(codeNeeds("false", { "standalone-e2e": "success" }, "false"))).toBe(false);
+  expect(gateVerdict(codeNeeds("false", { "standalone-e2e": "skipped" }, "maybe"))).toBe(true);
 });
 
 // The fast path of a documentation-only pull request skips the test shards, so every test that READS one of the

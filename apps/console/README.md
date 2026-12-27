@@ -47,7 +47,7 @@ Modules that are not part of this distribution (they belong to the hosted servic
 
 What the standalone installation by IP does not set up, although the code may be here:
 
-- Pages served with one DNS name per site. The self-hosted Pages adapter (`workers/pages/selfhost`) is in this tree and the `pages` module is open, but no deployment with DNS has been validated.
+- Pages without a domain for its sites. With `--pages-domain`, the standalone installer runs the self-hosted Pages runtime (`workers/pages/selfhost`), its object storage and a capture browser; see `deploy/standalone/README.md#pages`. The browsers that open the sites need a DNS record (or hosts lines) for that domain.
 - Backups, upgrades and removal of an installation.
 
 ## Development

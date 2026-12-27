@@ -16,18 +16,15 @@ name: Standalone E2E
 # external interface, and the run proves it from inside the Console and the Pages containers. The runner itself keeps its
 # network (it reports to GitHub), so the CLI on the host is not network-isolated; it talks only to the address.
 
+# ci.yml calls it (and its Quality Gate waits for it) when a change touches what the install depends on; see the
+# `standalone` output of its `changes` job. It can also be started by hand.
 on:
-  pull_request:
-    paths:
-      - "apps/console/deploy/standalone/**"
-      - "apps/console/Dockerfile.selfhost"
-      - "apps/console/workers/pages/**"
-      - ".github/workflows/standalone-e2e.yml"
+  workflow_call:
   workflow_dispatch:
 
-concurrency:
-  group: standalone-e2e-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group here: when ci.yml calls this workflow, ci.yml's own group (split by event, so a manual run never
+# replaces the push run) is the one that applies, and a group keyed only by the ref would let a manual run cancel the
+# end-to-end run of a push and turn that commit's Quality Gate red.
 
 permissions:
   contents: read
@@ -137,7 +134,7 @@ jobs:
           test "$issuer" = "https://$ADDRESS:8443/realms/ravi"
           compose ps --format '{{.Service}} {{.State}} {{.Health}}' | tee /dev/stderr | awk '
             { services++; if ($2 != "running" || $3 == "unhealthy") bad = 1 }
-            END { exit (bad || services != 8) }'
+            END { exit (bad || services != 9) }'
 
       - name: pages-health
         run: |
@@ -158,6 +155,43 @@ jobs:
           compose exec -T console node -e "require('dns').promises.lookup('any-site.$PAGES_DOMAIN').then((a) => { console.log(a.address); process.exit(a.address === '172.30.231.10' ? 0 : 1); }, (e) => { console.error(e.code); process.exit(1); })"
           compose exec -T console node -e "require('dns').promises.lookup('example.com').then((a) => { console.error('resolved', a.address); process.exit(1); }, (e) => { console.log('example.com ->', e.code); process.exit(0); })"
 
+      - name: storage-isolation
+        run: |
+          set -euo pipefail
+          compose() { sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
+          # The store's master, volume and filer answer without credentials, so the store has a network of its own. A raw
+          # TCP connection, run in each container's own runtime, prints `reached` or `blocked <code>`.
+          tcp() {
+            local service="$1" runtime="$2" host="$3" port="$4"
+            compose exec -T "$service" "$runtime" -e "const s = require('net').connect($port, '$host'); s.setTimeout(5000); s.on('connect', () => { console.log('reached'); s.destroy(); }); s.on('timeout', () => { console.log('blocked timeout'); s.destroy(); }); s.on('error', (e) => console.log('blocked', e.code))"
+          }
+          # Positive control: the Pages runtime, which reads the store, reaches its S3 gateway and its filer.
+          for port in 8333 8888; do
+            out="$(tcp pages bun s3 "$port")"
+            echo "pages -> s3:$port: $out"
+            test "$out" = reached
+          done
+          # The capture browser has a network of its own: only the Pages runtime (positive control) and the proxy reach its
+          # port. Its browser server tells its path to anyone who reaches it (GET /json), so this is the boundary.
+          out="$(tcp pages bun capture 9223)"
+          echo "pages -> capture:9223: $out"
+          test "$out" = reached
+          for target in "console node" "scheduler node"; do
+            read -r service runtime <<<"$target"
+            out="$(tcp "$service" "$runtime" capture 9223)"
+            echo "$service -> capture:9223: $out"
+            case "$out" in "blocked "*) ;; *) echo "$service reaches the capture browser"; exit 1 ;; esac
+          done
+          # The Console and the capture browser do not reach the store at all (the name does not even resolve for them).
+          for target in "console node" "capture bun"; do
+            read -r service runtime <<<"$target"
+            for port in 8333 8888 9333; do
+              out="$(tcp "$service" "$runtime" s3 "$port")"
+              echo "$service -> s3:$port: $out"
+              case "$out" in "blocked "*) ;; *) echo "$service reaches the store on $port"; exit 1 ;; esac
+            done
+          done
+
       - name: no-egress
         run: |
           set -euo pipefail
@@ -168,7 +202,7 @@ jobs:
           # Console, bun in the Pages runtime) and prints `reached` or `blocked <code>`, or fails on its own.
           probe() {
             local service="$1" runtime
-            case "$service" in console) runtime=node ;; pages) runtime=bun ;; esac
+            case "$service" in console) runtime=node ;; pages | capture) runtime=bun ;; esac
             compose exec -T "$service" "$runtime" -e "const s = require('net').connect(443, '1.1.1.1'); s.setTimeout(8000); s.on('connect', () => { console.log('reached'); s.destroy(); }); s.on('timeout', () => { console.log('blocked timeout'); s.destroy(); }); s.on('error', (e) => console.log('blocked', e.code))"
           }
           # Positive control: before the rule both reach it, so a probe that cannot run is never read as isolation.
@@ -177,6 +211,10 @@ jobs:
             echo "$service before: $out"
             test "$out" = reached
           done
+          # The capture container is not on any network with a way out, even before the rule.
+          out="$(probe capture)"
+          echo "capture before: $out"
+          case "$out" in "blocked "*) ;; *) echo "capture reaches the internet"; exit 1 ;; esac
           iface="$(ip -4 route show default | awk '{ print $5; exit }')"
           test -n "$iface"
           sudo iptables -I DOCKER-USER -o "$iface" -j DROP
@@ -281,12 +319,31 @@ jobs:
           ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | tee "$RUNNER_TEMP/evidence/pages-read.json"
           grep -q "$PAGE_MARKER" "$RUNNER_TEMP/evidence/pages-read.json"
 
+      - name: pages-capture
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          site="${PAGE_HOST%%.*}"
+          # A thumbnail of the published page: the Console calls the site's internal capture endpoint, the Pages runtime
+          # hands it to the browser of the capture container (its own seccomp profile, no route out, no store), which opens
+          # the page through the proxy with the owner's session and returns the image. No CLI command does this yet, so the
+          # call goes through the CLI's own Console client, with the owner's stored login.
+          CONSOLE="https://$ADDRESS" SITE="$site" bun -e '
+            import { createAuthenticatedPagesContext } from "./src/pages/client.ts";
+            const context = await createAuthenticatedPagesContext({ console: process.env.CONSOLE });
+            const result = await context.client.requestJson("POST", "/api/cli/projects/standalone/pages/captures",
+              { siteRef: process.env.SITE, path: "/e2e", idempotencyKey: `e2e-${process.pid}` }, context.accessToken);
+            console.log(JSON.stringify(result));
+          ' | tee "$RUNNER_TEMP/evidence/pages-capture.json"
+          jq -e '(.capture.status == "ready") and ((.capture.images // []) | length >= 1)' "$RUNNER_TEMP/evidence/pages-capture.json"
+
       - name: Collect evidence
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/evidence/logs"
           docker ps -a >"$RUNNER_TEMP/evidence/docker-ps.txt" 2>&1 || true
-          for service in postgres keycloak console scheduler proxy pages s3 resolver; do
+          for service in postgres keycloak console scheduler proxy pages capture s3 resolver; do
             sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" logs --no-color --tail 400 "$service" 2>&1 \
               | tee "$RUNNER_TEMP/evidence/logs/$service.log" >/dev/null || true
           done
