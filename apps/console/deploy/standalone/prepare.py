@@ -5,8 +5,10 @@ What it writes under a NEW root (it never regenerates an existing one, so a
 secret is created exactly once):
 
   installation.json          manifest: address, origins, images, source revision
-  compose.json               Console + Postgres + Keycloak + scheduler + Caddy
+  compose.json               Console + Postgres + Keycloak + scheduler + Caddy (+ Pages, S3 and a resolver with --pages-domain)
   config/Caddyfile           Console on https://<address>/, IdP on https://<address>:8443/
+                             (with --pages-domain: sites on https://<site>.<pages-domain>/, storage on https://<address>:9443/)
+  config/Corefile            with --pages-domain: answers every <site>.<pages-domain> with the proxy, inside Docker only
   config/jobs.json           HTTP jobs of the open modules (read from modules/*/module.json)
   config/scheduler.mjs       the scheduler the `scheduler` service runs
   config/postgres-init.sh    roles and databases of a first, empty cluster
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import ipaddress
 import json
 import os
@@ -40,16 +43,32 @@ REALM = "ravi"
 IDP_PORT = 8443
 CLIENT_ID = "console"
 
+# Pages, when the installation is given a domain for it (--pages-domain). Sites live on <site>.<pages-domain>, one origin
+# each, behind the same proxy. The object storage the Console hands upload URLs for is reached at the address on its own
+# port, so the Ravi CLI on this machine and the Console both reach it with no DNS name; the Pages runtime reads it inside
+# the backend network.
+STORAGE_PORT = 9443
+PAGES_BUCKET = "pages"
+# The backend network has a fixed range so the proxy and the resolver have fixed addresses: Docker's own DNS cannot answer
+# a wildcard, so the Console (which calls a site for a capture) and the Pages runtime (whose browser opens one) ask a small
+# resolver that answers every <site>.<pages-domain> with the proxy and nothing else.
+BACKEND_SUBNET = "172.30.231.0/24"
+PROXY_IP = "172.30.231.10"
+RESOLVER_IP = "172.30.231.11"
+
 # Third-party images are pinned by digest. The Console image is the one this
 # repository builds (Dockerfile.selfhost); the installer receives it by name.
 IMAGES = {
     "postgres": "postgres:17.11-bookworm@sha256:858bb5e98eed02eb8cafbcdc007f9a65d1b613972028944a8ec2133ccaf80d27",
     "keycloak": "quay.io/keycloak/keycloak:26.8.1@sha256:79c623a22abacf3fe6c00a5fb30f5b7843d717b234033b80995891c06116d244",
     "proxy": "caddy:2.11.7-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f",
+    # Only with --pages-domain. The S3 image is the one the private pilot validated Pages against.
+    "s3": "chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d",
+    "resolver": "coredns/coredns:1.12.4@sha256:986f04c2e15e147d00bdd51e8c51bcef3644b13ff806be7d2ff1b261d6dfbae1",
 }
 
 # UIDs the images run as; the data directories are chowned to them when root.
-UIDS = {"postgres": 999, "keycloak": 1000, "console": 10000, "proxy": 10002, "scheduler": 10000}
+UIDS = {"postgres": 999, "keycloak": 1000, "console": 10000, "proxy": 10002, "scheduler": 10000, "pages": 10001, "s3": 10003, "resolver": 10004}
 
 PASSWORD_ALPHABET = string.ascii_letters + string.digits
 
@@ -83,6 +102,26 @@ def origins(address: str) -> dict[str, str]:
     console = f"https://{address}"
     idp = f"https://{address}:{IDP_PORT}"
     return {"console": console, "idp": idp, "issuer": f"{idp}/realms/{REALM}"}
+
+
+LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def pages_domain_name(value: str) -> str:
+    """The DNS suffix of the Pages sites. A name the operator controls, or a reserved private one (`pages.ravi.internal`).
+
+    The private CA of the installation may sign for this domain and its subdomains, and for nothing else that exists:
+    pick a name no one outside the organization can be tricked into trusting, never someone else's public domain.
+    """
+    domain = value.strip().lower().rstrip(".")
+    labels = domain.split(".")
+    if len(labels) < 2 or len(domain) > 200 or not all(LABEL.fullmatch(label) for label in labels):
+        raise PrepareError(f"--pages-domain must be a DNS name with at least two labels, got {value!r}")
+    if all(label.isdigit() for label in labels):
+        raise PrepareError("--pages-domain must be a DNS name, not an address")
+    if domain == NO_DNS_NAME or domain.endswith("." + NO_DNS_NAME):
+        raise PrepareError(f"--pages-domain cannot be under {NO_DNS_NAME}")
+    return domain
 
 
 def oss_jobs(source_root: Path) -> list[dict[str, str]]:
@@ -136,13 +175,22 @@ IDP_PATHS = f"/realms/{REALM} /realms/{REALM}/* /resources/* /js/* /robots.txt"
 RAW_UNSAFE = r"^[^?]*(?i:%2f|%5c|%2e|%25|\\|/\.\.?(?:/|$|\?))"
 
 
-def caddyfile(address: str) -> str:
+def caddyfile(address: str, pages_domain: str | None = None) -> str:
     """Console on 443 and the IdP on 8443, both with one certificate.
 
-    Browsers send no SNI for an IP address, so `default_sni` makes the choice explicit.
+    Browsers send no SNI for an IP address, so `default_sni` makes the choice explicit. With a Pages domain, every
+    <site>.<pages-domain> goes to the Pages runtime (each host is its own origin; the runtime and the Console decide what a
+    host may serve) and the object storage answers on the address at STORAGE_PORT.
     """
     tls = " tls /run/tls/server.crt /run/tls/server.key\n"
     forwarded = "   header_up X-Forwarded-Proto https\n"
+    pages = ""
+    if pages_domain:
+        pages = (
+            f"https://*.{pages_domain} {{\n{tls} reverse_proxy pages:8787 {{\n{forwarded} }}\n}}\n"
+            # The host the presigned URLs carry is the address and this port; SeaweedFS checks the signature against it.
+            f"https://{address}:{STORAGE_PORT} {{\n{tls} reverse_proxy s3:8333\n}}\n"
+        )
     return (
         "{\n admin off\n auto_https off\n default_sni " + address + "\n}\n"
         f"https://{address} {{\n{tls} reverse_proxy console:3000 {{\n{forwarded} }}\n}}\n"
@@ -154,6 +202,21 @@ def caddyfile(address: str) -> str:
         f" @idp path {IDP_PATHS}\n"
         f" handle @idp {{\n  reverse_proxy keycloak:8080 {{\n{forwarded}   header_up X-Forwarded-Port {IDP_PORT}\n  }}\n }}\n"
         " handle {\n  respond 404\n }\n}\n"
+        + pages
+    )
+
+
+def corefile(pages_domain: str) -> str:
+    """The resolver the Console and the Pages runtime ask: every name under the Pages domain is the proxy; anything else
+    is refused, so nothing in the backend network resolves a name outside it."""
+    return (
+        f"{pages_domain}:53 {{\n"
+        "  template IN A {\n"
+        f"    answer \"{{{{ .Name }}}} 60 IN A {PROXY_IP}\"\n"
+        "  }\n"
+        "  template IN AAAA {\n    rcode NOERROR\n  }\n"
+        "}\n"
+        ".:53 {\n  template ANY ANY {\n    rcode REFUSED\n  }\n}\n"
     )
 
 
@@ -197,7 +260,7 @@ def realm(address: str, owner: dict, client_secret: str, password: str) -> dict:
     }
 
 
-def compose(root: Path, address: str, console_image: str) -> dict:
+def compose(root: Path, address: str, console_image: str, pages_image: str | None = None) -> dict:
     """The Docker Compose project, as JSON (a subset of YAML, which `docker compose -f` reads)."""
 
     def mount(source: str, target: str, ro: bool = False) -> dict:
@@ -290,10 +353,51 @@ def compose(root: Path, address: str, console_image: str) -> dict:
             depends_on={"console": {"condition": "service_healthy"}},
         ),
     }
+    networks: dict = {"backend": {"internal": True}, "front": {}, "egress": {}}
+    if pages_image:
+        # Fixed addresses for the proxy and the resolver; see BACKEND_SUBNET.
+        networks["backend"]["ipam"] = {"config": [{"subnet": BACKEND_SUBNET}]}
+        services["proxy"]["networks"] = {"backend": {"ipv4_address": PROXY_IP}, "front": {}}
+        services["proxy"]["ports"].append({"target": STORAGE_PORT, "published": str(STORAGE_PORT), "protocol": "tcp", "mode": "host"})
+        services["proxy"]["depends_on"] = {"console": {"condition": "service_healthy"}, "pages": {"condition": "service_started"}, "s3": {"condition": "service_started"}}
+        resolver_dns = [RESOLVER_IP]
+        services["console"]["dns"] = resolver_dns
+        services["resolver"] = service(
+            "resolver", IMAGES["resolver"],
+            command=["-conf", "/etc/coredns/Corefile", "-dns.port", "53"],
+            cap_add=["NET_BIND_SERVICE"],
+            networks={"backend": {"ipv4_address": RESOLVER_IP}},
+            volumes=[mount("config/Corefile", "/etc/coredns/Corefile", True)],
+            mem_limit="64m",
+        )
+        services["console"]["depends_on"]["resolver"] = {"condition": "service_started"}
+        services["s3"] = service(
+            "s3", IMAGES["s3"],
+            command=["mini", "-dir=/data", "-ip=s3", "-ip.bind=0.0.0.0"],
+            env_file=[str(root / "secrets/s3.env")],
+            volumes=[mount("data/s3", "/data")],
+            mem_limit="512m",
+        )
+        services["pages"] = service(
+            "pages", pages_image,
+            init=True,
+            # The Console is reached at the address, like the IdP; the storage inside the backend network.
+            networks=["backend", "egress"],
+            dns=resolver_dns,
+            env_file=[str(root / "secrets/pages.env")],
+            volumes=[ca, mount("data/pages", "/var/lib/ravi-pages")],
+            # The capture browser runs sandboxed; this profile allows the namespaces its sandbox needs, nothing more.
+            security_opt=["no-new-privileges:true", "seccomp=" + str(root / "config/chromium-seccomp.json")],
+            tmpfs=["/tmp:uid=10001,gid=10001,mode=1777"],
+            shm_size="256m",
+            pids_limit=512,
+            mem_limit="1536m",
+            depends_on={"s3": {"condition": "service_started"}, "resolver": {"condition": "service_started"}},
+        )
     return {
         "name": PROJECT,
         "services": services,
-        "networks": {"backend": {"internal": True}, "front": {}, "egress": {}},
+        "networks": networks,
     }
 
 
@@ -301,7 +405,7 @@ def compose(root: Path, address: str, console_image: str) -> dict:
 NO_DNS_NAME = "ravi-standalone.invalid"
 
 
-def tls(root: Path, address: str, run=None) -> None:
+def tls(root: Path, address: str, run=None, pages_domain: str | None = None) -> None:
     """A private CA and one server certificate whose only name is the address.
 
     The CA is trusted by this machine and, when the operator follows the README, by a browser on another one, and its key
@@ -314,11 +418,14 @@ def tls(root: Path, address: str, run=None) -> None:
     that is reached by a literal IP. A test keeps the IP constraint out, and the end-to-end `ravi login` is the real check.
 
     The server certificate has no CN: OpenSSL checks a CN that looks like a host name against the DNS constraint.
+
+    With a Pages domain the constraint also permits that domain (and so its subdomains), and the server certificate adds
+    `*.<pages-domain>`: still no DNS name outside the domain the operator gave.
     """
     run = run or (lambda args: subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
     directory = root / "secrets/tls"
-    san = f"subjectAltName=IP:{address}"
-    constraints = f"nameConstraints=critical,permitted;DNS:{NO_DNS_NAME}"
+    san = f"subjectAltName=IP:{address}" + (f",DNS:*.{pages_domain}" if pages_domain else "")
+    constraints = f"nameConstraints=critical,permitted;DNS:{NO_DNS_NAME}" + (f",permitted;DNS:{pages_domain}" if pages_domain else "")
     (directory / "openssl.cnf").write_text(f"[leaf]\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n{san}\n")
     run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
          "-keyout", str(directory / "ca.key"), "-out", str(directory / "ca.crt"), "-days", "3650", "-sha256",
@@ -336,6 +443,16 @@ def tls(root: Path, address: str, run=None) -> None:
         os.chown(directory / "server.key", UIDS["proxy"], UIDS["proxy"])
 
 
+def spki_pin(certificate: Path, run=None) -> str:
+    """Base64 SHA-256 of the certificate's public key (SubjectPublicKeyInfo), the pin the capture browser checks."""
+    if run is not None:
+        # Tests replace OpenSSL; they get a fixed, well-formed pin.
+        return base64.b64encode(b"\0" * 32).decode()
+    der = subprocess.run(["openssl", "x509", "-in", str(certificate), "-noout", "-pubkey"], check=True, capture_output=True).stdout
+    key = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "der"], input=der, check=True, capture_output=True).stdout
+    return base64.b64encode(hashlib.sha256(key).digest()).decode()
+
+
 def source_revision(source_root: Path) -> str:
     """The commit of the source the image was built from; `unknown` for an archive without .git."""
     marker = source_root / "SOURCE_REVISION"
@@ -349,7 +466,8 @@ def source_revision(source_root: Path) -> str:
         return "unknown"
 
 
-def prepare(root: Path, address: str, source_root: Path, console_image: str, owner_email: str, org_name: str, tls_run=None) -> dict:
+def prepare(root: Path, address: str, source_root: Path, console_image: str, owner_email: str, org_name: str, tls_run=None,
+            pages_domain: str | None = None, pages_image: str | None = None) -> dict:
     if not root.is_absolute() or root.exists() or root.is_symlink():
         raise PrepareError("A new absolute directory is required; an existing installation is never regenerated")
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", owner_email):
@@ -358,12 +476,21 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
         raise PrepareError("A console image reference is required")
     urls = origins(address)
     jobs = oss_jobs(source_root)
+    if pages_domain or pages_image:
+        if not (pages_domain and pages_image):
+            raise PrepareError("Pages needs both --pages-domain and --pages-image")
+        if any(c.isspace() for c in pages_image):
+            raise PrepareError("The Pages image reference is not valid")
+        pages_domain = pages_domain_name(pages_domain)
 
     os.umask(0o077)
     root.mkdir(parents=True, mode=0o700)
     for directory in ["secrets/tls", "config", "logs"]:
         (root / directory).mkdir(parents=True, mode=0o700)
-    for name, uid in [("postgres", UIDS["postgres"]), ("keycloak", UIDS["keycloak"])]:
+    data_dirs = [("postgres", UIDS["postgres"]), ("keycloak", UIDS["keycloak"])]
+    if pages_domain:
+        data_dirs += [("s3", UIDS["s3"]), ("pages", UIDS["pages"])]
+    for name, uid in data_dirs:
         path = root / "data" / name
         path.mkdir(parents=True, mode=0o700)
         if os.geteuid() == 0:
@@ -387,6 +514,20 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
     client_secret = token()
     cron_secret = token()
     database_url = f"postgres://console:{db['console']}@postgres:5432/console"
+    pages_console_env: dict[str, str] = {}
+    if pages_domain:
+        storage_key, storage_secret, control = secrets.token_hex(16), token(), token()
+        storage = {
+            "RAVI_PAGES_R2_BUCKET": PAGES_BUCKET, "RAVI_PAGES_R2_ACCESS_KEY_ID": storage_key,
+            "RAVI_PAGES_R2_SECRET_ACCESS_KEY": storage_secret, "RAVI_PAGES_R2_REGION": "us-east-1",
+        }
+        pages_console_env = {
+            # The upload URLs the Console signs carry this host, so the CLI that publishes reaches it by the address.
+            "RAVI_PAGES_R2_ENDPOINT": f"https://{address}:{STORAGE_PORT}", **storage,
+            "RAVI_PAGES_HOSTED_DOMAIN": pages_domain, "RAVI_PAGES_CONTROL_TOKEN": control,
+            "RAVI_PAGES_AUTH_SESSION_SECRET": token(), "RAVI_PAGES_CAPTURE_PROVIDER": "playwright",
+        }
+        env("s3", {"AWS_ACCESS_KEY_ID": storage_key, "AWS_SECRET_ACCESS_KEY": storage_secret, "S3_BUCKET": PAGES_BUCKET})
 
     put("secrets/owner-password", password + "\n", 0o600)
     put("secrets/bootstrap.json", json.dumps({
@@ -419,16 +560,32 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
         "WORKFLOW_POSTGRES_WORKER_CONCURRENCY": "2", "WORKFLOW_POSTGRES_MAX_POOL_SIZE": "5",
         "RAVI_PAGES_AI_ENABLED": "0",
         "NODE_EXTRA_CA_CERTS": "/run/tls/ca.crt",
+        **pages_console_env,
     })
     env("scheduler", {"CRON_SECRET": cron_secret, "CONSOLE_INTERNAL_URL": "http://console:3000", "JOBS_FILE": "/opt/standalone/jobs.json"})
 
-    put("config/Caddyfile", caddyfile(address), 0o444)
+    put("config/Caddyfile", caddyfile(address, pages_domain), 0o444)
     put("config/jobs.json", json.dumps(jobs, indent=2) + "\n", 0o444)
     for name in ["scheduler.mjs", "postgres-init.sh"]:
         shutil.copyfile(HERE / name, root / "config" / name)
         (root / "config" / name).chmod(0o444)
-    tls(root, address, tls_run)
-    put("compose.json", json.dumps(compose(root, address, console_image), indent=2))
+    tls(root, address, tls_run, pages_domain)
+    if pages_domain:
+        put("config/Corefile", corefile(pages_domain), 0o444)
+        shutil.copyfile(HERE / "chromium-seccomp.json", root / "config/chromium-seccomp.json")
+        (root / "config/chromium-seccomp.json").chmod(0o444)
+        env("pages", {
+            "PORT": "8787", "RAVI_PAGES_BIND": "0.0.0.0", "RAVI_PAGES_TRUST_PROXY": "1",
+            "RAVI_PAGES_STATE_DIR": "/var/lib/ravi-pages", "RAVI_CONSOLE_API_URL": urls["console"],
+            "RAVI_PAGES_HOSTED_DOMAIN": pages_domain, "RAVI_PAGES_CONTROL_TOKEN": pages_console_env["RAVI_PAGES_CONTROL_TOKEN"],
+            "RAVI_PAGES_AI_ENABLED": "0", "NODE_EXTRA_CA_CERTS": "/run/tls/ca.crt",
+            # Reads stay inside the backend network; only the Console's signed upload URLs use the public host.
+            "RAVI_PAGES_R2_ENDPOINT": "http://s3:8333",
+            **{key: value for key, value in pages_console_env.items() if key.startswith("RAVI_PAGES_R2_") and key != "RAVI_PAGES_R2_ENDPOINT"},
+            # The capture browser trusts this installation's server certificate by its exact key, not the whole CA.
+            "RAVI_PAGES_BROWSER_TLS_SPKI": spki_pin(root / "secrets/tls/server.crt", tls_run),
+        })
+    put("compose.json", json.dumps(compose(root, address, console_image, pages_image if pages_domain else None), indent=2))
 
     manifest = {
         "project": PROJECT,
@@ -442,6 +599,8 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
         "sourceRevision": source_revision(source_root),
         "jobs": [job["id"] for job in jobs],
     }
+    if pages_domain:
+        manifest["pages"] = {"domain": pages_domain, "image": pages_image, "storage": f"https://{address}:{STORAGE_PORT}"}
     put("installation.json", json.dumps(manifest, indent=2) + "\n", 0o644)
     return {"root": str(root), **manifest, "ownerPasswordFile": str(root / "secrets/owner-password")}
 
@@ -454,9 +613,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--console-image", required=True)
     parser.add_argument("--owner-email", default="owner@ravi.local")
     parser.add_argument("--org-name", default="Ravi Standalone")
+    parser.add_argument("--pages-domain", default=None)
+    parser.add_argument("--pages-image", default=None)
     args = parser.parse_args(argv)
     try:
-        result = prepare(args.root, args.address, args.source_root.resolve(), args.console_image, args.owner_email, args.org_name)
+        result = prepare(args.root, args.address, args.source_root.resolve(), args.console_image, args.owner_email, args.org_name,
+                         pages_domain=args.pages_domain, pages_image=args.pages_image)
     except PrepareError as error:
         print(f"prepare: {error}", file=sys.stderr)
         return 2

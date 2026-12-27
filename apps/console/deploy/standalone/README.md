@@ -22,8 +22,11 @@ stays as it is.
 | Ravi CLI | the invoking user's `~/.bun/bin` | `ravi.bot@next`, trusts the private CA |
 | Ravi daemon | the invoking user's PM2: `nats` and `ravi` | NATS with JetStream on `127.0.0.1:4222` only; comes back after a reboot |
 
-Not here yet: Pages (it needs one DNS name per site), Ravi Messages, the Cloudflare Workers, Omni and the channels
-that need it (WhatsApp), backups, upgrades and removal. See [Limits](#limits).
+With `--pages-domain` it also runs **Pages** (see [Pages](#pages)): the Pages runtime, an S3-compatible store and a
+small resolver. Pages is the only piece that needs DNS: one name per site, under the domain you give.
+
+Not here yet: Ravi Messages, the Cloudflare Workers, Omni and the channels that need it (WhatsApp), backups, upgrades
+and removal. See [Limits](#limits).
 
 ## Requirements
 
@@ -123,6 +126,39 @@ ravi daemon restart -m "main uses claude"
 ravi sessions send main "hi" -a main -w
 ```
 
+## Pages
+
+Pages is optional. Give the installer a domain and the Pages image:
+
+```
+docker build -f workers/pages/Dockerfile -t ravi-pages:release .      # on the build machine, from apps/console
+docker save ravi-pages:release | gzip > pages.tar.gz
+sudo ravi-standalone/deploy/standalone/install.sh --image-tar console.tar.gz --address <ip> \
+  --pages-domain pages.ravi.internal --pages-image-tar pages.tar.gz
+```
+
+What it adds:
+
+| Piece | Where | Notes |
+|---|---|---|
+| Pages runtime | `https://<site>.<pages-domain>/` | `workers/pages/selfhost`; each site is its own origin, the Console decides what it may serve |
+| Object storage (SeaweedFS) | `https://<address>:9443/` | holds the published files; the Console signs upload URLs for this host, so the Ravi CLI publishes with no DNS |
+| Resolver (CoreDNS) | internal | answers every `<site>.<pages-domain>` with the proxy, for the Console (captures) and the Pages runtime |
+
+The domain:
+
+- **Browsers must resolve each site to the address.** Add a wildcard record `*.<pages-domain>` in the DNS the people who
+  open the pages use, or one hosts line per site. Nothing on this machine needs it.
+- **Pick a name you control, or a private one** (`pages.ravi.internal`, `.internal` is reserved for private use). The
+  installation's CA is then also allowed to sign for that domain and its subdomains, and still for nothing else: a stolen
+  CA key cannot sign for any other site.
+- The server certificate carries `*.<pages-domain>` next to the address. The capture browser of the Pages runtime trusts
+  that certificate by its exact key (`RAVI_PAGES_BROWSER_TLS_SPKI`), not the whole CA.
+
+The choice is made once: a run that resumes keeps the domain the files were generated with, and a different one is refused.
+Port 9443 joins 443 and 8443 as a port only the people who administer the machine should reach; the store answers only
+signed requests and the bucket is never public.
+
 ## Why the address is made local
 
 The browser, the Console container and the Ravi CLI of the same machine must all use one URL, because OIDC
@@ -137,9 +173,9 @@ the host. The end-to-end workflow runs with `203.0.113.10` (TEST-NET-3) to exerc
 installation.json   what was installed (address, origins, image, source revision, jobs)
 installed.json      written last; its presence is "this host is installed"
 compose.json        the Docker Compose project `ravi-standalone`
-config/             Caddyfile, jobs.json, scheduler.mjs, postgres-init.sh
+config/             Caddyfile, jobs.json, scheduler.mjs, postgres-init.sh (+ Corefile, chromium-seccomp.json with Pages)
 secrets/            env files, realm.json, bootstrap.json, owner-password (and owner-password.shown, once printed), tls/ (0700, root)
-data/               postgres, keycloak
+data/               postgres, keycloak (+ s3, pages with Pages)
 logs/               one log per installer step
 ```
 
@@ -174,8 +210,10 @@ node --test deploy/standalone/scheduler.check.mjs
 shellcheck -x deploy/standalone/install.sh
 ```
 
-No workflow of this repository runs these yet, nor the installer on a clean runner or the browser flows in
-`e2e/flows.mjs`: run them by hand before a release.
+`.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner: it builds both images,
+installs at a TEST-NET address, cuts the containers off from the internet, signs in through the browser flows of
+`e2e/flows.mjs`, links the CLI of the checkout, publishes a private page and reads it back. It installs with `--skip-ravi`,
+so the daemon bring-up is not part of that run.
 
 ## Limits
 
