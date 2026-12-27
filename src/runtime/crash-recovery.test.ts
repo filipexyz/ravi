@@ -350,8 +350,8 @@ describe("RuntimeCrashRecoveryCoordinator", () => {
   it("still fails closed when the default boot lease has elapsed", () => {
     const { coordinator, store, setNow } = createHarness({ leaseMs: DEFAULT_CRASH_RECOVERY_LEASE_MS });
 
-    coordinator.start();
-    setNow(DEFAULT_CRASH_RECOVERY_LEASE_MS + 1);
+    const boot = coordinator.start();
+    setNow(boot.startedAt + DEFAULT_CRASH_RECOVERY_LEASE_MS);
 
     expect(() => coordinator.heartbeatNow()).toThrow("Crash recovery boot lease expired before heartbeat");
     expect(coordinator.acceptingDeliveries).toBe(false);

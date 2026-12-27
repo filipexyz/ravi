@@ -446,6 +446,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Context keys stored only as hashes: issuance, lookup, hash-as-key refusal, migration.
     "src/runtime/context-key-hash.test.ts",
     "src/runtime/crash-recovery-store.test.ts",
+    // Crash recovery coordinator: default lease length, heartbeat renewal and fail-closed expiry.
+    "src/runtime/crash-recovery.test.ts",
     "src/runtime/observation-plane.test.ts",
     "src/runtime/runtime-request-context.test.ts",
     // Golden of the authority a direct human turn is issued, byte for byte.
