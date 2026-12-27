@@ -149,17 +149,21 @@ const gateVerdict = (needs: Record<string, { result: string; outputs?: object }>
   const run = spawnSync("jq", ["-e", program], { input: JSON.stringify(needs) });
   return run.status === 0;
 };
-const codeNeeds = (docs: string | undefined, over: Record<string, string> = {}) => {
+const codeNeeds = (docs: string | undefined, over: Record<string, string> = {}, standalone = "false") => {
   const result = (id: string, base: string) => ({ result: over[id] ?? base });
   const docsSide = docs === "true";
   return {
-    changes: { result: over.changes ?? "success", outputs: docs === undefined ? {} : { "docs-only": docs } },
+    changes: {
+      result: over.changes ?? "success",
+      outputs: docs === undefined ? { standalone } : { "docs-only": docs, standalone },
+    },
     "fast-checks": result("fast-checks", "success"),
     tests: result("tests", docsSide ? "skipped" : "success"),
     swift: result("swift", docsSide ? "skipped" : "success"),
     "whatsapp-native-loop": result("whatsapp-native-loop", docsSide ? "skipped" : "success"),
     console: result("console", docsSide ? "skipped" : "success"),
     "docs-tests": result("docs-tests", docsSide ? "success" : "skipped"),
+    "standalone-e2e": result("standalone-e2e", standalone === "true" ? "success" : "skipped"),
   };
 };
 
@@ -186,6 +190,17 @@ it("Quality Gate verdict: a code pull request needs every test job; a documentat
   expect(gateVerdict(codeNeeds("true", { console: "success" }))).toBe(false);
   // The code side never passes with `docs-tests` as the only job that ran.
   expect(gateVerdict(codeNeeds("false", { "docs-tests": "success" }))).toBe(false);
+});
+
+it("Quality Gate verdict: the standalone end-to-end run is required exactly when the change touches what it depends on", () => {
+  expect(gateVerdict(codeNeeds("false", {}, "true"))).toBe(true);
+  expect(gateVerdict(codeNeeds("false", {}, "false"))).toBe(true);
+  for (const outcome of ["skipped", "failure", "cancelled"]) {
+    expect(gateVerdict(codeNeeds("false", { "standalone-e2e": outcome }, "true")), outcome).toBe(false);
+  }
+  // Only "true" asks for it (a run with any doubt writes "true"); otherwise it must have been skipped, not passed.
+  expect(gateVerdict(codeNeeds("false", { "standalone-e2e": "success" }, "false"))).toBe(false);
+  expect(gateVerdict(codeNeeds("false", { "standalone-e2e": "skipped" }, "maybe"))).toBe(true);
 });
 
 // The fast path of a documentation-only pull request skips the test shards, so every test that READS one of the

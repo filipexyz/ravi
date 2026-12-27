@@ -4,8 +4,10 @@ import type { BrowserRunLike } from "../src/index";
 /** Bounded, same-origin capture, isolated from public browser/SSR work. */
 export class CaptureBrowser implements BrowserRunLike {
   private busy = false;
-  constructor(private readonly config: { executablePath?: string; tlsSpki?: string; hostResolverRules?: string } = {}) {
+  constructor(private readonly config: { executablePath?: string; tlsSpki?: string; hostResolverRules?: string; wsEndpoint?: string } = {}) {
     if (config.tlsSpki && !config.tlsSpki.split(",").every((pin) => /^[A-Za-z0-9+/]{43}=$/.test(pin))) throw new Error("pages_capture_tls_pin_invalid");
+    // A remote capture browser (capture-server.ts) is reached by a plain WebSocket inside a private network only.
+    if (config.wsEndpoint !== undefined && !isCaptureEndpoint(config.wsEndpoint)) throw new Error("pages_capture_ws_endpoint_invalid");
   }
   async quickAction(_action: "screenshot", raw: Record<string, unknown>): Promise<Response> {
     if (this.busy) return new Response(null, { status: 429 });
@@ -18,16 +20,20 @@ export class CaptureBrowser implements BrowserRunLike {
       const timeout = Math.min(30_000, Math.max(1000, Number(raw.actionTimeout) || 15_000));
       const screenshot = raw.screenshotOptions as { quality?: number };
       const cookies = raw.cookies as Array<{ name: string; value: string; domain: string; path: string; httpOnly: boolean; secure: boolean; sameSite: "Lax" }>;
-      browser = await chromium.launch({
-        headless: true,
-        executablePath: this.config.executablePath,
-        chromiumSandbox: true,
-        args: [
-          ...(this.config.tlsSpki ? [`--ignore-certificate-errors-spki-list=${this.config.tlsSpki}`] : []),
-          ...(this.config.hostResolverRules ? [`--host-resolver-rules=${this.config.hostResolverRules}`] : []),
-        ],
-        timeout,
-      });
+      // Remote: the browser runs in the capture container, which has the sandbox's seccomp profile and nothing else; its
+      // TLS pin is set where it was launched. Closing a connected browser only disconnects and drops its contexts.
+      browser = this.config.wsEndpoint
+        ? await chromium.connect(this.config.wsEndpoint, { timeout })
+        : await chromium.launch({
+          headless: true,
+          executablePath: this.config.executablePath,
+          chromiumSandbox: true,
+          args: [
+            ...(this.config.tlsSpki ? [`--ignore-certificate-errors-spki-list=${this.config.tlsSpki}`] : []),
+            ...(this.config.hostResolverRules ? [`--host-resolver-rules=${this.config.hostResolverRules}`] : []),
+          ],
+          timeout,
+        });
       const context = await browser.newContext({
         viewport: { width: viewport.width, height: viewport.height },
         deviceScaleFactor: viewport.deviceScaleFactor ?? 1,
@@ -55,4 +61,11 @@ export class CaptureBrowser implements BrowserRunLike {
       return new Response(new Uint8Array(bytes), { headers: { "content-type": "image/jpeg" } });
     } finally { await browser?.close().catch(() => undefined); this.busy = false; }
   }
+}
+
+/** `ws://<host>:<port>/<secret path>`: no credentials, no query, a path of the shape capture-server.ts requires. */
+export function isCaptureEndpoint(value: string): boolean {
+  let url: URL;
+  try { url = new URL(value); } catch { return false; }
+  return url.protocol === "ws:" && !url.username && !url.password && !url.search && !url.hash && /^\/[A-Za-z0-9_-]{32,128}$/.test(url.pathname);
 }

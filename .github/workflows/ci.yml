@@ -49,6 +49,7 @@ jobs:
       launcher: ${{ steps.paths.outputs.launcher }}
       preload: ${{ steps.paths.outputs.preload }}
       docs-only: ${{ steps.paths.outputs.docs-only }}
+      standalone: ${{ steps.paths.outputs.standalone }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -59,7 +60,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          all() { { echo "sdk-node18=true"; echo "launcher=true"; echo "preload=true"; echo "docs-only=false"; } >> "$GITHUB_OUTPUT"; }
+          all() { { echo "sdk-node18=true"; echo "launcher=true"; echo "preload=true"; echo "docs-only=false"; echo "standalone=true"; } >> "$GITHUB_OUTPUT"; }
           if [ "$EVENT" != "pull_request" ]; then all; exit 0; fi
           # The merge commit of a pull request has the base as first parent: the diff is the pull request's own.
           # `--no-renames`: a file moved INTO a documentation path is a deletion of code plus an addition, and both paths count.
@@ -68,6 +69,9 @@ jobs:
           common='^(\.github/workflows/ci\.yml|package\.json|bun\.lock|tsconfig[^/]*\.json)$'
           match() { if echo "$files" | grep -Eq "$1|$common"; then echo true; else echo false; fi; }
           launcher='^(src/daemon-stdin|src/cli/(operator-runtime|env-file)|src/utils/(account-home|paths)|src/managed-runtime|src/pm2|src/runtime-process-identity|src/db/state-boundary|src/threads/schema-fence|src/test/(retained-|isolated-pm2)|scripts/(supervise-tests|check-test-supervisor)\.py|scripts/test-(retained-preload|direct-interrupted-retention))'
+          # What the standalone install with Pages depends on: the installer, the Pages runtime, the Console image and its
+          # bootstrap, and the CLI path the end-to-end run drives (login, pages ship and read, the Console client).
+          standalone='^(apps/console/deploy/standalone/|apps/console/workers/pages/|apps/console/Dockerfile\.selfhost$|apps/console/scripts/bootstrap-single-tenant\.ts$|src/cli/commands/pages\.ts$|src/pages/|src/cloud-auth/|src/artifacts/publish-client\.ts$|\.github/workflows/standalone-e2e\.yml$)'
           preload='^(src/daemon-stdin|src/cli/(operator-runtime|env-file)|src/utils/(account-home|paths)|src/managed-runtime|src/pm2|src/runtime-process-identity|src/db/state-boundary|src/threads/schema-fence|src/test/|scripts/test-(retained-preload|direct-interrupted-retention))'
           # Documentation only: EVERY changed file is a markdown file in one of these places, and nothing else. A single
           # file outside the list (code, JSON, a workflow, the lockfile, a script, a fixture) runs every job as before.
@@ -87,6 +91,7 @@ jobs:
             echo "launcher=$(match "$launcher")"
             echo "preload=$(match "$preload")"
             echo "docs-only=$docs_only"
+            echo "standalone=$(match "$standalone")"
           } >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
@@ -463,12 +468,20 @@ jobs:
           DATABASE_URL: postgres://ravi_console@localhost:55432/ravi_console
         run: bun --no-env-file scripts/test-console-db.ts
 
+  # The standalone install with Pages, end to end on a clean runner (.github/workflows/standalone-e2e.yml): only when a
+  # change touches what it depends on (`standalone` above), and then the Quality Gate requires it.
+  standalone-e2e:
+    name: Standalone E2E
+    needs: changes
+    if: needs.changes.outputs.standalone == 'true'
+    uses: ./.github/workflows/standalone-e2e.yml
+
   quality-gate:
     name: Quality Gate
     # Always run: a skipped gate counts as passing for a required check, so the
     # gate must run and fail by itself when any dependency did not succeed.
     if: always()
-    needs: [changes, fast-checks, tests, swift, whatsapp-native-loop, console, docs-tests]
+    needs: [changes, fast-checks, tests, swift, whatsapp-native-loop, console, docs-tests, standalone-e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
@@ -480,11 +493,13 @@ jobs:
         # (`docs-only == "true"`, decided from the list of changed files) needs `docs-tests` and skips `tests`,
         # `swift`, `whatsapp-native-loop` and `console`; every other run (and any doubt: `docs-only` empty or not
         # "true") needs all four of those to succeed and skips `docs-tests`. A skipped job on the wrong side fails the gate.
+        # Apart from that, `standalone-e2e` must succeed when `standalone == "true"` and be skipped otherwise.
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "$NEEDS" | jq -e '
             (.changes.outputs["docs-only"] // "") as $docs
-            | length == 7
+            | (.changes.outputs.standalone // "") as $standalone
+            | length == 8
             and .changes.result == "success"
             and .["fast-checks"].result == "success"
             and (if $docs == "true"
@@ -496,6 +511,10 @@ jobs:
                       and .tests.result == "success" and .swift.result == "success"
                       and .["whatsapp-native-loop"].result == "success"
                       and .console.result == "success"
+                 end)
+            and (if $standalone == "true"
+                 then .["standalone-e2e"].result == "success"
+                 else .["standalone-e2e"].result == "skipped"
                  end)' > /dev/null
 
   managed-runtime-launcher:

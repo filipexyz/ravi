@@ -18,7 +18,7 @@ stays as it is.
 | Identity provider (Keycloak) | `https://<address>:8443/` | realm `ravi`; the owner's password is temporary |
 | Postgres | internal | databases `console`, `workflow`, `keycloak` |
 | Scheduler | internal | calls the HTTP jobs of the open modules every minute they are due |
-| Caddy | ports 443 and 8443 | one certificate from a private CA; the address is its only name |
+| Caddy | ports 443 and 8443 (and 9443 with Pages) | one certificate from a private CA; the address is its only name (with Pages, also `*.<pages-domain>`) |
 | Ravi CLI | the invoking user's `~/.bun/bin` | `ravi.bot@next`, trusts the private CA |
 | Ravi daemon | the invoking user's PM2: `nats` and `ravi` | NATS with JetStream on `127.0.0.1:4222` only; comes back after a reboot |
 
@@ -33,7 +33,9 @@ and removal. See [Limits](#limits).
 - Linux amd64 with `systemd` (tested on Ubuntu 24.04), 2 vCPU, 8 GiB of RAM, 20 GiB of disk. Root.
 - Outbound internet during the install (Docker, the third-party images, `bun`, `ravi.bot`, `pm2`, one `nats-server`
   release from GitHub, and Node.js 18 or newer from the distribution when the machine has none).
-- Ports 443 and 8443 open to whoever administers it, and only to them.
+- Ports 443 and 8443 (and 9443 with Pages) open to whoever administers it, and only to them.
+- With Pages, the Docker range `172.30.231.0/24` free on the host: the backend network takes it, so the proxy and the resolver
+  have fixed addresses. A host already using it makes `compose up` fail on every run; there is no override yet.
 - The Console image, built from this repository by `Dockerfile.selfhost`. It is private, so it travels as an archive.
 
 ## Install
@@ -143,7 +145,8 @@ What it adds:
 |---|---|---|
 | Pages runtime | `https://<site>.<pages-domain>/` | `workers/pages/selfhost`; each site is its own origin, the Console decides what it may serve |
 | Object storage (SeaweedFS) | `https://<address>:9443/` | holds the published files; the Console signs upload URLs for this host, so the Ravi CLI publishes with no DNS |
-| Resolver (CoreDNS) | internal | answers every `<site>.<pages-domain>` with the proxy, for the Console (captures) and the Pages runtime |
+| Capture browser | internal | Chromium for page thumbnails, in a container of its own (see below) |
+| Resolver (CoreDNS) | internal | answers every `<site>.<pages-domain>` with the proxy, for the Console, the Pages runtime and the capture browser |
 
 The domain:
 
@@ -152,15 +155,31 @@ The domain:
 - **Pick a name you control, or a private one** (`pages.ravi.internal`, `.internal` is reserved for private use). The
   installation's CA is then also allowed to sign for that domain and its subdomains, and still for no other DNS name: a
   stolen CA key cannot sign for a site with any other name (it can still sign for a literal IP address, see Limits).
-- The server certificate carries `*.<pages-domain>` next to the address. The capture browser of the Pages runtime trusts
-  that certificate by its exact key (`RAVI_PAGES_BROWSER_TLS_SPKI`), not the whole CA.
+- **Never a public suffix.** On a public TLD the domain needs at least three labels (`pages.example.com`, not
+  `example.com`), a known shared suffix (`com.br`, `co.uk`, `github.io`, ...) is refused as the domain and one label below
+  it, and two labels pass only under a private TLD (`.internal`, `.test`, `.lan`, `.localhost`, `home.arpa`). This is a
+  short list, not the full Public Suffix List. The domain is at most 190 characters, the Console's limit. The installer
+  checks it before it changes anything on the host.
+- The server certificate carries `*.<pages-domain>` next to the address. The capture browser trusts that certificate by
+  its exact key (`RAVI_PAGES_BROWSER_TLS_SPKI`), not the whole CA.
+
+How the pieces are separated:
+
+- **The capture browser has a container of its own.** Chromium's sandbox needs user and network namespaces, and the seccomp
+  profile that allows them (`chromium-seccomp.json`: `clone`, `unshare`, `setns`, `chroot`, ...) applies to every process
+  of a container. So only the `capture` container gets it: it runs a Playwright browser server
+  (`workers/pages/selfhost/capture-server.ts`), on the backend network only, with no route out, no storage credentials and
+  no access to the store. The Pages runtime connects to it by a secret path and keeps Docker's default profile.
+- **The store has a network of its own.** SeaweedFS runs its master, volume and filer without authentication next to the S3
+  gateway, so the store is on an internal `storage` network that only the proxy (which routes the S3 port alone) and the
+  Pages runtime join. The Console reaches it like any client, through `https://<address>:9443`.
 
 The Ravi CLI treats any host outside `ravi.page` as a custom Pages domain: `ravi pages read <url>` needs `--custom-domain`
 for these sites.
 
 The choice is made once: a run that resumes keeps the domain the files were generated with, and a different one is refused.
 Port 9443 joins 443 and 8443 as a port only the people who administer the machine should reach; the store answers only
-signed requests and the bucket is never public.
+signed requests and the bucket is never public (the installer checks that an unsigned request for the bucket is refused).
 
 ## Why the address is made local
 
@@ -226,14 +245,15 @@ These are facts about today, not promises.
   `NEXT_PUBLIC_CONSOLE_URL`, still read) into the environment of the Console container, so the same image archive can be
   installed at any address. The image is the open one (`Dockerfile.selfhost` builds the open distribution by default).
 - **TLS** is a private CA: a 10-year CA and a 397-day server certificate. There is no renewal yet. The CA is
-  constrained (a critical name constraint) to no DNS name that exists, so a browser that trusts it, and this machine,
-  would reject a certificate the CA key signed for any site with a name. It is not constrained to the address:
+  constrained (a critical name constraint) to no DNS name that exists (with Pages: none outside the Pages domain), so a
+  browser that trusts it, and this machine, would reject a certificate the CA key signed for any other site with a name.
+  It is not constrained to the address:
   Bun, which runs the Ravi CLI, rejects any chain with an IP name constraint, so the CLI could not log in. What stays
   open is a certificate for an IP address, which matters only for an HTTPS service reached by a literal IP. The key
   stays in `secrets/tls/ca.key`, readable by root only.
 - **Backups, upgrades and rollback** are not proven. The data is in `data/` and in Postgres; stop the services or
   use `pg_dump` before copying anything.
-- **Single tenant, and one installation per host.** One organization, one owner. The Compose project, ports 443 and 8443,
+- **Single tenant, and one installation per host.** One organization, one owner. The Compose project, ports 443 and 8443 (and 9443),
   the address unit and the Ravi processes belong to the host, so `/etc/ravi-standalone-root` names the one directory
   that owns them, and an installer started with another `--root` is refused before it changes anything. Inviting others
   is done in Keycloak and the Console.
@@ -253,7 +273,7 @@ These are facts about today, not promises.
   /realms/master/*` to the `@idp` line of `/opt/ravi-standalone/config/Caddyfile` and restart the proxy
   (`docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json restart proxy`). The file is only read when the
   proxy starts: **take them out and restart the proxy again** when you are done, or the admin console stays open.
-  Keep ports 443 and 8443 open to administrators only, as the Requirements say.
+  Keep ports 443 and 8443 (and 9443 with Pages) open to administrators only, as the Requirements say.
 - **An agent answering a turn is not proven by the workflow**, because that needs a model credential. The workflow
   proves that the daemon is up, ready, private and persistent; the turn is proven on the real machine.
 - **No Omni**: channels that go through it (WhatsApp) are not available. The daemon logs `Omni not configured`, which

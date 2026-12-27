@@ -344,17 +344,45 @@ class PagesInstallationTest(unittest.TestCase):
                 prepare.pages_domain_name(value)
         self.assertEqual(prepare.pages_domain_name("Pages.Acme.Internal."), self.DOMAIN)
 
+    def test_the_domain_is_never_a_public_suffix(self):
+        # The CA may sign for the domain and everything under it: a public suffix would let it sign strangers' sites.
+        for value in ["com", "co.uk", "com.br", "github.io", "example.com", "acme.com.br", "acme.github.io", "x.ravi.page",
+                      "ravi.page", "x" * 63 + "." + "y" * 63 + "." + "z" * 63 + ".internal"]:
+            with self.subTest(value), self.assertRaises(prepare.PrepareError):
+                prepare.pages_domain_name(value)
+        for value in ["pages.example.com", "pages.acme.com.br", "pages.acme.github.io", "acme.internal", "pages.home.arpa", "acme.test"]:
+            with self.subTest(value):
+                self.assertEqual(prepare.pages_domain_name(value), value)
+
+    def test_the_domain_fits_what_the_console_accepts(self):
+        # src/server/console/pages/hosted-domain.ts refuses RAVI_PAGES_HOSTED_DOMAIN above 190 characters.
+        label = "a" * 60
+        fits = ".".join([label, label, "b" * (190 - 2 * 61 - len(".internal")), "internal"])
+        self.assertEqual(len(fits), 190)
+        self.assertEqual(prepare.pages_domain_name(fits), fits)
+        with self.assertRaises(prepare.PrepareError):
+            prepare.pages_domain_name("c" + fits)
+
+    def test_install_checks_the_domain_with_these_rules(self):
+        ok = subprocess.run(["python3", str(Path(prepare.__file__)), "--check-pages-domain", " Pages.Acme.Internal. "],
+                            capture_output=True, text=True)
+        self.assertEqual((ok.returncode, ok.stdout.strip()), (0, self.DOMAIN))
+        refused = subprocess.run(["python3", str(Path(prepare.__file__)), "--check-pages-domain", "co.uk"], capture_output=True, text=True)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("public suffix", refused.stderr)
+
     def test_compose_runs_pages_storage_and_resolver(self):
         compose = json.loads(self.read("compose.json"))
         services = compose["services"]
-        self.assertEqual(set(services), {"postgres", "keycloak", "console", "scheduler", "proxy", "pages", "s3", "resolver"})
+        self.assertEqual(set(services), {"postgres", "keycloak", "console", "scheduler", "proxy", "pages", "capture", "s3", "resolver"})
         self.assertEqual(services["pages"]["image"], "ravi-pages:test")
         published = {port["published"] for port in services["proxy"]["ports"]}
         self.assertEqual(published, {"443", "8443", str(prepare.STORAGE_PORT)})
-        for name in ["pages", "s3", "resolver"]:
+        for name in ["pages", "capture", "s3", "resolver"]:
             self.assertNotIn("ports", services[name], name)
-        # The storage and the resolver have no way out; the Pages runtime reaches the Console at the address, like the Console.
-        for name in ["s3", "resolver"]:
+        # The storage, the resolver and the capture browser have no way out; the Pages runtime reaches the Console at the
+        # address, like the Console.
+        for name in ["s3", "resolver", "capture"]:
             self.assertNotIn("egress", list(services[name]["networks"]), name)
         self.assertIn("egress", services["pages"]["networks"])
         self.assertEqual(services["proxy"]["networks"]["backend"]["ipv4_address"], prepare.PROXY_IP)
@@ -363,9 +391,33 @@ class PagesInstallationTest(unittest.TestCase):
         self.assertEqual(services["pages"]["dns"], [prepare.RESOLVER_IP])
         self.assertEqual(compose["networks"]["backend"]["ipam"]["config"][0]["subnet"], prepare.BACKEND_SUBNET)
         self.assertTrue(compose["networks"]["backend"]["internal"])
-        seccomp = [opt for opt in services["pages"]["security_opt"] if opt.startswith("seccomp=")]
-        self.assertEqual(seccomp, ["seccomp=" + str(self.root / "config/chromium-seccomp.json")])
+        self.assertEqual(services["capture"]["dns"], [prepare.RESOLVER_IP])
         self.assertTrue((self.root / "config/chromium-seccomp.json").is_file())
+
+    def test_only_the_capture_container_gets_the_browser_profile(self):
+        services = json.loads(self.read("compose.json"))["services"]
+        for name, service in services.items():
+            seccomp = [opt for opt in service["security_opt"] if opt.startswith("seccomp=")]
+            expected = ["seccomp=" + str(self.root / "config/chromium-seccomp.json")] if name == "capture" else []
+            self.assertEqual(seccomp, expected, name)
+        self.assertEqual(services["capture"]["command"], ["bun", "workers/pages/selfhost/capture-server.ts"])
+        self.assertEqual(services["capture"]["networks"], ["backend"])
+        self.assertNotIn("volumes", services["capture"])
+
+    def test_the_store_is_on_a_network_of_its_own(self):
+        compose = json.loads(self.read("compose.json"))
+        services = compose["services"]
+        self.assertTrue(compose["networks"]["storage"]["internal"])
+        self.assertEqual(services["s3"]["networks"], ["storage"])
+        on_storage = {name for name, service in services.items() if "storage" in list(service["networks"])}
+        self.assertEqual(on_storage, {"s3", "proxy", "pages"})
+
+    def test_the_capture_browser_holds_no_storage_credentials(self):
+        capture, pages = self.env("capture"), self.env("pages")
+        self.assertEqual(set(capture), {"RAVI_PAGES_CAPTURE_WS_PATH", "RAVI_PAGES_BROWSER_TLS_SPKI"})
+        self.assertRegex(capture["RAVI_PAGES_CAPTURE_WS_PATH"], r"^/[0-9a-f]{64}$")
+        self.assertEqual(pages["RAVI_PAGES_BROWSER_WS_ENDPOINT"], "ws://capture:9223" + capture["RAVI_PAGES_CAPTURE_WS_PATH"])
+        self.assertNotIn("RAVI_PAGES_BROWSER_TLS_SPKI", pages)
 
     def test_every_service_still_drops_privileges_and_mounts_inside_the_root(self):
         for name, service in json.loads(self.read("compose.json"))["services"].items():
@@ -388,6 +440,9 @@ class PagesInstallationTest(unittest.TestCase):
         self.assertIn(f"{self.DOMAIN}:53 {{", corefile)
         self.assertIn(f"IN A {prepare.PROXY_IP}", corefile)
         self.assertIn("rcode REFUSED", corefile)
+        # Other record types inside the zone get an empty answer instead of SERVFAIL.
+        zone = corefile.split(".:53", 1)[0]
+        self.assertIn("template ANY ANY {\n    rcode NOERROR", zone)
 
     def test_console_and_pages_share_the_storage_and_the_control_token(self):
         console, pages, s3 = self.env("console"), self.env("pages"), self.env("s3")
@@ -406,7 +461,7 @@ class PagesInstallationTest(unittest.TestCase):
         self.assertEqual(console["RAVI_PAGES_CAPTURE_PROVIDER"], "playwright")
         self.assertEqual(pages["RAVI_PAGES_TRUST_PROXY"], "1")
         self.assertEqual(pages["RAVI_CONSOLE_API_URL"], "https://203.0.113.10")
-        self.assertEqual(len(base64.b64decode(pages["RAVI_PAGES_BROWSER_TLS_SPKI"])), 32)
+        self.assertEqual(len(base64.b64decode(self.env("capture")["RAVI_PAGES_BROWSER_TLS_SPKI"])), 32)
 
     def test_secrets_are_private(self):
         for path in (self.root / "secrets").glob("*"):

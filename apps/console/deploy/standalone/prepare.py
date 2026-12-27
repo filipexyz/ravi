@@ -69,7 +69,7 @@ IMAGES = {
 }
 
 # UIDs the images run as; the data directories are chowned to them when root.
-UIDS = {"postgres": 999, "keycloak": 1000, "console": 10000, "proxy": 10002, "scheduler": 10000, "pages": 10001, "s3": 10003, "resolver": 10004}
+UIDS = {"postgres": 999, "keycloak": 1000, "console": 10000, "proxy": 10002, "scheduler": 10000, "pages": 10001, "capture": 10001, "s3": 10003, "resolver": 10004}
 
 PASSWORD_ALPHABET = string.ascii_letters + string.digits
 
@@ -106,6 +106,24 @@ def origins(address: str) -> dict[str, str]:
 
 
 LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+# The Console refuses a longer RAVI_PAGES_HOSTED_DOMAIN (src/server/console/pages/hosted-domain.ts).
+PAGES_DOMAIN_MAX = 190
+# TLDs for private use (RFC 6761, RFC 8375, ICANN's .internal): two labels are enough under them.
+PRIVATE_TLDS = frozenset({"internal", "test", "localhost", "lan", "home.arpa"})
+# Shared suffixes where strangers hold their own names. Refused as the domain itself; a name directly under one (one
+# label more) is refused too, since that is someone's whole registrable domain. Not the full Public Suffix List.
+PUBLIC_SUFFIXES = frozenset({
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.br", "net.br", "org.br", "gov.br", "com.au", "net.au", "org.au", "co.jp",
+    "co.nz", "co.za", "com.mx", "com.ar", "com.cn", "com.tr", "co.in", "co.kr", "com.sg", "com.hk",
+    "github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "herokuapp.com", "web.app",
+    "firebaseapp.com", "appspot.com", "cloudfront.net", "amazonaws.com", "azurewebsites.net", "fly.dev", "onrender.com",
+    "ravi.page",
+})
+
+
+def normalized_pages_domain(value: str) -> str:
+    """The one normalization of --pages-domain (trim, lower case, no trailing dot); install.sh asks this script for it."""
+    return value.strip().lower().rstrip(".")
 
 
 def pages_domain_name(value: str) -> str:
@@ -113,11 +131,24 @@ def pages_domain_name(value: str) -> str:
 
     The private CA of the installation may sign for this domain and its subdomains, and for nothing else that exists:
     pick a name no one outside the organization can be tricked into trusting, never someone else's public domain.
+
+    So the domain may never be a public suffix (a name under which anyone registers their own: `com.br`, `co.uk`,
+    `github.io`): on a public TLD it needs at least three labels (a subdomain of a registrable domain), and the shared
+    suffixes of PUBLIC_SUFFIXES are refused at any length. Two labels pass only under a TLD reserved for private use.
+    This is not the whole Public Suffix List: it closes the cases where the CA would sign for strangers' sites.
     """
-    domain = value.strip().lower().rstrip(".")
+    domain = normalized_pages_domain(value)
     labels = domain.split(".")
-    if len(labels) < 2 or len(domain) > 200 or not all(LABEL.fullmatch(label) for label in labels):
-        raise PrepareError(f"--pages-domain must be a DNS name with at least two labels, got {value!r}")
+    if len(labels) < 2 or len(domain) > PAGES_DOMAIN_MAX or not all(LABEL.fullmatch(label) for label in labels):
+        raise PrepareError(f"--pages-domain must be a DNS name of at most {PAGES_DOMAIN_MAX} characters and two or more labels, got {value!r}")
+    private = ".".join(labels[-2:]) in PRIVATE_TLDS or labels[-1] in PRIVATE_TLDS
+    if domain in PUBLIC_SUFFIXES or (not private and len(labels) < 3):
+        raise PrepareError(
+            f"--pages-domain {domain!r} is a public suffix or a whole registrable domain on a public TLD; use a subdomain you "
+            "control (pages.example.com) or a private name (pages.ravi.internal)"
+        )
+    if any(domain.endswith("." + suffix) and len(labels) - suffix.count(".") - 1 < 2 for suffix in PUBLIC_SUFFIXES):
+        raise PrepareError(f"--pages-domain {domain!r} is a registrable name directly under a shared suffix; use a subdomain of it")
     # A browser (WHATWG URL) reads a host whose last label is numeric or hex (`pages.123`, `pages.0x1f`) as an IPv4 address and
     # refuses it, so every site host would be unreachable. The top-level label must start with a letter.
     if not labels[-1][0].isalpha():
@@ -218,6 +249,8 @@ def corefile(pages_domain: str) -> str:
         f"    answer \"{{{{ .Name }}}} 60 IN A {PROXY_IP}\"\n"
         "  }\n"
         "  template IN AAAA {\n    rcode NOERROR\n  }\n"
+        # Any other type (Chromium also asks for HTTPS/SVCB records) gets an empty answer, not SERVFAIL.
+        "  template ANY ANY {\n    rcode NOERROR\n  }\n"
         "}\n"
         ".:53 {\n  template ANY ANY {\n    rcode REFUSED\n  }\n}\n"
     )
@@ -360,7 +393,10 @@ def compose(root: Path, address: str, console_image: str, pages_image: str | Non
     if pages_image:
         # Fixed addresses for the proxy and the resolver; see BACKEND_SUBNET.
         networks["backend"]["ipam"] = {"config": [{"subnet": BACKEND_SUBNET}]}
-        services["proxy"]["networks"] = {"backend": {"ipv4_address": PROXY_IP}, "front": {}}
+        # The store's master, volume and filer listen without authentication next to its S3 gateway, so the store sits
+        # on a network of its own: only the proxy (which routes the S3 port alone) and the Pages runtime reach it.
+        networks["storage"] = {"internal": True}
+        services["proxy"]["networks"] = {"backend": {"ipv4_address": PROXY_IP}, "front": {}, "storage": {}}
         services["proxy"]["ports"].append({"target": STORAGE_PORT, "published": str(STORAGE_PORT), "protocol": "tcp", "mode": "host"})
         services["proxy"]["depends_on"] = {"console": {"condition": "service_healthy"}, "pages": {"condition": "service_started"}, "s3": {"condition": "service_started"}}
         resolver_dns = [RESOLVER_IP]
@@ -377,6 +413,7 @@ def compose(root: Path, address: str, console_image: str, pages_image: str | Non
         services["s3"] = service(
             "s3", IMAGES["s3"],
             command=["mini", "-dir=/data", "-ip=s3", "-ip.bind=0.0.0.0"],
+            networks=["storage"],
             env_file=[str(root / "secrets/s3.env")],
             volumes=[mount("data/s3", "/data")],
             mem_limit="512m",
@@ -384,18 +421,31 @@ def compose(root: Path, address: str, console_image: str, pages_image: str | Non
         services["pages"] = service(
             "pages", pages_image,
             init=True,
-            # The Console is reached at the address, like the IdP; the storage inside the backend network.
-            networks=["backend", "egress"],
+            # The Console is reached at the address, like the IdP; the store on its own network. No browser runs here, so
+            # the runtime that serves sites keeps Docker's default seccomp profile.
+            networks=["backend", "egress", "storage"],
             dns=resolver_dns,
             env_file=[str(root / "secrets/pages.env")],
             volumes=[ca, mount("data/pages", "/var/lib/ravi-pages")],
-            # The capture browser runs sandboxed; this profile allows the namespaces its sandbox needs, nothing more.
+            mem_limit="1024m",
+            depends_on={"s3": {"condition": "service_started"}, "resolver": {"condition": "service_started"}, "capture": {"condition": "service_started"}},
+        )
+        services["capture"] = service(
+            "capture", pages_image,
+            init=True,
+            command=["bun", "workers/pages/selfhost/capture-server.ts"],
+            # Chromium's sandbox needs user and network namespaces (clone, unshare, setns, chroot): this profile allows them,
+            # for every process of this container. That is why the browser has a container of its own, with no route out,
+            # no storage credentials and no store network: only the backend, where it opens sites through the proxy.
             security_opt=["no-new-privileges:true", "seccomp=" + str(root / "config/chromium-seccomp.json")],
+            networks=["backend"],
+            dns=resolver_dns,
+            env_file=[str(root / "secrets/capture.env")],
             tmpfs=["/tmp:uid=10001,gid=10001,mode=1777"],
             shm_size="256m",
             pids_limit=512,
             mem_limit="1536m",
-            depends_on={"s3": {"condition": "service_started"}, "resolver": {"condition": "service_started"}},
+            depends_on={"resolver": {"condition": "service_started"}},
         )
     return {
         "name": PROJECT,
@@ -576,6 +626,7 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
         (root / "config" / name).chmod(0o444)
     tls(root, address, tls_run, pages_domain)
     if pages_domain:
+        capture_path = "/" + secrets.token_hex(32)
         put("config/Corefile", corefile(pages_domain), 0o444)
         shutil.copyfile(HERE / "chromium-seccomp.json", root / "config/chromium-seccomp.json")
         (root / "config/chromium-seccomp.json").chmod(0o444)
@@ -587,7 +638,12 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
             # Reads stay inside the backend network; only the Console's signed upload URLs use the public host.
             "RAVI_PAGES_R2_ENDPOINT": "http://s3:8333",
             **{key: value for key, value in pages_console_env.items() if key.startswith("RAVI_PAGES_R2_") and key != "RAVI_PAGES_R2_ENDPOINT"},
-            # The capture browser trusts this installation's server certificate by its exact key, not the whole CA.
+            # Captures run in the capture container's browser, reached by a secret path on the backend network.
+            "RAVI_PAGES_BROWSER_WS_ENDPOINT": f"ws://capture:9223{capture_path}",
+        })
+        env("capture", {
+            "RAVI_PAGES_CAPTURE_WS_PATH": capture_path,
+            # The capture browser trusts the server certificate by its exact key, not the whole CA.
             "RAVI_PAGES_BROWSER_TLS_SPKI": spki_pin(root / "secrets/tls/server.crt", tls_run),
         })
     put("compose.json", json.dumps(compose(root, address, console_image, pages_image if pages_domain else None), indent=2))
@@ -612,6 +668,16 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] == "--check-pages-domain":
+        # install.sh validates the domain before it changes anything, with the same rules as the installation below.
+        try:
+            print(pages_domain_name(argv[1] if len(argv) > 1 else ""))
+        except PrepareError as error:
+            print(f"prepare: {error}", file=sys.stderr)
+            return 2
+        return 0
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--address", required=True)
     parser.add_argument("--source-root", type=Path, default=HERE.parent.parent)
