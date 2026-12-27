@@ -40,6 +40,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PROJECT = "ravi-standalone"
 REALM = "ravi"
+ORG_SLUG = "standalone"
 IDP_PORT = 8443
 CLIENT_ID = "console"
 
@@ -534,7 +535,9 @@ def prepare(root: Path, address: str, source_root: Path, console_image: str, own
     put("secrets/owner-password", password + "\n", 0o600)
     put("secrets/bootstrap.json", json.dumps({
         "issuer": urls["issuer"],
-        "organization": {"id": org_id, "slug": "ravi-standalone", "name": org_name},
+        # Not `ravi-...`: a project's Pages host is `<org-slug>-<project-slug>`, and `ravi` and `ravi-*` hosts are reserved, so an
+        # organization slug with that prefix leaves every project without a Pages host (`ravi pages ship` refuses).
+        "organization": {"id": org_id, "slug": ORG_SLUG, "name": org_name},
         "users": [{"id": owner["id"], "subject": owner["subject"], "email": owner["email"], "name": f"{owner['first']} {owner['last']}", "role": "owner"}],
     }, indent=2), 0o600, UIDS["console"])
     put("secrets/realm.json", json.dumps(realm(address, owner, client_secret, password)), 0o600, UIDS["keycloak"])

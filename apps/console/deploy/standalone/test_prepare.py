@@ -413,6 +413,12 @@ class PagesInstallationTest(unittest.TestCase):
             if path.is_file():
                 self.assertEqual(path.stat().st_mode & 0o077, 0, path.name)
 
+    def test_the_organization_slug_leaves_room_for_pages_hosts(self):
+        # A project's Pages host is `<org-slug>-<project-slug>`; `ravi` and `ravi-*` hosts are reserved.
+        slug = json.loads(self.read("secrets/bootstrap.json"))["organization"]["slug"]
+        self.assertEqual(slug, prepare.ORG_SLUG)
+        self.assertFalse(slug == "ravi" or slug.startswith("ravi-"), slug)
+
     def test_the_manifest_records_pages(self):
         manifest = json.loads(self.read("installation.json"))
         self.assertEqual(manifest["pages"], {"domain": self.DOMAIN, "image": "ravi-pages:test",
