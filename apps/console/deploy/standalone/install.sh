@@ -425,11 +425,16 @@ enable_pm2_startup() {
 if [ "${RAVI_STANDALONE_LIB:-0}" = 1 ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 log "installing a standalone Ravi Console from $SOURCE_ROOT"
-step host-packages ensure_packages
-# The Pages domain is checked before anything else changes on the host (the address unit, the images): a domain prepare.py
-# would refuse stops here.
-if [ -n "$PAGES_DOMAIN" ]; then
+# The Pages domain is checked before anything changes on the host (packages, the address unit, the images): a domain
+# prepare.py would refuse stops here. Only a host without python3 yet checks it after the packages that bring it.
+PAGES_DOMAIN_CHECKED=0
+if [ -n "$PAGES_DOMAIN" ] && command -v python3 >/dev/null 2>&1; then
   PAGES_DOMAIN="$(checked_pages_domain "$PAGES_DOMAIN")" || fail "--pages-domain was refused (see above). Nothing was changed."
+  PAGES_DOMAIN_CHECKED=1
+fi
+step host-packages ensure_packages
+if [ -n "$PAGES_DOMAIN" ] && [ "$PAGES_DOMAIN_CHECKED" -eq 0 ]; then
+  PAGES_DOMAIN="$(checked_pages_domain "$PAGES_DOMAIN")" || fail "--pages-domain was refused (see above). Only the host packages were installed."
 fi
 step docker ensure_docker
 
