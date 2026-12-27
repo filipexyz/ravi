@@ -163,12 +163,13 @@ jobs:
           set -euo pipefail
           compose() { sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
           # From here on, nothing a container sends leaves the runner. The host's own traffic is not touched.
-          # The probe is a TLS request to an address (so DNS is not what stops it), made by each container's own runtime: node
-          # in the Console, bun in the Pages runtime. It prints `reached` or `blocked <code>`, or fails on its own.
+          # The probe opens a raw TCP connection to an address, so neither DNS (the resolver refuses every name outside the
+          # Pages domain) nor an HTTP client wrapper is what stops it. It runs in each container's own runtime (node in the
+          # Console, bun in the Pages runtime) and prints `reached` or `blocked <code>`, or fails on its own.
           probe() {
             local service="$1" runtime
             case "$service" in console) runtime=node ;; pages) runtime=bun ;; esac
-            compose exec -T "$service" "$runtime" -e "fetch('https://1.1.1.1/', { signal: AbortSignal.timeout(8000) }).then(() => console.log('reached'), (e) => console.log('blocked', e.cause?.code || e.name))"
+            compose exec -T "$service" "$runtime" -e "const s = require('net').connect(443, '1.1.1.1'); s.setTimeout(8000); s.on('connect', () => { console.log('reached'); s.destroy(); }); s.on('timeout', () => { console.log('blocked timeout'); s.destroy(); }); s.on('error', (e) => console.log('blocked', e.code))"
           }
           # Positive control: before the rule both reach it, so a probe that cannot run is never read as isolation.
           for service in console pages; do
