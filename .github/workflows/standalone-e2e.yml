@@ -242,8 +242,17 @@ jobs:
           ravi projects create standalone --name "Standalone" --console "$console" --execute --json
           marker="ravi-standalone-pages-$(openssl rand -hex 6)"
           printf '<!doctype html><title>E2E</title><h1>%s</h1>\n' "$marker" >"$RUNNER_TEMP/e2e.html"
-          ravi pages ship --project standalone --title "E2E" --route /e2e --html "$RUNNER_TEMP/e2e.html" --console "$console" --json \
-            | tee "$RUNNER_TEMP/evidence/pages-ship.json"
+          if ! ravi pages ship --project standalone --title "E2E" --route /e2e --html "$RUNNER_TEMP/e2e.html" --console "$console" --json \
+            >"$RUNNER_TEMP/evidence/pages-ship.json"; then
+            cat "$RUNNER_TEMP/evidence/pages-ship.json"
+            # The CLI keeps the Console's refusal text out of its envelope on purpose. To see which request failed, run it
+            # once more with Bun's request trace: method, URL and status of each call, with credentials and cookies cut out.
+            BUN_CONFIG_VERBOSE_FETCH=curl ravi pages ship --project standalone --title "E2E" --route /e2e --html "$RUNNER_TEMP/e2e.html" \
+              --console "$console" --json 2>&1 | grep -v -i -E 'authorization|cookie|token|secret|x-amz-signature|signature=' \
+              | tee "$RUNNER_TEMP/evidence/pages-ship-trace.txt" || true
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/evidence/pages-ship.json"
           url="$(jq -r '.url // .page.url // .result.url // empty' "$RUNNER_TEMP/evidence/pages-ship.json")"
           test -n "$url"
           host="$(node -e 'console.log(new URL(process.argv[1]).host)' "$url")"
