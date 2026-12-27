@@ -277,7 +277,8 @@ jobs:
           if grep -q "$PAGE_MARKER" <<<"$body"; then echo "an anonymous request read the private page"; exit 1; fi
           case "$status" in 30? | 401 | 403) ;; *) exit 1 ;; esac
           # The owner reads it through the CLI: published files came back from the storage.
-          ravi pages read "$PAGE_URL" --console "https://$ADDRESS" --json | tee "$RUNNER_TEMP/evidence/pages-read.json"
+          # The site host is not under ravi.page, so the CLI is told it is a custom Pages domain on purpose.
+          ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | tee "$RUNNER_TEMP/evidence/pages-read.json"
           grep -q "$PAGE_MARKER" "$RUNNER_TEMP/evidence/pages-read.json"
 
       - name: Collect evidence

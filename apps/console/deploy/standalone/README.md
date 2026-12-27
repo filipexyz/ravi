@@ -155,6 +155,9 @@ The domain:
 - The server certificate carries `*.<pages-domain>` next to the address. The capture browser of the Pages runtime trusts
   that certificate by its exact key (`RAVI_PAGES_BROWSER_TLS_SPKI`), not the whole CA.
 
+The Ravi CLI treats any host outside `ravi.page` as a custom Pages domain: `ravi pages read <url>` needs `--custom-domain`
+for these sites.
+
 The choice is made once: a run that resumes keeps the domain the files were generated with, and a different one is refused.
 Port 9443 joins 443 and 8443 as a port only the people who administer the machine should reach; the store answers only
 signed requests and the bucket is never public.
