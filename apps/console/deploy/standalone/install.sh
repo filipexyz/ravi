@@ -8,6 +8,9 @@
 # and starts the Ravi daemon next to it (PM2 and a NATS server on 127.0.0.1, no wizard,
 # no Omni). Nothing leaves the machine and no DNS is needed.
 #
+# With --pages-domain (and the Pages image) it also runs Pages: every site on https://<site>.<pages-domain>/, which
+# the browsers that open them must resolve to the address (a wildcard record in your DNS, or a hosts entry per site).
+#
 # It refuses to run over an existing installation and never deletes one. After a failure,
 # every step after the files are generated is safe to run again with the same command.
 set -euo pipefail
@@ -18,6 +21,9 @@ ROOT=/opt/ravi-standalone
 ADDRESS=""
 IMAGE=""
 IMAGE_TAR=""
+PAGES_DOMAIN=""
+PAGES_IMAGE=""
+PAGES_IMAGE_TAR=""
 OWNER_EMAIL="owner@ravi.local"
 ORG_NAME="Ravi Standalone"
 INSTALL_DOCKER=1
@@ -43,6 +49,10 @@ Usage: install.sh [options]
   --address <ipv4>       The IP the browser reaches (default: the EC2 public IPv4, else the default-route source)
   --image <ref>          Console image already known to Docker (or pullable)
   --image-tar <file>     Console image archive (docker save); --image is then optional
+  --pages-domain <name>  Also run Pages, with sites on <site>.<name> (e.g. pages.ravi.internal); needs the Pages image.
+                         Pick a name you control or a private one: the installation's CA may sign for it
+  --pages-image <ref>    Pages image already known to Docker (built from workers/pages/Dockerfile)
+  --pages-image-tar <f>  Pages image archive (docker save); --pages-image is then optional
   --root <dir>           Installation directory, must not exist (default: /opt/ravi-standalone)
   --owner-email <email>  Owner of the organization (default: owner@ravi.local)
   --org-name <name>      Organization name (default: Ravi Standalone)
@@ -60,6 +70,9 @@ while [ $# -gt 0 ]; do
     --address) ADDRESS="${2:?--address needs a value}"; shift 2 ;;
     --image) IMAGE="${2:?--image needs a value}"; shift 2 ;;
     --image-tar) IMAGE_TAR="${2:?--image-tar needs a value}"; shift 2 ;;
+    --pages-domain) PAGES_DOMAIN="${2:?--pages-domain needs a value}"; shift 2 ;;
+    --pages-image) PAGES_IMAGE="${2:?--pages-image needs a value}"; shift 2 ;;
+    --pages-image-tar) PAGES_IMAGE_TAR="${2:?--pages-image-tar needs a value}"; shift 2 ;;
     --root) ROOT="${2:?--root needs a value}"; shift 2 ;;
     --owner-email) OWNER_EMAIL="${2:?--owner-email needs a value}"; shift 2 ;;
     --org-name) ORG_NAME="${2:?--org-name needs a value}"; shift 2 ;;
@@ -189,6 +202,17 @@ load_image() {
   docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull "$IMAGE" || return 1
 }
 
+load_pages_image() {
+  if [ -n "$PAGES_IMAGE_TAR" ]; then
+    [ -f "$PAGES_IMAGE_TAR" ] || fail "--pages-image-tar $PAGES_IMAGE_TAR does not exist"
+    local loaded
+    loaded="$(docker load -i "$PAGES_IMAGE_TAR" | sed -n 's/^Loaded image: //p' | tail -n 1)" || return 1
+    PAGES_IMAGE="${PAGES_IMAGE:-$loaded}"
+  fi
+  [ -n "$PAGES_IMAGE" ] || fail "--pages-domain needs --pages-image or --pages-image-tar"
+  docker image inspect "$PAGES_IMAGE" >/dev/null 2>&1 || docker pull "$PAGES_IMAGE" || return 1
+}
+
 # ---------------------------------------------------------------- the stack
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
 
@@ -206,6 +230,29 @@ wait_for_http() {
 verify_stack() {
   wait_for_http "https://${ADDRESS}/login" "200 302 303 307 308" || return 1
   wait_for_http "https://${ADDRESS}:8443/realms/ravi/.well-known/openid-configuration" "200" || return 1
+}
+
+# A site that does not exist still answers through the proxy, the Pages runtime and its certificate; the storage answers an
+# unsigned request with a refusal. Neither needs DNS here: curl is told the address of the site's host.
+verify_pages() {
+  local code="" i probe="standalone-probe.${INSTALLED_PAGES_DOMAIN}"
+  for ((i = 0; i < 60; i++)); do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ROOT/secrets/tls/ca.crt" -m 5 \
+      --resolve "${probe}:443:${ADDRESS}" "https://${probe}/" 2>/dev/null || true)"
+    case "$code" in 2?? | 3?? | 4??) break ;; esac
+    sleep 3
+  done
+  case "$code" in 2?? | 3?? | 4??) ;; *) echo "https://${probe}/ answered '$code' through the proxy" >&2; return 1 ;; esac
+  wait_for_http "https://${ADDRESS}:9443/" "200 403" || return 1
+}
+
+# The same normalization prepare.py applies before it records the domain (trim, lower case, no trailing dot).
+normalized_pages_domain() {
+  python3 -c 'import sys; print(sys.argv[1].strip().lower().rstrip("."))' "$1"
+}
+
+installed_pages_domain() {
+  python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("pages") or {}).get("domain", ""))' "$ROOT/installation.json"
 }
 
 trust_ca() {
@@ -386,13 +433,24 @@ log "address: $ADDRESS"
 printf '%s\n' "$ROOT" >"$HOST_RECORD"
 step local-address ensure_local_address
 step image load_image
+if [ -n "$PAGES_DOMAIN" ] || [ -n "$PAGES_IMAGE" ] || [ -n "$PAGES_IMAGE_TAR" ]; then
+  [ -n "$PAGES_DOMAIN" ] || fail "--pages-image and --pages-image-tar need --pages-domain"
+  step pages-image load_pages_image
+fi
 
 if [ ! -e "$ROOT/installation.json" ]; then
   [ ! -e "$ROOT" ] || fail "$ROOT exists but holds no complete installation. Move it aside; it is never deleted or regenerated."
+  PAGES_ARGS=()
+  if [ -n "$PAGES_DOMAIN" ]; then PAGES_ARGS=(--pages-domain "$PAGES_DOMAIN" --pages-image "$PAGES_IMAGE"); fi
   step prepare python3 "$HERE/prepare.py" --root "$ROOT" --address "$ADDRESS" --source-root "$SOURCE_ROOT" \
-    --console-image "$IMAGE" --owner-email "$OWNER_EMAIL" --org-name "$ORG_NAME"
+    --console-image "$IMAGE" --owner-email "$OWNER_EMAIL" --org-name "$ORG_NAME" "${PAGES_ARGS[@]}"
 else
   log "reusing the files generated by an earlier run in $ROOT"
+fi
+# What runs is what the files say, not the flags of this run: a run that resumes keeps the choice of the first one.
+INSTALLED_PAGES_DOMAIN="$(installed_pages_domain)"
+if [ -n "$PAGES_DOMAIN" ] && [ "$(normalized_pages_domain "$PAGES_DOMAIN")" != "$INSTALLED_PAGES_DOMAIN" ]; then
+  fail "$ROOT was generated with Pages domain '${INSTALLED_PAGES_DOMAIN:-none}', not '$PAGES_DOMAIN'. Nothing was changed."
 fi
 LOG_DIR="$ROOT/logs"
 mkdir -p "$LOG_DIR"
@@ -403,8 +461,13 @@ step migrate compose run --rm -T --no-deps console bun scripts/migrate-with-lock
 step workflow-schema compose run --rm -T --no-deps console node node_modules/@workflow/world-postgres/bin/setup.js
 step identity compose run --rm -T --no-deps -e RAVI_SINGLE_TENANT_BOOTSTRAP=true \
   -v "$ROOT/secrets/bootstrap.json:/run/bootstrap.json:ro" console bun scripts/bootstrap-single-tenant.ts /run/bootstrap.json
-step applications compose up -d --wait --wait-timeout 240 console scheduler proxy
+if [ -n "$INSTALLED_PAGES_DOMAIN" ]; then
+  step applications compose up -d --wait --wait-timeout 300 resolver s3 console scheduler pages proxy
+else
+  step applications compose up -d --wait --wait-timeout 240 console scheduler proxy
+fi
 step verify verify_stack
+if [ -n "$INSTALLED_PAGES_DOMAIN" ]; then step verify-pages verify_pages; fi
 step trust-ca trust_ca
 if [ "$INSTALL_RAVI" -eq 1 ]; then
   step ravi-cli install_ravi
@@ -448,6 +511,15 @@ Link the Ravi on this machine to the Console (as ${SUDO_USER:-root}, in a new sh
 
 then open the printed URL, sign in and approve the code.
 EOF
+
+if [ -n "$INSTALLED_PAGES_DOMAIN" ]; then
+  cat <<EOF
+
+Pages runs here: each site is https://<site>.${INSTALLED_PAGES_DOMAIN}/ and the browsers that open one must resolve that
+name to ${ADDRESS} (a wildcard record *.${INSTALLED_PAGES_DOMAIN} in your DNS, or a hosts line per site), and trust the
+CA above. Publishing from the Ravi on this machine needs no DNS: uploads go to https://${ADDRESS}:9443/.
+EOF
+fi
 
 if [ "$INSTALL_RAVI" -eq 1 ] && [ "$INSTALL_DAEMON" -eq 1 ]; then
   cat <<'EOF'

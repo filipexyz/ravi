@@ -300,6 +300,131 @@ class InstallationTest(unittest.TestCase):
         self.assertIn("bases.tick", manifest["jobs"])
 
 
+class PagesInstallationTest(unittest.TestCase):
+    """With --pages-domain the installation also runs the Pages runtime, its object storage and a resolver."""
+
+    DOMAIN = "pages.acme.internal"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.root = self.tmp / "install"
+        self.result = prepare.prepare(self.root, "203.0.113.10", REPO, "ravi-console:test", "boss@example.com", "Acme",
+                                      tls_run=fake_openssl, pages_domain="Pages.Acme.Internal.", pages_image="ravi-pages:test")
+
+    def read(self, path):
+        return (self.root / path).read_text()
+
+    def env(self, name):
+        values = {}
+        for line in self.read(f"secrets/{name}.env").splitlines():
+            key, value = line.split("=", 1)
+            values[key] = json.loads(value)
+        return values
+
+    def test_without_pages_nothing_of_it_is_generated(self):
+        root = self.tmp / "plain"
+        prepare.prepare(root, "203.0.113.10", REPO, "ravi-console:test", "boss@example.com", "Acme", tls_run=fake_openssl)
+        self.assertFalse((root / "config/Corefile").exists())
+        self.assertFalse((root / "secrets/pages.env").exists())
+        self.assertNotIn("RAVI_PAGES_HOSTED_DOMAIN", (root / "secrets/console.env").read_text())
+        self.assertNotIn("9443", (root / "config/Caddyfile").read_text())
+
+    def test_both_the_domain_and_the_image_are_required(self):
+        for kwargs in [{"pages_domain": self.DOMAIN}, {"pages_image": "ravi-pages:test"}]:
+            with self.subTest(kwargs), self.assertRaises(prepare.PrepareError):
+                prepare.prepare(self.tmp / "half", "203.0.113.10", REPO, "ravi-console:test", "boss@example.com", "Acme",
+                                tls_run=fake_openssl, **kwargs)
+            self.assertFalse((self.tmp / "half").exists())
+
+    def test_the_domain_must_be_a_dns_name(self):
+        for value in ["localhost", "203.0.113.10", "a..b", "-a.b", "pages.ravi-standalone.invalid", "under_score.test", "x" * 64 + ".test",
+                      "pages.123", "pages.0x1f", "pages.1internal"]:
+            with self.subTest(value), self.assertRaises(prepare.PrepareError):
+                prepare.pages_domain_name(value)
+        self.assertEqual(prepare.pages_domain_name("Pages.Acme.Internal."), self.DOMAIN)
+
+    def test_compose_runs_pages_storage_and_resolver(self):
+        compose = json.loads(self.read("compose.json"))
+        services = compose["services"]
+        self.assertEqual(set(services), {"postgres", "keycloak", "console", "scheduler", "proxy", "pages", "s3", "resolver"})
+        self.assertEqual(services["pages"]["image"], "ravi-pages:test")
+        published = {port["published"] for port in services["proxy"]["ports"]}
+        self.assertEqual(published, {"443", "8443", str(prepare.STORAGE_PORT)})
+        for name in ["pages", "s3", "resolver"]:
+            self.assertNotIn("ports", services[name], name)
+        # The storage and the resolver have no way out; the Pages runtime reaches the Console at the address, like the Console.
+        for name in ["s3", "resolver"]:
+            self.assertNotIn("egress", list(services[name]["networks"]), name)
+        self.assertIn("egress", services["pages"]["networks"])
+        self.assertEqual(services["proxy"]["networks"]["backend"]["ipv4_address"], prepare.PROXY_IP)
+        self.assertEqual(services["resolver"]["networks"]["backend"]["ipv4_address"], prepare.RESOLVER_IP)
+        self.assertEqual(services["console"]["dns"], [prepare.RESOLVER_IP])
+        self.assertEqual(services["pages"]["dns"], [prepare.RESOLVER_IP])
+        self.assertEqual(compose["networks"]["backend"]["ipam"]["config"][0]["subnet"], prepare.BACKEND_SUBNET)
+        self.assertTrue(compose["networks"]["backend"]["internal"])
+        seccomp = [opt for opt in services["pages"]["security_opt"] if opt.startswith("seccomp=")]
+        self.assertEqual(seccomp, ["seccomp=" + str(self.root / "config/chromium-seccomp.json")])
+        self.assertTrue((self.root / "config/chromium-seccomp.json").is_file())
+
+    def test_every_service_still_drops_privileges_and_mounts_inside_the_root(self):
+        for name, service in json.loads(self.read("compose.json"))["services"].items():
+            self.assertEqual(service["cap_drop"], ["ALL"], name)
+            self.assertIn("no-new-privileges:true", service["security_opt"], name)
+            for volume in service.get("volumes", []):
+                self.assertTrue(volume["source"].startswith(str(self.root) + "/"), (name, volume["source"]))
+
+    def test_caddy_routes_each_site_and_the_storage(self):
+        caddy = self.read("config/Caddyfile")
+        self.assertIn(f"https://*.{self.DOMAIN} {{", caddy)
+        self.assertIn("reverse_proxy pages:8787", caddy)
+        self.assertIn(f"https://203.0.113.10:{prepare.STORAGE_PORT} {{", caddy)
+        self.assertIn("reverse_proxy s3:8333", caddy)
+        # The IdP rules still guard only the IdP port.
+        self.assertEqual(caddy.count("@idp path"), 1)
+
+    def test_the_resolver_answers_only_the_pages_domain(self):
+        corefile = self.read("config/Corefile")
+        self.assertIn(f"{self.DOMAIN}:53 {{", corefile)
+        self.assertIn(f"IN A {prepare.PROXY_IP}", corefile)
+        self.assertIn("rcode REFUSED", corefile)
+
+    def test_console_and_pages_share_the_storage_and_the_control_token(self):
+        console, pages, s3 = self.env("console"), self.env("pages"), self.env("s3")
+        self.assertEqual(console["RAVI_PAGES_HOSTED_DOMAIN"], self.DOMAIN)
+        self.assertEqual(pages["RAVI_PAGES_HOSTED_DOMAIN"], self.DOMAIN)
+        self.assertEqual(console["RAVI_PAGES_CONTROL_TOKEN"], pages["RAVI_PAGES_CONTROL_TOKEN"])
+        self.assertGreaterEqual(len(console["RAVI_PAGES_CONTROL_TOKEN"]), 64)
+        self.assertNotEqual(console["RAVI_PAGES_CONTROL_TOKEN"], console["RAVI_AUTH_SECRET"])
+        self.assertEqual(console["RAVI_PAGES_R2_ENDPOINT"], f"https://203.0.113.10:{prepare.STORAGE_PORT}")
+        self.assertEqual(pages["RAVI_PAGES_R2_ENDPOINT"], "http://s3:8333")
+        for key in ["RAVI_PAGES_R2_BUCKET", "RAVI_PAGES_R2_ACCESS_KEY_ID", "RAVI_PAGES_R2_SECRET_ACCESS_KEY"]:
+            self.assertEqual(console[key], pages[key], key)
+        self.assertEqual(s3["AWS_ACCESS_KEY_ID"], console["RAVI_PAGES_R2_ACCESS_KEY_ID"])
+        self.assertEqual(s3["AWS_SECRET_ACCESS_KEY"], console["RAVI_PAGES_R2_SECRET_ACCESS_KEY"])
+        self.assertEqual(s3["S3_BUCKET"], console["RAVI_PAGES_R2_BUCKET"])
+        self.assertEqual(console["RAVI_PAGES_CAPTURE_PROVIDER"], "playwright")
+        self.assertEqual(pages["RAVI_PAGES_TRUST_PROXY"], "1")
+        self.assertEqual(pages["RAVI_CONSOLE_API_URL"], "https://203.0.113.10")
+        self.assertEqual(len(base64.b64decode(pages["RAVI_PAGES_BROWSER_TLS_SPKI"])), 32)
+
+    def test_secrets_are_private(self):
+        for path in (self.root / "secrets").glob("*"):
+            if path.is_file():
+                self.assertEqual(path.stat().st_mode & 0o077, 0, path.name)
+
+    def test_the_organization_slug_leaves_room_for_pages_hosts(self):
+        # A project's Pages host is `<org-slug>-<project-slug>`; `ravi` and `ravi-*` hosts are reserved.
+        slug = json.loads(self.read("secrets/bootstrap.json"))["organization"]["slug"]
+        self.assertEqual(slug, prepare.ORG_SLUG)
+        self.assertFalse(slug == "ravi" or slug.startswith("ravi-"), slug)
+
+    def test_the_manifest_records_pages(self):
+        manifest = json.loads(self.read("installation.json"))
+        self.assertEqual(manifest["pages"], {"domain": self.DOMAIN, "image": "ravi-pages:test",
+                                             "storage": f"https://203.0.113.10:{prepare.STORAGE_PORT}"})
+
+
 def openssl_is_3() -> bool:
     try:
         return subprocess.check_output(["openssl", "version"], text=True).startswith("OpenSSL 3")
@@ -363,6 +488,44 @@ class RealCertificateTest(unittest.TestCase):
                 result = self.verify(self.rogue(name, san), *check)
                 self.assertNotEqual(result.returncode, 0, f"{san} was accepted: {result.stdout}")
                 self.assertIn("permitted subtree violation", result.stdout + result.stderr)
+
+
+@unittest.skipUnless(openssl_is_3(), "needs OpenSSL 3 (the installer's target); LibreSSL differs")
+class RealPagesCertificateTest(RealCertificateTest):
+    """With a Pages domain the CA may sign for that domain too, and still for nothing else that exists."""
+
+    DOMAIN = "pages.acme.internal"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        (self.tmp / "secrets/tls").mkdir(parents=True)
+        prepare.tls(self.tmp, self.ADDRESS, pages_domain=self.DOMAIN)
+        self.tls = self.tmp / "secrets/tls"
+
+    def test_the_certificate_verifies_against_the_ca_and_carries_only_the_address(self):
+        verified = self.verify(self.tls / "server.crt", "-verify_ip", self.ADDRESS)
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+        site = self.verify(self.tls / "server.crt", "-verify_hostname", f"relatorios.{self.DOMAIN}")
+        self.assertEqual(site.returncode, 0, site.stdout + site.stderr)
+        text = self.openssl("x509", "-in", str(self.tls / "server.crt"), "-noout", "-text").stdout
+        self.assertIn(f"IP Address:{self.ADDRESS}", text)
+        self.assertIn(f"DNS:*.{self.DOMAIN}", text)
+        self.assertEqual(text.count("DNS:"), 1)
+
+    def test_the_ca_is_constrained_to_no_dns_name_and_not_to_an_ip(self):
+        text = self.openssl("x509", "-in", str(self.tls / "ca.crt"), "-noout", "-text").stdout
+        constraints = text.split("X509v3 Name Constraints: critical", 1)[1].split("X509v3", 1)[0]
+        self.assertIn(f"DNS:{prepare.NO_DNS_NAME}", constraints)
+        self.assertIn(f"DNS:{self.DOMAIN}", constraints)
+        self.assertNotIn("IP:", constraints)
+
+    def test_the_pin_is_the_key_of_the_server_certificate(self):
+        pin = prepare.spki_pin(self.tls / "server.crt")
+        key = self.openssl("x509", "-in", str(self.tls / "server.crt"), "-noout", "-pubkey").stdout
+        der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "der"], input=key.encode(), capture_output=True, check=True).stdout
+        import hashlib
+        self.assertEqual(pin, base64.b64encode(hashlib.sha256(der).digest()).decode())
 
 
 @unittest.skipUnless(openssl_is_3(), "needs OpenSSL 3 (the installer's target); LibreSSL differs")
