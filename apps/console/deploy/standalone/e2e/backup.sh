@@ -7,11 +7,11 @@
 #   backup     back up the running installation (given with a trailing slash): mode 0600, the .sha256 next to it, a
 #              SHA-256 for every file, every service with its image and the image its container ran, a hard-linked file
 #              archived under both names as regular files, and config/ and secrets/ equal to the installation's
-#   refusals   backup.sh refuses an existing archive or .sha256 (also a dangling link), a missing directory, a destination inside the root,
+#   refusals   backup.sh refuses an existing archive or .sha256 (also as a dangling link), a missing directory, a destination inside the root,
 #              another installation in the host record, and an installation missing what its profile needs; each time
 #              the installation runs exactly as before (the same containers) and no archive is left
 #   lock       while a backup runs, a second backup and a certificate renewal are refused, changing nothing; the lock
-#              is in a directory only root can open
+#              is in a directory only root can open, and an unprivileged user cannot open it
 #   verify     a tar that leaves one file out: the backup reads its archive back, refuses it, keeps nothing and the
 #              services run again
 # The standalone-e2e workflow runs it on a fresh installation with Pages, and reads the published page after it.
@@ -135,7 +135,11 @@ part_refusals() {
   : >"$out.sha256"
   refused "$out.sha256 already exists" bash "$DIR/backup.sh" --root "$ROOT" --out "$out"
   rm -f "$out.sha256"
-  # A dangling link where the .sha256 will go: root must not write through it.
+  # A dangling link where the archive or the .sha256 will go: root must not write through it.
+  ln -s "$SCRATCH/refused/nowhere" "$out"
+  refused "$out already exists" bash "$DIR/backup.sh" --root "$ROOT" --out "$out"
+  [ ! -e "$SCRATCH/refused/nowhere" ] || die "the backup wrote through a link"
+  rm -f "$out"
   ln -s "$SCRATCH/refused/nowhere" "$out.sha256"
   refused "$out.sha256 already exists" bash "$DIR/backup.sh" --root "$ROOT" --out "$out"
   [ ! -e "$SCRATCH/refused/nowhere" ] || die "the backup wrote through a link"
@@ -184,8 +188,11 @@ part_lock() {
   if bash "$DIR/renew-tls.sh" --root "$ROOT" --force >"$SCRATCH/lock.txt" 2>&1; then die "a renewal ran beside a backup"; fi
   grep -qF "another backup or certificate renewal is running" "$SCRATCH/lock.txt" || { cat "$SCRATCH/lock.txt"; die "renew-tls: wrong refusal"; }
   wait "$pid" || { cat "$SCRATCH/running-backup.txt"; die "the running backup failed"; }
-  # The lock is in a directory only root can open: another user cannot hold it.
+  # The lock is in a directory only root can open: another user cannot open it, so cannot hold it.
   [ "$(stat -c '%u %a' /run/ravi-standalone)" = "0 700" ] || die "the lock directory is not root's own 0700 directory"
+  [ -f /run/ravi-standalone/lock ] || die "the backup took no lock in /run/ravi-standalone"
+  if runuser -u nobody -- sh -c 'exec 9</run/ravi-standalone/lock' 2>/dev/null; then die "an unprivileged user opened the host lock"; fi
+  echo "refused as expected: an unprivileged user cannot open the host lock"
   echo "refused as expected: a second backup and a renewal during a backup"
   services_run || die "the services do not all run after the backup"
   rm -f "$running" "$running.sha256"
