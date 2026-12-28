@@ -40,8 +40,8 @@
   the target active Page site.
 - Product-context shortcuts for Pages still create or reuse the same organization
   domain claim service.
-- The Pages CLI shortcut derives `raphaelmarra.com` from
-  `teste.raphaelmarra.com` and handles multi-label public suffixes and private
+- The Pages CLI shortcut derives `cliente-1.example.test` from
+  `teste.cliente-1.example.test` and handles multi-label public suffixes and private
   suffixes through a maintained Public Suffix List instead of last-two-label
   string splitting.
 - A first Pages CLI domain setup creates or reuses a pending claim and returns

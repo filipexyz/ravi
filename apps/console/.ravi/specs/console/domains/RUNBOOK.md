@@ -141,11 +141,9 @@ enabled in this same deployment:
 - Not required by the current code path: `Email Routing Addresses Edit`, `DNS
   Write`, `Workers Scripts Write`, `Workers Routes Write`, R2, or Queues.
 
-If Pages and Mail continue sharing one `CLOUDFLARE_API_TOKEN`, the token needs
-the union of the Pages and Mail permissions above. This is acceptable only as a
-temporary bridge. The target model is separate runtime tokens per product
-surface so a Mail rule-management incident cannot mutate Pages custom
-hostnames, and a Pages custom-hostname token cannot mutate Mail routing.
+Each product surface MUST use its own runtime token, so a Mail rule-management
+token cannot mutate Pages custom hostnames and a Pages custom-hostname token
+cannot mutate Mail routing.
 
 Future Cloudflare-backed capabilities MUST add permissions only when the
 shipping code path actually calls those APIs:

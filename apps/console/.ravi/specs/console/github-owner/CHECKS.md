@@ -21,4 +21,4 @@ Official API references:
 - [Git references: create rather than update](https://docs.github.com/en/rest/git/refs)
 - [Pull request creation](https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request)
 
-A Vercel build migrates the database only when `VERCEL_ENV=production` (`scripts/lib/migration-target.ts`, CI step "Preview builds never migrate"). Preview and development builds share the project variables, and on 28/11 the Preview build of an unmerged PR (#177) ran migration 0074 against production. Never validate a migration through a Preview deploy; use an isolated database.
+A Vercel build migrates the database only when `VERCEL_ENV=production` (`scripts/lib/migration-target.ts`, CI step "Preview builds never migrate"). Preview and development builds MUST NOT use production variables. Never validate a migration through a Preview deploy; use an isolated database.

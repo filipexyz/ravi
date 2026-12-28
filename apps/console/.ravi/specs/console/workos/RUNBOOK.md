@@ -5,7 +5,7 @@ mode: runbook
 
 # Console WorkOS Boundary / RUNBOOK
 
-## Unblock A CLI `ORG_ACCESS_DENIED` (Israel-class)
+## Unblock A CLI `ORG_ACCESS_DENIED`
 
 Symptom: `ravi pages publish` or `ravi login` returns
 `ORG_ACCESS_DENIED` with a WorkOS organization-role message. Cloudflare
