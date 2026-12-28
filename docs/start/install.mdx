@@ -1,6 +1,6 @@
 ---
 title: Install Ravi
-description: Install Ravi from npm, run the setup wizard, choose a model provider and talk to your first agent from the terminal.
+description: Install Ravi from a signed GitHub release, run the setup wizard, choose a model provider and talk to your first agent from the terminal.
 icon: download
 ---
 
@@ -10,7 +10,7 @@ At the end of this page the Ravi daemon runs under PM2, the `main` agent answers
 
 You need a macOS or Linux machine with:
 
-- **Bun 1.0 or newer**, with `~/.bun/bin` on your `PATH`. Install it from [bun.sh](https://bun.sh), then open a new shell. Ravi runs on Bun, and the setup wizard installs global tools with `bun add -g`, which puts them in `~/.bun/bin`.
+- **Bun 1.0 or newer**, with `~/.bun/bin` on your `PATH`. Install it from [bun.sh](https://bun.sh), then open a new shell. Ravi and its installer run on Bun, and the setup wizard installs global tools with `bun add -g`, which puts them in `~/.bun/bin`.
 - **Node.js 18 or newer.** Ravi runs its processes under PM2, and PM2 requires Node.js 18 or newer.
 - **A model credential.** For Claude: a Claude Code OAuth token (`sk-ant-oat01-...`, printed by `claude setup-token` in Claude Code) or an Anthropic API key. For Codex: the `codex` CLI on your `PATH`.
 - **PostgreSQL for Omni.** Ravi needs a NATS server with JetStream, and `ravi setup` gets one by installing Omni, which also bridges WhatsApp. Omni keeps its data in PostgreSQL. By default `omni install` uses an embedded server (`pgserve`, installed by autopg); when that is not on your `PATH`, it falls back to `postgresql://postgres:postgres@localhost:5432/omni`. Either install autopg with the command Omni suggests, or have PostgreSQL reachable at that URL:
@@ -26,19 +26,32 @@ You need a macOS or Linux machine with:
 Only using Slack? You can skip Omni and PostgreSQL. See [Run without Omni](#run-without-omni-slack-only) at the end of this page.
 
 <Note>
-These docs follow the `next` release channel (`ravi.bot@next`). The `latest` channel is older and lacks Bases, the one-command `ravi pages ship`, the `explicit-only` permission profile and governed chats.
+These docs follow the `next` release channel. The `latest` channel (the old npm release) is older and lacks Bases, the one-command `ravi pages ship`, the `explicit-only` permission profile and governed chats.
 </Note>
 
 ## Install
 
 <Steps>
   <Step title="Install the CLI">
+    Ravi is no longer published to npm. Each release is a signed GitHub release of [filipexyz/ravi](https://github.com/filipexyz/ravi/releases) with, per platform (`darwin-arm64`, `darwin-x64`, `linux-arm64-gnu`, `linux-x64-gnu`), a package (`.bin.gz` and its `.json`) and a signed catalog, plus three shared files: `ravi-trust-anchor.json` (the public key), `ravi-bootstrap.js` (the installer) and `ravi-stage-from-dir.js` (the importer). Run every step as the user that will run Ravi:
+
+    1. Download those files for your platform into a new, empty directory.
+    2. Check the anchor's fingerprint against the one the maintainer published: `jq -r .publicKey ravi-trust-anchor.json | xxd -r -p | sha256sum` (on macOS, `shasum -a 256`). If it differs, stop.
+    3. Install the anchor in your home, mode 600: `install -m 600 ravi-trust-anchor.json ~/.ravi-release-trust-<platform>.json`.
+    4. Check where the two tools come from before you run them: `gh attestation verify ravi-bootstrap.js --repo filipexyz/ravi --signer-workflow filipexyz/ravi/.github/workflows/release-signed.yml --source-ref refs/heads/main --deny-self-hosted-runners`, and the same for `ravi-stage-from-dir.js`.
+    5. Import the release and install it:
+
     ```bash
-    bun add -g ravi.bot@next
-    ravi --version
+    bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <directory> --version <version>
+    bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --fresh --execute
+    ~/.ravi/distribution/current/bin/ravi --version
     ```
 
-    If Ravi is already installed, `ravi update --next` moves it to the `next` channel. On a host that already runs Ravi, always update with `ravi update`, never with `bun add -g`: `ravi update` stops and starts the daemon and the channel runner on the new release. On a global install whose daemon wrote a boot record (3.261104.2 on), it also keeps a snapshot of the state and rolls back on its own when the new release does not come up; a source checkout or an older release has neither. `ravi update --rollback` shows how to go back to the release before the last update, with its state; add `--execute` to do it.
+    Without `--execute` the installer only prints its plan. A fresh install starts no daemon, channel runner or NATS and adds no global command: the active release is `~/.ravi/distribution/current/bin/ravi`, so put `~/.ravi/distribution/current/bin` on your `PATH`. Each release lives in its own folder under `~/.ravi/distribution/releases/`; your state stays in `~/.ravi`.
+
+    To update, import the new release with `ravi-stage-from-dir.js` (after the same checks) and run `ravi update --next`; the update needs PM2 on your `PATH` and refuses without it. `ravi update --rollback` shows how to go back to the release before the last update, with its state; add `--execute` to do it. The imported catalog is valid for 90 days. Only the `next` channel has a signed release so far.
+
+    Already running Ravi from npm or a global Bun install? Do not use `--fresh`. Follow steps 1 to 4, import the `next` release, then run `ravi-bootstrap.js --next --execute`: it stops the old install, copies its databases and starts the new release. This automatic migration covers Linux x64 only. If it stops halfway, `ravi-bootstrap.js --recover` shows what the recovery will do and `--recover --execute` does it.
   </Step>
   <Step title="Run the setup wizard">
     ```bash
