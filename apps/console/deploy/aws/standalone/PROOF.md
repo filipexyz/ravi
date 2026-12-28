@@ -7,7 +7,7 @@ The installer, on a plain Ubuntu 24.04 machine reached only by IP, gives five ch
 
 | Check | Evidence | Proven by `Standalone E2E` today |
 |---|---|---|
-| Console answers | `https://<ip>/` answers 307 to `/login`, and `https://<ip>/login` answers 200 | `/login` yes (`health` accepts 200, 302, 303, 307 or 308 there); the 307 of `/`, no |
+| Console answers | without a session, `https://<ip>/` answers 307 to `https://<ip>/login?returnTo=%2F`, `https://<ip>/login` answers 307 to `/sign-in`, and `https://<ip>/sign-in` answers 307 to the IdP at `https://<ip>:8443/realms/ravi/protocol/openid-connect/auth` | `/login` as one of 200, 302, 303, 307 or 308 (`health`), and the browser reaching the IdP on port 8443 (`onboarding-ui`); the exact codes and targets, no |
 | IdP answers | `https://<ip>:8443/realms/ravi/.well-known/openid-configuration` answers 200, and `https://<ip>:8443/admin/` answers 404 | the OpenID configuration and its issuer, yes (`health`); the 404 of `/admin/`, no |
 | Onboarding | the owner signs in with the temporary password, is made to change it, and sees the organization | the forced change, the refusal of the old password and the return to the Console, yes (`onboarding-ui`); that the organization shows, no |
 | Ravi linked | `ravi login` is approved in the Console and `ravi bases list` exits 0 | the approval only, with the CLI of the checkout (`pages-publish`); not `ravi bases list` |
@@ -91,26 +91,32 @@ the trust anchor, and verify both tools with `gh attestation verify`, their `too
 approval of the run. Then send that directory, as checked, to the machine:
 `scp -i ~/.ssh/ravi_standalone_ed25519 -r <directory> ubuntu@<ip>:ravi-release`.
 
-On the machine, as the `ubuntu` user: install Bun from [bun.sh](https://bun.sh), install the anchor
-(`install -m 600 ~/ravi-release/ravi-trust-anchor.json ~/.ravi-release-trust-linux-x64-gnu.json`), then run step 5 of that
-page from `~/ravi-release`:
-`bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js ~/ravi-release --version <version>`, then
-`bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --fresh --execute`.
-Stop there: the standalone installer brings its own NATS and starts the daemon, so neither Omni nor `ravi setup` is
-needed. Then:
+On the machine, as the `ubuntu` user: install Bun from [bun.sh](https://bun.sh) (it goes to `~/.bun/bin`), then run
+step 5 of that page. The two programs are read from `~/ravi-release`, so that is the directory these commands run in:
 
 ```sh
-export PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH"
+export PATH="$HOME/.bun/bin:$PATH"
+install -m 600 ~/ravi-release/ravi-trust-anchor.json ~/.ravi-release-trust-linux-x64-gnu.json
+cd ~/ravi-release
+bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js ~/ravi-release --version <version>
+bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --fresh --execute
+export PATH="$HOME/.ravi/distribution/current/bin:$PATH"
 ravi --version
 ```
+
+Stop there: the standalone installer brings its own NATS and starts the daemon, so neither Omni nor `ravi setup` is
+needed. The shell is still in `~/ravi-release`; step 4 goes back to the home directory, where step 2 sent the bundle.
 
 (`install.sh --skip-ravi` installs the Console without Ravi, as the CI does; then the onboarding of step 6 still runs, but its Ravi link and step 7 cannot.)
 
 ## 4. Install, on the machine
 
+In the same shell as step 3, so that its `PATH` stays (step 2 sent the bundle and the image to the home directory):
+
 ```sh
-mkdir ravi-standalone && tar -xzf ravi-standalone-<commit>.tar.gz -C ravi-standalone
-sudo ravi-standalone/deploy/standalone/install.sh --image-tar ~/console.tar.gz --owner-email <owner-email>
+cd "$HOME"
+mkdir "$HOME/ravi-standalone" && tar -xzf "$HOME/ravi-standalone-<commit>.tar.gz" -C "$HOME/ravi-standalone"
+sudo "$HOME/ravi-standalone/deploy/standalone/install.sh" --image-tar "$HOME/console.tar.gz" --owner-email <owner-email>
 ```
 
 The address is the machine's public IPv4, read from the instance metadata. The installer prints the Console URL and the
@@ -125,12 +131,21 @@ step, and the same command can be run again.
 
 ## 5. Console and IdP answer
 
+Without a session cookie, each request answers with its first response; curl does not follow it:
+
 ```sh
-curl -sk -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<ip>/       # 307 https://<ip>/login
-curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>/login                     # 200
-curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>:8443/realms/ravi/.well-known/openid-configuration
-curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>:8443/admin/                                      # 404: the Keycloak admin console is not served
+curl -sk -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<ip>/          # 307 https://<ip>/login?returnTo=%2F
+curl -sk -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<ip>/login     # 307 https://<ip>/sign-in
+curl -sk -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<ip>/sign-in   # 307 https://<ip>:8443/realms/ravi/protocol/openid-connect/auth?...
+curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>:8443/realms/ravi/.well-known/openid-configuration   # 200
+curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>:8443/admin/                                       # 404: the Keycloak admin console is not served
 ```
+
+Where each answer comes from: `/` is not a public path, so `src/proxy.ts` sends it to `/login` with `returnTo` set to the
+path asked for. `/login` with sign-in configured and no notice calls `redirect()` to `/sign-in` (`src/app/(auth)/login/page.tsx`,
+`src/lib/auth/return-to.ts`; `/projects` is the default return, so it adds no query). `/sign-in` starts the OIDC login and
+redirects to the IdP's authorization endpoint (`src/app/(auth)/sign-in/route.ts`). All three are Next.js temporary
+redirects, 307. A `/login?auth=missing-config` target from `/` means the Console has no OIDC configuration.
 
 ## 6. Onboarding and the Ravi link, on the machine
 
