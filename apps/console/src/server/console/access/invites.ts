@@ -3,7 +3,7 @@ import { and, desc, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 
 import { oidcModeEnabled } from "@/lib/auth/oidc-config";
-import { INVITES_MANAGED_BY_OPERATOR } from "@/lib/auth/operator-adds-people";
+import { INVITES_MANAGED_BY_OPERATOR, OPERATOR_ADDS_PEOPLE_API_MESSAGE } from "@/lib/auth/operator-adds-people";
 import { hashToken } from "@/server/cli/tokens";
 import { ConsoleApiError } from "@/server/console/api-error";
 import { db, schema } from "@/server/db";
@@ -148,7 +148,9 @@ export async function createOrganizationInvite({
 }): Promise<{ invite: OrganizationInviteSummary; url: string }> {
   // Single-tenant OIDC: accepting needs a session, and only an identity the operator provisioned by issuer and subject
   // opens one, so a link could never bring anyone in. The operator adds people (`scripts/add-single-tenant-member.ts`).
-  if (oidcModeEnabled()) throw new ConsoleApiError(409, { error: INVITES_MANAGED_BY_OPERATOR });
+  if (oidcModeEnabled()) {
+    throw new ConsoleApiError(409, { error: INVITES_MANAGED_BY_OPERATOR, message: OPERATOR_ADDS_PEOPLE_API_MESSAGE });
+  }
   const input = parseCreateInviteBody(body);
   const role = await findRoleByKey(actor.organizationId, "organization", input.role);
   if (!role) throw new ConsoleApiError(400, { error: "validation_failed", fieldErrors: { role: "Choose a valid role." } });

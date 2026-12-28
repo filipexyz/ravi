@@ -1,13 +1,16 @@
 /**
  * Single-tenant OIDC (`RAVI_AUTH_MODE=oidc`): a person signs in only after the installation's operator provisions their
  * identity by issuer and subject (`scripts/add-single-tenant-member.ts`, which runs the bootstrap). Invite links and
- * "add without invite" cannot do that, so they are refused with these codes and this text. Client-safe: no imports.
+ * creating a user from an email cannot do that, so they are refused with these codes and this text. Client-safe: no imports.
  */
 export const INVITES_MANAGED_BY_OPERATOR = "invites_managed_by_operator";
 export const MEMBERS_MANAGED_BY_OPERATOR = "members_managed_by_operator";
 
-export const OPERATOR_ADDS_PEOPLE_TITLE = "Quem adiciona pessoas é o operador da instalação";
+export const OPERATOR_ADDS_PEOPLE_TITLE = "People are added by the operator of this installation";
 export const OPERATOR_ADDS_PEOPLE_TEXT =
-  "Nesta instalação o login é feito pelo provedor de identidade local. Uma pessoa só entra depois que o operador cria a conta dela no Keycloak e a adiciona ao Console com o comando scripts/add-single-tenant-member.ts (seção \"Adding people\" do README do standalone). Convite por link e adição por e-mail não estão disponíveis aqui.";
+  "This installation signs people in with its own identity provider. Someone can sign in only after the operator creates their account in Keycloak and adds them with scripts/add-single-tenant-member.ts (\"Adding people\" in the standalone README). Invite links and adding members by email are not available here.";
+export const OPERATOR_ADDS_PEOPLE_API_MESSAGE =
+  "On this installation people are added by its operator with scripts/add-single-tenant-member.ts (see \"Adding people\" in the standalone README). Invite links and adding members by email are not available.";
+export const OPERATOR_ADDS_PEOPLE_SIGN_IN_TITLE = "Access isn't enabled for this account";
 export const OPERATOR_ADDS_PEOPLE_SIGN_IN_TEXT =
-  "Esta conta ainda não tem acesso a esta instalação. Quem adiciona pessoas é o operador: ele cria a sua conta no Keycloak e a adiciona ao Console com o comando scripts/add-single-tenant-member.ts. Peça a ele para adicionar você ou entre com outra conta.";
+  "This account has no access to this installation. People are added by the operator (see the README). If you were removed or suspended, ask the operator.";

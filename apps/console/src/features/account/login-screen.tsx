@@ -5,7 +5,7 @@ import { AlertTriangle, Settings2 } from "lucide-react";
 import { RaviMark } from "@/features/shell/app-shell";
 import { Button } from "@/ui/button";
 import { Notice } from "@/ui/states";
-import { OPERATOR_ADDS_PEOPLE_SIGN_IN_TEXT, OPERATOR_ADDS_PEOPLE_TITLE } from "@/lib/auth/operator-adds-people";
+import { OPERATOR_ADDS_PEOPLE_SIGN_IN_TEXT, OPERATOR_ADDS_PEOPLE_SIGN_IN_TITLE } from "@/lib/auth/operator-adds-people";
 import { StandaloneFrame } from "./standalone-frame";
 import { StandaloneCard } from "./state-card";
 
@@ -54,7 +54,7 @@ export function LoginScreen({
         ) : null}
         {notice === "access-denied" && !nothingConfigured ? (
           managedOidc ? (
-            <Notice className="mt-6 text-left" icon={AlertTriangle} title={OPERATOR_ADDS_PEOPLE_TITLE} tone="warn">
+            <Notice className="mt-6 text-left" icon={AlertTriangle} title={OPERATOR_ADDS_PEOPLE_SIGN_IN_TITLE} tone="warn">
               {OPERATOR_ADDS_PEOPLE_SIGN_IN_TEXT}
             </Notice>
           ) : (

@@ -20,11 +20,17 @@
     open browser session and the CLI token on the next request and a new sign-in; members
     are linked by issuer and subject only; an unverified email never opens a session.
   - `src/server/console/access/member-sessions.db.test.ts`: removal revokes the member's
-    browser and CLI sessions, and adding them back (settings or invite) restores none.
+    browser and CLI sessions, and adding them back (from the settings, or with an invite
+    issued before invites were refused in this mode) restores none.
   - `src/server/console/access/single-tenant-people.db.test.ts`: the operator command
-    provisions a new person by subject, is idempotent, and refuses the same email under
-    another subject, a rewrite of an existing person and a removed member; invite links and
-    adding a new email are refused in OIDC mode and unchanged outside it.
+    provisions a new person by subject and a re-run changes nothing; it refuses the same
+    email under another subject, another role for an existing subject, a removed member, a
+    database holding another organization (before writing) and a run without OIDC mode,
+    the bootstrap flag or a database URL. In OIDC mode, invite links, adding a new email
+    and sharing a page with a new email are refused and create nothing; outside OIDC mode
+    invites and adding by email work as before.
+  - `src/lib/auth/oidc.test.ts`: the manifest gains a person once, never by email, and
+    never rewrites an existing subject's email or role.
   User and organization suspension, bootstrap re-runs, logout replay and restart are covered
   only by `scripts/test-oidc-store.ts`, which runs in no CI job.
 - Real IdP acceptance: seeded owner and viewer sign in through Keycloak code flow,

@@ -128,9 +128,9 @@ function MembersBody() {
 
       {canManage ? <TeamsSection members={data.members} /> : null}
 
-      {canAddPeople ? (
+      {canManage ? (
         <PendingInvites
-          onResend={(invite) => setInviting({ email: invite.email, role: invite.role })}
+          onResend={canAddPeople ? (invite) => setInviting({ email: invite.email, role: invite.role }) : undefined}
           roles={organizationRoles}
         />
       ) : null}
@@ -467,7 +467,7 @@ function RemoveMemberDialog({
   );
 }
 
-function PendingInvites({ onResend, roles }: { onResend: (invite: OrganizationInvite) => void; roles: OrgRole[] }) {
+function PendingInvites({ onResend, roles }: { onResend?: (invite: OrganizationInvite) => void; roles: OrgRole[] }) {
   const invites = useOrgInvites();
   const revoke = useRevokeInvite();
   const toast = useToast();
@@ -500,9 +500,11 @@ function PendingInvites({ onResend, roles }: { onResend: (invite: OrganizationIn
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1">
-              <Button icon={RotateCw} onClick={() => onResend(invite)} size="sm" variant="ghost">
-                New link
-              </Button>
+              {onResend ? (
+                <Button icon={RotateCw} onClick={() => onResend(invite)} size="sm" variant="ghost">
+                  New link
+                </Button>
+              ) : null}
               <IconButton
                 className="text-ink-3 hover:text-err"
                 icon={Trash2}
