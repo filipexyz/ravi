@@ -200,12 +200,17 @@ describe("host services list the native tools of the turn's authority", () => {
     return createRuntimeHostServices({ context, agentId, sessionName: `${agentId}-main`, toolContext: {} });
   }
 
-  it("lists a native tool only with its tool and group permission", () => {
+  it("lists a native tool only with its tool permission (and the group a closed group asks)", () => {
     const allowed = services("native-allowed", [cap("use", "tool", "media_send"), cap("execute", "group", "media")]);
     expect(allowed.listNativeDynamicTools().map((tool) => tool.name)).toEqual(["media_send"]);
 
+    // `media` is an open group: the tool permission alone is enough, the group is not asked.
     const toolOnly = services("native-tool-only", [cap("use", "tool", "media_send")]);
-    expect(toolOnly.listNativeDynamicTools()).toEqual([]);
+    expect(toolOnly.listNativeDynamicTools().map((tool) => tool.name)).toEqual(["media_send"]);
+
+    // The group without the tool permission lists nothing: the tool permission is what shows a tool.
+    const groupOnly = services("native-group-only", [cap("execute", "group", "media")]);
+    expect(groupOnly.listNativeDynamicTools()).toEqual([]);
 
     const none = services("native-none", []);
     expect(none.listNativeDynamicTools()).toEqual([]);

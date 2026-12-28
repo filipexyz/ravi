@@ -11,7 +11,7 @@ bun test src/runtime/codex-provider.test.ts src/runtime/claude-provider.test.ts 
 
 - `filterNativeDynamicTools` MUST keep only the set, in the set's order; Claude and Codex MUST NOT be shown a tool outside the set, whatever the caller lists.
 - A full-access turn MUST list only tools of the set, while `listDynamicTools` lists more.
-- A turn with `use:tool:media_send` and `execute:group:media` MUST list `media_send`; without the group, or without anything, it MUST list none.
+- A turn with `use:tool:media_send` MUST list `media_send` (`media` is an open group); `execute:group:media` without the tool permission, or nothing, MUST list none.
 - `guardNativeToolCalls` MUST refuse a tool outside the current list, and MUST refuse a name it ran in an earlier turn once the list no longer has it.
 - The Claude `ravi` server MUST list the turn's tools, run a listed one and refuse one that left the list.
 - The `ravi` server MUST be attached to a query only when the turn lists a tool.
