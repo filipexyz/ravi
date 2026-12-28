@@ -13,13 +13,17 @@ import { DEFAULT_CLI_SCOPES } from "@/server/cli/config";
 import { resolveApprovedCliDeviceAuthorizationForExchange } from "@/server/cli/device-auth";
 import { CliApiError } from "@/server/cli/errors";
 import { generateCliCredentials, hashToken } from "@/server/cli/tokens";
-import { withRoleIds } from "@/server/console/authorization/test-helpers";
+import { roleIdFor, withRoleIds } from "@/server/console/authorization/test-helpers";
 import { removeConsoleOrganizationMember, upsertConsoleOrganizationMember } from "@/server/console/members";
 import { getConsoleWorkspace } from "@/server/console/workspace";
 import { db, schema } from "@/server/db";
 
-import { accessActorFromWorkspace } from "./common";
-import { acceptOrganizationInvite, createOrganizationInvite } from "./invites";
+import {
+  acceptOrganizationInvite,
+  generateOrganizationInviteToken,
+  ORGANIZATION_INVITE_TTL_MS,
+  organizationInviteTokenHash,
+} from "./invites";
 
 // Session hygiene on removal and re-admission: removing a member revokes the browser sessions, CLI sessions and
 // approved, not yet exchanged CLI device logins they hold in that organization, and adding them back (from the member
@@ -282,13 +286,16 @@ describeDb("session hygiene when a member is removed and added back (db)", () =>
     ))).length;
     expect(activeBrowser).toBeGreaterThanOrEqual(1);
 
-    const workspace = await ownerWorkspace();
-    const invite = await createOrganizationInvite({
-      actor: accessActorFromWorkspace(workspace), body: { email: member.email, role: "viewer" }, origin, requestId: "req-member-invite",
+    // A pending invite as the invite flow stores it (written directly, so the case does not depend on the auth mode).
+    const token = generateOrganizationInviteToken();
+    await db.insert(schema.organizationInvites).values({
+      email: member.email, expiresAt: new Date(Date.now() + ORGANIZATION_INVITE_TTL_MS), invitedByActorType: "user",
+      invitedByUserId: owner.id, metadataJson: { requestId: "req-member-invite", source: "console.access.invites" },
+      organizationId, roleId: await roleIdFor(organizationId, "viewer"), tokenHash: organizationInviteTokenHash(token),
     });
     await acceptOrganizationInvite({
       requestId: "req-member-invite-accept",
-      token: invite.url.split("/invite/")[1],
+      token,
       viewer: { actorType: "user", email: member.email, emailVerified: true, impersonated: false, userId: member.id },
     });
     expect(await membershipStatus(member.id)).toBe("active");
