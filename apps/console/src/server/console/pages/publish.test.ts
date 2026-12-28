@@ -2712,6 +2712,20 @@ describe("secondary publish failures log the reference, never the caller's reque
     expect(errors).not.toHaveBeenCalled();
   });
 
+  test("an empty route list is refused before any storage write, edge state update or audit row", async () => {
+    const repository = createInMemoryPublishRepository();
+    const storage = memoryStorage();
+    const manifestWrites = spyOn(storage, "writeSiteManifest");
+    const edgeStateUpdates = spyOn(repository, "updateSiteEdgeManifestState");
+    const auditsBefore = repository.auditEvents.length;
+    await expect(
+      createPageSiteRelease({ context: publishContext(), input: { projectRef: "proj_1", siteRef: "site_1", routes: [] } as never, repository, requestId: marker, storage }),
+    ).rejects.toMatchObject({ status: 400, payload: { error: "publish_validation_failed" } });
+    expect(manifestWrites).not.toHaveBeenCalled();
+    expect(edgeStateUpdates).not.toHaveBeenCalled();
+    expect(repository.auditEvents.length).toBe(auditsBefore);
+  });
+
   test("a finalize with an upload session id that is not a UUID is a missing session, not a storage failure", async () => {
     const errors = spyOn(console, "error").mockImplementation(() => undefined);
     const captured = spyOn(Sentry, "captureMessage").mockImplementation(() => "event");

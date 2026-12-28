@@ -2109,7 +2109,7 @@ async function createPageSiteReleaseUntimed({
 } & PublishServices): Promise<PageSiteReleaseResult> {
   assertCanPublish(context);
   // The body is the caller's JSON cast to a type: a missing or malformed route list is the caller's error, not an unexpected failure.
-  if (!input || typeof input !== "object" || !Array.isArray(input.routes) || input.routes.some((route) => !route || typeof route !== "object" || Array.isArray(route))) {
+  if (!input || typeof input !== "object" || !Array.isArray(input.routes) || input.routes.length === 0 || input.routes.some((route) => !route || typeof route !== "object" || Array.isArray(route))) {
     throw publishError(400, "publish_validation_failed");
   }
   if (input.activate !== false) {

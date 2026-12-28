@@ -47,14 +47,14 @@ export function scrubRequestIdFromEvent<T extends { request?: unknown }>(event: 
   };
   dropRequestIdKeys(loose.request && typeof loose.request === "object" ? loose.request.headers : undefined, isHeader);
   if (typeof loose.message === "string") loose.message = withoutStatementParams(loose.message);
-  for (const value of loose.exception?.values ?? []) {
+  for (const value of Array.isArray(loose.exception?.values) ? loose.exception.values : []) {
     if (typeof value?.value === "string") value.value = withoutStatementParams(value.value);
   }
   if (loose.extra && typeof loose.extra === "object") {
     delete loose.extra.params;
     delete loose.extra.query;
   }
-  for (const span of loose.spans ?? []) dropRequestIdKeys(span?.data, isAttribute);
+  for (const span of Array.isArray(loose.spans) ? loose.spans : []) dropRequestIdKeys(span?.data, isAttribute);
   dropRequestIdKeys(loose.contexts?.trace?.data, isAttribute);
   return event;
 }

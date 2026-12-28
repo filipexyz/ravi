@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import * as Sentry from "@sentry/nextjs";
 
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { createRequire } from "node:module";
 
 import { captureConsoleApiException } from "@/server/console/capture-exception";
@@ -40,6 +41,11 @@ describe("the caller's x-request-id never reaches a Sentry event", () => {
       },
       flush: async () => true,
     }),
+  });
+
+  // The client is global to the process (`test:console` runs every Console file in one): close it so later files do not see it.
+  afterAll(async () => {
+    await Sentry.close();
   });
 
   async function sentEnvelopeText() {
@@ -204,4 +210,16 @@ describe("the caller's x-request-id never reaches a Sentry event", () => {
     expect(out).not.toContain("injected");
     expect(out).not.toContain("SECRET");
   });
+});
+
+// Read from the files, not by loading the modules: this proves the wiring is written, not that the SDK honours it.
+describe("every Sentry.init of the Console server wires both scrub hooks", () => {
+  const root = resolve(import.meta.dir, "../..");
+  for (const file of ["sentry.server.config.ts", "sentry.edge.config.ts", "src/server/console/capture-exception.ts", "src/server/console/domains.ts"]) {
+    test(file, () => {
+      const source = readFileSync(resolve(root, file), "utf8");
+      expect(source).toMatch(/beforeSend:\s*scrubRequestIdFromEvent/);
+      expect(source).toMatch(/beforeSendTransaction:\s*scrubRequestIdFromEvent/);
+    });
+  }
 });

@@ -172,7 +172,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         },
       },
     });
-    console.error("Console read failed", { error, segments });
+    console.error("Console read failed", { error: error instanceof Error ? { name: error.name, message: withoutStatementParams(error.message) } : "unknown", segments });
     return NextResponse.json({ error: "internal_error", eventId }, { status: 500 });
   }
 }
