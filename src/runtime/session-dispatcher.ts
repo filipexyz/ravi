@@ -62,6 +62,7 @@ import {
   heldCommands,
   heldNoteId,
   recoveryTarget,
+  parentWakeReceipt,
   resolveNativeWake,
   releasedInput,
   type BootstrapInput,
@@ -807,10 +808,17 @@ export class RuntimeSessionDispatcher {
 
   private checkStashedReports(name: string, messages: RuntimeUserMessage[]): RuntimeUserMessage[] {
     if (!messages.some((m) => m.launchPrompt?._backgroundTask?.originSessionKey)) return messages;
-    return messages.filter(({ launchPrompt }) => {
+    return messages.filter(({ launchPrompt, pendingId }) => {
       const wake = launchPrompt?._backgroundTask;
       if (!wake?.originSessionKey || getUnexpiredSession(wake.originSessionKey)) return true;
       this.giveBackRestartReport(name, wake);
+      recordRuntimeTraceEvent({
+        sessionKey: wake.originSessionKey,
+        eventGroup: "dispatch",
+        eventType: "dispatch.bound_input_dropped",
+        status: "cancelled",
+        payloadJson: { pendingId, reason: "restart_report_origin_expired" },
+      });
       return false;
     });
   }
@@ -3632,7 +3640,7 @@ export class RuntimeSessionDispatcher {
         const barrier = getRuntimePromptDeliveryBarrier(prompt);
         const recordLiveInput = (live: RuntimeHostStreamingSession) => {
           const messageSource = prompt.source ?? live.currentSource;
-          if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
+          if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding] && !parentWakeReceipt(prompt)) {
             saveMessage(
               sessionName,
               "user",
@@ -6209,7 +6217,7 @@ export class RuntimeSessionDispatcher {
     agentId: string,
   ): void {
     this.deferredBootstraps.set(sessionName, { ...prompt, _deferRuntimeStart: undefined });
-    if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
+    if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding] && !parentWakeReceipt(prompt)) {
       saveMessage(
         sessionName,
         "user",
@@ -6302,7 +6310,7 @@ export class RuntimeSessionDispatcher {
       return;
     }
 
-    if (!prompt[bootstrapBinding])
+    if (!prompt[bootstrapBinding] && !parentWakeReceipt(prompt))
       saveMessage(
         sessionName,
         "user",
@@ -6800,7 +6808,7 @@ export class RuntimeSessionDispatcher {
       updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
     }
     const messageSource = prompt.source ?? existing.currentSource;
-    if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
+    if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding] && !parentWakeReceipt(prompt)) {
       saveMessage(
         sessionName,
         "user",
@@ -7373,7 +7381,7 @@ function persistQueuedPrompt(
   if (sessionEntry) {
     updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);
   }
-  if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
+  if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding] && !parentWakeReceipt(prompt)) {
     saveMessage(
       sessionName,
       "user",

@@ -1,3 +1,4 @@
+import { listSessionEventsForTest } from "../test/session-trace-events.js";
 import { readNativeWake as readReportReceipt } from "./background-task-target.js";
 import { dbRecordCloudDeliveryItem } from "../cloud-agents/chat-db.js";
 import { CloudDeliveryRunner } from "../cloud-agents/delivery-runner.js";
@@ -9887,6 +9888,40 @@ describe("RuntimeSessionDispatcher task-bound live sessions", () => {
       },
     );
   }
+
+  it("traces a stashed restart report only when the origin expires at the final filter", async () => {
+    await withTaskSession("ravi-report-trace-", async ({ sessionName }) => {
+      const sessionKey = `agent:main:test:${sessionName}`;
+      const restartEpoch = "trace-expiry";
+      const report = acceptedReport(sessionKey, sessionName, restartEpoch);
+      const wires: Record<string, unknown>[] = [];
+      const dispatcher = createDispatcher(10, 0, crashRecoveryStub, {
+        backgroundWakeRetryDelaysMs: [],
+        publishBackgroundWake: async (_name, data) => {
+          wires.push(data);
+        },
+      });
+      await dispatcher["releaseDroppedRestart"](sessionName, { restartEpoch, sessionKey });
+      dispatcher.pendingStartSessions.add(sessionName);
+      expect(await consumeReportWire(dispatcher, sessionName, wires[0]!)).toBe(1);
+      dispatcher.pendingStartSessions.delete(sessionName);
+      const held = dispatcher.stashedMessages.get(sessionName)![0]!;
+      const sibling = createQueuedRuntimeUserMessage({ prompt: "keep" });
+      const filter = () => dispatcher["checkStashedReports"](sessionName, [held, sibling]);
+      const drops = () =>
+        listSessionEventsForTest(sessionKey).filter((e) => e.eventType === "dispatch.bound_input_dropped");
+      expect(filter()).toEqual([held, sibling]);
+      expect(drops()).toHaveLength(0);
+      getDb().query("UPDATE sessions SET ephemeral=1, expires_at=? WHERE session_key=?").run(Date.now(), sessionKey);
+      expect(filter()).toEqual([sibling]);
+      expect(report()).toEqual({ claims: [], lost: 0, open: ["returned-task"] });
+      expect(drops()).toHaveLength(1);
+      expect(drops()[0]?.status).toBe("cancelled");
+      const pendingId = held.pendingId;
+      if (!pendingId) throw new Error("Expected a queued restart report ID");
+      expect(drops()[0]?.payloadJson).toEqual({ pendingId, reason: "restart_report_origin_expired" });
+    });
+  });
 
   for (const route of ["live", "generator"] as const) {
     it.each(["valid", "generation", "agent", "atExpiry", "pastExpiry"] as const)(

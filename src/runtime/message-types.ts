@@ -549,6 +549,12 @@ export interface PromptMessage {
 
 export type RuntimeLaunchPrompt = PromptMessage;
 
+// Only a host-bound notice to a parent depends on the thread surviving until handoff.
+export function parentWakeReceipt(prompt?: RuntimeLaunchPrompt): string | undefined {
+  const proof = prompt?.[resolveNativeWake]?.proof;
+  return proof?.binding.thread !== undefined ? proof.id : undefined;
+}
+
 /** Trusted internal occurrence metadata; the consumer still validates its durable receipt. */
 export function isThreadAttentionPrompt(prompt: RuntimeLaunchPrompt): boolean {
   const meta = prompt._slackThreadLifecycle;

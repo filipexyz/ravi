@@ -58,7 +58,12 @@ import {
   type RuntimeUserMessage,
 } from "./host-session.js";
 import { acceptsRunInput } from "../automation/run-admission.js";
-import { bootstrapBinding, isThreadAttentionPrompt, type RuntimeLaunchPrompt } from "./message-types.js";
+import {
+  bootstrapBinding,
+  isThreadAttentionPrompt,
+  parentWakeReceipt,
+  type RuntimeLaunchPrompt,
+} from "./message-types.js";
 import type { RuntimeSessionStartLane } from "./session-pool.js";
 import { shouldUseTurnScopedAuthorityForPrompt } from "./runtime-request-context.js";
 import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
@@ -418,7 +423,7 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
   const approvalSource = prompt._approvalSource;
 
   updateRuntimeSessionMetadata(dbSessionKey, prompt);
-  if (!resumeStashedMessages && !prompt[bootstrapBinding]) {
+  if (!resumeStashedMessages && !prompt[bootstrapBinding] && !parentWakeReceipt(prompt)) {
     saveMessage(
       sessionName,
       "user",
@@ -550,7 +555,18 @@ export async function startRuntimeSession(options: StartRuntimeSessionOptions): 
     );
   };
   streamingSessions.set(sessionName, streamingSession);
-  options.onRuntimeRegistered?.();
+  try {
+    options.onRuntimeRegistered?.();
+  } catch (error) {
+    // The restart report filter can fail before a consumer exists. Detach
+    // this provisional handle before yielding and propagate the original failure.
+    streamingSession.done = true;
+    streamingSession.starting = false;
+    if (streamingSessions.get(sessionName) === streamingSession) streamingSessions.delete(sessionName);
+    abortController.abort();
+    if (modelBrokerPlanClaim) await reportAbandonedPlan(modelBrokerPlanClaim, "runtime_registration_failed");
+    throw error;
+  }
   updateRuntimeLiveState(sessionName, {
     activity: "thinking",
     summary: "starting runtime",

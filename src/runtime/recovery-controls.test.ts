@@ -23,6 +23,9 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
     }
     // Require the intended assertion in the copied fixture, not another failure with the same matcher.
     const assertionSites: Record<string, string> = {
+      "b1-cold-history": "expect(noticeRows()).toHaveLength(0)",
+      "b1-live-history": "expect(noticeRows()).toHaveLength(0)",
+      "b4-replayed-reader": "expect(readers).toEqual(newer ? [0, 1] : [0])",
       "agent-resume": "expect(signals.at(-1)).toMatchObject(",
       "agent-decision": "expect(await oldHook).toEqual(terminalDeny)",
       "agent-activity": "expect(pulses).toEqual(",
@@ -79,7 +82,33 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
     const generation =
       'if (starting && !ownsWaitingDebounce(receipt, name)) throw new Error("Debounce target changed");';
     const heldResume = "pins held decisions to the agent run — parent absent, late terminal false";
+    const liveHistory =
+      "const messageSource = prompt.source ?? existing.currentSource;\n    if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]";
     const cases = [
+      [
+        "b1-cold-history",
+        "session-launcher",
+        " && !parentWakeReceipt(prompt)",
+        "",
+        "B1 parent receipt — cold — refused",
+        "toHaveLength",
+      ],
+      [
+        "b1-live-history",
+        "session-dispatcher",
+        liveHistory + " && !parentWakeReceipt(prompt)",
+        liveHistory,
+        "B1 parent receipt — live — refused",
+        "toHaveLength",
+      ],
+      [
+        "b4-replayed-reader",
+        "claude-background-tasks",
+        "if (!last && this.registeredRuns.has(taskId) && (!runId || !priorRun || runId <= priorRun)) return;",
+        "if (!runId && !toolUseId && this.registeredRuns.has(taskId)) return;",
+        "B4 keeps the owning reader across six queries — same run",
+        "toEqual",
+      ],
       ...(["hook", "permission"] as const).flatMap((callback) => {
         const filter = `rechecks a pending ${callback} started before the parent result when the agent resumes`;
         const refusal = callback === "hook" ? "retiredHookResult(key)" : "denied";

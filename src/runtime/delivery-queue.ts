@@ -52,6 +52,7 @@ import {
   inheritedContact,
   bootstrapBinding,
   recoveryTarget,
+  parentWakeReceipt,
   resolveNativeWake,
   releasedInput,
   boundNotes,
@@ -2341,7 +2342,8 @@ export async function* createRuntimeMessageGenerator({
       }
       for (const message of deliverable) {
         const binding = message.launchPrompt?.[bootstrapBinding];
-        if (!binding && !message.boundNotes) continue;
+        const parentReceipt = parentWakeReceipt(message.launchPrompt);
+        if (!binding && !parentReceipt && !message.boundNotes) continue;
         // History can be reconstructed on a later cold start. A bound input
         // belongs there only after its final veto and the required receipt.
         const saveInput = (prompt: RuntimeLaunchPrompt, turnId?: string) => {
@@ -2370,7 +2372,8 @@ export async function* createRuntimeMessageGenerator({
         for (const [index, note] of message.boundNotes?.entries() ?? []) {
           saveInput(note, message.pendingId ? `${message.pendingId}:note:${note.inboxId ?? index}` : undefined);
         }
-        if (binding) saveInput(message.launchPrompt!, message.pendingId);
+        if (parentReceipt) saveInput(message.launchPrompt!, `native-parent:${parentReceipt}`);
+        else if (binding) saveInput(message.launchPrompt!, message.pendingId);
       }
       // Only a successful handoff spends the schedule. Recovery may still
       // pause the unyielded atom under its previous physical client ID.

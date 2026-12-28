@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { logger } from "../utils/logger.js";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -595,6 +596,74 @@ describe("createClaudeRuntimeProvider", () => {
       await session.close?.();
     }
   });
+
+  for (const variant of ["same run", "older run", "tool only", "newer run"] as const) {
+    it(`B4 keeps the owning reader across six queries — ${variant}`, async () => {
+      const tails = Array.from({ length: 6 }, () => heldFrame());
+      const start = {
+        type: "system",
+        subtype: "task_started",
+        task_id: "mon",
+        task_type: "monitor",
+        tool_use_id: "tool",
+        ...(variant === "tool only" ? {} : { run_id: "02" }),
+      };
+      const copy =
+        variant === "older run"
+          ? { ...start, run_id: "01" }
+          : variant === "newer run"
+            ? { ...start, run_id: "03", tool_use_id: "tool3" }
+            : start;
+      const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
+      const session = createClaudeRuntimeProvider().startSession(
+        makeStartRequest(
+          (async function* () {
+            for (const [i, tail] of tails.entries()) {
+              nextMessages = [
+                { type: "assistant", message: { content: [{ type: "text", text: "reply" }] } },
+                i ? copy : start,
+                result,
+                tail.frame,
+              ];
+              yield {
+                type: "user" as const,
+                message: { role: "user" as const, content: String(i) },
+                session_id: "",
+                parent_tool_use_id: null,
+              };
+            }
+          })(),
+        ),
+      );
+      const readers: number[] = [];
+      const signals: string[] = [];
+      session.observeBackgroundTasks!((signal) => {
+        if (signal.kind === "started") readers.push(queryCalls.length - 1);
+        signals.push(signal.kind === "finished" ? signal.status : signal.kind);
+      });
+      const newer = variant === "newer run";
+      try {
+        let turns = 0;
+        for await (const event of session.events) {
+          if (event.type !== "turn.complete") continue;
+          // End unregistered streams. Keep every actual reader blocked, including
+          // any spurious registrations, so a replay bug really hits the limit.
+          if (!readers.includes(turns)) tails[turns]!.send({ type: "system", subtype: "idle" });
+          turns++;
+        }
+        expect(turns).toBe(6);
+        expect(readers).toEqual(newer ? [0, 1] : [0]);
+        expect((queryCalls[0]!.options.abortController as AbortController).signal.aborted).toBeFalse();
+        const owner = newer ? copy : start;
+        tails[newer ? 1 : 0]!.send({ ...owner, subtype: "task_notification", status: "completed" });
+        await waitFor(() => signals.includes("completed"));
+        expect(signals).toEqual(newer ? ["started", "started", "completed"] : ["started", "completed"]);
+      } finally {
+        for (const tail of tails) tail.send(result);
+        await session.close?.();
+      }
+    });
+  }
 
   it("retains four retired queries and closes only the oldest while the next prompt runs", async () => {
     const frames = Array.from({ length: 5 }, () => heldFrame());
@@ -1465,7 +1534,18 @@ describe("createClaudeRuntimeProvider", () => {
       ),
     );
 
-    const events = await collectEvents(session.events);
+    const warn = spyOn(Object.getPrototypeOf(logger), "warn");
+    let events: RuntimeEvent[];
+    try {
+      events = await collectEvents(session.events);
+      const message = "Dropping a turn Claude Code started without a Ravi prompt";
+      expect(warn.mock.calls.filter(([name]) => name === message)).toEqual([
+        [message, { firstEvent: "text.delta" }],
+        [message, { firstEvent: "text.delta" }],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
 
     expect(queryCalls.map((call) => call.prompt)).toEqual(["primeiro", "segundo"]);
     expect(findEventsByType(events, "assistant.message").map((event) => event.text)).toEqual([

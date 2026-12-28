@@ -4491,6 +4491,41 @@ describe("start failure without a credential hold", () => {
     expect(queued()).toEqual([{ ...waiting, state: "accepted" }]);
   });
 
+  it.each([false, true])("retires the failed registration only (replaced=%p)", async (replaced) => {
+    const streams = new Map<string, RuntimeHostStreamingSession>();
+    const held = createQueuedRuntimeUserMessage({ prompt: "accepted sibling", source: SOURCE });
+    const stash = new Map([["main", [held]]]);
+    const next = generatorSession(SESSION_KEY, []);
+    const failure = new Error("report return and deferral both failed");
+    const build = spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockRejectedValue(failure);
+    let provisional: RuntimeHostStreamingSession | undefined;
+    await expect(
+      startRuntimeSession({
+        sessionName: "main",
+        prompt: { prompt: "launch", source: SOURCE },
+        configModel: "sonnet",
+        instanceId: "test",
+        streamingSessions: streams,
+        stashedMessages: stash,
+        onRuntimeRegistered: () => {
+          provisional = streams.get("main");
+          if (replaced) streams.set("main", next);
+          throw failure;
+        },
+        safeEmit: async () => {},
+        drainPendingStarts: () => {},
+        crashRecovery: crashRecoveryStub,
+      }),
+    ).rejects.toBe(failure);
+    expect(provisional).toMatchObject({ done: true, starting: false });
+    expect(provisional?.abortController.signal.aborted).toBe(true);
+    expect(streams.get("main")).toBe(replaced ? next : undefined);
+    expect(next.abortController.signal.aborted).toBe(false);
+    expect(stash.get("main")?.[0]).toBe(held);
+    expect(build).not.toHaveBeenCalled();
+    expect(responses).toHaveLength(0);
+  });
+
   it("does not announce registration when broker preflight fails", async () => {
     const registered = mock(() => {});
     const streamingSessions = new Map<string, RuntimeHostStreamingSession>();
@@ -14500,10 +14535,105 @@ describe("recovery admission under contention", () => {
         await intake.sub["drainReleased"]();
       } else await intake.send(prompt);
       expect(readNativeWake(id)).toBeUndefined();
+      return prompt;
     };
     const close = (id: string) =>
       runThreadMutation(getDb(), "UPDATE slack_thread_lifecycle SET status='closed' WHERE request_id=?", id);
     return { intake, publish, close };
+  }
+
+  for (const path of ["cold", "live"] as const) {
+    for (const outcome of ["refused", "valid"] as const) {
+      it(`B1 parent receipt — ${path} — ${outcome}`, async () => {
+        const token = "notice-to-parent";
+        const noticeRows = () =>
+          historyStore.getDb().query("SELECT turn_id, content FROM messages WHERE instr(content, ?) > 0").all(token);
+        const recovery = new RuntimeCrashRecoveryCoordinator({ instanceId: "test" });
+        recovery.start();
+        const safety = spyOn(recovery, "markTurnAttemptSafety");
+        const emit = mock(async (_topic: string) => {});
+        const dispatcher = dispatcherForRecovery({
+          getConfigModel: () => "sonnet",
+          safeEmit: emit,
+          crashRecovery: recovery,
+        });
+        const { intake, publish, close } = await nativePublisher(dispatcher);
+        const provider = providerRegistry.createRuntimeProvider("claude");
+        spyOn(providerRegistry, "createRuntimeProvider").mockReturnValue(provider);
+        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+        const started = spyOn(provider, "startSession").mockImplementation(() => ({
+          provider: "claude",
+          events: (async function* () {})(),
+          interrupt: async () => {},
+        }));
+        // Drive the actual request passed to the provider, including the launcher's
+        // first pull, queue selection, preparation, final veto and handoff.
+        spyOn(hostLoop, "runRuntimeEventLoop").mockResolvedValue();
+        const build = runtimeRequestBuilder.buildRuntimeStartRequest;
+        let prepared = false;
+        spyOn(runtimeRequestBuilder, "buildRuntimeStartRequest").mockImplementation(async (options) => {
+          const result = await build(options);
+          prepared = true;
+          if (path === "cold" && outcome === "refused") close(token);
+          return result;
+        });
+        const input = () => started.mock.calls[0]![0].prompt;
+        const endTurn = () => {
+          const session = dispatcher.streamingSessions.get("main")!;
+          const attemptId = session.currentCrashRecoveryAttemptId;
+          if (attemptId) recovery.terminalizeTurnAttempt({ attemptId, status: "complete" });
+          session.currentCrashRecoveryAttemptId = undefined;
+          session.turnActive = false;
+          session.onTurnComplete?.();
+        };
+        try {
+          if (path === "live") {
+            await publish("preceding");
+            expect((await input().next()).value.message.content).toContain("preceding");
+            expect(dispatcher.streamingSessions.get("main")?.turnActive).toBeTrue();
+          }
+          const receipt = await publish(token, true);
+          expect(prepared).toBeTrue();
+          expect(noticeRows()).toHaveLength(0);
+          if (path === "live") {
+            const queue = dispatcher.streamingSessions.get("main")!.pendingMessages;
+            expect(queue.some((m) => m.launchPrompt?._nativeWakeId === receipt._nativeWakeId)).toBeTrue();
+            if (outcome === "refused") close(token);
+            endTurn();
+          }
+          const refusedAtStart = path === "cold" && outcome === "refused";
+          expect(started).toHaveBeenCalledTimes(refusedAtStart ? 0 : 1);
+          if (outcome === "valid") {
+            const delivered = await input().next();
+            expect(delivered.done).toBeFalse();
+            expect(delivered.value.message.content.split(token)).toHaveLength(2);
+            endTurn();
+          }
+          await intake.send(receipt);
+          if (!refusedAtStart) {
+            // A refused or repeated notice must leave the consumer waiting for
+            // work. End that wait only after the real queue has drained.
+            const session = dispatcher.streamingSessions.get("main")!;
+            const pending = input().next();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            expect(session.pendingMessages).toHaveLength(0);
+            session.done = true;
+            session.pushMessage?.(null);
+            expect((await pending).done).toBeTrue();
+          }
+          expect(started).toHaveBeenCalledTimes(refusedAtStart ? 0 : 1);
+          expect(noticeRows()).toEqual(
+            outcome === "refused" ? [] : [{ turn_id: `native-parent:${receipt._nativeWakeId}`, content: token }],
+          );
+          expect(safety.mock.calls.filter(([input]) => input.startedTool)).toHaveLength(0);
+          expect(responses).toEqual([]);
+          expect(emit.mock.calls.filter(([topic]) => topic.endsWith(".response"))).toEqual([]);
+        } finally {
+          dispatcher.shutdownAll();
+          recovery.stopGracefully();
+        }
+      });
+    }
   }
 
   async function nativePair(dispatcher: RuntimeSessionDispatcher) {

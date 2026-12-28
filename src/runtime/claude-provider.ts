@@ -369,7 +369,7 @@ async function* runClaudeTurns(
 ): AsyncGenerator<RuntimeEvent> {
   let resumeSessionId = runtime.initialResumeSessionId;
   let useForkSession = input.forkSession;
-  const registeredTaskIds = new Set<string>();
+  const registeredRuns = new Map<string, string | undefined>();
 
   for await (const message of input.prompt) {
     if (runtime.closed() || input.abortController.signal.aborted) {
@@ -410,6 +410,7 @@ async function* runClaudeTurns(
       },
     );
     const terminalTracker = createRuntimeTerminalEventTracker();
+    let droppedSelfStartedTurn = false;
     // Closing a retired query must never abort the session or its next prompt.
     const localAbort = new AbortController();
     const abortQuery = () => localAbort.abort();
@@ -424,7 +425,7 @@ async function* runClaudeTurns(
           : signal,
       );
       if (!tasks.pending && runtime.tails.delete(queryResult)) queryResult.close();
-    }, registeredTaskIds);
+    }, registeredRuns);
     if (runtime.taskListener()) {
       isolateQueryHooks(queryOptions, (id) => {
         // A task ID survives a resume. A pending decision belongs to exactly
@@ -480,7 +481,13 @@ async function* runClaudeTurns(
             );
             continue;
           }
-          if (terminalTracker.terminalEmitted) continue;
+          if (terminalTracker.terminalEmitted) {
+            if (!droppedSelfStartedTurn) {
+              droppedSelfStartedTurn = true;
+              claudeLog.warn("Dropping a turn Claude Code started without a Ravi prompt", { firstEvent: event.type });
+            }
+            continue;
+          }
           // A held parent can still have a registered agent spawning work.
           // Do not adopt unrelated starts from an autonomous follow-up.
           if (runtime.taskListener() && (!held || tasks.belongsToForeground(event))) tasks.observe(event, false);

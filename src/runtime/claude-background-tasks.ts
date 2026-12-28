@@ -18,7 +18,7 @@ export class ClaudeBackgroundTasks {
 
   constructor(
     private readonly emit: (signal: NativeBackgroundTaskObservation) => void,
-    private readonly registeredTaskIds = new Set<string>(),
+    private readonly registeredRuns = new Map<string, string | undefined>(),
   ) {}
 
   get pending() {
@@ -103,13 +103,12 @@ export class ClaudeBackgroundTasks {
       !raw.skip_transcript &&
       (!raw.ambient || (toolUseId && this.timeouts.has(toolUseId)))
     ) {
-      // A later query can repeat a start without either optional id. Its arrival
-      // time cannot identify a new run or justify retaining another reader.
-      if (!runId && !toolUseId && this.registeredTaskIds.has(taskId)) return;
-      this.registeredTaskIds.add(taskId);
-      // A resume can precede the previous run's terminal. The SDK orders
-      // run ids lexically per task. Never attribute a late frame to a resume.
+      // A resumed query may replay an identified start. Only a newer run
+      // can claim another reader. A tool id alone carries no ordering.
       const last = this.latest.get(taskId);
+      const priorRun = this.registeredRuns.get(taskId);
+      if (!last && this.registeredRuns.has(taskId) && (!runId || !priorRun || runId <= priorRun)) return;
+      if (last && !runId && !toolUseId) return;
       if (last) {
         if (last.runId) {
           if (!runId || runId <= last.runId) return;
@@ -117,7 +116,8 @@ export class ClaudeBackgroundTasks {
         const patch = this.patches.get(taskId);
         if (patch) this.finish(this.open.get(taskId)!, patch.status, patch.detached);
       }
-      this.latest.set(taskId, { runId, toolUseId, resumed: Boolean(last) });
+      this.registeredRuns.set(taskId, runId);
+      this.latest.set(taskId, { runId, toolUseId, resumed: Boolean(last || priorRun) });
       const timeout = toolUseId && this.timeouts.get(toolUseId);
       const task: NativeBackgroundTask = {
         taskId,
