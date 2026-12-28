@@ -141,6 +141,13 @@ export interface BackgroundWorkHolder {
    */
   endedBackgroundTasks?: Map<string, NativeBackgroundTask>;
   /**
+   * Ids evicted from `endedBackgroundTasks` before their notification arrived. Their start was observed, so the
+   * origin read at finish would be wrong; the notification is marked unresolved instead. Bounded too: once it
+   * overflows, `backgroundTaskEvictionOverflow` marks every unknown notification of this holder unresolved.
+   */
+  evictedBackgroundTaskIds?: Set<string>;
+  backgroundTaskEvictionOverflow?: true;
+  /**
    * Avisos de background que a fila durável ainda não aceitou. A task já saiu de
    * `pendingBackgroundTasks` (o processo acabou), mas o desfecho ainda não chegou
    * a lugar durável: enquanto houver entrada aqui a sessão não é idle.
@@ -188,6 +195,7 @@ export type NativeBackgroundTaskObservation =
 
 const TERMINAL_PATCH_STATUSES = new Set(["completed", "failed", "killed"]);
 const MAX_ENDED_BACKGROUND_TASKS = 64;
+const MAX_EVICTED_BACKGROUND_TASK_IDS = 1024;
 
 /**
  * Lê um envelope cru do provider e atualiza as tasks abertas da sessão.
@@ -235,7 +243,15 @@ export function observeNativeBackgroundTaskEvent(
         // Bounded: a notification that never comes must not grow this without limit.
         if (holder.endedBackgroundTasks.size >= MAX_ENDED_BACKGROUND_TASKS) {
           const oldest = holder.endedBackgroundTasks.keys().next().value;
-          if (oldest !== undefined) holder.endedBackgroundTasks.delete(oldest);
+          if (oldest !== undefined) {
+            holder.endedBackgroundTasks.delete(oldest);
+            holder.evictedBackgroundTaskIds ??= new Set();
+            if (holder.evictedBackgroundTaskIds.size >= MAX_EVICTED_BACKGROUND_TASK_IDS) {
+              holder.backgroundTaskEvictionOverflow = true;
+            } else {
+              holder.evictedBackgroundTaskIds.add(oldest);
+            }
+          }
         }
         holder.endedBackgroundTasks.set(taskId, ended);
       }
@@ -247,8 +263,14 @@ export function observeNativeBackgroundTaskEvent(
     const known = holder.pendingBackgroundTasks?.get(taskId) ?? holder.endedBackgroundTasks?.get(taskId);
     holder.pendingBackgroundTasks?.delete(taskId);
     holder.endedBackgroundTasks?.delete(taskId);
+    const evicted =
+      !known &&
+      (holder.evictedBackgroundTaskIds?.delete(taskId) === true || holder.backgroundTaskEvictionOverflow === true);
     const status = normalizeNotificationStatus(event.status);
-    const lateOrigin = known ? undefined : resolveOrigin?.("finish");
+    const finishOrigin = known ? undefined : resolveOrigin?.("finish");
+    // Start observed but its origin was evicted: the finish read cannot stand in for it, so refuse it at admission.
+    const lateOrigin =
+      finishOrigin && evicted ? { ...finishOrigin, automationRunId: null, unresolved: true as const } : finishOrigin;
     return {
       kind: "finished",
       task: known ?? {

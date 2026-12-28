@@ -90,6 +90,63 @@ describe("background work keeps a session from looking idle", () => {
     expect(holder.pendingBackgroundTasks?.size ?? 0).toBe(0);
   });
 
+  it("marks a notification unresolved when its ended task was evicted before the notification", () => {
+    const holder: BackgroundWorkHolder = {};
+    const origin = (run: string | null) => (capturedAt: "start" | "finish") => ({
+      sessionKey: "owner-key",
+      ownerAgentId: "owner",
+      automationRunId: run,
+      capturedAt,
+    });
+    const startAndEnd = (taskId: string) => {
+      observeNativeBackgroundTaskEvent(
+        holder,
+        { type: "system", subtype: "task_started", task_id: taskId },
+        1,
+        origin("run-a"),
+      );
+      observeNativeBackgroundTaskEvent(holder, {
+        type: "system",
+        subtype: "task_updated",
+        task_id: taskId,
+        patch: { status: "completed" },
+      });
+    };
+    startAndEnd("evicted");
+    for (let i = 0; i < 64; i += 1) startAndEnd(`later-${i}`);
+
+    // The run was pruned, so a finish read sees no execution; it must not pass as an independent task.
+    const late = observeNativeBackgroundTaskEvent(
+      holder,
+      { type: "system", subtype: "task_notification", task_id: "evicted", status: "completed" },
+      2,
+      origin(null),
+    );
+    expect(late.kind).toBe("finished");
+    if (late.kind !== "finished") return;
+    expect(late.task.origin?.unresolved).toBe(true);
+    expect(late.task.origin?.automationRunId).toBeNull();
+
+    // Control: a task still retained keeps its start origin, and a start never observed reads at finish.
+    const kept = observeNativeBackgroundTaskEvent(
+      holder,
+      { type: "system", subtype: "task_notification", task_id: "later-63", status: "completed" },
+      2,
+      origin(null),
+    );
+    expect(kept.kind === "finished" && kept.task.origin).toMatchObject({
+      automationRunId: "run-a",
+      capturedAt: "start",
+    });
+    const unseen = observeNativeBackgroundTaskEvent(
+      holder,
+      { type: "system", subtype: "task_notification", task_id: "never-started", status: "completed" },
+      2,
+      origin(null),
+    );
+    expect(unseen.kind === "finished" && unseen.task.origin?.unresolved).toBeFalsy();
+  });
+
   it("has an explicit background TTL, larger than the idle TTL", () => {
     expect(resolveRuntimeBackgroundTaskTtlMs("")).toBe(60 * 60_000);
     expect(resolveRuntimeBackgroundTaskTtlMs("1200000")).toBe(1_200_000);
