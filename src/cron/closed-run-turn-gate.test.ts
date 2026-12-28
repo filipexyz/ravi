@@ -1834,7 +1834,7 @@ describe("admission follows execution identity through asynchronous boundaries",
         else if (inTransit) {
           // The daemon has published the wake. Pause before subscription intake.
           const db = getDb();
-          const { runtimeStartReceiptKey } = await import("../runtime/start-admission-inbox.js");
+          const { runtimeStartReceiptKey } = await import("../runtime/start-admission.js");
           const { workInputRecorded } = await import("../runtime/work-pause.js");
           const receipt = runtimeStartReceiptKey(name, wake, "synthetic:1:1");
           const observed: unknown[] = [];
