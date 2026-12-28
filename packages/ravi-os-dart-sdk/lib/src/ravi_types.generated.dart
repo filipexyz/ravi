@@ -14500,18 +14500,14 @@ class DaemonUninstallReturn {
 DaemonUninstallReturn daemonUninstallReturnFromJson(Object? json) => DaemonUninstallReturn.fromJsonValue(json);
 
 class DaemonUpdateOptions {
-  const DaemonUpdateOptions({this.expectedIntegrity, this.next, this.runningRelease, this.stable, this.version});
+  const DaemonUpdateOptions({this.next, this.runningRelease, this.stable, this.version});
 
-  final String? expectedIntegrity;
   final bool? next;
   final String? runningRelease;
   final bool? stable;
   final String? version;
 
   void encodeBody(Map<String, RaviJson> into) {
-    if (expectedIntegrity != null) {
-      into["expectedIntegrity"] = RaviJson.from(expectedIntegrity);
-    }
     if (next != null) {
       into["next"] = RaviJson.from(next);
     }

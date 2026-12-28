@@ -1,0 +1,74 @@
+name = "ravi-pages"
+main = "workers/pages/src/index.ts"
+compatibility_date = "2026-05-10"
+# account_id comes from CLOUDFLARE_ACCOUNT_ID in the deploy environment (not stored in the repo).
+workers_dev = false
+
+routes = [
+  { pattern = "*/*", zone_name = "ravi.page" },
+  { pattern = "*.ravi.page/*", zone_name = "ravi.page" }
+]
+
+[browser]
+binding = "RAVI_PAGES_BROWSER"
+
+[[r2_buckets]]
+binding = "RAVI_PAGES_ASSETS"
+bucket_name = "ravi-pages-assets"
+
+[[queues.producers]]
+binding = "RAVI_PAGES_USAGE_QUEUE"
+queue = "ravi-pages-usage"
+
+[[queues.consumers]]
+queue = "ravi-pages-usage"
+max_batch_size = 100
+max_batch_timeout = 30
+max_retries = 5
+dead_letter_queue = "ravi-pages-usage-dlq"
+
+# Page Chat: one Durable Object per conversation holds the gpt-live-1 sideband.
+[[durable_objects.bindings]]
+name = "RAVI_PAGE_CHAT_SESSIONS"
+class_name = "PageChatSession"
+
+[[migrations]]
+tag = "v1-page-chat"
+new_sqlite_classes = ["PageChatSession"]
+
+# Page chat rooms (text): one Durable Object per room holds the viewers' sockets
+# with the WebSocket Hibernation API and fans Console room events out to them.
+# It stores nothing but the per-socket attachment.
+[[durable_objects.bindings]]
+name = "RAVI_PAGES_CHAT_ROOMS"
+class_name = "PageChatRoom"
+
+[[migrations]]
+tag = "v2-page-chat-rooms"
+new_sqlite_classes = ["PageChatRoom"]
+
+[vars]
+RAVI_CONSOLE_API_URL = "https://console.ravi.bot"
+RAVI_PAGES_RESOLVE_PATH = "/api/internal/pages/resolve"
+RAVI_PAGES_CONNECTORS_CATALOG_PATH = "/api/internal/pages/connectors/catalog"
+RAVI_PAGES_CONNECTORS_EXEC_PATH = "/api/internal/pages/connectors/exec"
+RAVI_PAGES_RESERVED_PREFIX = "/_ravi/"
+RAVI_PAGES_CHAT_SESSION_PATH = "/api/internal/pages/chat/session"
+RAVI_PAGES_CHAT_CLOSE_PATH = "/api/internal/pages/chat/close"
+RAVI_PAGES_CHAT_ROOMS_PATH = "/api/internal/pages/chat/rooms"
+# Isolated origin for the chat panel iframe (K10). Leave unset to serve the panel
+# on each page's own host; set e.g. "https://chat.ravi.page" once that host routes here.
+# RAVI_PAGES_CHAT_ORIGIN = "https://chat.ravi.page"
+
+# Required before deploying this config:
+#   bunx wrangler queues create ravi-pages-usage --config wrangler.pages.toml
+#   bunx wrangler queues create ravi-pages-usage-dlq --config wrangler.pages.toml
+#
+# Required Worker secrets; set with:
+#   bunx wrangler secret put RAVI_PAGES_CONTROL_TOKEN --config wrangler.pages.toml
+#   bunx wrangler secret put OPENAI_API_KEY --config wrangler.pages.toml
+# OPENAI_API_KEY is the platform key with gpt-live-1 access. Without it Page
+# Chat answers page_chat_not_configured and every other route is unaffected.
+
+[observability]
+enabled = true

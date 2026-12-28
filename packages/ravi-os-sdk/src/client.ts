@@ -5475,7 +5475,6 @@ export class RaviClient {
     },
     /** Update Ravi from the operator's own turn: a detached worker installs the release and rebinds daemon and channels; the session that asked hears the outcome after the restart */
     update: async (options?: {
-      expectedIntegrity?: string;
       next?: boolean;
       runningRelease?: string;
       stable?: boolean;

@@ -59,7 +59,8 @@ capability: profiles
   admin click into a core approval (card replaced), answers a non-admin click
   without granting, handles Ignore, later clicks and expiry, leaves legacy and
   foreign ids alone, and the legacy click feedback runner never answers a grant
-  request.
+  request; a card too long for one section is delivered in sections of at most
+  3,000 characters, with nothing dropped.
 - `bun test src/channels/whatsapp/grant-request-adapter.test.ts` covers the WhatsApp
   adapter: it reaches only contacts with a DM on an enabled WhatsApp instance (not
   groups, not a disabled instance, not someone who never wrote), at their most
@@ -67,7 +68,8 @@ capability: profiles
   approver's `aprovo`/`nego` applies or rejects through the core and is confirmed;
   only a whole word counts; a non-admin or unknown sender is ignored and told
   nothing, whatever the words claim; expired and already-decided answers are
-  reported to the approver; a reply to any other message is left alone.
+  reported to the approver; a reply to any other message is left alone; a long
+  request is still one message.
 - `bun test src/omni/consumer-context.test.ts -t "quote-reply announcement"`: a
   quote-reply is announced with the raw sender jid, instance and account, also for
   a DM with no route or a sentinel DM, and a message that quotes nothing announces

@@ -17035,14 +17035,12 @@ public struct DaemonUninstallReturn: Codable, Sendable {
 }
 
 public struct DaemonUpdateOptions: Codable, Sendable {
-  public var expectedIntegrity: String?
   public var next: Bool?
   public var runningRelease: String?
   public var stable: Bool?
   public var version: String?
 
-  public init(expectedIntegrity: String? = nil, next: Bool? = nil, runningRelease: String? = nil, stable: Bool? = nil, version: String? = nil) {
-    self.expectedIntegrity = expectedIntegrity
+  public init(next: Bool? = nil, runningRelease: String? = nil, stable: Bool? = nil, version: String? = nil) {
     self.next = next
     self.runningRelease = runningRelease
     self.stable = stable
@@ -17050,7 +17048,6 @@ public struct DaemonUpdateOptions: Codable, Sendable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case expectedIntegrity = "expectedIntegrity"
     case next = "next"
     case runningRelease = "runningRelease"
     case stable = "stable"
@@ -17058,9 +17055,6 @@ public struct DaemonUpdateOptions: Codable, Sendable {
   }
 
   func encodeBody(into body: inout [String: RaviJSON]) throws {
-    if let value = self.expectedIntegrity {
-      body["expectedIntegrity"] = try RaviJSON.fromEncodable(value)
-    }
     if let value = self.next {
       body["next"] = try RaviJSON.fromEncodable(value)
     }

@@ -50,7 +50,10 @@ jobs:
         run: node --test deploy/standalone/scheduler.check.mjs
       - name: Shell checks
         working-directory: apps/console
-        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh
+        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh
+      - name: The installer asks for a Ravi from a signed release
+        working-directory: apps/console
+        run: sudo bash deploy/standalone/e2e/ravi-required.sh
 
   e2e:
     name: Standalone E2E with Pages
@@ -112,8 +115,10 @@ jobs:
       - name: install
         run: |
           set -euo pipefail
+          # The root is given with trailing slashes on purpose: the installer records it as $ROOT, which is what
+          # renew-tls.sh compares with.
           sudo "$MACHINE/deploy/standalone/install.sh" \
-            --address "$ADDRESS" --image-tar "$RUNNER_TEMP/console.tar.gz" --root "$ROOT" --owner-email "$OWNER_EMAIL" \
+            --address "$ADDRESS" --image-tar "$RUNNER_TEMP/console.tar.gz" --root "$ROOT//" --owner-email "$OWNER_EMAIL" \
             --pages-domain "$PAGES_DOMAIN" --pages-image-tar "$RUNNER_TEMP/pages.tar.gz" --skip-ravi 2>&1 \
             | tee "$RUNNER_TEMP/install.raw" | sed -E 's/^(  Password  ).*$/\1***/'
           owner_password="$(sudo cat "$ROOT/secrets/owner-password")"
@@ -121,6 +126,7 @@ jobs:
           grep -q "Pages runs here: each site is https://<site>.${PAGES_DOMAIN}/" "$RUNNER_TEMP/install.raw"
           rm -f "$RUNNER_TEMP/install.raw"
           sudo cat "$ROOT/installation.json" | jq -e --arg d "$PAGES_DOMAIN" '.pages.domain == $d and (.pages.storage | endswith(":9443"))'
+          test "$(cat /etc/ravi-standalone-root)" = "$ROOT"
 
       - name: health
         run: |
@@ -135,6 +141,10 @@ jobs:
           compose ps --format '{{.Service}} {{.State}} {{.Health}}' | tee /dev/stderr | awk '
             { services++; if ($2 != "running" || $3 == "unhealthy") bad = 1 }
             END { exit (bad || services != 9) }'
+          # The Console that boots here, and that onboarding-ui signs in to, has no WorkOS variable at all (names only).
+          workos="$(compose exec -T console node -e "console.log(Object.keys(process.env).filter((k) => /WORKOS/i.test(k)).join(' '))")"
+          echo "console WorkOS variables: ${workos:-none}"
+          test -z "$workos"
 
       - name: pages-health
         run: |
@@ -337,6 +347,159 @@ jobs:
             console.log(JSON.stringify(result));
           ' | tee "$RUNNER_TEMP/evidence/pages-capture.json"
           jq -e '(.capture.status == "ready") and ((.capture.images // []) | length >= 1)' "$RUNNER_TEMP/evidence/pages-capture.json"
+
+      - name: bases
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          console="https://$ADDRESS"
+          # The owner creates a base, writes a row and reads it back, on the local Postgres, through the CLI already logged in.
+          printf '%s\n' '[{"key":"titulo","name":"Tarefa","type":"text","required":true},{"key":"horas","name":"Horas","type":"number"}]' \
+            >"$RUNNER_TEMP/base-schema.json"
+          ravi bases create "E2E" --slug e2e --project standalone --console "$console" --schema "@$RUNNER_TEMP/base-schema.json" \
+            --idempotency-key e2e-base --json | tee "$RUNNER_TEMP/evidence/bases-create.json"
+          marker="ravi-standalone-bases-$(openssl rand -hex 6)"
+          ravi bases rows add e2e --project standalone --console "$console" --set "titulo=$marker" --set 'horas:=3' \
+            --idempotency-key e2e-row-0001 --json | tee "$RUNNER_TEMP/evidence/bases-row.json"
+          ravi bases rows query e2e --project standalone --console "$console" --json | tee "$RUNNER_TEMP/evidence/bases-query.json"
+          grep -q "$marker" "$RUNNER_TEMP/evidence/bases-query.json"
+          # The scheduler, not a person, runs the Bases job against this Console: --run exits 0 only on a 2xx.
+          sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" exec -T scheduler \
+            node /opt/standalone/scheduler.mjs --run bases.tick | tee "$RUNNER_TEMP/evidence/bases-tick.json"
+
+      - name: tls-renew
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          ca="$NODE_EXTRA_CA_CERTS"
+          served() { openssl s_client -connect "$ADDRESS:443" -CAfile "$ca" </dev/null 2>/dev/null | openssl x509 -noout "$@"; }
+          before_serial="$(served -serial)"
+          before_key="$(served -pubkey | openssl pkey -pubin -outform der | sha256sum)"
+          sudo cp -p "$ROOT/secrets/tls/server.crt" "$RUNNER_TEMP/server.crt.before-force"
+          record=/etc/ravi-standalone-root
+          set_record() { printf '%s\n' "$1" | sudo tee "$record" >/dev/null; }
+          # A fresh certificate has about 397 days left: a run without --force changes nothing. The root may be given
+          # with a trailing slash.
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT/" | tee "$RUNNER_TEMP/renew-noop.txt"
+          grep -q 'nothing to do' "$RUNNER_TEMP/renew-noop.txt"
+          test "$(served -serial)" = "$before_serial"
+          # A host record written with trailing slashes (an installer from before it recorded the canonical form) names
+          # the same installation, with or without a slash in --root.
+          set_record "$ROOT//"
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" | grep -q 'nothing to do'
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" | grep -q 'nothing to do'
+          # A record for another directory is still refused, before anything changes.
+          set_record /opt/another-ravi
+          if sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --force 2>"$RUNNER_TEMP/renew-other-root.txt"; then
+            echo "renew-tls.sh renewed an installation the host record does not name"; exit 1
+          fi
+          grep -q "this host's installation is /opt/another-ravi" "$RUNNER_TEMP/renew-other-root.txt"
+          test "$(served -serial)" = "$before_serial"
+          set_record "$ROOT/"
+          # Forced, with a trailing slash: a new certificate, same key and names, served by the proxy after its restart.
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT/" --force
+          set_record "$ROOT"
+          test "$(served -serial)" != "$before_serial"
+          test "$(served -pubkey | openssl pkey -pubin -outform der | sha256sum)" = "$before_key"
+          served -ext subjectAltName | grep -q "IP Address:$ADDRESS"
+          # The threshold a scheduled run uses: a fresh certificate (397 days) is renewed inside a 400-day window and left
+          # alone inside a 30-day one.
+          forced_serial="$(served -serial)"
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --within-days 400 | tee "$RUNNER_TEMP/renew-window.txt"
+          grep -q '^==> renewed' "$RUNNER_TEMP/renew-window.txt"
+          test "$(served -serial)" != "$forced_serial"
+          window_serial="$(served -serial)"
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --within-days 30 | tee "$RUNNER_TEMP/renew-window-noop.txt"
+          grep -q 'nothing to do' "$RUNNER_TEMP/renew-window-noop.txt"
+          test "$(served -serial)" = "$window_serial"
+          # Clients that trust the CA keep working: the Console, and the owner's CLI reading the private page.
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS/login")"
+          case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "console /login -> $code"; exit 1 ;; esac
+          ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | grep -q "$PAGE_MARKER"
+          # The checks before the swap and the rollback after it: each failing run must leave the certificate on disk
+          # and the one the proxy serves exactly as they were, and no server.crt.previous behind, except where a rollback
+          # that fails too keeps it for the next run (keep_previous=1).
+          renew="$MACHINE/deploy/standalone/renew-tls.sh"
+          tls="$ROOT/secrets/tls"
+          crt_sha() { sudo sha256sum "$tls/server.crt" | cut -d' ' -f1; }
+          # keep_previous=1: the rollback restart fails too, so server.crt.previous must stay for the next run.
+          keep_previous=0
+          refused() {
+            local want="$1" sha0 serial0
+            shift
+            sha0="$(crt_sha)"
+            serial0="$(served -serial)"
+            if "$@" >"$RUNNER_TEMP/renew-refused.txt" 2>&1; then cat "$RUNNER_TEMP/renew-refused.txt"; echo "expected a failure: $want"; exit 1; fi
+            grep -q "$want" "$RUNNER_TEMP/renew-refused.txt" || { cat "$RUNNER_TEMP/renew-refused.txt"; echo "expected: $want"; exit 1; }
+            test "$(crt_sha)" = "$sha0"
+            if [ "$keep_previous" -eq 1 ]; then
+              sudo cmp "$tls/server.crt.previous" "$tls/server.crt"
+            else
+              sudo test ! -e "$tls/server.crt.previous"
+            fi
+            test "$(served -serial)" = "$serial0"
+          }
+          # Other names: the installer's openssl.cnf without the Pages wildcard.
+          sudo cp -p "$tls/openssl.cnf" "$RUNNER_TEMP/openssl.cnf.keep"
+          sudo sed -i "s/^subjectAltName=.*/subjectAltName=IP:$ADDRESS/" "$tls/openssl.cnf"
+          refused 'other names than the current one' sudo "$renew" --root "$ROOT" --force
+          sudo cp -p "$RUNNER_TEMP/openssl.cnf.keep" "$tls/openssl.cnf"
+          # Another key: a new server.key signs a certificate the capture browser pin would reject.
+          sudo cp -p "$tls/server.key" "$RUNNER_TEMP/server.key.keep"
+          sudo openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$tls/server.key"
+          refused 'has another key' sudo "$renew" --root "$ROOT" --force
+          sudo cp -p "$RUNNER_TEMP/server.key.keep" "$tls/server.key"
+          # Does not verify: a ca.crt with the same key but CA:FALSE still signs, and the chain check must refuse it.
+          sudo cp -p "$tls/ca.crt" "$RUNNER_TEMP/ca.crt.keep"
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nO=not a CA\n[v3]\nbasicConstraints=critical,CA:FALSE\n' >"$RUNNER_TEMP/notca.cnf"
+          sudo openssl req -x509 -new -key "$tls/ca.key" -config "$RUNNER_TEMP/notca.cnf" -days 30 -out "$tls/ca.crt"
+          refused 'does not verify against the CA' sudo "$renew" --root "$ROOT" --force
+          sudo cp -p "$RUNNER_TEMP/ca.crt.keep" "$tls/ca.crt"
+          # Rollback: a docker whose restart fails, then one whose restart does nothing (the proxy keeps the old one).
+          mkdir -p "$RUNNER_TEMP/fakebin-fail" "$RUNNER_TEMP/fakebin-noop"
+          real_docker="$(command -v docker)"
+          printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = restart ] && exit 1; done\nexec %s "$@"\n' "$real_docker" >"$RUNNER_TEMP/fakebin-fail/docker"
+          printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = restart ] && exit 0; done\nexec %s "$@"\n' "$real_docker" >"$RUNNER_TEMP/fakebin-noop/docker"
+          chmod +x "$RUNNER_TEMP/fakebin-fail/docker" "$RUNNER_TEMP/fakebin-noop/docker"
+          keep_previous=1
+          refused 'did not restart with the new certificate' sudo env PATH="$RUNNER_TEMP/fakebin-fail:$PATH" "$renew" --root "$ROOT" --force
+          keep_previous=0
+          # The marker it kept is consumed by the next run with a working docker.
+          sudo "$renew" --root "$ROOT" | tee "$RUNNER_TEMP/renew-after-fail.txt"
+          grep -q 'did not finish' "$RUNNER_TEMP/renew-after-fail.txt"
+          sudo test ! -e "$tls/server.crt.previous"
+          refused 'does not serve the new certificate' sudo env PATH="$RUNNER_TEMP/fakebin-noop:$PATH" "$renew" --root "$ROOT" --force
+          # Nothing served and nothing readable is not "served": a restart that empties server.crt and stops the proxy must
+          # be refused (empty never equals empty), keep the marker, and be cured by the next run.
+          mkdir -p "$RUNNER_TEMP/fakebin-empty"
+          printf '#!/bin/sh\nfor a in "$@"; do if [ "$a" = restart ]; then : >%s; exec %s compose -p ravi-standalone -f %s stop proxy; fi; done\nexec %s "$@"\n' \
+            "$tls/server.crt" "$real_docker" "$ROOT/compose.json" "$real_docker" >"$RUNNER_TEMP/fakebin-empty/docker"
+          chmod +x "$RUNNER_TEMP/fakebin-empty/docker"
+          sha0="$(crt_sha)"
+          serial0="$(served -serial)"
+          if sudo env PATH="$RUNNER_TEMP/fakebin-empty:$PATH" "$renew" --root "$ROOT" --force >"$RUNNER_TEMP/renew-empty.txt" 2>&1; then
+            cat "$RUNNER_TEMP/renew-empty.txt"; echo "expected a failure with an empty certificate and a stopped proxy"; exit 1
+          fi
+          grep -q 'does not serve the new certificate' "$RUNNER_TEMP/renew-empty.txt"
+          sudo test -s "$tls/server.crt.previous"
+          sudo "$renew" --root "$ROOT" | tee "$RUNNER_TEMP/renew-after-empty.txt"
+          grep -q 'did not finish' "$RUNNER_TEMP/renew-after-empty.txt"
+          sudo test ! -e "$tls/server.crt.previous"
+          test "$(crt_sha)" = "$sha0"
+          test "$(served -serial)" = "$serial0"
+          # A run killed after the swap leaves server.crt.previous: the next run puts it back and restarts the proxy.
+          # The marker holds the certificate from before the forced run, so the proxy must change what it serves.
+          sudo cp -p "$RUNNER_TEMP/server.crt.before-force" "$tls/server.crt.previous"
+          sudo "$renew" --root "$ROOT" | tee "$RUNNER_TEMP/renew-recover.txt"
+          grep -q 'did not finish' "$RUNNER_TEMP/renew-recover.txt"
+          sudo test ! -e "$tls/server.crt.previous"
+          test "$(served -serial)" = "$before_serial"
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS/login")"
+          case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "console /login after the refused runs -> $code"; exit 1 ;; esac
 
       - name: Collect evidence
         if: always()

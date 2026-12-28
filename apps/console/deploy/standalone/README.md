@@ -19,7 +19,7 @@ stays as it is.
 | Postgres | internal | databases `console`, `workflow`, `keycloak` |
 | Scheduler | internal | calls the HTTP jobs of the open modules every minute they are due |
 | Caddy | ports 443 and 8443 (and 9443 with Pages) | one certificate from a private CA; the address is its only name (with Pages, also `*.<pages-domain>`) |
-| Ravi CLI | the invoking user's `~/.bun/bin` | `ravi.bot@next`, trusts the private CA |
+| Ravi CLI | the invoking user's own, from a signed release | **not installed by this script**: it must already be there, or pass `--skip-ravi`; trusts the private CA |
 | Ravi daemon | the invoking user's PM2: `nats` and `ravi` | NATS with JetStream on `127.0.0.1:4222` only; comes back after a reboot |
 
 With `--pages-domain` it also runs **Pages** (see [Pages](#pages)): the Pages runtime, an S3-compatible store and a
@@ -31,13 +31,19 @@ and removal. See [Limits](#limits).
 ## Requirements
 
 - Linux amd64 with `systemd` (tested on Ubuntu 24.04), 2 vCPU, 8 GiB of RAM, 20 GiB of disk. Root.
-- Outbound internet during the install (Docker, the third-party images, `bun`, `ravi.bot`, `pm2`, one `nats-server`
+- Outbound internet during the install (Docker, the third-party images, `pm2`, one `nats-server`
   release from GitHub, and Node.js 18 or newer from the distribution when the machine has none).
 - Ports 443 and 8443 (and 9443 with Pages) open to whoever administers it, and only to them.
 - With Pages, the Docker ranges `172.30.231.0/24` (backend) and `172.30.232.0/24` (capture) free on the host, so the proxy
   and the resolver have fixed addresses. A host already using one makes `compose up` fail on every run; there is no override
   yet. Also `python3` already installed: the installer checks `--pages-domain` with it before it changes the host, and
   stops with that message when it is missing.
+- **A working Ravi CLI for the user who runs `sudo`**, installed from a signed GitHub release (see `docs/start/install`: download the
+  release files, check the trust anchor, `ravi-stage-from-dir.js`, then `ravi-bootstrap.js --next --fresh --execute`), unless you
+  pass `--skip-ravi`. Ravi is not distributed through npm any more, so this script never installs the CLI from there: it
+  looks for `ravi` in `~/.ravi/distribution/current/bin` and `~/.bun/bin` of that user, stops before it changes anything
+  on the host when there is none or it does not run, and warns when it is not the launcher a signed release leaves. It
+  does not verify where that `ravi` came from.
 - The Console image, built from this repository by `Dockerfile.selfhost`. It is private, so it travels as an archive.
 
 ## Install
@@ -71,14 +77,15 @@ and removal. See [Limits](#limits).
 
 3. The installer prints the Console URL, the owner and the **temporary password**, once: a run after that one says the password was shown earlier (the owner may have replaced it at the first sign-in) and does not print it again.
 
-Re-running after a failure is safe: the files it generated are kept and the steps that follow are idempotent. A Ravi
-that is already installed is not reinstalled (moving it to another release is the job of `ravi update`, which restarts the
-daemon around the change) and a daemon that is up is not restarted. The workflow proves it: it removes the marker of a
+Re-running after a failure is safe: the files it generated are kept and the steps that follow are idempotent. The Ravi
+CLI is never installed or changed by this script (moving it to another release is the job of `ravi update`, which restarts
+the daemon around the change) and a daemon that is up is not restarted. The workflow proves it: it removes the marker of a
 finished installation, runs the same command again, and checks that no secret, certificate or generated file changed, that
 the daemon is the same process, and that the owner's `ravi` link still works.
 Running it over a finished installation is refused (`installed.json` exists), and so is another `--root` on a host that
 already has one. It never deletes anything.
-`--skip-daemon` installs the Ravi CLI but does not start the daemon; `--skip-ravi` installs neither.
+`--skip-daemon` uses the Ravi CLI that is already installed but does not start the daemon; `--skip-ravi` uses neither: the Console
+is installed alone, without a Ravi on the machine. (`--ravi-channel`, which chose an npm tag, was removed: the installer refuses it.)
 If a previous run died while generating files, the half-written directory has to be moved aside by hand.
 
 ## First sign-in
@@ -239,14 +246,16 @@ without spending retries on the queued reports. To turn it on, add `RAVI_BUG_TRI
 ```
 python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
 node --test deploy/standalone/scheduler.check.mjs
-shellcheck -x deploy/standalone/install.sh
+shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh
 ```
 
 `.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner. `ci.yml` calls it, and
 its Quality Gate requires it, when a change touches what the install depends on. It builds both images, installs at a
 TEST-NET address, proves the store and the capture browser are reachable only by the services that need them, cuts the
 containers off from the internet, signs in through the browser flows of `e2e/flows.mjs`, links the CLI of the checkout,
-publishes a private page, reads it back and takes a thumbnail capture of it. It installs with `--skip-ravi`, so the daemon
+publishes a private page, reads it back, takes a thumbnail capture of it, creates a base with a row and reads it back,
+runs the Bases job through the scheduler, and renews the server certificate, reading the page with the CLI before and
+after the proxy restarts. It installs with `--skip-ravi`, so the daemon
 bring-up is not part of that run.
 
 ## Limits
@@ -256,7 +265,14 @@ These are facts about today, not promises.
 - **One image serves any address.** The origin is not a build input: the installer writes `RAVI_CONSOLE_ORIGIN` (and
   `NEXT_PUBLIC_CONSOLE_URL`, still read) into the environment of the Console container, so the same image archive can be
   installed at any address. The image is the open one (`Dockerfile.selfhost` builds the open distribution by default).
-- **TLS** is a private CA: a 10-year CA and a 397-day server certificate. There is no renewal yet. The CA is
+- **TLS** is a private CA: a 10-year CA and a 397-day server certificate. `sudo ./deploy/standalone/renew-tls.sh` signs a
+  new server certificate (same key, same names) when fewer than 30 days are left (`--within-days`, `--force`) and restarts
+  the proxy. Nothing runs it on a schedule yet. To schedule it, first copy it to a path only root can change, then schedule
+  the copy, never the file in the unpacked bundle (its owner could edit what root runs):
+  `install -o root -g root -m 0755 deploy/standalone/renew-tls.sh /usr/local/sbin/ravi-standalone-renew-tls`, and in root's
+  crontab, for example daily, `/usr/local/sbin/ravi-standalone-renew-tls`. Copy it again after unpacking a newer bundle;
+  the copy does not update itself. `--root` may end with a slash, and the host record is compared the same way. The
+  CA itself is not renewed. The CA is
   constrained (a critical name constraint) to no DNS name that exists (with Pages: none outside the Pages domain), so a
   browser that trusts it, and this machine, would reject a certificate the CA key signed for any other site with a name.
   It is not constrained to the address:

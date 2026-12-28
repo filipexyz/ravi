@@ -12,7 +12,7 @@ ravi            the daemon (`ravi daemon start`, src/daemon.ts): Omni consumer, 
                 and providers), gateway, cron/heartbeat/trigger/job runners, and the HTTP
                 gateway when RAVI_HTTP_PORT is set
 ravi-channels   native channel runner, Slack Socket Mode (`ravi channels start`)
-omni-nats       NATS with JetStream on :4222, installed by `ravi setup` through Omni
+omni-nats       NATS with JetStream on :4222, started by `omni install`
 omni-api        Omni API on :8882 (WhatsApp, Telegram, Discord)
 ```
 
@@ -277,4 +277,4 @@ Operating Ravi is documented in the system skills (`ravi skills show <skill>`) a
 | MCP servers: register, attach, call, background calls, remote skills, file uploads | `mcp`, `permissions` | `guides/mcp`, `console/mcp` |
 | Tasks, CLI conventions, SDK and HTTP gateway | `tasks` | `cli/overview`, `guides/sdk` |
 
-The docs describe the `dev` branch, published as `ravi.bot@next`. `ravi.bot@latest` (branch `main`) lacks `ravi bases`, `ravi sandbox`, the `explicit-only` profile and the one-command `pages ship`.
+The docs describe the `dev` branch, released on the `next` channel as signed GitHub releases (no longer on npm). The old `latest` npm release lacks `ravi bases`, `ravi sandbox`, the `explicit-only` profile and the one-command `pages ship`.
