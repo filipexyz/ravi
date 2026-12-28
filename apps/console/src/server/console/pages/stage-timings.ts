@@ -6,6 +6,8 @@
 // returned to the caller as `timingsMs`.
 
 import { createHash } from "node:crypto";
+
+import { withoutStatementParams } from "@/lib/statement-params";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 export type StageTimingsMs = Record<string, number>;
@@ -19,13 +21,24 @@ const round = (value: number) => Math.round(value * 10) / 10;
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * The request id is the caller's own header when it sends one (`requestIdFrom`), so it is free text. A UUID-shaped
+ * The request id is the caller's own header when it sends one (`requestIdFrom`), so it is free text; only the text outside
+ * the UUID shape is replaced (a UUID the caller sends is kept). A UUID-shaped
  * value (what the server generates) is kept for correlation; anything else is replaced by a short irreversible digest,
- * so a caller can never put its own text in this log, on success or on failure.
+ * so a caller can never put its own text in this log, on success or on failure. A caller that sends a UUID gets that
+ * UUID back in the log (format does not prove origin; spec exception). The digest has no salt: it correlates, it does
+ * not hide a guessable id from a reader of the log.
  */
 export function safeRequestRef(requestId: string): string {
   if (UUID_SHAPE.test(requestId)) return requestId.toLowerCase();
   return `sha256:${createHash("sha256").update(requestId).digest("hex").slice(0, 12)}`;
+}
+
+export { withoutStatementParams };
+
+/** One line for a warning about a failure: name and message without a statement's parameters, never the object. */
+export function safeErrorSummary(error: unknown): string {
+  if (!(error instanceof Error)) return "unknown";
+  return `${error.name}: ${withoutStatementParams(error.message)}`.slice(0, 500);
 }
 
 export function timed<T>(stage: string, run: () => Promise<T>): Promise<T> {

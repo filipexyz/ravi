@@ -176,7 +176,6 @@ program
   .command("update")
   .description("Update Ravi CLI to an authorized version or the saved release channel")
   .option("--version <version>", "Install one exact Ravi release")
-  .option("--expected-integrity <sri>", "Require the npm sha512 SRI for an exact release")
   .option("--next", "Switch to next (development builds from dev)")
   .option("--stable", "Switch to latest (stable releases from main)")
   .option("--rollback", "Go back to the release before the last update, with its state (a preview; add --execute)")

@@ -195,6 +195,10 @@ Structured capabilities every provider MUST expose:
 - `skillVisibility`: how the provider exposes skill availability, synchronization, advertisement, request, and loaded-state evidence.
 - `modelOptions`: model-level option constraints such as disabled thinking, adaptive thinking, effort, output config, sampling, media, and tool-use support.
 
+Optional structured capability:
+
+- `resumesHeldTurns`: `false` when the provider never resumes the session's own conversation on a held turn (a turn whose runtime env carries `RAVI_TURN_HELD_BELOW_AGENT=1`). The request builder then sends that held turn the session's durable history, bounded like a cold start, on every held turn of the same live session, the first one included, built when that turn is delivered from its own chat and inputs, keeping only the turn's own chat and, of the agent's rows, only the final replies; it reads up to 48 rows and the recovery prompt keeps at most 36. The capability adds no history to a turn that is not held: with a resumable stored session that turn resumes with no injected history, and without one the usual cold-start recovery still applies. Omitted means the provider resumes held turns like any other turn. Only Codex sets it (`src/runtime/provider-contract.test.ts`).
+
 The legacy fields remain until downstream call sites are migrated. New provider decisions MUST prefer structured fields.
 
 ## Canonical Fork Support

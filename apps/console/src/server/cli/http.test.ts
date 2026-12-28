@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 
 import { CliApiError } from "./errors";
-import { readJsonBody } from "./http";
+import { safeRequestRef } from "@/server/console/pages/stage-timings";
+import { cliFailure, readJsonBody } from "./http";
 
 describe("CLI HTTP helpers", () => {
   test("reads bounded JSON bodies", async () => {
@@ -29,4 +30,30 @@ describe("CLI HTTP helpers", () => {
       ),
     ).rejects.toThrow(CliApiError);
   });
+});
+
+afterEach(() => mock.restore());
+
+test("an unexpected failure is logged with the request reference, never the caller's request id", async () => {
+  const marker = "tenant-SECRET-<script>alert(1)</script>-marker";
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const response = cliFailure(new TypeError("boom"), marker);
+  expect(response.status).toBe(500);
+  const [message, payload] = errors.mock.calls[0] as [string, Record<string, unknown>];
+  expect(message).toBe("CLI API failed");
+  expect(payload.requestRef).toBe(safeRequestRef(marker));
+  expect(JSON.stringify(errors.mock.calls)).not.toContain("SECRET");
+  expect(payload).not.toHaveProperty("requestId");
+  // The response still carries the id the caller sent: it is the caller's own value, not a log.
+  expect(JSON.stringify(await response.json())).toContain("SECRET");
+});
+
+test("a database error that repeats its parameters is logged without them", () => {
+  const marker = "tenant-SECRET-<script>alert(1)</script>-marker";
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const error = Object.assign(new Error(`Failed query: insert into "audit_events" ("request_id") values ($1)\nparams: ${marker}`), { name: "DrizzleQueryError", params: [marker] });
+  cliFailure(error, marker);
+  const text = JSON.stringify(errors.mock.calls);
+  expect(text).not.toContain("SECRET");
+  expect(text).toContain("Failed query: insert into");
 });

@@ -23,8 +23,8 @@ Before adding or migrating a Console API/action, verify:
   private payloads.
 - Legacy manual route branches are not expanded when a registry action can model
   the new behavior.
-- OSS bridge code consumes only the public contract and does not import
-  proprietary Console policy.
+- Core runtime bridge code consumes only the public contract and does not import
+  Console policy.
 
 Before generating projections, verify:
 

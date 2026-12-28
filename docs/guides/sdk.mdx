@@ -26,7 +26,7 @@ The CLI, the gateway's command routes, the commands in the three SDKs and the Op
 - **Return types** come from the return schema each command declares. Many commands still declare only a loose object, so the SDKs type their result as an untyped map (`Record<string, unknown>` in TypeScript, `Map<String, RaviJson>` in Dart, `[String: RaviJSON]` in Swift), and changes to its fields are not caught. List commands often type the page but not the items, and Dart and Swift turn union returns into raw JSON. `ravi sdk returns status` counts the commands whose return schema is still weak.
 
 <Note>
-The npm package is released by hand and the pub.dev package has not been republished since 0.1.0, so both can be older than the `ravi.bot@next` you run and miss commands and options added since. The sources under `packages/` always match the CLI of the same commit: to get every command your daemon serves, build the SDK from them (the Dart section shows a git dependency).
+The npm package is released by hand and the pub.dev package has not been republished since 0.1.0, so both can be older than the `next` release you run and miss commands and options added since. The sources under `packages/` always match the CLI of the same commit: to get every command your daemon serves, build the SDK from them (the Dart section shows a git dependency).
 </Note>
 
 ## Turn on the gateway
@@ -235,7 +235,7 @@ dependencies:
       ref: dev
 ```
 
-The `dev` branch matches `ravi.bot@next`. `ravi_sdk: ^0.1.0` from pub.dev also works, but that release is older and lacks newer commands such as `pages.ship` and `bases.*`.
+The `dev` branch matches the `next` release channel. `ravi_sdk: ^0.1.0` from pub.dev also works, but that release is older and lacks newer commands such as `pages.ship` and `bases.*`.
 
 ```dart
 import 'package:ravi_sdk/ravi_sdk.dart';

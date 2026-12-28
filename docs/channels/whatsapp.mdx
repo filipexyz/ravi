@@ -9,7 +9,7 @@ By the end of this page, a dedicated WhatsApp number is linked to Ravi, the agen
 Slack is the recommended channel ([Connect Slack](/channels/slack)). Use WhatsApp when the people you work with live there.
 
 <Note>
-WhatsApp runs through Omni, a separate service that `ravi setup` installs. Omni holds the WhatsApp session as a linked device and runs the NATS server Ravi uses (`omni-nats`) plus an API (`omni-api`). A native WhatsApp channel without Omni is planned work and is not in this release.
+WhatsApp runs through Omni, a separate service you install with `bun add -g @automagik/omni` and `omni install` (the old npm install of Ravi did it in `ravi setup`). Omni holds the WhatsApp session as a linked device and runs the NATS server Ravi uses (`omni-nats`) plus an API (`omni-api`). A native WhatsApp channel without Omni is planned work and is not in this release.
 </Note>
 
 In the commands below, `wa-main` is the instance (Ravi's record of the number), `main` is the agent, and `5511987654321` stands for **your personal number**: country code, area code and number, digits only, no `+` or spaces.
@@ -204,7 +204,7 @@ ravi permissions list --chat <chat-id> --json
 Do not use `owner` (or `admin`, `superadmin`) here: those names confer `admin:system:*` and `--apply` refuses them as break-glass. `chat-only` is enough, because your `permission-owner` tag keeps your full power inside the governed chat.
 </Warning>
 
-Governed chats are not in `ravi.bot@latest`. See [Permissions](/guides/permissions) for grants, denials and approvals.
+Governed chats are not in the old `latest` npm release. See [Permissions](/guides/permissions) for grants, denials and approvals.
 
 ## Smoke test
 

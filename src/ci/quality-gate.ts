@@ -288,7 +288,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/mcp/authorize.test.ts",
     "src/mcp/secrets.test.ts",
     "src/mcp/import.test.ts",
-    // Gateway core: connections, era verdicts, catalog, result caps, trace (fixtures on SDK 2.4.0).
+    // Gateway core: connections, era verdicts, catalog, result caps, trace (fixtures on SDK 2.6.0).
     "src/mcp/gateway.test.ts",
     // Login, logout, stored OAuth/bearer credentials and the locked refresh (fake authorization server).
     "src/mcp/oauth-provider.test.ts",
@@ -466,6 +466,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // A trigger fire through the real turn start: its session, where it answers, and what Bases decides.
     "src/runtime/runtime-request-builder.trigger-owner.test.ts",
     "src/runtime/runtime-request-builder.handoff-freshness.test.ts",
+    "src/runtime/runtime-request-builder.held-turn-history.test.ts",
     "src/runtime/runtime-session-continuity.test.ts",
     "src/runtime/runtime-selection.test.ts",
     // Agent default vs last-used runtime_provider rematerialize.

@@ -21,6 +21,7 @@ import {
   scanParsedMailWithModelArmor,
   type MailModelArmorEnv,
 } from "./model-armor";
+import { consoleEndpoint } from "./console-endpoint";
 
 export type { EncryptedMailPayload, MailCipherRef, MailEncryptionAad } from "./crypto";
 
@@ -754,6 +755,21 @@ export function validateMailWorkerConfig(
     issues.push({ field: "RAVI_CONSOLE_API_URL", code: "invalid" });
   }
 
+  if (consoleApiUrl && env.RAVI_CONSOLE_API_URL) {
+    // A path variable that leaves the Console origin would carry the control token to another host.
+    const paths = [
+      ["RAVI_MAIL_ROUTE_RESOLVE_PATH", env.RAVI_MAIL_ROUTE_RESOLVE_PATH ?? DEFAULT_ROUTE_RESOLVE_PATH],
+      ["RAVI_MAIL_INGEST_PATH", env.RAVI_MAIL_INGEST_PATH ?? DEFAULT_INGEST_PATH],
+    ] as const;
+    for (const [field, path] of paths) {
+      try {
+        consoleEndpoint(path, env.RAVI_CONSOLE_API_URL);
+      } catch {
+        issues.push({ field, code: "invalid" });
+      }
+    }
+  }
+
   if (!controlToken) {
     issues.push({ field: "RAVI_MAIL_CONTROL_TOKEN", code: "missing" });
   }
@@ -1014,7 +1030,7 @@ async function resolveInboundRoute({
   recipient: string;
   rawSizeBytes: number;
 }): Promise<MailRouteResolveResult> {
-  const response = await fetchImpl(new URL(routeResolvePath(env), env.RAVI_CONSOLE_API_URL), {
+  const response = await fetchImpl(consoleEndpoint(routeResolvePath(env), env.RAVI_CONSOLE_API_URL), {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -1160,7 +1176,7 @@ async function ingestEncryptedInboundMessage({
   requestId: string;
   route: MailResolvedRoute;
 }): Promise<{ ok: true; created: boolean; messageId: string } | { ok: false }> {
-  const response = await fetchImpl(new URL(ingestPath(env), env.RAVI_CONSOLE_API_URL), {
+  const response = await fetchImpl(consoleEndpoint(ingestPath(env), env.RAVI_CONSOLE_API_URL), {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -1229,7 +1245,7 @@ async function ingestParsedInboundMessage({
   rawSizeBytes: number | null;
   routeId: string;
 }): Promise<{ ok: true } | { ok: false }> {
-  const response = await fetchImpl(new URL(ingestPath(env), env.RAVI_CONSOLE_API_URL), {
+  const response = await fetchImpl(consoleEndpoint(ingestPath(env), env.RAVI_CONSOLE_API_URL), {
     method: "POST",
     headers: {
       "content-type": "application/json",

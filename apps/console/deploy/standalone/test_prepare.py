@@ -126,6 +126,14 @@ class InstallationTest(unittest.TestCase):
         self.assertEqual(bootstrap["organization"]["name"], "Acme")
         self.assertEqual([user["role"] for user in bootstrap["users"]], ["owner"])
 
+    def test_no_workos_variable_in_the_env_files(self):
+        # The standalone path is OIDC with the local IdP: none of the env files generated for the basic installation (no
+        # Pages domain) names WorkOS. The end-to-end run also checks the live Console container.
+        names = sorted(path.stem for path in (self.root / "secrets").glob("*.env"))
+        self.assertIn("console", names)
+        for name in names:
+            self.assertEqual([key for key in self.env(name) if "WORKOS" in key.upper()], [], name)
+
     def test_realm_and_bootstrap_name_the_same_owner(self):
         realm = json.loads(self.read("secrets/realm.json"))
         bootstrap = json.loads(self.read("secrets/bootstrap.json"))

@@ -47,3 +47,5 @@
 8. If SDK checks fail after a CLI contract change, run `bun run sdk:generate`, inspect the generated TypeScript and Swift SDK diffs, then rerun `bun run sdk:check`. Generated SDK methods for `ravi yt` are compatibility metadata; app-facing integrations still use the generic App Router.
 
 9. Never debug Phase 1 by running reply, update, delete, create, add or remove against Google. Those paths are validated only with fake `fetch` until separately approved.
+
+10. To find what an operation needs from the broker, read `credentials.youtube.actions` in `bun src/cli/index.ts apps show youtube --json` and grant `use:credential:youtube:<connection>` plus `execute:youtube:<action>` for each listed action. A broker refusal naming an action the manifest does not list means the manifest drifted from the client; `src/apps/youtube/credential-authority.test.ts` fails on that drift, so fix both in one change.

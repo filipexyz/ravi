@@ -32,7 +32,6 @@ capabilities:
 tags:
   - console
   - ravi-cloud
-  - proprietary
 owners:
   - ravi-console
 status: draft
@@ -47,7 +46,7 @@ Ravi Console is the authenticated web app for operating Ravi Cloud.
 
 Ravi Cloud is the commercial platform around managed artifacts, hosted pages, private/public assets, billing, quotas, logs, permissions, and future cloud sync.
 
-Ravi Console is also the proprietary business brain for Ravi Cloud. It owns the commercial, operational, customer, provider, billing, automation, and project intelligence that turns generic Ravi primitives into a business.
+Ravi Console is also the business brain for Ravi Cloud. It owns the commercial, operational, customer, provider, billing, automation, and project intelligence that turns generic Ravi primitives into a business.
 
 ## Canonical Names
 
@@ -58,11 +57,11 @@ Ravi Console is also the proprietary business brain for Ravi Cloud. It owns the 
 
 ## Boundaries
 
-- Console specs MUST live in this closed repo, not in `ravi.bot`.
-- Business-brain logic MUST live in this proprietary repo unless explicitly extracted and licensed separately.
-- Open-source `ravi.bot` MAY contain generic foundations: artifacts, versions, assets, lineage, metadata, events.
-- Open-source `ravi.bot` MUST NOT contain normative specs for Ravi Cloud product packaging, billing, hosted runtime, private asset auth, cloud sync, `ravi.page` operations, or commercial quotas.
-- Console product code SHOULD consume generic `ravi.bot` APIs through explicit service boundaries instead of sharing internal storage directly.
+- Console specs MUST live in `apps/console/.ravi/specs/console` of the `ravi` repository. The Console is MIT-licensed like the rest of the repository (product owner decision, 2026-12-28).
+- Business-brain logic MUST live in `apps/console`, not in the core runtime (everything outside `apps/console`).
+- The core runtime MAY contain generic foundations: artifacts, versions, assets, lineage, metadata, events.
+- The core runtime specs (`.ravi/specs` at the repository root) MUST NOT contain normative specs for Ravi Cloud product packaging, billing, hosted runtime, private asset auth, cloud sync, `ravi.page` operations, or commercial quotas; those live under `apps/console`.
+- Console product code SHOULD consume generic core runtime APIs through explicit service boundaries instead of sharing internal storage directly.
 
 ## Product Surface
 

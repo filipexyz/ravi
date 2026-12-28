@@ -7,6 +7,8 @@ import { randomUUID } from "node:crypto";
 
 import { after } from "next/server";
 
+import { safeRequestRef } from "@/server/console/pages/stage-timings";
+
 const DRAIN_LIMIT = 10;
 const DRAIN_BUDGET_MS = 45_000;
 
@@ -47,7 +49,7 @@ function runLater(task: Task, context: { requestId: string; task: string }) {
     try {
       await task();
     } catch (error) {
-      console.warn("[knowledge] scheduled work failed", { ...context, error: error instanceof Error ? error.name : typeof error });
+      console.warn("[knowledge] scheduled work failed", { requestRef: safeRequestRef(context.requestId), task: context.task, error: error instanceof Error ? error.name : typeof error });
     }
   };
   try {

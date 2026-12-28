@@ -19,6 +19,7 @@ import {
   seedApprovalContact,
 } from "../../approval/test-support.js";
 import { listActiveAppHooks } from "../../apps/hooks/activation.js";
+import { enableAppHook, listAppHookBindings } from "../../apps/hooks/bindings.js";
 import { addContactTag } from "../../contacts.js";
 import {
   AppRequestPlanError,
@@ -32,6 +33,9 @@ import {
 import { addBlock, buildIndex, signFile, writeKeysFile } from "../../apps/store/index-build.js";
 import {
   commitChange,
+  commitRollback,
+  planRollback,
+  prepareLocalInstall,
   prepareOfficialInstall,
   pruneStagedChanges,
   requestStagingRoot,
@@ -525,6 +529,124 @@ describe("app install and trust approved by the owner in the channel", () => {
       const en = describeAppPlan(plan, "nba", "en");
       expect(en.title).toBe("App install requested");
     });
+
+    it("names every credential provider the app declares ahead of its capped grants, and says when they go", () => {
+      const operations = Object.fromEntries(
+        Array.from({ length: 14 }, (_, index) => [
+          `nba.read-${index}`,
+          { interface: "cli", command: "ravi pages published --json {args}", mutating: false },
+        ]),
+      );
+      // The card lists a dozen entries: more providers than that, and more operations too.
+      const providers = Array.from({ length: 13 }, (_, index) => `p${String(index + 1).padStart(2, "0")}`);
+      const credentials = Object.fromEntries(
+        providers.map((provider) => [provider, { actions: { "nba.read-0": ["items.list"] } }]),
+      );
+      const named = providers.map((provider) => `credential provider ${provider}`).join(", ");
+      writeApp(folder, manifest("nba", { operations, credentials }));
+      const install = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(install.credentialProviders).toEqual({ added: providers, removed: [] });
+      expect(install.grantsAdded.some((entry) => entry.startsWith("credential provider"))).toBe(false);
+      // Only the other grants are capped: twelve of them, then how many the card leaves out.
+      const capped = `${install.grantsAdded.slice(0, 12).join(", ")} (+${install.grantsAdded.length - 12})`;
+      expect(describeAppPlan(install, "nba", "pt").lines).toContain(
+        `Passa a poder: ${named}, ${capped}. Deixa de poder: nada.`,
+      );
+      expect(describeAppPlan(install, "nba", "en").lines).toContain(`Gains: ${named}, ${capped}. Loses: nothing.`);
+
+      commitChange(prepareLocalInstall(folder, { allowCode: false }, { env }), { env });
+      writeApp(folder, manifest("nba", { version: "1.0.1", operations }));
+      const update = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(update.credentialProviders).toEqual({ added: [], removed: providers });
+      expect(update.grantsAdded).toEqual([]);
+      expect(update.grantsRemoved).toEqual([]);
+      expect(describeAppPlan(update, "nba", "pt").lines).toContain(
+        `Passa a poder: nada novo. Deixa de poder: ${named}.`,
+      );
+      expect(describeAppPlan(update, "nba", "en").lines).toContain(`Gains: nothing new. Loses: ${named}.`);
+    });
+
+    it("names each provider whole, underscores kept and never cut, and as code when an underscore could pair", () => {
+      const long = `p${"a".repeat(69)}`;
+      const providers = ["my.provider", long, "google_ads", "legacy_"];
+      const credentials = Object.fromEntries(
+        providers.map((provider) => [provider, { actions: { "nba.read": ["items.list"] } }]),
+      );
+      writeApp(folder, manifest("nba", { credentials }));
+      const install = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(install.credentialProviders).toEqual({
+        added: ["google_ads", "legacy_", "my.provider", long],
+        removed: [],
+      });
+      const named = [
+        "credential provider google_ads",
+        "credential provider `legacy_`",
+        "credential provider my.provider",
+        `credential provider ${long}`,
+      ].join(", ");
+      expect(describeAppPlan(install, "nba", "pt").lines).toContain(
+        `Passa a poder: ${named}, operation nba.read. Deixa de poder: nada.`,
+      );
+      expect(describeAppPlan(install, "nba", "en").lines).toContain(
+        `Gains: ${named}, operation nba.read. Loses: nothing.`,
+      );
+    });
+
+    it("review of #1426 B1: a folder update that only adds a credential provider names the agent that loses the app", async () => {
+      commitChange(prepareLocalInstall(folder, { allowCode: false }, { env }), { env });
+      const installed = readReceipt("nba", env);
+      if (!installed) throw new Error("not installed");
+      setExposure("nba", "nba", true, { env, expectedTreeHash: installed.treeHash });
+      expect(readReceipt("nba", env)?.exposedTo).toEqual(["nba"]);
+
+      // Same operations; only the first credential provider is new.
+      writeApp(
+        folder,
+        manifest("nba", { version: "1.0.1", credentials: { youtube: { actions: { "nba.read": ["videos.list"] } } } }),
+      );
+      const update = buildAppInstallPlan({ sourceDir: folder, allowCode: false, trust: false, allowAgents: [] }, env);
+      expect(update.grantsAdded).toEqual([]);
+      expect(update.credentialProviders).toEqual({ added: ["youtube"], removed: [] });
+      expect(update.exposureDropped).toEqual(["nba"]);
+      expect(describeAppPlan(update, "nba", "pt").lines).toContain(
+        "As permissões mudam: todo agente que vê o app deixa de vê-lo até um novo pedido (no pedido: nba).",
+      );
+
+      const { request } = await requestGrant({ plan: update, requester }, deps([adapter]));
+      const decided = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (decided.kind !== "decided") throw new Error("not decided");
+      expect(decided.request.outcome).toBe("applied");
+      const after = readReceipt("nba", env);
+      expect(after?.version).toBe("1.0.1");
+      expect(after?.exposedTo).toEqual([]);
+    });
+
+    it("CodeRabbit on #1575: a rollback that clears the exposure also drops the agent's switched-on hooks", () => {
+      commitChange(prepareLocalInstall(folder, { allowCode: false }, { env }), { env });
+      writeApp(
+        folder,
+        manifest("nba", { version: "1.0.1", credentials: { youtube: { actions: { "nba.read": ["videos.list"] } } } }),
+      );
+      commitChange(prepareLocalInstall(folder, { allowCode: false }, { env }), { env });
+      const current = readReceipt("nba", env);
+      if (!current) throw new Error("not installed");
+      setExposure("nba", "nba", true, { env, expectedTreeHash: current.treeHash });
+      enableAppHook({
+        appId: "nba",
+        agentId: "nba",
+        hook: "prompt",
+        enabledBy: "test",
+        manifestSha256: "a".repeat(64),
+        command: "ravi pages published --json",
+      });
+      expect(listAppHookBindings({ appId: "nba", agentId: "nba" })).toHaveLength(1);
+
+      // 1.0.0 has no credential provider: the grants differ, so the rollback clears the exposure.
+      const back = commitRollback(planRollback("nba", { env }), { env });
+      expect(back.version).toBe("1.0.0");
+      expect(back.exposedTo).toEqual([]);
+      expect(listAppHookBindings({ appId: "nba", agentId: "nba" })).toEqual([]);
+    });
   });
   describe("allow an installed app to one agent", () => {
     let plan: ReturnType<typeof buildAppAllowPlan>;
@@ -742,6 +864,41 @@ describe("app install and trust approved by the owner in the channel", () => {
       expect(receipt?.exposedTo).toEqual(["nba"]);
       // Another pending request may share the copy: it stays until the TTL.
       expect(existsSync(plan.sourceDir)).toBe(true);
+    }, 30_000);
+
+    it("review of #1426 B2: an official request made on one Ravi is refused at the owner's yes when Ravi left the version's engines range", async () => {
+      officialApp("0.2.0", { engines: { ravi: ">=3.261222.0 <3.261223.0" } });
+      publishRepo();
+      clock = new Date(clock.getTime() + 25 * 60 * 60 * 1000);
+      const source = store.source;
+      const fetcher = store.fetcher;
+      const plan = await buildOfficialAppPlan(
+        { id: "blog", version: "0.2.0", allowAgents: [], trust: false },
+        { ...store, raviVersion: "3.261222.4" },
+      );
+      if ("upToDate" in plan) throw new Error("expected a plan");
+      const { request } = await requestGrant({ plan, requester }, deps([adapter]));
+
+      // Ravi is updated before the owner answers; the staged copy is the same tree.
+      setAppStoreSourceForTest({ source, fetcher, now: () => clock, raviVersion: "3.261228.1" });
+      const refused = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (refused.kind !== "decided") throw new Error("not decided");
+      expect(refused.request.outcome).toBe("failed");
+      expect(refused.request.reason).toContain("needs Ravi >=3.261222.0 <3.261223.0; this is 3.261228.1");
+      expect(readReceipt("blog", env)).toBeNull();
+
+      // Control: the same copy accepted on a Ravi inside the range installs.
+      setAppStoreSourceForTest({ source, fetcher, now: () => clock, raviVersion: "3.261222.4" });
+      const again = await buildOfficialAppPlan(
+        { id: "blog", version: "0.2.0", allowAgents: [], trust: false },
+        { ...store, raviVersion: "3.261222.4" },
+      );
+      if ("upToDate" in again) throw new Error("expected a plan");
+      const { request: second } = await requestGrant({ plan: again, requester }, deps([adapter]));
+      const applied = decide(second.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
+      if (applied.kind !== "decided") throw new Error("not decided");
+      expect(applied.request.outcome).toBe("applied");
+      expect(readReceipt("blog", env)?.version).toBe("0.2.0");
     }, 30_000);
 
     it("an official plan applies only from the store's staging folder, never from another path", async () => {

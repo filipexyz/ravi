@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# Renew the server certificate of a standalone installation before it expires:
+#
+#   sudo ./deploy/standalone/renew-tls.sh [--root /opt/ravi-standalone] [--within-days 30] [--force]
+#
+# The installer signs a 397-day server certificate with the private CA of the installation. This script signs a new one
+# for the same names, with the same key, when fewer than --within-days days are left (or always, with --force), puts it in
+# place and restarts the proxy, which reads the certificate only when it starts. The key is kept on purpose: the capture
+# browser pins it (RAVI_PAGES_BROWSER_TLS_SPKI), so a new key would break Pages captures until the environment changed.
+# The CA is not renewed here (it is valid for 10 years). Nothing changes when the certificate is still valid for longer.
+# A run that cannot sign or check the new certificate leaves the current one in place.
+set -euo pipefail
+
+ROOT=/opt/ravi-standalone
+WITHIN_DAYS=30
+FORCE=0
+PROJECT=ravi-standalone
+HOST_RECORD=/etc/ravi-standalone-root
+DAYS=397
+
+usage() {
+  cat <<'EOF'
+Usage: sudo ./deploy/standalone/renew-tls.sh [--root <dir>] [--within-days <n>] [--force]
+
+  --root <dir>         Installation directory (default: /opt/ravi-standalone)
+  --within-days <n>    Renew when fewer than n days are left (default: 30)
+  --force              Renew now, however many days are left
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root) ROOT="${2:?--root needs a value}"; shift 2 ;;
+    --within-days) WITHIN_DAYS="${2:?--within-days needs a value}"; shift 2 ;;
+    --force) FORCE=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) printf 'renew-tls.sh: unknown argument: %s\n' "$1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+log() { printf '==> %s\n' "$*"; }
+fail() { printf 'renew-tls.sh: %s\n' "$*" >&2; exit 1; }
+# canonical_root <path>: one slash between the parts and none at the end ("/" stays "/"). The host record is compared
+# as text, so "/opt/ravi-standalone/", "/opt//ravi-standalone" and "/opt/ravi-standalone" must name the same directory.
+canonical_root() {
+  local path="$1"
+  while :; do case "$path" in *//*) path="${path%%//*}/${path#*//}" ;; *) break ;; esac; done
+  while [ "${#path}" -gt 1 ] && [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+  printf '%s' "$path"
+}
+
+[ "$(id -u)" -eq 0 ] || fail "run as root (sudo ./deploy/standalone/renew-tls.sh ...)"
+[ "$(uname -s)" = Linux ] || fail "Linux only"
+case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
+ROOT="$(canonical_root "$ROOT")"
+case "$WITHIN_DAYS" in '' | *[!0-9]*) fail "--within-days must be a whole number of days" ;; esac
+[ "${#WITHIN_DAYS}" -le 4 ] || fail "--within-days must be at most 9999"
+WITHIN_DAYS=$((10#$WITHIN_DAYS))
+[ -e "$ROOT/installed.json" ] || fail "$ROOT holds no finished installation. Nothing was changed."
+# An installation made before the installer wrote the record in this form may have written "/opt/ravi-standalone/".
+if [ -e "$HOST_RECORD" ] && [ "$(canonical_root "$(cat "$HOST_RECORD")")" != "$ROOT" ]; then
+  fail "this host's installation is $(cat "$HOST_RECORD"), not $ROOT. Nothing was changed."
+fi
+TLS="$ROOT/secrets/tls"
+for file in ca.crt ca.key server.crt server.key openssl.cnf; do
+  [ -f "$TLS/$file" ] || fail "$TLS/$file is missing. Nothing was changed."
+done
+
+# -I: as root, never import a module planted in the current directory.
+ADDRESS="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")"
+
+# One renewal at a time: a scheduled run and a manual one must not swap the certificate under each other.
+exec 9>"$TLS/.renew.lock"
+flock -n 9 || fail "another renew-tls.sh is running for $ROOT. Nothing was changed."
+
+compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
+serial() { openssl x509 -noout -serial -in "$1"; }
+# The serial number the proxy serves on the Console port, or nothing. Each probe is bounded: a handshake that stalls
+# must not hold the lock forever.
+served_serial() {
+  timeout 10 openssl s_client -connect "${ADDRESS}:443" -CAfile "$TLS/ca.crt" </dev/null 2>/dev/null     | openssl x509 -noout -serial 2>/dev/null || true
+}
+# Wait until the proxy serves the certificate now in the file: 40 tries, each a probe of up to 10 seconds and a 3-second
+# pause, so a wait gives up after about 9 minutes at most (and a rollback after a failed swap can wait as long again).
+SERVED=""
+wait_served() {
+  local want _
+  # A certificate that cannot be read, or a probe that reads nothing, is never "served": empty never equals empty.
+  want="$(serial "$TLS/server.crt" 2>/dev/null || true)"
+  [ -n "$want" ] || return 1
+  for _ in $(seq 1 40); do
+    SERVED="$(served_serial)"
+    [ -n "$SERVED" ] && [ "$SERVED" = "$want" ] && return 0
+    sleep 3
+  done
+  return 1
+}
+# Put server.crt.previous back and keep it until the proxy is confirmed to serve it again, so a restart that fails
+# here leaves the marker for the next run instead of losing it.
+restore_previous() {
+  install -m 0444 "$TLS/server.crt.previous" "$TLS/server.crt.restore" || return 1
+  mv "$TLS/server.crt.restore" "$TLS/server.crt" || return 1
+  compose restart proxy || return 1
+  wait_served || return 1
+  rm -f "$TLS/server.crt.previous"
+}
+
+# A run that was killed between putting the new certificate in place and confirming the proxy serves it leaves
+# server.crt.previous behind. Put the previous certificate back and restart the proxy, so the file and what the proxy
+# serves agree again before deciding anything.
+if [ -f "$TLS/server.crt.previous" ]; then
+  log "an earlier run did not finish; putting the previous certificate back"
+  restore_previous || fail "the previous certificate could not be put back and served (the proxy served '${SERVED:-nothing}'); $TLS/server.crt.previous is kept, run this command again."
+fi
+
+if [ "$FORCE" -eq 0 ] && openssl x509 -checkend "$((WITHIN_DAYS * 86400))" -noout -in "$TLS/server.crt" >/dev/null; then
+  log "the server certificate is valid for more than $WITHIN_DAYS days ($(openssl x509 -enddate -noout -in "$TLS/server.crt")); nothing to do"
+  exit 0
+fi
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+log "signing a new server certificate for ${DAYS} days"
+# Same key, same names and extensions (openssl.cnf is the one the installer wrote), same CA.
+openssl req -new -key "$TLS/server.key" -out "$WORK/server.csr" -subj "/O=Ravi Standalone"
+openssl x509 -req -in "$WORK/server.csr" -CA "$TLS/ca.crt" -CAkey "$TLS/ca.key" -CAserial "$WORK/ca.srl" -CAcreateserial \
+  -out "$WORK/server.crt" -days "$DAYS" -sha256 -extfile "$TLS/openssl.cnf" -extensions leaf 2>/dev/null
+
+# The new certificate must chain to the CA, carry the same names and the same key, before it replaces the current one.
+openssl verify -CAfile "$TLS/ca.crt" "$WORK/server.crt" >/dev/null || fail "the new certificate does not verify against the CA. Nothing was changed."
+san() { openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | tail -n +2 | tr -d ' '; }
+[ "$(san "$WORK/server.crt")" = "$(san "$TLS/server.crt")" ] || fail "the new certificate has other names than the current one. Nothing was changed."
+pub() { openssl x509 -in "$1" -noout -pubkey | openssl pkey -pubin -outform der | sha256sum | cut -d' ' -f1; }
+[ "$(pub "$WORK/server.crt")" = "$(pub "$TLS/server.crt")" ] || fail "the new certificate has another key. Nothing was changed."
+
+# From here until the proxy is confirmed to serve the new certificate, any exit (a failed step, Ctrl-C, SIGTERM) puts the
+# previous certificate back and restarts the proxy. A kill that no trap sees is handled by the next run (see above).
+SWAPPED=0
+put_back() {
+  if [ "$SWAPPED" -eq 1 ] && [ -f "$TLS/server.crt.previous" ]; then
+    SWAPPED=0
+    if restore_previous; then
+      log "the previous certificate is back in place and served"
+    else
+      printf 'renew-tls.sh: the previous certificate could not be put back and served; %s is kept, run this command again.\n' "$TLS/server.crt.previous" >&2
+    fi
+  fi
+  SWAPPED=0
+}
+trap 'put_back; rm -rf "$WORK"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The backup is published only once complete: a copy that fails must not leave a partial server.crt.previous that the
+# next run would put back.
+cp -p "$TLS/server.crt" "$TLS/server.crt.previous.tmp"
+mv "$TLS/server.crt.previous.tmp" "$TLS/server.crt.previous"
+install -m 0444 "$WORK/server.crt" "$TLS/server.crt.next"
+SWAPPED=1
+mv "$TLS/server.crt.next" "$TLS/server.crt"
+
+log "restarting the proxy"
+compose restart proxy || fail "the proxy did not restart with the new certificate; putting the previous one back."
+
+# What a client sees: the proxy serves, on the Console port, the certificate now in the file (same serial number).
+wait_served || fail "the proxy does not serve the new certificate (it served '${SERVED:-nothing}'); putting the previous one back."
+SWAPPED=0
+rm -f "$TLS/server.crt.previous"
+log "renewed: $(openssl x509 -noout -enddate -in "$TLS/server.crt")"
