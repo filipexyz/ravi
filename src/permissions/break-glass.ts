@@ -550,9 +550,11 @@ function runApprovedScope<T>(
  * becoming effective, or a contact holding break-glass being activated.
  */
 export function warnOperatorBreakGlass(action: string, reasons: readonly string[]): void {
-  if (reasons.length === 0 || approvalOpen() || callerIsAgentOrRemote()) return;
+  // Only break-glass proper is named here: the shell and plain contact authority are not break-glass (review of #1565, N1).
+  const breakGlass = breakGlassOnlyReasons(reasons);
+  if (breakGlass.length === 0 || approvalOpen() || callerIsAgentOrRemote()) return;
   process.stderr.write(
-    `warning: ${action} gives break-glass power (${[...new Set(reasons)].join(", ")}). Undo it if that was not intended.\n`,
+    `warning: ${action} gives break-glass power (${[...new Set(breakGlass)].join(", ")}). Undo it if that was not intended.\n`,
   );
 }
 

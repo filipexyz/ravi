@@ -83,7 +83,9 @@ left to a separate change.
 - An agent turn or a Console invocation MUST NOT confer break-glass power by
   tagging (`contacts tag`, `contacts set tags`, `tags attach`), in any spelling of
   the slug, even when it holds `admin:system:*` itself. Removing such a tag is
-  not refused by this rule.
+  the owner's write too: an agent turn that is not the owner is refused, the
+  owner's own turn and the operator terminal remove it
+  (`permissions/agent-identity`, writes to a contact's authority).
 - The local operator terminal keeps one bootstrap path: tagging a contact
   `permission-owner|admin|superadmin`, so a fresh install can have an owner.
 - An agent turn or a Console invocation MUST NOT make an identity resolve to a

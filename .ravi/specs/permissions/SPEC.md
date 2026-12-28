@@ -165,10 +165,14 @@ Agents MUST be guided toward explainable least-privilege requests.
   supporting evidence, not the main request body.
 - Agents SHOULD use `ravi permissions resolve <denial-id>` when a denial id is
   available. The resolve command MUST infer the missing capability from the
-  recorded denial and produce the least-privilege provider-owned plan.
+  recorded denial and produce the least-privilege provider-owned plan. Applying
+  a plan that writes a contact's authority or an agent's ceiling is the owner's
+  write (their own turn or the operator terminal); from another agent turn it
+  is refused with `FULL_ACCESS_APPROVAL_REQUIRED` (`permissions/agent-identity`).
 - Agents SHOULD use `ravi permissions allow <profile> --to <subject> --agent
   <agent-id>` for recurring access instead of emitting long raw command lists.
   Raw capabilities belong in `--capabilities` as profile bootstrap evidence.
+  The same owner rule applies to `--apply`.
 - CLI hints MUST present `ravi permissions allow/resolve` before lower-level
   `ravi agents permissions` or tag mutation commands.
 - When granting a user/contact, agents MUST scope the grant to the chat where

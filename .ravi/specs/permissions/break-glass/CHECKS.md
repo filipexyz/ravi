@@ -4,7 +4,7 @@
 - A narrow profile, including `execute:executable:<pattern>` other than `*`, MUST still apply.
 - The preview of a break-glass profile MUST carry no `nextCommand` and MUST say it is break-glass.
 - An agent turn holding `admin:system:*` MUST NOT tag a contact `permission-admin|owner|superadmin` (any spelling) or with a profile that carries break-glass, through `contacts tag`, `contacts set tags` or `tags attach`.
-- The local operator terminal MUST still tag a contact `permission-owner`, and an admin agent MUST still remove it.
+- The local operator terminal MUST still tag a contact `permission-owner`; removing that tag is the owner's write (the owner's own turn or the operator terminal), and an agent turn that is not the owner MUST be refused with `FULL_ACCESS_APPROVAL_REQUIRED` (`privileged-contact-writes.test.ts`, "keeps the operator terminal owner bootstrap; removing a permission tag is the owner's too").
 - `tags create` and `tags set` MUST refuse a permission definition that carries break-glass, for every caller; a plain tag with the same metadata MUST NOT be refused.
 - An existing grant that carries break-glass MUST NOT be revoked by a refused apply.
 - `src/permissions/break-glass.ts` MUST NOT name any channel.

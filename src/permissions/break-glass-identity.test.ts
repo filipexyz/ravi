@@ -692,6 +692,32 @@ describe("storage sinks refuse break-glass from any new writer", () => {
     expect(stderr.join("")).toContain(`activating contact:${dormant.id} gives break-glass power`);
   });
 
+  it("does not warn of break-glass when the terminal activates a contact that only holds the shell (review of #1565, N1)", () => {
+    dbCreateTagDefinition({
+      slug: "permission-activation-shell-quiet",
+      label: "Shell",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash"] } },
+    });
+    upsertContact("5511900007019", "Dormant shell quiet", "pending");
+    addContactTag("5511900007019", "permission-activation-shell-quiet");
+    const dormant = getContact("5511900007019")!;
+    const stderr: string[] = [];
+    const original = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string) => {
+      stderr.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      allowContact(dormant.id);
+    } finally {
+      process.stderr.write = original;
+    }
+    expect(materializeContactPolicyCapabilities(dormant.id).map((cap) => cap.objectId)).toEqual(["Bash"]);
+    expect(stderr.join("")).not.toContain("break-glass");
+  });
+
   it("refuses activating a dormant contact whose break-glass comes only from a chat grant", () => {
     upsertContact("5511900007017", "Grant only", "pending");
     const holder = getContact("5511900007017")!;
