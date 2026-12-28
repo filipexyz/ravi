@@ -43,6 +43,7 @@ fail() { printf 'restore.sh: %s\n' "$*" >&2; exit 1; }
 [ "$(uname -s)" = Linux ] || fail "Linux only"
 [ -n "$FROM" ] || { usage >&2; exit 2; }
 case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
+while [ "${#ROOT}" -gt 1 ] && [ "${ROOT%/}" != "$ROOT" ]; do ROOT="${ROOT%/}"; done
 [ -f "$FROM" ] || fail "$FROM is not a file. Nothing was changed."
 [ -e "$ROOT/installed.json" ] || fail "$ROOT holds no finished installation. On a new host, run install.sh with the same --address and image first. Nothing was changed."
 if [ -e "$HOST_RECORD" ] && [ "$(cat "$HOST_RECORD")" != "$ROOT" ]; then
@@ -56,18 +57,23 @@ trap 'rm -rf "$WORK"' EXIT
 tar -xzf "$FROM" -C "$WORK" backup.json installation.json 2>/dev/null \
   || fail "$FROM is not an archive written by backup.sh (no backup.json or installation.json). Nothing was changed."
 tar -tzf "$FROM" >"$WORK/names" || fail "$FROM cannot be read. Nothing was changed."
-if grep -Ev '^(\./)?(backup\.json|installation\.json|installed\.json|compose\.json|(config|secrets|data)(/.*)?)$' "$WORK/names" | grep -q .; then
+# Written to a file, not piped into grep -q: with pipefail an early exit of grep -q could hide a match.
+grep -Ev '^(\./)?(backup\.json|installation\.json|installed\.json|compose\.json|(config|secrets|data)(/.*)?)$' "$WORK/names" >"$WORK/outside" || true
+if [ -s "$WORK/outside" ]; then
   fail "$FROM holds names outside the installation layout. Nothing was changed."
 fi
 if grep -Eq '(^|/)\.\.(/|$)' "$WORK/names"; then
   fail "$FROM holds a '..' path. Nothing was changed."
 fi
 
-python3 - "$WORK/backup.json" "$WORK/installation.json" "$ROOT/installed.json" "$FORMAT" <<'PY' || fail "Nothing was changed."
+python3 - "$WORK/backup.json" "$WORK/installation.json" "$ROOT/installed.json" "$FORMAT" "$ROOT" <<'PY' || fail "Nothing was changed."
 import json, sys
 backup, archived, current, fmt = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), json.load(open(sys.argv[3])), int(sys.argv[4])
 if backup.get("format") != fmt:
     sys.exit(f"the archive has format {backup.get('format')!r}; this restore.sh reads format {fmt}")
+# compose.json in the archive mounts the directories of the root it was made from, by absolute path.
+if backup.get("root") != sys.argv[5]:
+    sys.exit(f"the archive was made from root {backup.get('root')!r}, this installation is at {sys.argv[5]!r}; restore into the same --root")
 if archived.get("address") != current.get("address"):
     sys.exit(f"the archive is for address {archived.get('address')!r}, this installation is at {current.get('address')!r}; install at the archive's address first")
 if archived.get("consoleImage") != current.get("consoleImage"):
@@ -113,8 +119,7 @@ log "stopping the services"
 compose down --remove-orphans || true
 
 log "moving the current installation aside to $ASIDE"
-mv "$ROOT" "$ASIDE"
-mkdir -m 0755 "$ROOT"
+mv "$ROOT" "$ASIDE" || fail "could not move $ROOT aside; the services are stopped: start them with docker compose -p $PROJECT -f $ROOT/compose.json up -d"
 
 put_back() {
   printf 'restore.sh: %s\n' "$1" >&2
@@ -132,8 +137,9 @@ put_back() {
 }
 
 log "extracting $FROM"
+mkdir -m 0755 "$ROOT" || put_back "could not create $ROOT"
 tar --numeric-owner --same-owner -xzpf "$FROM" -C "$ROOT" --exclude=backup.json || put_back "the archive could not be extracted"
-cp "$WORK/backup.json" "$ROOT/restored-from.json"
+cp "$WORK/backup.json" "$ROOT/restored-from.json" || put_back "could not write $ROOT/restored-from.json"
 
 log "starting the restored services"
 compose up -d --wait --wait-timeout 420 || put_back "the restored services did not start"

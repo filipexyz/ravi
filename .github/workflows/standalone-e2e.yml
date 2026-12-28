@@ -361,7 +361,9 @@ jobs:
           if sudo "$MACHINE/deploy/standalone/restore.sh" --root "$ROOT" --from "$RUNNER_TEMP/does-not-exist.tar.gz"; then
             echo "restore.sh accepted a missing archive"; exit 1
           fi
-          test -d "$ROOT/secrets" && test ! -e "$ROOT/data"
+          # The installation root is 0700: look inside it as root, one assertion at a time.
+          sudo test -d "$ROOT/secrets"
+          sudo test ! -e "$ROOT/data"
           sudo "$MACHINE/deploy/standalone/restore.sh" --root "$ROOT" --from "$backup"
           # Every service is back, and the page published before the backup opens again with the owner's same login:
           # the session, the organization, the site and its files all came back from the archive.
@@ -371,7 +373,7 @@ jobs:
           ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | tee "$RUNNER_TEMP/evidence/pages-read-after-restore.json"
           grep -q "$PAGE_MARKER" "$RUNNER_TEMP/evidence/pages-read-after-restore.json"
           # The installation before the restore is kept, never deleted.
-          ls -d "$ROOT".pre-restore-* >/dev/null
+          sudo bash -c 'ls -d "$1".pre-restore-*' _ "$ROOT" >/dev/null
 
       - name: Collect evidence
         if: always()
