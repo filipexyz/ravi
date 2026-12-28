@@ -125,6 +125,7 @@ import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
   contactAuthorityWriteRefused,
+  AGENT_CEILING_REASON,
   CONTACT_AUTHORITY_REASON,
   permissionProfileCapabilities,
   profileWriteAuthorityReasons,
@@ -1342,12 +1343,15 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
   const shellGrant = [
     ...new Set([
       ...(contacts.length > 0 ? [CONTACT_AUTHORITY_REASON] : []),
+      // Security N5 of round 7: an agent's runtime ceiling is part of the shell of whoever holds Bash where no grant
+      // governs; writing it is the owner's too.
+      ...(targets.some((target) => target.type === "agent") || agentCeilings.length > 0 ? [AGENT_CEILING_REASON] : []),
       ...profileWriteAuthorityReasons(tagSlug, permissionProfileCapabilities(existingTag), capabilities),
     ]),
   ];
   if (input.apply && breakGlass.length === 0 && contactAuthorityWriteRefused(shellGrant)) {
     const message =
-      "Not written: this changes a contact's permissions (a grant to a contact, or a profile a contact holds); only the owner writes them.";
+      "Not written: this changes a contact's permissions (a grant to a contact, or a profile a contact holds) or an agent's runtime ceiling; only the owner writes them.";
     contractFail(op, "FULL_ACCESS_APPROVAL_REQUIRED", message, {
       asJson: input.asJson,
       exitCode: CONTRACT_EXIT_POLICY,

@@ -10589,6 +10589,11 @@ export function unlinkContactIdentity(
       | { status: string | null }
       | undefined;
     assertIdentityNotOfBlockedContact("contacts unlink", contactId, ownerPolicy?.status ?? null);
+    // Review of #1565, round 7: an identity change of a contact that holds permissions is the owner's.
+    assertBreakGlassStoreWrite(
+      `contacts unlink from contact:${contactId}`,
+      contactsHoldingAuthorityReasons([contactId]),
+    );
   }
 
   database.prepare("DELETE FROM platform_identities WHERE id = ?").run(row.id);

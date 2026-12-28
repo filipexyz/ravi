@@ -542,8 +542,11 @@ describe("PermissionsCommands provider-runtime surface", () => {
     );
     expect(error.code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
     expect(JSON.stringify(dbGetTagDefinition("permission-media")?.metadata)).not.toContain("bun");
-    // Repeating what the profile already holds changes nothing and is not refused.
-    runWithContext({ agentId: "widen-executor" }, allowFor("execute:executable:ravi"));
+    // `--to agent:*` also writes that agent's runtime ceiling, which needs the owner too (security N5 of round 7).
+    expect(
+      captureContractError(() => runWithContext({ agentId: "widen-executor" }, allowFor("execute:executable:ravi")))
+        .code,
+    ).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
     expect(JSON.stringify(dbGetTagDefinition("permission-media")?.metadata)).not.toContain("bun");
     const owner = createRuntimeContext({
       kind: "turn-runtime",

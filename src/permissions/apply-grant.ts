@@ -20,7 +20,13 @@ import { revokeLiveRuntimeContextsForPermissionProfile } from "../runtime/contex
 import { dbCreateTagDefinition, dbGetTagDefinition, dbUpdateTagDefinition, normalizeTagSlug } from "../tags/index.js";
 import type { TagDefinition } from "../tags/types.js";
 import { ensureAgentRuntimeCapability } from "./agent-default-capabilities-provider.js";
-import { isAdminProfileSlug, isBreakGlassCapability, runApprovedBreakGlassGrant } from "./break-glass.js";
+import {
+  AGENT_CEILING_REASON,
+  assertBreakGlassStoreWrite,
+  isAdminProfileSlug,
+  isBreakGlassCapability,
+  runApprovedBreakGlassGrant,
+} from "./break-glass.js";
 import {
   formatCanonicalCapability,
   normalizeAuthorizationCapabilityInput,
@@ -336,6 +342,8 @@ export function ensureAgentCeilingCapability(input: EnsureAgentCeilingInput): En
   // Every caller gets the same rule (allow --to agent, the executor ceiling of a contact grant, resolve, an approved
   // card): an ordinary capability that only break-glass covered is written, a named entry under it never is.
   const dryRun = input.dryRun === true;
+  // Review of #1565, round 7 (security N5): without the owner, no write to an agent's ceiling.
+  if (!dryRun) assertBreakGlassStoreWrite(`agent:${input.agentId} runtime ceiling`, [AGENT_CEILING_REASON]);
   const result = ensureAgentRuntimeCapability(input.agentId, capability, {
     explicitOverBreakGlass: true,
     dryRun,

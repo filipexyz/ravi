@@ -16,10 +16,14 @@ import {
   allowContact,
   deleteContact,
   getContact,
+  getContactDetails,
   setContactStatus,
+  unlinkContactIdentity,
   updateContact,
   upsertContact,
 } from "../contacts.js";
+import { dbCreateAgent, dbGetAgent } from "../router/router-db.js";
+import { ensureAgentCeilingCapability } from "./apply-grant.js";
 import { assertNoBreakGlassContactChange } from "./privileged-contact-writes.js";
 import { dbDeleteContactChatGrant, dbEnsureContactChatGrant, dbListContactChatGrants } from "./contact-chat-grants.js";
 import { CHAT_GRANTS_AUTHORIZATION_MODE } from "./source/hold.js";
@@ -45,8 +49,8 @@ const WRITERS: Record<string, number> = {
   "src/tags/tag-db.ts": 4,
   // a chat grant created and revoked.
   "src/permissions/contact-chat-grants.ts": 2,
-  // contact policy tags, activation and removal (the policy's tags count only while the contact is allowed).
-  "src/contacts.ts": 3,
+  // contact policy tags, activation, removal and identity unlink (the policy's tags count only while allowed).
+  "src/contacts.ts": 4,
 };
 
 function sourceFiles(dir: string): string[] {
@@ -302,6 +306,45 @@ describe("writers of a contact's authority", () => {
       }) as never;
     runWithContext(direct(false), () => expect(contactAuthorityWriteRefused([CONTACT_AUTHORITY_REASON])).toBe(false));
     runWithContext(direct(true), () => expect(contactAuthorityWriteRefused([CONTACT_AUTHORITY_REASON])).toBe(true));
+  });
+
+  it("refuses unlinking an identity of a contact with permissions, and writing an agent's ceiling, without the owner (round 7)", () => {
+    // contacts unlink (security N4).
+    upsertContact("+15550000078", "Linked Holder");
+    const holder = getContact("+15550000078")!;
+    dbEnsureContactChatGrant({
+      contactId: holder.id,
+      profileSlug: "permission-x",
+      scopeType: "chat",
+      scopeId: "chat-u",
+    });
+    const identity = getContactDetails(holder.id)!.platformIdentities[0]!;
+    const unlink = () => unlinkContactIdentity(identity.id);
+    expect(refusal(() => runWithContext(agentTurn, unlink)).code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(getContactDetails(holder.id)!.platformIdentities.map((row) => row.id)).toContain(identity.id);
+    runWithContext(ownerTurn("owner-10"), unlink);
+    expect(getContactDetails(holder.id)?.platformIdentities.map((row) => row.id) ?? []).not.toContain(identity.id);
+
+    // An agent's runtime ceiling (security N5): refused from an agent turn, written by the owner and the terminal.
+    dbCreateAgent({ id: "ceiling-agent", cwd: "/tmp" });
+    const widen = (objectId: string) => () =>
+      ensureAgentCeilingCapability({
+        agentId: "ceiling-agent",
+        capability: { permission: "execute", objectType: "executable", objectId },
+      });
+    expect(refusal(() => runWithContext(agentTurn, widen("python3"))).code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(JSON.stringify(dbGetAgent("ceiling-agent")?.defaults ?? {})).not.toContain("python3");
+    runWithContext(ownerTurn("owner-10"), widen("python3"));
+    widen("node")();
+    expect(JSON.stringify(dbGetAgent("ceiling-agent")?.defaults ?? {})).toContain("python3");
+    // A preview writes nothing and is not refused.
+    runWithContext(agentTurn, () =>
+      ensureAgentCeilingCapability({
+        agentId: "ceiling-agent",
+        capability: { permission: "execute", objectType: "executable", objectId: "ruby" },
+        dryRun: true,
+      }),
+    );
   });
 
   it("finds a profile's holders in every spelling the provider reads (security B1 of round 6)", () => {

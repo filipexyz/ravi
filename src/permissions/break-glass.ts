@@ -180,9 +180,19 @@ export const SHELL_GRANT_REASON = "use:tool:Bash (the shell)";
  */
 export const CONTACT_AUTHORITY_REASON = "a contact's permissions";
 
+/**
+ * A write to an agent's runtime ceiling (`permissions allow --to agent:*`, the executor ceiling of a grant, `resolve`).
+ * In a chat no grant governs, a person who holds the shell runs the executables the agent names, so the ceiling is
+ * part of that person's shell; it is refused without the owner like a contact's permissions (security N5, round 7),
+ * without computing who inherits it.
+ */
+export const AGENT_CEILING_REASON = "an agent's runtime ceiling";
+
 /** The reasons that are break-glass power proper (the shell and plain contact authority left out). */
 export function breakGlassOnlyReasons(reasons: readonly string[]): string[] {
-  return reasons.filter((reason) => reason !== SHELL_GRANT_REASON && reason !== CONTACT_AUTHORITY_REASON);
+  return reasons.filter(
+    (reason) => reason !== SHELL_GRANT_REASON && reason !== CONTACT_AUTHORITY_REASON && reason !== AGENT_CEILING_REASON,
+  );
 }
 
 /**
@@ -556,7 +566,7 @@ export function assertBreakGlassStoreWrite(action: string, reasons: readonly str
   if (!contactAuthorityWriteRefused(reasons)) return;
   if (breakGlassOnlyReasons(reasons).length === 0) {
     throw new CliExpectedError(
-      `${action}: this write changes a contact's permissions; only the owner writes them.`,
+      `${action}: this write changes ${reasons.includes(AGENT_CEILING_REASON) ? "an agent's runtime ceiling" : "a contact's permissions"}; only the owner writes it.`,
       "FULL_ACCESS_APPROVAL_REQUIRED",
       3,
       "Nothing was written. The owner runs the same command from their own turn (their verified DM) or from the operator terminal; no other agent turn can.",
