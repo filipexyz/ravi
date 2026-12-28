@@ -61,7 +61,7 @@ export function assertBlockTransitionAllowed(input: BlockTransitionInput): void 
       throw refusal(
         "OWNER_REQUIRED_TO_BLOCK",
         `Blocking contact ${contactId} needs the installation owner.`,
-        "Ask the owner to block it, or revoke only the access you granted: ravi permissions deny <profile> --to contact:<id> --chat <chat> --apply.",
+        "Ask the owner to block it; revoking a contact's access is the owner's too (from their own turn or the operator terminal).",
       );
     }
     return;
@@ -100,7 +100,7 @@ export function assertMayBlock(contact: { id: string; status: string | null; tag
     throw refusal(
       "OWNER_REQUIRED_TO_BLOCK",
       `Blocking contact ${contact.id} needs the installation owner.`,
-      "Ask the owner to block it, or revoke only the access you granted: ravi permissions deny <profile> --to contact:<id> --chat <chat> --apply.",
+      "Ask the owner to block it; revoking a contact's access is the owner's too (from their own turn or the operator terminal).",
     );
   }
   assertBlockTransitionAllowed({

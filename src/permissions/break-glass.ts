@@ -210,11 +210,14 @@ export function contactAuthorityWriteRefused(
  */
 function turnActsAsVerifiedOwner(): boolean {
   if (currentConsoleInvocation()) return false;
-  if (callerIsOwnerSide()) return true;
   const { getContext } = require("../cli/context.js") as typeof import("../cli/context.js");
   const context = getContext()?.context;
+  // A turn held below the agent, or narrowed to a chat's grants, is never the owner's for this, in either branch
+  // (correction N2 of round 7).
+  if (confinedToSessionWorkspace(context)) return false;
+  if (callerIsOwnerSide()) return true;
   const owner = ownerContactOfTurn(context?.metadata);
-  return Boolean(owner) && owner === personContactOfTurn(context?.metadata) && !confinedToSessionWorkspace(context);
+  return Boolean(owner) && owner === personContactOfTurn(context?.metadata);
 }
 
 /** A definition's capabilities when it is a permission profile; null when it is absent or not a profile. */

@@ -12,12 +12,24 @@ import {
   dbUpsertTagBinding,
 } from "../tags/index.js";
 import { withConsoleInvocation } from "../sdk/gateway/console-context.js";
-import { allowContact, getContact, setContactStatus, updateContact, upsertContact } from "../contacts.js";
+import {
+  allowContact,
+  deleteContact,
+  getContact,
+  setContactStatus,
+  updateContact,
+  upsertContact,
+} from "../contacts.js";
 import { assertNoBreakGlassContactChange } from "./privileged-contact-writes.js";
 import { dbDeleteContactChatGrant, dbEnsureContactChatGrant, dbListContactChatGrants } from "./contact-chat-grants.js";
 import { CHAT_GRANTS_AUTHORIZATION_MODE } from "./source/hold.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { contactAuthorityWriteRefused, runApprovedBreakGlassGrant, SHELL_GRANT_REASON } from "./break-glass.js";
+import {
+  CONTACT_AUTHORITY_REASON,
+  contactAuthorityWriteRefused,
+  runApprovedBreakGlassGrant,
+  SHELL_GRANT_REASON,
+} from "./break-glass.js";
 
 // Review of #1565: one decision (`contactAuthorityWriteRefused`) on every write that widens a contact's authority, and
 // every storage writer of that authority goes through it. A contact's capabilities come only from permission profile
@@ -27,14 +39,14 @@ import { contactAuthorityWriteRefused, runApprovedBreakGlassGrant, SHELL_GRANT_R
 
 const repo = join(import.meta.dir, "..", "..");
 const AUTHORITY_TABLES =
-  /\b(INSERT|UPDATE|REPLACE)\b[^;`]{0,80}\b(tag_definitions|tag_bindings|permission_contact_chat_grants|contact_policies)\b/i;
+  /\b(INSERT|UPDATE|REPLACE|DELETE)\b[^;`]{0,80}\b(tag_definitions|tag_bindings|permission_contact_chat_grants|contact_policies)\b/i;
 const WRITERS: Record<string, number> = {
-  // dbCreateTagDefinition, dbUpdateTagDefinition, the new contact or chat tag binding.
-  "src/tags/tag-db.ts": 3,
-  // the new chat grant.
-  "src/permissions/contact-chat-grants.ts": 1,
-  // contact policy tags and activation (the policy's tags count only while the contact is allowed).
-  "src/contacts.ts": 2,
+  // dbCreateTagDefinition, dbUpdateTagDefinition, a contact or chat tag binding added and removed.
+  "src/tags/tag-db.ts": 4,
+  // a chat grant created and revoked.
+  "src/permissions/contact-chat-grants.ts": 2,
+  // contact policy tags, activation and removal (the policy's tags count only while the contact is allowed).
+  "src/contacts.ts": 3,
 };
 
 function sourceFiles(dir: string): string[] {
@@ -229,6 +241,69 @@ describe("writers of a contact's authority", () => {
     );
   });
 
+  it("refuses creating a profile a contact already holds, removing a contact that holds permissions, and the narrowed owner (round 7)", () => {
+    // A pending grant names a profile that does not exist yet: creating it is that contact's authority.
+    dbEnsureContactChatGrant({
+      contactId: "contact-pending",
+      profileSlug: "permission-pending",
+      scopeType: "chat",
+      scopeId: "chat-n",
+    });
+    const create = () =>
+      dbCreateTagDefinition({
+        slug: "permission-pending",
+        label: "Pending",
+        kind: "system",
+        source: "permissions",
+        metadata: { permissions: { capabilities: ["execute:executable:bun"] } },
+      });
+    expect(refusal(() => runWithContext(agentTurn, create)).code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(dbGetTagDefinition("permission-pending")).toBeNull();
+    runWithContext(ownerTurn("owner-9"), create);
+    expect(dbGetTagDefinition("permission-pending")).not.toBeNull();
+
+    // Removing a contact that holds a chat grant: refused from an agent turn; a contact without permissions is removed.
+    upsertContact("+15550000075", "Grant Holder");
+    const holder = getContact("+15550000075")!;
+    dbEnsureContactChatGrant({
+      contactId: holder.id,
+      profileSlug: "permission-pending",
+      scopeType: "chat",
+      scopeId: "chat-n",
+    });
+    expect(refusal(() => runWithContext(agentTurn, () => deleteContact(holder.phone))).code).toBe(
+      "FULL_ACCESS_APPROVAL_REQUIRED",
+    );
+    expect(getContact(holder.phone)).not.toBeNull();
+    upsertContact("+15550000076", "No Permissions");
+    expect(runWithContext(agentTurn, () => deleteContact("+15550000076"))).toBe(true);
+    expect(deleteContact(holder.phone)).toBe(true);
+
+    // The installation owner's direct turn, narrowed to a chat's grants, is not the owner's for this (correction N2).
+    upsertContact("+15550000077", "Dona", "allowed");
+    const owner = getContact("+15550000077")!;
+    updateContact(owner.phone, { tags: ["permission-owner"] });
+    const direct = (narrowed: boolean): ToolContext =>
+      ({
+        agentId: "authority-agent",
+        context: {
+          contextId: "ctx_owner_direct",
+          contextKey: "rctx_owner_direct",
+          kind: "turn-runtime",
+          agentId: "authority-agent",
+          capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+          metadata: {
+            actorPrincipal: `contact:${owner.id}`,
+            directHumanTurn: true,
+            ...(narrowed ? { actorAuthorizationMode: CHAT_GRANTS_AUTHORIZATION_MODE } : {}),
+          },
+          createdAt: 0,
+        },
+      }) as never;
+    runWithContext(direct(false), () => expect(contactAuthorityWriteRefused([CONTACT_AUTHORITY_REASON])).toBe(false));
+    runWithContext(direct(true), () => expect(contactAuthorityWriteRefused([CONTACT_AUTHORITY_REASON])).toBe(true));
+  });
+
   it("finds a profile's holders in every spelling the provider reads (security B1 of round 6)", () => {
     dbCreateTagDefinition({
       slug: "permission-extra",
@@ -327,6 +402,12 @@ describe("writers of a contact's authority", () => {
     runWithContext(ownerTurn("owner-4"), () => tagChat("media-rooms", "chat-y"));
     tagChat("media-rooms", "chat-z");
     expect(dbFindTagBindings({ assetType: "chat", assetId: "chat-z" }).map((b) => b.tagSlug)).toEqual(["media-rooms"]);
+    // Removing it from a chat takes the grant away there (it may be a deny the owner set): refused from an agent turn.
+    const untagChat = () => dbDeleteTagBinding({ slug: "media-rooms", assetType: "chat", assetId: "chat-z" });
+    expect(refusal(() => runWithContext(agentTurn, untagChat)).code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(dbFindTagBindings({ assetType: "chat", assetId: "chat-z" }).map((b) => b.tagSlug)).toEqual(["media-rooms"]);
+    runWithContext(ownerTurn("owner-4"), untagChat);
+    expect(dbFindTagBindings({ assetType: "chat", assetId: "chat-z" })).toEqual([]);
   });
 
   it("lets only the owner's own turn give the shell: same person, not held, not a Console invocation (correction N1)", () => {

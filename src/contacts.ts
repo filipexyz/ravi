@@ -19,6 +19,7 @@ import {
   assertBreakGlassStoreWrite,
   breakGlassOnlyReasons,
   CONTACT_AUTHORITY_REASON,
+  contactsHoldingAuthorityReasons,
   grantProfileBreakGlassReasons,
   slugBreakGlassReasons,
   warnOperatorBreakGlass,
@@ -9647,6 +9648,9 @@ export function deleteContact(phone: string): boolean {
   if (!contact) return false;
   // Spec permissions/block: removing a blocked contact would drop the block and its identities with it.
   assertIdentityNotOfBlockedContact("contacts remove", contact.id, contact.status);
+  // Review of #1565, round 7: removing a contact that holds permissions (a permission tag or a chat grant) changes its
+  // authority; only the owner does it.
+  assertBreakGlassStoreWrite(`contacts remove contact:${contact.id}`, contactsHoldingAuthorityReasons([contact.id]));
   executeWrite(
     database,
     () => {
