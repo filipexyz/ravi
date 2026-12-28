@@ -3,7 +3,7 @@
  * fake authorization server (metadata, dynamic registration, an authorize
  * endpoint that approves at once, a token endpoint for codes and refresh
  * tokens, an optional RFC 7009 revocation endpoint) and a resource server built with `@modelcontextprotocol/server`
- * 2.4.0 (protected resource metadata, bearer check, one tool that needs a
+ * 2.6.0 (protected resource metadata, bearer check, one tool that needs a
  * wider scope).
  *
  * Test-only: no product code imports this module.

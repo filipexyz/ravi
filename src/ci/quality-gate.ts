@@ -288,7 +288,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/mcp/authorize.test.ts",
     "src/mcp/secrets.test.ts",
     "src/mcp/import.test.ts",
-    // Gateway core: connections, era verdicts, catalog, result caps, trace (fixtures on SDK 2.4.0).
+    // Gateway core: connections, era verdicts, catalog, result caps, trace (fixtures on SDK 2.6.0).
     "src/mcp/gateway.test.ts",
     // Login, logout, stored OAuth/bearer credentials and the locked refresh (fake authorization server).
     "src/mcp/oauth-provider.test.ts",
