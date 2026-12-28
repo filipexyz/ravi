@@ -31,6 +31,8 @@ Run from your computer unless a step says "on the machine".
 
 ## 0. Before
 
+- The AWS account is dedicated to the proof, or the conditions for a shared account are in place (README, "Before the
+  first apply", step 0).
 - `terraform plan` in this directory is clean (see the README), and `aws sts get-caller-identity --profile ravi-standalone` answers.
 - Pick the commit to prove, `SHA`: one with `Standalone E2E` green. Everything that travels to the machine comes from
   that commit, so `deploy/standalone/install.sh`, `deploy/standalone/bundle.sh`,
@@ -67,6 +69,12 @@ scp -i ~/.ssh/ravi_standalone_ed25519 ravi-standalone-<commit>.tar.gz console.ta
 ```
 
 When the proof is over, `git worktree remove --force ../ravi-console-proof-src` from your checkout.
+
+The image is built here from the worktree of `$SHA`, so what goes to the machine is what you checked out. There is no
+CI artifact for it in this public repository yet. If one is added later, the proof must first check that the run is the
+right one (`gh run view <run-id> -R filipexyz/ravi --json headSha,event,headBranch` gives `$SHA`, `push` and `dev`)
+and compare the image digest before `sudo install.sh` loads it: a pull request run can upload an artifact with the same
+name. Until then, that path is not implemented and not part of this proof.
 
 ## 3. Ravi, on the machine
 

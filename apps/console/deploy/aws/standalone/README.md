@@ -32,6 +32,12 @@ so the proof runs both on a clean box.
 
 ## Before the first apply
 
+0. **A dedicated AWS account.** Run the proof in an AWS account used for nothing else. In a shared account the policy
+   leaves subnets and existing network interfaces of other teams reachable (see "On an account that is shared" in
+   [The IAM policy](#the-iam-policy)). If a dedicated account is not possible, add the condition that section proposes
+   (`ec2:NetworkInterfaceID` null at launch) and fence the Elastic IP association to the module's VPC and subnet before
+   the first apply, and record in `STATE.json` (`ec2.accountMode`: `dedicated` or `shared-with-conditions`) which one
+   was used.
 1. **AWS access.** Ask the owner of the account for an IAM user with
    programmatic access and the policy in `iam-policy.json` (see
    [The IAM policy](#the-iam-policy): only what Terraform calls, in one region,
