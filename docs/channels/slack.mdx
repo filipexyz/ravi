@@ -19,7 +19,7 @@ Below, `slack-main` names both the channel config and the instance, `main` is th
   ravi sessions send main "hi" -a main -w   # the agent answers
   ```
 
-- **PM2** (`ravi setup` installs it) and **permission to install apps** in your Slack workspace.
+- **PM2** (`bun add -g pm2`; on an install from a GitHub release `ravi setup` does not install it) and **permission to install apps** in your Slack workspace.
 - **A place for the tokens:** the macOS Keychain, or a HashiCorp Vault server (KV version 2) on Linux. Ravi reads Slack tokens only from its credential broker, never from `~/.ravi/.env`.
 
 The channel config `slack-main` points to the tokens (credential connection `slack:main`). The channel runner, a separate PM2 process called `ravi-channels`, reads it and connects to Slack, then routes each message through the instance with the **same name**, which holds the agent, the policies and the routes. If the names differ, every message is held for review. `ravi daemon start` does not start the runner; `ravi channels start` does.

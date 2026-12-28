@@ -73,7 +73,7 @@ Replies and messages go out through the channels you connect. Slack is native; W
 | Platform | Path | What goes |
 |---|---|---|
 | Slack | The `ravi-channels` runner and `ravi slack` commands call `https://slack.com/api` | Replies, edits and deletions, files, reactions, status updates, and what agents post with `ravi slack` commands |
-| WhatsApp, Telegram, Discord | The daemon calls the Omni API named by `OMNI_API_URL` or `~/.omni/config.json`, and Omni sends to the platform. `ravi setup` runs Omni on the machine, at `127.0.0.1:8882`. | Replies, edits and deletions, media and stickers, reactions, typing indicators and read receipts |
+| WhatsApp, Telegram, Discord | The daemon calls the Omni API named by `OMNI_API_URL` or `~/.omni/config.json`, and Omni sends to the platform. Omni runs on the machine (`omni install`), at `127.0.0.1:8882`. | Replies, edits and deletions, media and stickers, reactions, typing indicators and read receipts |
 
 ## Goes to the Ravi Console, after ravi login
 

@@ -12,7 +12,7 @@ ravi            the daemon (`ravi daemon start`, src/daemon.ts): Omni consumer, 
                 and providers), gateway, cron/heartbeat/trigger/job runners, and the HTTP
                 gateway when RAVI_HTTP_PORT is set
 ravi-channels   native channel runner, Slack Socket Mode (`ravi channels start`)
-omni-nats       NATS with JetStream on :4222, installed by `ravi setup` through Omni
+omni-nats       NATS with JetStream on :4222, started by `omni install`
 omni-api        Omni API on :8882 (WhatsApp, Telegram, Discord)
 ```
 
