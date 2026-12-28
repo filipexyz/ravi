@@ -18,6 +18,7 @@ import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import {
   buildHeldTurnHistoryRecovery,
+  heldTurnCurrentInputIds,
   heldTurnCurrentInputs,
   buildRuntimeStartRequest,
   resolveRuntimePromptSource,
@@ -72,8 +73,13 @@ function say(
   content: string,
   chatId: string,
   utteranceClass?: "final" | "commentary",
+  sourceMessageId?: string,
 ): void {
-  saveMessage(sessionName, role, content, null, { chatId, ...(utteranceClass ? { utteranceClass } : {}) });
+  saveMessage(sessionName, role, content, null, {
+    chatId,
+    ...(utteranceClass ? { utteranceClass } : {}),
+    ...(sourceMessageId ? { sourceMessageId } : {}),
+  });
 }
 
 let stateDir: string | null = null;
@@ -147,6 +153,8 @@ async function launchTurn(input: {
   first: RuntimeLaunchPrompt;
   resumesHeldTurns: boolean | undefined;
   later?: { prompt: RuntimeLaunchPrompt; before?: () => void };
+  /** Inputs restored for this session (a restart stash): they are delivered before the launch input. */
+  stashed?: RuntimeLaunchPrompt[];
 }): Promise<{ text: string; laterText?: string; resume: string | undefined }> {
   const session = resolveSession(input.sessionKey);
   if (!session) throw new Error("expected the session to exist");
@@ -199,7 +207,9 @@ async function launchTurn(input: {
     canResumeStoredSession: true,
     resolvedSource,
     streamingSession: streaming,
-    stashedMessages: new Map(),
+    stashedMessages: new Map(
+      input.stashed ? [[input.sessionName, input.stashed.map((stash) => createQueuedRuntimeUserMessage(stash))]] : [],
+    ),
     defaultRuntimeProviderId: "claude",
     crashRecovery: {
       startTurnAttempt: () => ({ attemptId: `attempt-held-history-${++attempt}` }),
@@ -322,6 +332,29 @@ describe("a held contact turn on a provider that does not resume held turns", ()
     expect(text).toContain("De qual período?");
     expect(text).not.toContain("assunto de outro grupo anexado");
     expect(text).not.toContain("resposta dada no outro grupo");
+  });
+
+  it("never gives a turn of another chat the launch input's chat history", async () => {
+    const chatA = groupChat("120363400000000214@g.us");
+    const chatB = groupChat("120363400000000215@g.us");
+    const stranger = createContact({ phone: "5511900000214", name: "Stranger" });
+    const sessionKey = `agent:${AGENT_ID}:chat:${chatA.id}:held-history-stash`;
+    const sessionName = `held-history-stash-${chatA.id}`;
+    getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
+    say(sessionName, "user", "segredo do chat A", chatA.platformChatId);
+    say(sessionName, "user", "conversa do chat B", chatB.platformChatId);
+
+    const { text } = await launchTurn({
+      sessionKey,
+      sessionName,
+      first: contactPrompt(stranger.id, chatA, "pergunta de A"),
+      stashed: [contactPrompt(stranger.id, chatB, "pergunta do chat B")],
+      resumesHeldTurns: false,
+    });
+
+    expect(text).toContain("pergunta do chat B");
+    expect(text).toContain("conversa do chat B");
+    expect(text).not.toContain("segredo do chat A");
   });
 
   it("sends no history when the provider resumes held turns (control)", async () => {
@@ -514,6 +547,75 @@ describe("a later held turn in the same live session", () => {
 
     expect(prompt).toContain("Qual mês você quer no relatório?");
     expect(prompt).not.toContain("novembro de 2026");
+  });
+
+  it("drops the turn's own input by its id even when a reply was saved after it, keeping an older identical one", () => {
+    const chat = groupChat("120363400000000216@g.us");
+    const stranger = createContact({ phone: "5511900000216", name: "Stranger" });
+    const sessionName = "held-later-turn-queued";
+    getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-queued`, AGENT_ID, stateDir!, { name: sessionName });
+    const delivery = createQueuedRuntimeUserMessage(contactPrompt(stranger.id, chat, "novembro de 2026"));
+    const id = String(delivery.launchPrompt?.context?.messageId);
+    say(sessionName, "user", "novembro de 2026", chat.platformChatId, undefined, "msg_older");
+    say(sessionName, "assistant", "Anotado.", chat.platformChatId);
+    say(sessionName, "user", "novembro de 2026", chat.platformChatId, undefined, id);
+    // The previous turn's reply is saved after the input queued behind it.
+    say(sessionName, "assistant", "Resposta do turno anterior.", chat.platformChatId);
+
+    const prompt = buildHeldTurnHistoryRecovery({
+      ...base,
+      resumesHeldTurns: false,
+      sessionName,
+      currentInputs: heldTurnCurrentInputs([delivery]),
+      currentInputIds: heldTurnCurrentInputIds([delivery]),
+      chatId: chat.platformChatId,
+    });
+
+    expect(prompt).toContain("Resposta do turno anterior.");
+    expect(prompt).toContain("Anotado.");
+    expect(prompt?.split("novembro de 2026").length).toBe(2);
+  });
+
+  it("drops every input folded into the turn, each saved as its own row", () => {
+    const chat = groupChat("120363400000000217@g.us");
+    const stranger = createContact({ phone: "5511900000217", name: "Stranger" });
+    const sessionName = "held-later-turn-folded";
+    getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-folded`, AGENT_ID, stateDir!, { name: sessionName });
+    const partA = createQueuedRuntimeUserMessage(contactPrompt(stranger.id, chat, "quero o relatório"));
+    const partB = createQueuedRuntimeUserMessage(contactPrompt(stranger.id, chat, "o de novembro, por favor"));
+    say(sessionName, "user", "contexto antigo", chat.platformChatId);
+    say(
+      sessionName,
+      "user",
+      "quero o relatório",
+      chat.platformChatId,
+      undefined,
+      String(partA.launchPrompt?.context?.messageId),
+    );
+    say(
+      sessionName,
+      "user",
+      "o de novembro, por favor",
+      chat.platformChatId,
+      undefined,
+      String(partB.launchPrompt?.context?.messageId),
+    );
+    const carrier = createQueuedRuntimeUserMessage(contactPrompt(stranger.id, chat, "quero o relatório"));
+    carrier.message.content = "quero o relatório\n\no de novembro, por favor";
+    carrier.foldedFrom = [partA, partB];
+
+    const prompt = buildHeldTurnHistoryRecovery({
+      ...base,
+      resumesHeldTurns: false,
+      sessionName,
+      currentInputs: heldTurnCurrentInputs([carrier]),
+      currentInputIds: heldTurnCurrentInputIds([carrier]),
+      chatId: chat.platformChatId,
+    });
+
+    expect(prompt).toContain("contexto antigo");
+    expect(prompt).not.toContain("quero o relatório");
+    expect(prompt).not.toContain("o de novembro, por favor");
   });
 
   it("never reads another session's history", () => {
