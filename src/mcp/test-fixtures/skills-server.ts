@@ -1,6 +1,6 @@
 /**
  * A skills server fixture (spec mcp, Remote Skills), built with
- * `@modelcontextprotocol/server` 2.4.0 and its skills extension over HTTP
+ * `@modelcontextprotocol/server` 2.6.0 and its skills extension over HTTP
  * (both protocol eras). It records every method, can change its files (a new
  * manifest, or none: an unpublished skill, or a Console whose skills switch
  * is off), serve bytes that do not match its manifest, add a Library

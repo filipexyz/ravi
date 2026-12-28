@@ -14,7 +14,7 @@ Include the Ravi version (`ravi --version`), what you did, what happened and wha
 
 ## Supported versions
 
-Fixes to the `ravi.bot` package ship in the newest release on the npm `next` tag, and on `latest` when it is promoted. Update with `ravi update`, or with `ravi update --next` to get a fix before it reaches `latest`; `--next` keeps the machine on `next` builds until you run `ravi update --stable`. Fixes to the SDKs land in their sources under `packages/`, which always match the CLI of the same commit; build an SDK from those sources to get a fix. `@ravi-os/sdk` on npm is released by hand, `ravi_sdk` on pub.dev has not been republished since 0.1.0, and the Swift package is not published. `ravi update` does not update an SDK. Older releases do not get backports.
+Fixes to Ravi ship in the newest signed release of the `next` channel on GitHub Releases; there is no signed `latest` release yet. To get a fix, import that release and run `ravi update --next`, as in [Update](https://docs.ravi.bot/start/install#update). Fixes to the SDKs land in their sources under `packages/`, which always match the CLI of the same commit; build an SDK from those sources to get a fix. `@ravi-os/sdk` on npm is released by hand, `ravi_sdk` on pub.dev has not been republished since 0.1.0, and the Swift package is not published. `ravi update` does not update an SDK. Older releases do not get backports.
 
 ## How Ravi limits damage
 
