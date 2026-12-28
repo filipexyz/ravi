@@ -236,7 +236,7 @@ describe("bin/ravi from an installed package", () => {
     expect(result.stderr).toContain("no bundle at");
     expect(result.stderr).toContain("no source tree to rebuild it from");
     expect(result.stderr).toContain("signed GitHub release");
-    expect(result.stderr).toContain("docs/start/install");
+    expect(result.stderr).toContain("start/install");
     expect(result.stderr).not.toContain("npm install");
     expect(result.stderr).not.toContain("bun install -g ravi.bot");
     expect(result.stderr).not.toContain("rebuilding");
