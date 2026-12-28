@@ -927,7 +927,7 @@ describe("commit identity guard", () => {
     ["the top commit", 0],
     ["an ancestor under a valid top commit", 1],
   ])(
-    "names no git command for %s; redoing the commits and publishing the new SHA is accepted",
+    "names no git command for %s; redoing the commits and preparing with the new SHA is accepted",
     async (_name, above) => {
       f = publicationFixture();
       const base = f.git(["rev-parse", "dev"]).toString().trim();
@@ -959,6 +959,34 @@ describe("commit identity guard", () => {
       await expect(preparePublication({ ...f.input(), expectSha: newSha }, f.request)).resolves.toBeDefined();
     },
   );
+
+  it("with two bad commits, each refusal names the first one still bad until both are redone, then the new SHA prepares", async () => {
+    f = publicationFixture();
+    const base = f.git(["rev-parse", "dev"]).toString().trim();
+    withIdentity("leak@x", "ok@example.test"); // A: bad author
+    const a = f.sha();
+    withIdentity("ok@example.test", "leak@x"); // H on top of A: bad committer
+    const h = f.sha();
+    const first = await publish().catch((error) => error);
+    expect(first.details.actualSha).toBe(h);
+    expect(first.details.identityRole).toBeUndefined(); // roles differ across commits: the headline says author and/or committer
+    expect(first.message).toContain(h.slice(0, 12));
+    expect(first.message).toContain(a.slice(0, 12));
+    // redo only the top one
+    f.git(["reset", "--hard", a]);
+    commitOk("redone top");
+    const second = await publish().catch((error) => error);
+    expect(second.code).toBe("COMMIT_IDENTITY_INVALID");
+    expect(second.details.actualSha).toBe(a);
+    expect(second.details.identityRole).toBe("author");
+    expect(second.message).toContain(a.slice(0, 12));
+    expect(second.message).not.toContain(h.slice(0, 12));
+    // redo both
+    f.git(["reset", "--hard", base]);
+    commitOk("redone A");
+    commitOk("redone top");
+    await expect(preparePublication({ ...f.input(), expectSha: f.sha() }, f.request)).resolves.toBeDefined();
+  });
 
   it("lists up to three refused commits and counts the rest, inside the 400 character limit", async () => {
     f = publicationFixture();

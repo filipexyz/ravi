@@ -138,14 +138,17 @@ a success claim.
   example `r@x`) is refused with `COMMIT_IDENTITY_INVALID` before any write; the
   details carry the commit SHA and the role. Remote ancestry is not checked.
   The scope is the placeholder identity, not equality with the operator's
-  e-mail. The walk collects every refused commit before any write; the text
-  names up to three of them by short SHA and counts the rest, says whether the
-  author, the committer or both are wrong, and says the verified operator's
-  identity is expected. It never echoes the received e-mail and prescribes no
-  git command (where the commit sits in the branch decides how to redo it). The
-  next step is one text shared by the terminal and the gateway: redo those
-  commits with your own identity and publish the new HEAD with
-  `--expect-sha <new HEAD>`; the old SHA no longer matches.
+  e-mail. The walk collects every refused commit before any write. The local
+  text lists up to three of them by short SHA, counts the rest, names the role
+  (author, committer or both) and says the verified operator's identity is
+  expected. Through the gateway the refusal names at least the first refused
+  commit, and the role when it is a single one; when roles differ it says
+  author and/or committer. The received e-mail is never echoed and no git
+  command is prescribed (where the commit sits in the branch decides how to redo
+  it). The next step is one text shared by the terminal and the gateway: redo
+  the refused commits with your own identity and publish the new HEAD with
+  `--expect-sha <new HEAD>`; repeat until it is accepted. The old SHA no longer
+  matches.
 - Bounds: 100 missing commits, 5,000 objects, 50 MiB total, 8 MiB per blob.
   Exceeding them fails.
 - The time budget scales with the upload and is never unbounded. The preflight

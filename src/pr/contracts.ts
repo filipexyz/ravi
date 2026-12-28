@@ -271,7 +271,7 @@ export function publicationFailureHeadline(code: string, details: Record<string,
         details.identityRole === "author" || details.identityRole === "committer" ? details.identityRole : null;
       const sha =
         typeof details.actualSha === "string" && SHA.test(details.actualSha) ? details.actualSha.slice(0, 12) : null;
-      return `${sha ? `Commit ${sha}` : "A commit to publish"} has ${role ? `a ${role}` : "an author or committer"} e-mail without a real domain (for example r@x), so pr publish did not start.`;
+      return `${sha ? `Commit ${sha}` : "A commit to publish"} has ${role ? `a ${role}` : "an author and/or committer"} e-mail without a real domain (for example r@x), so pr publish did not start.`;
     }
     case "PR_CONFLICT":
       return "An existing PR for this branch does not fit this publication; there is no automatic retarget or reopen.";
