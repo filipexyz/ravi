@@ -330,6 +330,18 @@ export const NPM_ROLLBACK_UNSUPPORTED =
   "Ravi is no longer installed from npm, so this update or rollback cannot reinstall a release from the registry. " +
   "Reinstall Ravi from a signed GitHub release (see docs/start/install).";
 
+/** Code of the refusal for a rollback or waypoint that would install from npm. Nothing was stopped. */
+export const UPDATE_NPM_UNSUPPORTED = "UPDATE_NPM_UNSUPPORTED";
+
+/** `ravi update --rollback` on a bun/npm global install: the release would have to come from npm. */
+export class UpdateNpmUnsupportedError extends Error {
+  readonly code = UPDATE_NPM_UNSUPPORTED;
+  constructor(options?: ErrorOptions) {
+    super(`${UPDATE_NPM_UNSUPPORTED}: ${NPM_ROLLBACK_UNSUPPORTED} This run stopped nothing.`, options);
+    this.name = "UpdateNpmUnsupportedError";
+  }
+}
+
 /** The update would have no way back: the release it rolls back to cannot be installed now. Nothing was stopped. */
 export class UpdatePreviousReleaseUnavailableError extends Error {
   readonly code = UPDATE_PREVIOUS_RELEASE_UNAVAILABLE;
@@ -456,6 +468,9 @@ export function planOperatorRollback(input: {
       `the last snapshot belongs to the update from Ravi ${manifest.previousRelease} to Ravi ` +
         `${manifest.targetRelease}, and the daemon runs ${running ? `Ravi ${running}` : "no verified release"}.`,
     );
+  // Before any stop, in the preview and again under the supervisor's lock: a bun/npm global install would be put back
+  // by `install -g ravi.bot@<previous>`, and Ravi is no longer published on npm.
+  if (method !== "github") throw new UpdateNpmUnsupportedError();
   return {
     manifest,
     runningRelease: running,
@@ -567,9 +582,6 @@ export async function superviseOperatorRollback(deps: OperatorRollbackSupervisor
       `the last snapshot is now ${manifest.id} (${manifest.createdAt}), not the ${deps.snapshotId} the preview ` +
         "named; preview again.",
     );
-  // Before any stop: a rollback of a bun/npm global install would reinstall the release from npm, where Ravi is no
-  // longer published.
-  if (plan.method !== "github") throw new UpdateRollbackUnavailableError(NPM_ROLLBACK_UNSUPPORTED);
   // Checked again after the probe, which can take seconds: a pre-PM2 service that appeared meanwhile refuses here,
   // recorded as the supervisor's refusal, before anything stops.
   const legacy = (deps.legacyServices ?? legacyServiceFiles)();

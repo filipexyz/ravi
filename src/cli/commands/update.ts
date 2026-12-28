@@ -35,8 +35,10 @@ import {
   planOperatorRollback,
   isRaviRelease,
   UPDATE_LEGACY_SERVICE,
+  UPDATE_NPM_UNSUPPORTED,
   UPDATE_ROLLBACK_UNAVAILABLE,
   UpdateLegacyServiceError,
+  UpdateNpmUnsupportedError,
   UpdateRollbackUnavailableError,
   type OperatorRollbackPlan,
 } from "../../update-rollback.js";
@@ -1134,7 +1136,7 @@ async function updateGitHub(
 }
 
 /** Code of the refusal for an install that would update from the npm registry, which Ravi no longer uses. */
-const NPM_UPDATE_UNSUPPORTED = "UPDATE_NPM_UNSUPPORTED";
+const NPM_UPDATE_UNSUPPORTED = UPDATE_NPM_UNSUPPORTED;
 const NPM_UPDATE_UNSUPPORTED_MESSAGE =
   "Ravi is no longer updated from npm. This install is a bun/npm global install (or none was found), so nothing " +
   "was changed. Reinstall Ravi from a signed GitHub release (see docs/start/install); after that, `ravi update` " +
@@ -1451,6 +1453,8 @@ async function runOperatorRollback(
       legacyServices: deps.rollbackRuntime?.legacyServices,
     });
   } catch (cause) {
+    if (cause instanceof UpdateNpmUnsupportedError)
+      throw new UpdateFailure(cause.message, UPDATE_NPM_UNSUPPORTED, 1, { cause });
     if (cause instanceof UpdateRollbackUnavailableError)
       throw new UpdateFailure(cause.message, UPDATE_ROLLBACK_UNAVAILABLE, 1, { cause });
     // The refusal's own code reaches the contract (an unconverted error would come out as UNHANDLED_ERROR).
@@ -1492,10 +1496,7 @@ async function runOperatorRollback(
         discarded:
           `What Ravi ${manifest.targetRelease} wrote since ${manifest.createdAt} leaves the live state; its files ` +
           `are kept in ${candidateDir}.`,
-        install:
-          plan.method === "github"
-            ? { source: "local", manifest: plan.distribution?.from }
-            : `${plan.method} install -g ravi.bot@${plan.previousRelease}`,
+        install: { source: "local", manifest: plan.distribution?.from },
         processes: rollback.previousProcesses
           .filter((process) => process.status === "online")
           .map((process) => process.name),
