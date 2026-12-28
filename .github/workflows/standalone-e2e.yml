@@ -51,6 +51,9 @@ jobs:
       - name: Shell checks
         working-directory: apps/console
         run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh
+      - name: The installer asks for a Ravi from a signed release
+        working-directory: apps/console
+        run: sudo bash deploy/standalone/e2e/ravi-required.sh
 
   e2e:
     name: Standalone E2E with Pages
@@ -337,6 +340,27 @@ jobs:
             console.log(JSON.stringify(result));
           ' | tee "$RUNNER_TEMP/evidence/pages-capture.json"
           jq -e '(.capture.status == "ready") and ((.capture.images // []) | length >= 1)' "$RUNNER_TEMP/evidence/pages-capture.json"
+
+      - name: bases
+        run: |
+          set -euo pipefail
+          export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
+          export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
+          ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
+          console="https://$ADDRESS"
+          # The owner creates a base, writes a row and reads it back, on the local Postgres, through the CLI already logged in.
+          printf '%s\n' '[{"key":"titulo","name":"Tarefa","type":"text","required":true},{"key":"horas","name":"Horas","type":"number"}]' \
+            >"$RUNNER_TEMP/base-schema.json"
+          ravi bases create "E2E" --slug e2e --project standalone --console "$console" --schema "@$RUNNER_TEMP/base-schema.json" \
+            --idempotency-key e2e-base --json | tee "$RUNNER_TEMP/evidence/bases-create.json"
+          marker="ravi-standalone-bases-$(openssl rand -hex 6)"
+          ravi bases rows add e2e --project standalone --console "$console" --set "titulo=$marker" --set 'horas:=3' \
+            --idempotency-key e2e-row-0001 --json | tee "$RUNNER_TEMP/evidence/bases-row.json"
+          ravi bases rows query e2e --project standalone --console "$console" --json | tee "$RUNNER_TEMP/evidence/bases-query.json"
+          grep -q "$marker" "$RUNNER_TEMP/evidence/bases-query.json"
+          # The scheduler, not a person, runs the Bases job against this Console: --run exits 0 only on a 2xx.
+          sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" exec -T scheduler \
+            node /opt/standalone/scheduler.mjs --run bases.tick | tee "$RUNNER_TEMP/evidence/bases-tick.json"
 
       - name: Collect evidence
         if: always()

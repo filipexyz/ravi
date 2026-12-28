@@ -479,6 +479,131 @@ describe("Ravi app manifest service", () => {
     expect(errors).toContain("permissions.provider.scope");
   });
 
+  it("accepts credential and engine declarations without executing the app", () => {
+    const root = makeRepo();
+    const marker = join(root, "health-ran");
+    const healthScript = join(root, "health.mjs");
+    writeFileSync(healthScript, `await Bun.write(${JSON.stringify(marker)}, "ran");\n`);
+    const credentials = {
+      youtube: {
+        connection: { flag: "--connection", default: "default" },
+        health: "apps.health",
+        actions: { "apps.list": ["videos.list"], "apps.publish": ["videos.get-for-update", "videos.update"] },
+      },
+      // Any id the credential broker accepts is a provider id, dots and underscores included.
+      google_ads: { actions: { "apps.list": ["reports.query"] } },
+      "my.provider": {
+        connection: { flag: "--account", default: "main_account" },
+        actions: { "apps.list": ["items.list"] },
+      },
+    };
+    writeManifest(
+      root,
+      "apps",
+      validManifest({
+        operations: {
+          "apps.health": { interface: "cli", command: `bun ${healthScript} {args}`, mutating: false },
+          "apps.list": { interface: "cli", command: "ravi apps list --json", mutating: false },
+          "apps.publish": { interface: "builtin", handler: "apps.stub.list", mutating: true, permission: "apps:write" },
+        },
+        permissions: { required: [], optional: [], mutating: ["apps:write"] },
+        credentials,
+        engines: { ravi: ">=3.261" },
+      }),
+    );
+
+    const [result] = checkAppManifests("apps");
+    expect(result?.ok).toBe(true);
+    expect(result?.errors).toEqual([]);
+    expect(result?.warnings.filter((warning) => warning.startsWith("credentials"))).toEqual([]);
+    const app = getAppManifest("apps");
+    expect(app.manifest?.credentials).toEqual(credentials);
+    expect(app.manifest?.engines).toEqual({ ravi: ">=3.261" });
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("rejects malformed credential and engine declarations", () => {
+    const root = makeRepo();
+    writeManifest(
+      root,
+      "apps",
+      validManifest({
+        operations: {
+          "apps.health": { interface: "cli", command: "ravi apps list --json", mutating: false },
+          "apps.list": { interface: "cli", command: "ravi apps list --json", mutating: false },
+          "apps.publish": { interface: "builtin", handler: "apps.stub.list", mutating: true, permission: "apps:write" },
+        },
+        permissions: { required: [], optional: [], mutating: ["apps:write"] },
+        credentials: {
+          "Bad Provider": "youtube",
+          youtube: {
+            connection: { flag: "-c", default: "Not An Id", extra: true },
+            health: "apps.missing",
+            actions: { "apps.missing": ["videos.list"], "apps.list": [], "apps.health": ["videos list"] },
+            scopes: ["read"],
+          },
+          slack: { connection: "--connection", health: "apps.publish" },
+          omie: { health: 42, actions: ["orders.list"] },
+        },
+        engines: { ravi: "latest" },
+      }),
+    );
+    writeManifest(root, "other", validManifest({ id: "other", credentials: ["youtube"], engines: ">=3.261" }));
+
+    const app = getAppManifest("apps");
+    const errors = app.errors.join("\n");
+    expect(app.valid).toBe(false);
+    expect(errors).toContain(
+      "credentials.Bad Provider provider id must use lowercase letters, numbers, dot, underscore or dash",
+    );
+    expect(errors).toContain("credentials.Bad Provider must be an object.");
+    expect(errors).toContain("Unknown credentials.youtube key: scopes.");
+    expect(errors).toContain("Unknown credentials.youtube.connection key: extra.");
+    expect(errors).toContain("credentials.youtube.connection.flag must be a long flag");
+    expect(errors).toContain("credentials.youtube.connection.default must be a connection id");
+    expect(errors).toContain('credentials.youtube.health references undeclared operation "apps.missing".');
+    expect(errors).toContain(
+      'credentials.youtube.actions.apps.missing references undeclared operation "apps.missing".',
+    );
+    expect(errors).toContain(
+      "credentials.youtube.actions.apps.list must be a non-empty array of provider action names.",
+    );
+    expect(errors).toContain(
+      "credentials.youtube.actions.apps.health must be a non-empty array of provider action names.",
+    );
+    expect(errors).toContain("credentials.slack.connection must be an object with flag and default.");
+    expect(errors).toContain("credentials.slack.health must not reference a mutating operation.");
+    expect(errors).toContain("credentials.omie.health must be the id of a declared operation.");
+    expect(errors).toContain("credentials.omie.actions must be an object of operation id -> provider action names.");
+    expect(errors).toContain("engines.ravi must be a version range");
+    expect(app.warnings.join("\n")).toContain("credentials.slack.actions is empty or missing");
+
+    const other = getAppManifest("other");
+    expect(other.valid).toBe(false);
+    expect(other.errors).toContain("credentials must be an object keyed by credential provider id when present.");
+    expect(other.errors).toContain("engines must be an object when present.");
+  });
+
+  it("does not take an inherited property for a declared operation", () => {
+    const root = makeRepo();
+    writeManifest(
+      root,
+      "apps",
+      validManifest({
+        operations: { "apps.list": { interface: "cli", command: "ravi apps list --json", mutating: false } },
+        credentials: {
+          // JSON.parse makes the own `__proto__` key a manifest file can carry; a literal would set the prototype.
+          youtube: { health: "__proto__", actions: JSON.parse('{"__proto__": ["videos.list"]}') },
+        },
+      }),
+    );
+
+    const app = getAppManifest("apps");
+    expect(app.valid).toBe(false);
+    expect(app.errors).toContain('credentials.youtube.health references undeclared operation "__proto__".');
+    expect(app.errors).toContain('credentials.youtube.actions.__proto__ references undeclared operation "__proto__".');
+  });
+
   it("rejects malformed storage and event declarations", () => {
     const root = makeRepo();
     writeManifest(

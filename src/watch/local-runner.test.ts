@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { perlWatchMarker, readReadyPid } from "../test/watch-child.js";
 import type { LocalCommentObservation, LocalWatchSnapshot } from "./local-events.js";
 import { GhDeadlineError } from "./local-gh.js";
 import { createGhLocalWatchSource, LocalWatchRunner, type LocalWatchSource } from "./local-runner.js";
@@ -506,6 +507,18 @@ echo '[]'
 });
 
 describe("local watch ownership", () => {
+  it("rejects empty or invalid readiness markers before probing a PID", () => {
+    const dir = mkdtempSync(join(tmpdir(), "watch-pid-"));
+    try {
+      for (const raw of ["", "0", "-1", "1.5", "4294967296", "12x"]) {
+        writeFileSync(join(dir, "ready"), raw);
+        expect(() => readReadyPid(dir)).toThrow("Invalid watch child PID");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // One finite direct process, no grandchildren and no GitHub or PATH lookup.
   // The readiness marker proves stdin reached EOF before we attempt stop.
   for (const mode of ["stop", "timeout", "late-success"] as const) {
@@ -525,7 +538,7 @@ describe("local watch ownership", () => {
 use strict;
 use FindBin;
 chdir $FindBin::Bin or die;
-sub mark { open(my $f, ">", $_[0]) or die; print $f $$; close $f; }
+${perlWatchMarker}
 if ($ARGV[0] eq "pr" && !-e "ready") {
   $SIG{TERM} = sub { mark("term"); ${mode === "late-success" ? 'mark("late"); print "[]"; exit 0;' : ""} };
   alarm 4;
@@ -542,20 +555,20 @@ print "[]";
         await runner.start();
         const tick = runner.tick();
         for (let i = 0; i < 120 && !existsSync(join(dir, "ready")); i++) await delay(5);
-        const pid = Number(readFileSync(join(dir, "ready"), "utf8"));
+        const pid = readReadyPid(dir);
         const start = performance.now();
         if (mode === "stop") {
           const stopping = runner.stop();
           await runner.start();
           expect((await runner.tick()).watchesScanned).toBe(0);
           await stopping;
-          expect(() => process.kill(pid, 0)).toThrow();
+          expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
         }
         expect(await tick).toEqual({ watchesScanned: 1, eventsPublished: 0, errors: mode === "stop" ? 0 : 1 });
         expect(performance.now() - start).toBeLessThan(2000);
         expect(existsSync(join(dir, "term"))).toBe(true);
         expect(existsSync(join(dir, "late"))).toBe(mode === "late-success");
-        expect(() => process.kill(pid, 0)).toThrow();
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
         expect(existsSync(join(dir, "next"))).toBe(false);
         expect(openLocalWatchState(watch, dir).previous).toBeNull();
         await runner.start();

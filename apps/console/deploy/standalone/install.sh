@@ -4,9 +4,10 @@
 #   sudo ./deploy/standalone/install.sh --image-tar console.tar --address 203.0.113.10
 #
 # It brings up Console, Postgres, Keycloak, a scheduler and a Caddy proxy with Docker,
-# bootstraps the organization and its owner, installs the Ravi CLI for the invoking user
-# and starts the Ravi daemon next to it (PM2 and a NATS server on 127.0.0.1, no wizard,
-# no Omni). Nothing leaves the machine and no DNS is needed.
+# bootstraps the organization and its owner, and starts the Ravi daemon of the invoking user next
+# to it (PM2 and a NATS server on 127.0.0.1, no wizard, no Omni). Nothing leaves the machine and no DNS is needed.
+# The Ravi CLI itself is not installed here: Ravi comes as signed GitHub releases (docs/start/install), and the
+# invoking user must already have it, or pass --skip-ravi.
 #
 # With --pages-domain (and the Pages image) it also runs Pages: every site on https://<site>.<pages-domain>/, which
 # the browsers that open them must resolve to the address (a wildcard record in your DNS, or a hosts entry per site).
@@ -29,8 +30,6 @@ ORG_NAME="Ravi Standalone"
 INSTALL_DOCKER=1
 INSTALL_RAVI=1
 INSTALL_DAEMON=1
-RAVI_CHANNEL=next
-RAVI_CHANNEL_GIVEN=0
 PROJECT=ravi-standalone
 CA_SYSTEM_PATH=/usr/local/share/ca-certificates/ravi-standalone.crt
 
@@ -57,11 +56,14 @@ Usage: install.sh [options]
   --owner-email <email>  Owner of the organization (default: owner@ravi.local)
   --org-name <name>      Organization name (default: Ravi Standalone)
   --no-docker-install    Fail instead of installing Docker when it is missing
-  --skip-ravi            Do not install the Ravi CLI (and so no daemon) on this machine
-  --skip-daemon          Install the Ravi CLI but do not start the Ravi daemon (PM2, NATS)
-  --ravi-channel <tag>   npm tag of ravi.bot for a first install (default: next); a Ravi that is already
-                         installed is left alone, and `ravi update` is what moves it to another release
+  --skip-ravi            Do not use the Ravi CLI of this machine (and so no daemon): install the Console only
+  --skip-daemon          Use the Ravi CLI that is already installed but do not start the Ravi daemon (PM2, NATS)
   -h, --help             This text
+
+The Ravi CLI is not installed by this script: Ravi is distributed as signed GitHub releases, not through npm. Without
+--skip-ravi, the invoking user must already have a working Ravi (install it from a signed release: docs/start/install);
+the script checks that one runs before it changes anything on the host, and warns when it is not the launcher a signed
+release leaves. It does not verify where that Ravi came from.
 EOF
 }
 
@@ -79,7 +81,9 @@ while [ $# -gt 0 ]; do
     --no-docker-install) INSTALL_DOCKER=0; shift ;;
     --skip-ravi) INSTALL_RAVI=0; shift ;;
     --skip-daemon) INSTALL_DAEMON=0; shift ;;
-    --ravi-channel) RAVI_CHANNEL="${2:?--ravi-channel needs a value}"; RAVI_CHANNEL_GIVEN=1; shift 2 ;;
+    --ravi-channel)
+      echo "install.sh: --ravi-channel selected an npm tag of ravi.bot, and Ravi is no longer installed from npm. Install Ravi from a signed GitHub release (docs/start/install) and run this again." >&2
+      exit 64 ;;
     -h | --help) usage; exit 0 ;;
     *) echo "install.sh: unknown option $1" >&2; usage >&2; exit 64 ;;
   esac
@@ -125,7 +129,7 @@ step() {
 # ---------------------------------------------------------------- host requirements
 ensure_packages() {
   local missing=()
-  # unzip: the installer of Bun needs it, and the stock Ubuntu cloud images do not have it.
+  # unzip: the stock Ubuntu cloud images do not have it.
   for tool in curl python3 openssl ip unzip; do command -v "$tool" >/dev/null 2>&1 || missing+=("$tool"); done
   [ ${#missing[@]} -eq 0 ] && return 0
   command -v apt-get >/dev/null 2>&1 || fail "missing ${missing[*]} and no apt-get to install them"
@@ -266,17 +270,41 @@ export NODE_EXTRA_CA_CERTS=${CA_SYSTEM_PATH}
 EOF
 }
 
-install_ravi() {
-  local user="${SUDO_USER:-root}" run kept='ravi is already installed here: left as it is'
-  if [ "$RAVI_CHANNEL_GIVEN" -eq 1 ]; then
-    kept="$kept (--ravi-channel applies to a first install; ravi update moves an installed Ravi to another release)"
+# The PATH where a Ravi of the invoking user lives: the signed-release layout (~/.ravi/distribution/current/bin, which
+# `ravi-bootstrap.js --fresh` does not put on the PATH) and Bun's global bin (PM2 is installed there).
+# shellcheck disable=SC2016 # expanded later, by the login shell of the invoking user
+RAVI_USER_PATH='$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH'
+
+# Ravi is not installed from npm any more: a published `ravi.bot` is not ours (the publishing account was blocked and a
+# release was flagged as malware). This installer never installs the Ravi CLI; it needs a `ravi` that runs for the
+# invoking user, and refuses before it changes anything when there is none. It does NOT verify where that `ravi` came
+# from: the one under ~/.ravi/distribution/current/bin is the launcher a signed release leaves, any other path only gets
+# a warning, and the operator is the one who knows which release they installed.
+require_ravi() {
+  local user="${SUDO_USER:-root}" where version managed
+  where="$(as_user "export PATH=\"${RAVI_USER_PATH}\"; command -v ravi" 2>/dev/null)" || where=""
+  version=""
+  [ -z "$where" ] || version="$(as_user "export PATH=\"${RAVI_USER_PATH}\"; ravi --version" 2>/dev/null)" || version=""
+  if [ -z "$where" ]; then
+    fail "no Ravi CLI found for ${user}. This installer does not install it: Ravi is distributed as signed GitHub releases, not through npm.
+  Install Ravi as ${user} from a signed release, then run this command again (docs/start/install: download the release files, check the
+  trust anchor, ravi-stage-from-dir.js, then ravi-bootstrap.js --next --fresh --execute); or pass --skip-ravi to install the Console
+  without the Ravi CLI. Nothing was changed."
   fi
-  if [ "$user" = root ]; then run=(bash -lc); else run=(sudo -u "$user" -H bash -lc); fi
-  "${run[@]}" 'command -v bun >/dev/null 2>&1 || curl -fsSL https://bun.sh/install | bash' || return 1
-  # A Ravi that is already installed is left alone. Moving it to another release is the job of `ravi update`, which stops and
-  # starts the daemon around the change; `bun add -g` under a live daemon is what the Ravi docs say never to do, and a run
-  # of this installer after a failure may find the daemon already up.
-  "${run[@]}" "export PATH=\"\$HOME/.bun/bin:\$PATH\"; if ravi --version 2>/dev/null; then echo '${kept}'; else bun add -g ravi.bot@${RAVI_CHANNEL} && ravi --version; fi"
+  if [ -z "$version" ]; then
+    fail "the ravi of ${user} at ${where} does not run (ravi --version failed). Fix or reinstall it from a signed release (docs/start/install), then run this command again. Nothing was changed."
+  fi
+  # shellcheck disable=SC2016 # expanded by the login shell of the invoking user
+  managed="$(as_user 'printf %s "$HOME/.ravi/distribution/current/bin/ravi"' 2>/dev/null)" || managed=""
+  log "Ravi CLI of ${user}: ${version} (${where})"
+  if [ "$where" != "$managed" ]; then
+    log "WARNING: that ravi is not the launcher of a signed release (${managed:-~/.ravi/distribution/current/bin/ravi}). This script does not verify where it came from; make sure it is a release you installed from the signed GitHub releases."
+  fi
+}
+
+# The same check as a step of the installation, so the log of a resumed run says which Ravi the daemon uses.
+check_ravi() {
+  as_user "export PATH=\"${RAVI_USER_PATH}\"; ravi --version" || return 1
 }
 
 # ---------------------------------------------------------------- the Ravi daemon on this host
@@ -303,6 +331,8 @@ ensure_node() {
   major="$(node_major)"
   if [ -n "$major" ] && [ "$major" -ge 18 ]; then return 0; fi
   command -v apt-get >/dev/null 2>&1 || { echo "Node.js 18 or newer is required by PM2, and there is no apt-get to install it" >&2; return 1; }
+  # The package lists may be empty or stale: ensure_packages runs apt-get update only when it installs something.
+  DEBIAN_FRONTEND=noninteractive apt-get update -qq || return 1
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs || return 1
   major="$(node_major)"
   if [ -z "$major" ] || [ "$major" -lt 18 ]; then
@@ -344,7 +374,7 @@ ensure_nats() {
 # Runs as the invoking user, with $1 the private CA, $2 the nats-server and $3 the time zone.
 read -r -d '' DAEMON_SCRIPT <<'EOF' || true
 set -euo pipefail
-export PATH="$HOME/.bun/bin:$PATH"
+export PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH"
 ca="$1"; nats_bin="$2"; timezone="$3"
 
 command -v ravi >/dev/null 2>&1 || { echo "ravi is not on the PATH of $(id -un)" >&2; exit 1; }
@@ -425,6 +455,8 @@ enable_pm2_startup() {
 if [ "${RAVI_STANDALONE_LIB:-0}" = 1 ] && [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 log "installing a standalone Ravi Console from $SOURCE_ROOT"
+# The Ravi CLI is checked before anything changes on the host: this installer never installs it (see require_ravi).
+if [ "$INSTALL_RAVI" -eq 1 ]; then require_ravi; fi
 # The Pages domain is checked before anything changes on the host (packages, the address unit, the images): a domain
 # prepare.py would refuse stops here. The check is prepare.py's own, so it needs python3 already on the host.
 if [ -n "$PAGES_DOMAIN" ]; then
@@ -478,7 +510,7 @@ step verify verify_stack
 if [ -n "$INSTALLED_PAGES_DOMAIN" ]; then step verify-pages verify_pages; fi
 step trust-ca trust_ca
 if [ "$INSTALL_RAVI" -eq 1 ]; then
-  step ravi-cli install_ravi
+  step ravi-cli check_ravi
   if [ "$INSTALL_DAEMON" -eq 1 ]; then
     step node ensure_node
     step nats ensure_nats
