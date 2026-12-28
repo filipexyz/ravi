@@ -162,8 +162,8 @@ CLI that run installed.
   `/etc/systemd/system/ravi.service`). A path counts as absent only when the
   filesystem says so (ENOENT, ENOTDIR); one that cannot be inspected counts as
   present (fail closed). While one is present, an update that can roll back
-  MUST refuse with `UPDATE_LEGACY_SERVICE`, nothing stopped, when it plans.
-  `ravi update --rollback` MUST refuse with
+  MUST refuse with `UPDATE_LEGACY_SERVICE`, nothing stopped, when it plans
+  and again just before it stops. `ravi update --rollback` MUST refuse with
   `UPDATE_LEGACY_SERVICE`, nothing removed, when the command plans (its preview
   and its run), when its supervisor plans again, and as the rollback begins; the supervisor records it as its
   refusal and the command reports that code. Each such message, in Portuguese,
@@ -184,10 +184,14 @@ CLI that run installed.
   plan and through the command"; "refuses before any stop while a pre-PM2
   service is present"; "publishes UPDATE_LEGACY_SERVICE at the moments the
   command plans: preview and run"; "records a pre-PM2 service found by the
-  rollback's supervisor as its refusal, with its code". Not covered by a named
-  test since the bun-plan fixtures were removed (a github-plan fixture is a
-  follow-up): that the same refusal holds again as the rollback begins, and the
-  automatic rollback's message when the service stops it.)
+  rollback's supervisor as its refusal, with its code"; "checks the pre-PM2
+  service again just before the stop, with nothing removed"; "tells its
+  automatic rollback that the update already stopped the processes"; "names
+  only the daemon when no runner was registered, as the update removed only the
+  daemon"; "says PM2 confirmed no removal by the update when the predecessors
+  left PM2 on their own after its last check". The refusal as the rollback
+  itself begins has no named test here: `rollBackUpdate` reaches it only after
+  the GitHub identity checks, which `github-distribution.test.ts` exercises.)
 - The supervisor starts in the package directory of the release the CLI
   installed, which a global install replaces (on Linux it is then deleted, and
   every command spawned from it fails). Its entry (`runUpdateSupervisorEntry`)

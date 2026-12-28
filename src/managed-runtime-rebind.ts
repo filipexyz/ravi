@@ -611,18 +611,18 @@ export async function rebindManagedRuntimeProcesses(
         targetVersion: target.version,
       });
     // planTransition verified both on-disk releases under update.lock.
-    // The probe can wait 15 s. A daemon PM2 started again meanwhile runs the installed package, the target, and
-    // writes the state, which the snapshot would then keep as the previous release's: the same check again. A PM2
-    // read that fails once is tried once more before the update gives up (nothing has stopped).
-    let afterProbe: Pm2Process[];
+    // A daemon PM2 started again since the first read runs the installed package, the target, and writes the state,
+    // which the snapshot would then keep as the previous release's: the same check again. A PM2 read that fails once
+    // is tried once more before the update gives up (nothing has stopped).
+    let latest: Pm2Process[];
     try {
-      afterProbe = getProcesses();
+      latest = getProcesses();
     } catch {
       // no-cause: A second failure throws its own error below; one transient failure is not a reason to stop.
       await (dependencies.wait ?? ((ms: number) => delay(ms)))(1_000);
-      afterProbe = getProcesses();
+      latest = getProcesses();
     }
-    const changed = changedManagedProcesses(previousProcesses, afterProbe);
+    const changed = changedManagedProcesses(previousProcesses, latest);
     if (changed) throw new UpdateRuntimeChangedError(changed, target.version, rollbackPlan.previousRelease);
   }
   const stores = rollbackPlan ? (dependencies.storePaths ?? updateStorePaths)(stateDir) : [];
@@ -769,7 +769,7 @@ export async function rebindManagedRuntimeProcesses(
     );
   };
 
-  // Checked again after the registry probe: a pre-PM2 service that appeared since the first check refuses here, with
+  // Checked again just before the stop: a pre-PM2 service that appeared since the first check refuses here, with
   // nothing stopped yet. Best effort: the PM2 reads of the removals below run after this check.
   if (rollbackPlan) {
     const legacy = (dependencies.legacyServices ?? legacyServiceFiles)();
@@ -1841,12 +1841,12 @@ export function changedManagedProcesses(
   return null;
 }
 
-/** PM2 started a managed process again while the update checked, before any stop or snapshot. */
+/** PM2 started a managed process again after the update read it, before any stop or snapshot. */
 export class UpdateRuntimeChangedError extends Error {
   readonly code = UPDATE_RUNTIME_CHANGED;
   constructor(changed: string, targetVersion: string, previousRelease: string) {
     super(
-      `${UPDATE_RUNTIME_CHANGED}: PM2 started Ravi again while the update checked the registry (${changed}). A ` +
+      `${UPDATE_RUNTIME_CHANGED}: PM2 started Ravi again after the update read the managed processes (${changed}). A ` +
         `process started now runs the installed package, Ravi ${targetVersion}, and may already write the state, ` +
         `which a snapshot would keep as Ravi ${previousRelease}'s. Nothing was stopped and no snapshot was taken. ` +
         "Run `ravi daemon status` to see what runs, then the same `ravi update` again.",

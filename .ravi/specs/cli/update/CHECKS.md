@@ -177,8 +177,10 @@
   filesystem says so and present when its path cannot be inspected ("finds a
   service file, says absent only when the filesystem says so, and fails closed
   otherwise"); an update that can roll back refused with
-  `UPDATE_LEGACY_SERVICE`, nothing stopped, when it plans ("refuses an update
-  that can roll back, before any stop, while a pre-PM2 service is present");
+  `UPDATE_LEGACY_SERVICE`, nothing stopped, when it plans and again just before
+  it stops ("refuses an update that can roll back, before any stop, while a
+  pre-PM2 service is present", "checks the pre-PM2 service again just before
+  the stop, with nothing removed");
   `ravi update --rollback` refused with that code, nothing removed, in the
   command's plan, through the command and by its supervisor's plan, recorded
   as the supervisor's refusal ("refuses before any stop while a pre-PM2
@@ -186,12 +188,16 @@
   plan and through the command", "publishes UPDATE_LEGACY_SERVICE at the
   moments the command plans: preview and run", "records a pre-PM2 service
   found by the rollback's supervisor as its refusal, with its code"; the
-  refusal as the rollback itself begins has no named test while the fixtures
-  are bun plans); an automatic rollback stopped by the service, which
+  refusal as the rollback itself begins has no named test here: it is reached
+  only after the GitHub identity checks); an automatic rollback stopped by the
+  service, which
   removes nothing, names only the removals PM2 confirmed or says it confirmed
   none, and, for any number of them, says the new release's processes may be
-  online and to check status and escalate, never that Ravi is down (no named
-  test while the fixtures are bun plans); these checks are best effort: the PM2 reads (up to about 2 min
+  online and to check status and escalate, never that Ravi is down ("tells its
+  automatic rollback that the update already stopped the processes", "names
+  only the daemon when no runner was registered, as the update removed only the
+  daemon", "says PM2 confirmed no removal by the update when the predecessors
+  left PM2 on their own after its last check"); these checks are best effort: the PM2 reads (up to about 2 min
   with retry) run after the last check;
   the supervisor's entry leaving the package directory before it runs, only
   for a supervisor request, the CLI entry running the supervisor only through

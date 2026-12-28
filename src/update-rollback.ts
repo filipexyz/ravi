@@ -583,7 +583,7 @@ export async function superviseOperatorRollback(deps: OperatorRollbackSupervisor
       `the last snapshot is now ${manifest.id} (${manifest.createdAt}), not the ${deps.snapshotId} the preview ` +
         "named; preview again.",
     );
-  // Checked again after the probe, which can take seconds: a pre-PM2 service that appeared meanwhile refuses here,
+  // Checked again under the lock: a pre-PM2 service that appeared since the command planned refuses here,
   // recorded as the supervisor's refusal, before anything stops.
   const legacy = (deps.legacyServices ?? legacyServiceFiles)();
   if (legacy.length > 0) throw new UpdateLegacyServiceError(legacy);

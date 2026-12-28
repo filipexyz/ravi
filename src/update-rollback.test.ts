@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   chmodSync,
@@ -39,6 +39,8 @@ import {
   globalInstallMethodOf,
   previousReleaseCliEnv,
   legacyServiceFiles,
+  legacyServiceRefusal,
+  readUpdateSupervisorResult,
   resolveUnreceiptedRollbackPlan,
   resolveUpdateRollbackPlan,
   planOperatorRollback,
@@ -52,6 +54,7 @@ import {
 import {
   planUpdateSnapshot,
   takeUpdateSnapshot,
+  UPDATE_SNAPSHOT_SPACE,
   updateSnapshotsDir,
   type UpdateSnapshotManifest,
 } from "./update-snapshot.js";
@@ -708,7 +711,7 @@ describe("update supervisor with a rollback plan", () => {
           schemaPhase: (process) => (process.pid === 10 ? "ready" : input.targetNeverReady ? null : "ready"),
           rollbackPlan: () => ({
             previousRelease: "3.1.0",
-            method: "bun",
+            method: "github",
             packageRoot: install.root,
             channelsOnline: true,
           }),
@@ -795,6 +798,283 @@ describe("update supervisor with a rollback plan", () => {
       expect(hopped, label).toBe(false);
       expect(fixture.events, label).toEqual([]);
     }
+  });
+
+  it("stops both before the target starts, snapshots, and rolls back when the target never gets ready", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: true });
+    const since = Date.now() - 1_000;
+
+    expect(await fixture.rebind()).toBe(false);
+    expect(fixture.events.slice(0, 3)).toEqual(["delete:ravi-channels", "delete:ravi", "start:ravi"]);
+    expect(fixture.rolledBack).toHaveLength(1);
+    const manifest = fixture.rolledBack[0]!;
+    expect(manifest.files.map((file) => file.name)).toEqual(["0-ravi.db"]);
+    expect(existsSync(join(updateSnapshotsDir(fixture.stateDir), manifest.id, "manifest.json"))).toBe(true);
+    const result = readUpdateSupervisorResult(since, fixture.stateDir);
+    expect(result).toMatchObject({
+      outcome: "rolled-back",
+      previousRelease: "3.1.0",
+      targetRelease: "3.2.0",
+      snapshotId: manifest.id,
+      candidateDir: join(fixture.stateDir, "candidate"),
+    });
+    expect(result?.message).toContain("Ravi 3.1.0 runs again on its state as of");
+  });
+
+  it("records a rollback that throws as rollback-failed, with where to look", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: true });
+    const since = Date.now() - 1_000;
+
+    expect(
+      await fixture.rebind({
+        rollBack: async () => {
+          throw new Error("boom");
+        },
+      }),
+    ).toBe(false);
+    const result = readUpdateSupervisorResult(since, fixture.stateDir);
+    expect(result).toMatchObject({ outcome: "rollback-failed", previousRelease: "3.1.0" });
+    expect(result?.message).toContain("the rollback threw (boom)");
+    expect(result?.commands.at(-1)).toContain("restore.json");
+  });
+
+  it("tells its automatic rollback that the update already stopped the processes", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: true });
+    let told: string | null | undefined;
+    expect(
+      await fixture.rebind({
+        rollBack: async (dependencies) => {
+          told = dependencies.updateStopped;
+          return {
+            ok: true,
+            target: dependencies.plan.packageRoot as never,
+            restoredAt: "2026-11-19T20:01:00.000Z",
+            candidateDir: join(fixture.stateDir, "candidate"),
+          };
+        },
+      }),
+    ).toBe(false);
+    expect(told).toBe(
+      "O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (daemon e runner)",
+    );
+  });
+
+  it("says PM2 confirmed no removal by the update when the predecessors left PM2 on their own after its last check", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: true });
+    let told: string | null | undefined;
+    expect(
+      await fixture.rebind({
+        // The snapshot plan is the update's last step before its removals: the predecessors leave PM2 right after it.
+        planSnapshot: (plan) => {
+          fixture.dropPredecessors();
+          return planUpdateSnapshot({ ...plan, reflink: () => false, free: () => 1e12 });
+        },
+        rollBack: async (dependencies) => {
+          told = dependencies.updateStopped;
+          return {
+            ok: true,
+            target: dependencies.plan.packageRoot as never,
+            restoredAt: "2026-11-19T20:01:00.000Z",
+            candidateDir: join(fixture.stateDir, "candidate"),
+          };
+        },
+      }),
+    ).toBe(false);
+    // The update deleted only the target that did not converge.
+    expect(fixture.events).toEqual(["start:ravi", "delete:ravi"]);
+    expect(told).toBe("O PM2 não confirmou nenhuma remoção de processo anterior do Ravi pelo update");
+    // What the rollback's refusal then tells the operator, for exactly that sentence.
+    const message = legacyServiceRefusal(["/etc/systemd/system/ravi.service"], told ?? null);
+    expect(message).toContain("os processos da nova versão podem estar online");
+    expect(message).toContain("`ravi daemon status`");
+    expect(message).not.toContain("já tinha removido");
+    expect(message).not.toContain("Nada foi parado");
+  });
+
+  it("names only the daemon when no runner was registered, as the update removed only the daemon", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: true, withoutRunner: true });
+    let told: string | null | undefined;
+    expect(
+      await fixture.rebind({
+        rollBack: async (dependencies) => {
+          told = dependencies.updateStopped;
+          return {
+            ok: true,
+            target: dependencies.plan.packageRoot as never,
+            restoredAt: "2026-11-19T20:01:00.000Z",
+            candidateDir: join(fixture.stateDir, "candidate"),
+          };
+        },
+      }),
+    ).toBe(false);
+    // The predecessor daemon, then the target that did not converge; never a runner.
+    expect(fixture.events).toEqual(["delete:ravi", "start:ravi", "delete:ravi"]);
+    expect(told).toBe(
+      "O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (daemon)",
+    );
+  });
+
+  it("records a converged update and keeps its snapshot", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: false });
+    const since = Date.now() - 1_000;
+
+    expect(await fixture.rebind()).toBe(true);
+    expect(fixture.rolledBack).toHaveLength(0);
+    const result = readUpdateSupervisorResult(since, fixture.stateDir);
+    expect(result).toMatchObject({ outcome: "converged", previousRelease: "3.1.0" });
+    expect(existsSync(join(updateSnapshotsDir(fixture.stateDir), result!.snapshotId!, "files", "0-ravi.db"))).toBe(
+      true,
+    );
+  });
+
+  it("does not start the target without the snapshot, on any pass: the release that wrote the state comes back", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: false });
+    const since = Date.now() - 1_000;
+
+    expect(
+      await fixture.rebind({
+        takeSnapshot: () => {
+          throw new Error("copy failed");
+        },
+      }),
+    ).toBe(false);
+    // Stopped, not replaced: no start of the target, and the rollback with nothing to restore.
+    expect(fixture.events).toEqual(["delete:ravi-channels", "delete:ravi"]);
+    expect(fixture.rolledBack).toEqual([null]);
+    const result = readUpdateSupervisorResult(since, fixture.stateDir);
+    expect(result).toMatchObject({ outcome: "rolled-back", previousRelease: "3.1.0" });
+    expect(result?.message).toContain(
+      "could be taken (the snapshot failed (copy failed)), so Ravi 3.2.0 was not started",
+    );
+  });
+
+  it("says when --running-release is not used because the daemon has a boot record", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: false });
+    const lines: string[] = [];
+    const errors = spyOn(console, "error").mockImplementation((line: unknown) => {
+      lines.push(String(line));
+    });
+    try {
+      await fixture.rebind({ declaredRunningRelease: "3.261101.3" });
+    } finally {
+      errors.mockRestore();
+    }
+    expect(
+      lines.some((line) =>
+        line.includes("--running-release 3.261101.3 is not used: the daemon has a boot record for Ravi 3.1.0"),
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses before any stop when the snapshot does not fit", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: false });
+    const mutations: string[][] = [];
+
+    await expect(
+      fixture.rebind({
+        planSnapshot: (plan) => planUpdateSnapshot({ ...plan, reflink: () => false, free: () => 1 }),
+        run: async (command, args) => {
+          mutations.push(args);
+          return fixture.run(command, args);
+        },
+      }),
+    ).rejects.toThrow(UPDATE_SNAPSHOT_SPACE);
+    expect(mutations).toEqual([]);
+    expect(readFileSync(join(fixture.stateDir, "ravi.db")).length).toBeGreaterThan(0);
+  });
+
+  it("refuses before the snapshot when PM2 starts the daemon again between the update's first read and its stop", async () => {
+    const fixture = supervisorFixture({ targetNeverReady: false });
+    const mutations: string[][] = [];
+    let restarted = false;
+    const refusal = await fixture
+      .rebind({
+        // The last check before the second read of PM2 (the pre-PM2 service check) marks the moment; PM2 then starts the
+        // daemon again: same name, new pid and start time, on the installed target.
+        legacyServices: () => {
+          restarted = true;
+          return [];
+        },
+        getProcesses: () =>
+          fixture
+            .processes()
+            .map((process) =>
+              restarted && process.name === "ravi"
+                ? { ...process, pid: 99, startedAt: (process.startedAt ?? 0) + 5_000, createdAt: 2 }
+                : process,
+            ),
+        run: async (command, args) => {
+          mutations.push(args);
+          return fixture.run(command, args);
+        },
+      })
+      .then(
+        () => null,
+        (error: Error & { code?: string }) => error,
+      );
+    expect(restarted).toBe(true);
+    expect(refusal?.code).toBe("UPDATE_RUNTIME_CHANGED");
+    expect(refusal?.message).toContain("(ravi pid 10 -> 99)");
+    expect(refusal?.message).toContain("Nothing was stopped and no snapshot was taken.");
+    // Not one PM2 mutation, and no snapshot.
+    expect(mutations).toEqual([]);
+    expect(existsSync(updateSnapshotsDir(fixture.stateDir))).toBe(false);
+    // Unchanged processes: the update goes on as before.
+    const control = supervisorFixture({ targetNeverReady: false });
+    expect(await control.rebind()).toBe(true);
+    expect(control.events.slice(0, 2)).toEqual(["delete:ravi-channels", "delete:ravi"]);
+  });
+
+  it("tries a failed PM2 read once more before giving up, with nothing stopped", async () => {
+    for (const failures of [1, 2]) {
+      const fixture = supervisorFixture({ targetNeverReady: false });
+      const mutations: string[][] = [];
+      let marked = false;
+      let failed = 0;
+      const outcome = await fixture
+        .rebind({
+          legacyServices: () => {
+            marked = true;
+            return [];
+          },
+          getProcesses: () => {
+            if (marked && failed < failures) {
+              failed += 1;
+              throw new Error("pm2 jlist: connect ECONNREFUSED");
+            }
+            return fixture.processes();
+          },
+          run: async (command, args) => {
+            mutations.push(args);
+            return fixture.run(command, args);
+          },
+        })
+        .then(
+          (converged) => ({ converged, error: null }),
+          (error: Error) => ({ converged: false, error }),
+        );
+      if (failures === 1) {
+        // One transient failure: the second read decides, and the update goes on.
+        expect(outcome).toEqual({ converged: true, error: null });
+        expect(mutations[0]?.[0]).toBe("delete");
+      } else {
+        expect(outcome.error?.message).toContain("ECONNREFUSED");
+        expect(mutations).toEqual([]);
+      }
+    }
+  });
+
+  it("checks the pre-PM2 service again just before the stop, with nothing removed", async () => {
+    // Absent at the first check, present by the time the stop comes.
+    const fixture = supervisorFixture({ targetNeverReady: false });
+    let checks = 0;
+    await expect(
+      fixture.rebind({
+        legacyServices: () => (++checks > 1 ? ["/etc/systemd/system/ravi.service"] : []),
+      }),
+    ).rejects.toThrow("UPDATE_LEGACY_SERVICE");
+    expect(checks).toBe(2);
+    expect(fixture.events).toEqual([]);
   });
 
   it("refuses an update whose rollback would reinstall from npm, before any stop and before any snapshot", async () => {
