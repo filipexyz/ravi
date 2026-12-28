@@ -293,7 +293,7 @@ them on every run; each moves from report to error when its cut lands.
 ## Pruning
 
 A cut proves nothing until the cut files are gone. `bun run modules:prune`
-deletes the TypeScript files of the pruned cloud modules (`PRUNED_MODULES`), and
+deletes every file of the pruned cloud modules (`PRUNED_MODULES`), and
 CI runs it before the typecheck of the open distribution: open code that still
 imports one of them fails to compile. A module joins `PRUNED_MODULES` when it is
 cut and no file that stays imports it, and every cut module is pruned (a test in
@@ -326,18 +326,21 @@ is without them:
   holds rows of the managed runtime (one migrated from the cloud) moves a project without them: the module that moves them
   is not installed and the open build drops `project.moved`. Nothing serves that setup today; if something ever does, the
   project move has to refuse, or move those rows, when it finds them.
-- **What stays in the open tree, declared** (the prune deletes only `.ts`, `.tsx` and `.mts`, and `SOURCE_ROOTS` is
-  `src`, `scripts` and `workers`): six `package.json` scripts without a target (`event-plane:controller`,
-  `event-plane:controller:test`, `runtime-hostd`, `channels:worker:dev`, `channels:worker:deploy`,
-  `channels:worker:dry-run`); the whole of `deploy/` (`managed-runtime-control/` and `event-plane-controller/`); the
-  non-TypeScript files of the runtime (`scripts/runtime-appliance/*.py|*.sh`, `scripts/runtime-hostd-smoke.py`,
-  `wrangler.channels.toml`); and the written contracts of the two modules in `.ravi/specs/console/`
-  (`managed-runtime/`, `ravi-control/`, `event-plane/` and `channels/`). None of them is read by the open build.
+- **What stays in the open tree, declared.** The prune deletes every file a pruned module's globs claim, of any type
+  (`listPrunableFiles`: everything under `src`, `scripts` and `workers`, so `scripts/runtime-appliance/*.py|*.sh` and
+  `scripts/runtime-hostd-smoke.py` go with the TypeScript). What stays is outside those roots and is not copied into the
+  open image (`Dockerfile.selfhost` copies `.next`, `scripts`, `src`, `drizzle` and four config files): six
+  `package.json` scripts without a target (`event-plane:controller`, `event-plane:controller:test`, `runtime-hostd`,
+  `channels:worker:dev`, `channels:worker:deploy`, `channels:worker:dry-run`); the whole of `deploy/`
+  (`managed-runtime-control/` and `event-plane-controller/`); `vercel.json`; the cloud
+  manifests under `modules/`; and the written contracts of the cloud modules in `.ravi/specs/console/`. The standalone
+  bundle (`deploy/standalone/bundle.sh`) keeps only the manifests with `"distribution": "oss"`. None of them is read by
+  the open build.
 
 ## The open image
 
 The open distribution ships as one image, `Dockerfile.selfhost` (`DISTRIBUTION=oss`, the default: `modules:generate
---distribution oss`, `modules:prune`, then `next build`; `--build-arg DISTRIBUTION=cloud` keeps the committed cloud root).
+--distribution oss`, `modules:prune`, then `next build`; `--build-arg DISTRIBUTION=cloud` builds the tree as it is, so run `bun scripts/modules/generate.ts --distribution cloud` before it: the committed root is the oss one).
 The CI job "Open image" builds it and uploads the image that passed as the artifact `ravi-console-open-image`, so what
 the job proves is what an installation runs. It is the first job that runs `next build` on the open tree: "Open
 distribution" typechecks and runs tests only.

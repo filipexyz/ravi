@@ -434,20 +434,26 @@ jobs:
         working-directory: apps/console
         run: bun install --frozen-lockfile
 
-      # The open distribution: compose the oss root (the committed one) and delete the files of the six cloud modules
-      # (`modules:prune`: billing, channels, cloud-agents, managed-runtime, metrics, platform). Everything below then runs
-      # on the tree the open distribution ships, so open code that still imports cloud code fails to compile. The cloud
-      # modules themselves are typechecked and tested with the cloud root in `console-cloud`.
-      - name: Compose the open distribution
-        id: open
+      # The committed tree, before anything rewrites it: the oss composition root and registry in the checkout must be
+      # exactly what the generator produces, so a stale or hand-edited root fails here instead of being regenerated away.
+      - name: Console module contract
+        id: contract
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         working-directory: apps/console
-        run: |
-          bun scripts/modules/generate.ts --distribution oss
-          bun scripts/modules/prune.ts
+        run: bun scripts/modules/generate.ts --distribution oss --check
+
+      # The open distribution: the committed oss root, with the files of the six cloud modules deleted (`modules:prune`:
+      # billing, channels, cloud-agents, managed-runtime, metrics, platform, every file their globs claim). Everything
+      # below runs on the tree the open distribution ships, so open code that still imports cloud code fails to compile.
+      # The cloud modules themselves are typechecked and tested with the cloud root in `console-cloud`.
+      - name: Compose the open distribution
+        id: open
+        if: ${{ !cancelled() && steps.contract.conclusion == 'success' }}
+        working-directory: apps/console
+        run: bun scripts/modules/prune.ts
 
       - name: Typecheck the Console
-        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.open.conclusion == 'success' }}
         working-directory: apps/console
         # tsc runs out of the default Node heap on this app (OOM at ~2 GB on the runner).
         env:
@@ -455,30 +461,25 @@ jobs:
         run: bun x tsc --noEmit
 
       - name: Lint the Console
-        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.open.conclusion == 'success' }}
         working-directory: apps/console
         run: bun x eslint .
 
-      - name: Console module contract
-        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
-        working-directory: apps/console
-        run: bun scripts/modules/generate.ts --distribution oss --check
-
       - name: Console tests (no database)
-        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.open.conclusion == 'success' }}
         run: bun run test:console
 
       # Three Console tests read files through process.cwd(): this script runs them from apps/console and fails
       # unless all three ran with no failure (src/ci/test-discovery.ts lists them under the script).
       - name: Console tests that read from the app root
-        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.open.conclusion == 'success' }}
         run: bun --no-env-file scripts/test-console-cwd.ts
 
       # Every Console database suite, from the app root. The script creates its own database on this server, migrates
       # it, points every gate at it and drops it; it fails unless the suites and their case counts are exactly the ones
       # in scripts/console-db-suites.json, with nothing failed, skipped or todo.
       - name: Console database tests
-        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        if: ${{ !cancelled() && steps.open.conclusion == 'success' }}
         env:
           DATABASE_URL: postgres://ravi_console@localhost:55432/ravi_console
         run: bun --no-env-file scripts/test-console-db.ts

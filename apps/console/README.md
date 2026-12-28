@@ -43,7 +43,7 @@ Sign-in uses the local OIDC provider. The code still contains the WorkOS adapter
 
 ## What is not here
 
-Modules that are not part of this distribution (they belong to the hosted service and are removed by the export): `billing`, `channels`, `cloud-agents`, `managed-runtime`, `metrics` and `platform`.
+Modules that are not part of this distribution: `billing`, `channels`, `cloud-agents`, `managed-runtime`, `metrics` and `platform` (their manifests say `"distribution": "cloud"`). Their code is in this repository, under the same license, and the hosted service runs it. The open image (`Dockerfile.selfhost`) deletes every file their manifests claim before it builds (`bun run modules:prune`), and the standalone bundle (`deploy/standalone/bundle.sh`) carries only the open modules' manifests, so neither installs them. A development checkout (`bun run dev`) still has their files until you prune a throwaway copy.
 
 What the standalone installation by IP does not set up, although the code may be here:
 

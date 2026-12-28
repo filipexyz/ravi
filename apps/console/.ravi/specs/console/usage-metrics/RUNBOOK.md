@@ -15,14 +15,17 @@
 6. Ship it on a private route:
    `ravi pages ship --project metricas --title "Uso do Ravi" --route / --dir uso --visibility private --uses ravi.bases.views.describe ravi.bases.views.query --json`
 
-The Vercel cron then refreshes the Bases every day at 09:00 UTC.
+The Vercel cron then refreshes the Bases every day at 09:00 UTC: it calls the
+same tick with `GET` and the `CRON_SECRET` bearer, where the manual run above is
+a `POST` with the admin token.
 
 ## Check it
 
 - `GET /api/internal/admin/metrics?days=7` with the admin token shows the
   numbers without writing.
 - `ravi bases rows query uso-dias --project metricas --json` shows the stored days.
-- A tick answering `skipped` means `RAVI_METRICS_PROJECT` is unset.
+- With `RAVI_METRICS_PROJECT` unset, the cron's `GET` answers 200 `skipped`;
+  a manual `POST` and the dashboard answer 409 `metrics_project_not_configured`.
 
 ## Organization costs
 

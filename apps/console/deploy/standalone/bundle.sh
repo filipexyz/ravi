@@ -10,7 +10,7 @@
 #
 # The archive is made from the commit HEAD, never from the working tree, so it can be rebuilt (byte for byte with GNU
 # tar) and says exactly what is installed (installation.json records that commit). Commit first. It holds the
-# installer, the module manifests the scheduler reads its jobs from, and SOURCE_REVISION: no Console source, no secret.
+# installer, the open modules' manifests the scheduler reads its jobs from, and SOURCE_REVISION: no Console source, no secret.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,6 +32,20 @@ trap 'rm -rf "$WORK"' EXIT
 git -C "$REPO" archive --format=tar "HEAD:${PREFIX}" -- deploy/standalone 'modules/*/module.json' | tar -x -C "$WORK"
 # The browser flows of the end-to-end workflow run on a CI runner, not on the machine.
 rm -rf "$WORK/deploy/standalone/e2e"
+# The standalone install is the open distribution: only the manifests of open modules go in, so the archive holds the
+# same module set as the open image and no cloud module's description, jobs or crons. A manifest that does not read as
+# JSON, or has no "distribution", stops the bundle instead of being kept or dropped by guess.
+for manifest in "$WORK"/modules/*/module.json; do
+  distribution="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["distribution"])' "$manifest")" || {
+    echo "bundle.sh: cannot read the distribution of $manifest" >&2
+    exit 1
+  }
+  case "$distribution" in
+    oss) ;;
+    cloud) rm -r "$(dirname "$manifest")" ;;
+    *) echo "bundle.sh: unknown distribution \"$distribution\" in $manifest" >&2; exit 1 ;;
+  esac
+done
 printf '%s\n' "$REVISION" >"$WORK/SOURCE_REVISION"
 
 case "$OUTPUT" in /*) ;; *) OUTPUT="$PWD/$OUTPUT" ;; esac

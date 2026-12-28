@@ -7,10 +7,14 @@
    result unreadable; rotate only with a re-encryption plan.
 2. Optionally set `RAVI_CLOUD_AGENTS_ORGS` (comma list of org slugs or ids).
 3. For repositories, set `RAVI_GITHUB_APP_ID` and `RAVI_GITHUB_APP_PRIVATE_KEY`.
-4. Merge: the migration runs with the deploy and the `vercel.json` cron starts
-   `/api/internal/cloud-agents/tick` every minute (needs `CRON_SECRET`).
-5. Deploy the MCP Worker (`wrangler.mcp.toml`) when the change touched
-   `workers/mcp`: it sends the access token id to the Console so run calls map
+4. Deploy the hosted Console (merging does not deploy it; the deploy is set up
+   outside this repository). Its build (`deploy:build` in `vercel.json`) runs the
+   migration, and the `vercel.json` cron starts `/api/internal/cloud-agents/tick`
+   every minute (needs `CRON_SECRET`). The build uses the committed composition
+   root, the open one: compose the cloud root first
+   (`bun scripts/modules/generate.ts --distribution cloud` in `apps/console`).
+5. Deploy the MCP Worker when the change touched `workers/mcp` (its Wrangler
+   config is not in this tree; it comes with the Workers' deploy setup): it sends the access token id to the Console so run calls map
    to exactly one run. Without it the Console falls back to the actor's active
    runs in the project.
 6. An org owner or admin sets the Anthropic key in Console settings.

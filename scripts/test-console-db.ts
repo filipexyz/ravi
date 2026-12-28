@@ -45,6 +45,13 @@ import { junitProblems, parseJunit } from "./console-junit.js";
 
 const repo = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), ".."));
 const app = join(repo, "apps/console");
+// Only the spaced form, once: `--distribution=cloud` or a second flag would otherwise be ignored and the open suites
+// would run under a name that says cloud.
+const distributionFlags = process.argv.filter((arg) => arg === "--distribution" || arg.startsWith("--distribution="));
+if (distributionFlags.length > 1 || distributionFlags.some((arg) => arg !== "--distribution")) {
+  console.error("test-console-db: pass --distribution once, as `--distribution oss` or `--distribution cloud`");
+  process.exit(1);
+}
 const distributionFlag = process.argv.indexOf("--distribution");
 const distribution = distributionFlag >= 0 ? process.argv[distributionFlag + 1] : "oss";
 if (distribution !== "oss" && distribution !== "cloud") {

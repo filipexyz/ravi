@@ -62,8 +62,21 @@ sudo install -d -o ravi-event-plane -g ravi-event-plane -m 0700 \
 ```
 
 Then place `controller.env` (from `controller.env.example`) and the controller,
-`nsc` and `nats` binaries under that home, and fix ownership and modes before
-enabling the unit (`install -d` only sets them on the last directory of each
+`nsc` and `nats` binaries under that home. The controller refuses to start, with
+a JSON line `status=error` and exit 1 before its loop, unless four entries are
+set: `RAVI_EVENT_PLANE_ROLLOUT_MODE` (`p0_synthetic_only`),
+`RAVI_EVENT_PLANE_NATS_SERVERS` (exactly three servers of the cell; there is no
+default, so an empty value fails with
+`controller_ravi_event_plane_nats_servers_required`),
+`RAVI_EVENT_PLANE_CONTROL_TOKEN_FILE` and `RAVI_EVENT_PLANE_CELL_ID`. Replace
+the example values of the last three (the `*.example.internal` names and
+`replace-with-console-cell-id`). Four files are not created by this runbook and
+must be provisioned before the first start: the control token file, the cell's
+CA (`.ravi/secrets/event-plane-p0/tls/ca.crt`), the system credentials
+(`.ravi/secrets/event-plane-p0/creds/sys-admin.creds`) and the NSC state under
+`.ravi/secrets/event-plane-p0/nsc`. A missing token file does not stop the
+start: each iteration fails reading it and the loop goes on. Fix ownership and
+modes before enabling the unit (`install -d` only sets them on the last directory of each
 path, and copied files keep root as owner):
 
 ```bash
@@ -85,9 +98,15 @@ image's default user):
    `~/.ravi/secrets/event-plane-controller`, `~/.ravi/secrets/event-plane-p0` and
    `~/.local/bin/{ravi-event-plane-controller,nsc,nats}` to the same paths under
    `/var/lib/ravi-event-plane`, then `sudo chown -R ravi-event-plane:ravi-event-plane /var/lib/ravi-event-plane`;
-4. rewrite the paths in `controller.env` to `/var/lib/ravi-event-plane/...`;
+4. rewrite the paths in `controller.env` to `/var/lib/ravi-event-plane/...`, and
+   add `RAVI_EVENT_PLANE_NATS_SERVERS` with the cell's three servers if the old
+   file relied on the controller's former built-in default: this version has
+   none, and without it the unit fails at start with
+   `controller_ravi_event_plane_nats_servers_required` and restarts in a loop;
 5. install the new unit, `sudo systemctl daemon-reload`, start it, and confirm
-   the controller reports a reconciliation before removing the old copies.
+   in `journalctl -u event-plane-controller.service` that the controller
+   reports a reconciliation (no `status=error` line) before removing the old
+   copies.
 
 ## Network Boundary
 

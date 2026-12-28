@@ -128,6 +128,7 @@ it("Quality Gate fails unless every gated job succeeded", () => {
   expect(gated).toContain("changes");
   expect(gated).toContain("docs-tests");
   expect(gated).toContain("console");
+  expect(gated).toContain("console-cloud");
 
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression the workflow must contain, not a template
   const verdict = gate.steps!.find((step) => step.env?.NEEDS === "${{ toJSON(needs) }}");
@@ -162,6 +163,7 @@ const codeNeeds = (docs: string | undefined, over: Record<string, string> = {}, 
     swift: result("swift", docsSide ? "skipped" : "success"),
     "whatsapp-native-loop": result("whatsapp-native-loop", docsSide ? "skipped" : "success"),
     console: result("console", docsSide ? "skipped" : "success"),
+    "console-cloud": result("console-cloud", docsSide ? "skipped" : "success"),
     "docs-tests": result("docs-tests", docsSide ? "success" : "skipped"),
     "standalone-e2e": result("standalone-e2e", standalone === "true" ? "success" : "skipped"),
   };
@@ -171,7 +173,7 @@ it("Quality Gate verdict: a code pull request needs every test job; a documentat
   expect(gateVerdict(codeNeeds("false"))).toBe(true);
   expect(gateVerdict(codeNeeds("true"))).toBe(true);
   // The old protection stays: skipping a test job on a code run, or failing one, is not a pass.
-  for (const id of ["tests", "swift", "whatsapp-native-loop", "console", "fast-checks"]) {
+  for (const id of ["tests", "swift", "whatsapp-native-loop", "console", "console-cloud", "fast-checks"]) {
     expect(gateVerdict(codeNeeds("false", { [id]: "skipped" })), `${id} skipped`).toBe(false);
     expect(gateVerdict(codeNeeds("false", { [id]: "failure" })), `${id} failure`).toBe(false);
     expect(gateVerdict(codeNeeds("false", { [id]: "cancelled" })), `${id} cancelled`).toBe(false);
@@ -188,6 +190,10 @@ it("Quality Gate verdict: a code pull request needs every test job; a documentat
   expect(gateVerdict(codeNeeds("true", { "docs-tests": "failure" }))).toBe(false);
   expect(gateVerdict(codeNeeds("true", { tests: "success" }))).toBe(false);
   expect(gateVerdict(codeNeeds("true", { console: "success" }))).toBe(false);
+  expect(gateVerdict(codeNeeds("true", { "console-cloud": "success" }))).toBe(false);
+  // The fixture is the gate's full set of jobs: one missing (the gate's `length` check) is not a pass.
+  const { "console-cloud": _cloud, ...withoutCloud } = codeNeeds("false");
+  expect(gateVerdict(withoutCloud)).toBe(false);
   // The code side never passes with `docs-tests` as the only job that ran.
   expect(gateVerdict(codeNeeds("false", { "docs-tests": "success" }))).toBe(false);
 });

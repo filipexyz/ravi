@@ -29,7 +29,8 @@
     "src/server/console/internal-control*.ts",
     "src/server/admin/organizations*.ts",
     "src/app/api/internal/admin/organizations/**",
-    "src/app/api/cli/internal/control/**"
+    "src/app/api/cli/internal/control/**",
+    "scripts/console-control-app*.ts"
   ],
   "implements": {
     "core/platform-operators": "src/server/console/platform-operator-module.ts#platformOperators"

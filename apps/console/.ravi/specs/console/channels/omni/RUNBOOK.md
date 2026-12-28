@@ -31,7 +31,9 @@ normative: false
 
 ## Configure Channel-Control Worker
 
-Set Worker secrets/config:
+Bind the Console database to the Worker as `RAVI_CONSOLE_DB` (a Hyperdrive
+binding; the Worker reads its `connectionString` on every request and fails
+without it), then set Worker secrets/config:
 
 ```text
 RAVI_CHANNELS_ROOT_WRAP_KEY_BASE64
@@ -49,14 +51,14 @@ Use Access client credentials only when protected ingress requires them.
 
 ## Configure Vercel
 
-Set only the Worker HMAC/client config:
+Set only the Worker HMAC/client config. The Console client signs with the
+current pair alone; the previous pair belongs on the Worker, which accepts both
+while a rotation is in progress:
 
 ```text
 RAVI_CHANNELS_CONTROL_URL
 RAVI_CHANNELS_VERCEL_HMAC_KEY_CURRENT
 RAVI_CHANNELS_VERCEL_HMAC_KEY_CURRENT_ID
-RAVI_CHANNELS_VERCEL_HMAC_KEY_PREVIOUS
-RAVI_CHANNELS_VERCEL_HMAC_KEY_PREVIOUS_ID
 ```
 
 Do not set Omni service or per-instance keys in Vercel.

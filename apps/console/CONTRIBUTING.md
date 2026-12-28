@@ -14,11 +14,11 @@ You need [Bun](https://bun.sh) and Docker. For development, in this order:
 
 ## How the code is organized
 
-Each feature is a module under `modules/<id>/module.json`. A module declares its distribution (`oss` here), the tables it owns, the files it owns and what it requires from other modules. `bun run modules:generate` rebuilds the module registry and `bun run modules:check` verifies it. Keep new code inside the module that owns it.
+Each feature is a module under `modules/<id>/module.json`. A module declares its distribution (`oss` for the open distribution, `cloud` for the six hosted-service modules), the tables it owns, the files it owns and what it requires from other modules. `bun run modules:generate` rebuilds the module registry and `bun run modules:check` verifies it. Keep new code inside the module that owns it.
 
 ## Tests and checks
 
-Write tests next to the code you change and run them with `bun test <path>`. Before opening a pull request, run `bun run typecheck` and `bun run lint`. In continuous integration the Console has one job, `console` ("Console app" in `.github/workflows/ci.yml`): it installs the app, typechecks, lints, checks the module registry (`modules:check`), runs the tests without a database (`bun run test:console` from the repository root), the three tests that read from the app root (`scripts/test-console-cwd.ts`) and every database suite against a disposable Postgres (`scripts/test-console-db.ts`). The Quality Gate requires it on every code pull request. No job builds the container image or runs the standalone installer yet.
+Write tests next to the code you change and run them with `bun test <path>`. Before opening a pull request, run `bun run typecheck` and `bun run lint`. In continuous integration the Console has two jobs in `.github/workflows/ci.yml`. `console` ("Console app") is the open distribution: it installs the app, checks the committed module registry and open composition root before anything rewrites them (`modules:generate --distribution oss --check`), deletes the cloud modules' files (`modules:prune`), then typechecks, lints, runs the tests without a database (`bun run test:console` from the repository root), the three tests that read from the app root (`scripts/test-console-cwd.ts`) and every open database suite against a disposable Postgres (`scripts/test-console-db.ts`). `console-cloud` ("Console app (cloud distribution)") composes the cloud root on the full tree and typechecks, lints and runs every Console test and database suite, open and cloud. The Quality Gate requires both on every code pull request. No job builds the container image or runs the standalone installer yet.
 
 ## Use fictitious data only
 

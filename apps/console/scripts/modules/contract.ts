@@ -275,6 +275,25 @@ export function listSourceFiles(root: string): string[] {
   return files.sort();
 }
 
+/**
+ * Every file under the source roots, of any type: what the prune can delete. A cloud module's glob can claim a shell
+ * script or a Python file (`scripts/runtime-appliance/**`), and the open image copies `scripts` and `src` whole, so
+ * the prune has to see them, not only the TypeScript the contract checks read.
+ */
+export function listPrunableFiles(root: string): string[] {
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else files.push(relative(root, path));
+    }
+  };
+  for (const dir of SOURCE_ROOTS) if (existsSync(join(root, dir))) walk(join(root, dir));
+  return files.sort();
+}
+
 /** The module specifiers a source file names (static, re-exported, dynamic, `require`d and type imports), outside comments. */
 export function importSpecifiers(source: string, file: string = ANONYMOUS_SOURCE): string[] {
   return moduleSpecifiers(parseSource(file, source));
@@ -637,7 +656,7 @@ export const CUT_MODULES: ReadonlySet<string> = new Set(["billing", "channels", 
  */
 export const PRUNED_MODULES: ReadonlySet<string> = new Set(["billing", "channels", "cloud-agents", "managed-runtime", "metrics", "platform"]);
 
-/** The TypeScript files the open distribution deletes: those of the pruned cloud modules. */
+/** The files the open distribution deletes: every file (of any type) a pruned cloud module's globs claim. */
 export function prunedSourceFiles(manifests: ModuleManifest[], files: string[]): string[] {
   const pruned = manifests.filter((manifest) => manifest.distribution === "cloud" && PRUNED_MODULES.has(manifest.id));
   return files.filter((file) => pruned.some((manifest) => manifest.sources.some((glob) => globToRegExp(glob).test(file))));

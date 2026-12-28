@@ -173,13 +173,13 @@ host id, image id, lease id, managed runtime session id, sandbox id, driver, and
 terminal status.
 
 For local development against a local Console checkout, the equivalent Bun
-runner is:
+runner, from `apps/console`, is:
 
 ```bash
 CONSOLE_URL="http://localhost:3000" \
 RAVI_RUNTIME_CONTROL_TOKEN="<runtime-control-token>" \
 RAVI_RUNTIME_ORGANIZATION_ID="<organization-uuid>" \
-bun run runtime-hostd smoke --sandbox-id p0-local-smoke-1
+bun scripts/runtime-hostd.ts smoke --sandbox-id p0-local-smoke-1
 ```
 
 Expected result:

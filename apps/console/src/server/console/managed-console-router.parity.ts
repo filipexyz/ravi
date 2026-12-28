@@ -15,9 +15,9 @@ import { ROUTER_PARITY_FORMS, ROUTER_PARITY_MODES, type RouterParityRow } from "
 //
 // WHY THE NAME HAS NO ".test.": `mock.module` outlives the file that calls it, and `bun test` (the full-suite job) runs every test file in one
 // process, so a test file that replaced `@/lib/auth/session`, the workspace, the feature access or the read model would change what the
-// files after it import. A file that bun does not discover is not in that process; the CI runs this one alone, by explicit path (the step
-// "Console router parity (own process)"), and `scripts/modules/contract.test.ts` fails when the step stops running it or when the name
-// starts matching a test pattern.
+// files after it import. A file that bun does not discover is not in that process; `managed-console-router-parity.test.ts` runs this one
+// alone, by explicit path, in a process of its own, and fails unless both of its tests pass. That launcher is in `test:console`, which the
+// cloud CI job ("Console app (cloud distribution)") runs.
 
 type Call = { fn: string; args: Record<string, unknown> };
 

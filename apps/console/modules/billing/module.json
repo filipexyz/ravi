@@ -33,6 +33,7 @@
     "src/server/console/billing/**",
     "src/server/admin/entitlements*.ts",
     "src/features/billing/**",
+    "src/shared/billing/**",
     "src/app/api/console/billing/**",
     "src/features/org/billing-*.ts",
     "src/features/org/billing-*.tsx",
