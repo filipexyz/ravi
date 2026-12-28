@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Shell checks
-        run: shellcheck -x apps/console/deploy/aws/standalone/proof/browser-tools.sh apps/console/deploy/aws/standalone/proof/test-bare-machine.sh
+        run: cd apps/console && shellcheck -x deploy/aws/standalone/proof/browser-tools.sh deploy/aws/standalone/proof/test-bare-machine.sh
 
       - name: The EC2 as the proof finds it
         run: |

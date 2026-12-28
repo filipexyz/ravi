@@ -33,6 +33,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Shell check
-        run: shellcheck -x apps/console/deploy/standalone/e2e/bare-ubuntu-pm2.sh
+        run: cd apps/console && shellcheck -x deploy/standalone/e2e/bare-ubuntu-pm2.sh
       - name: Run in a bare container
         run: docker run --rm -v "$PWD/apps/console/deploy/standalone:/standalone:ro" ubuntu:24.04 bash /standalone/e2e/bare-ubuntu-pm2.sh

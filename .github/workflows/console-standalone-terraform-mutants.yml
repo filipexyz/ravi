@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Shell checks
-        run: shellcheck -x apps/console/deploy/aws/standalone/test/mutants.sh apps/console/deploy/aws/standalone/test/moto-apply.sh apps/console/deploy/aws/standalone/test/iam-policy-check.sh
+        run: cd apps/console && shellcheck -x deploy/aws/standalone/test/mutants.sh deploy/aws/standalone/test/moto-apply.sh deploy/aws/standalone/test/iam-policy-check.sh
 
       - id: list
         name: The mutants of the table
