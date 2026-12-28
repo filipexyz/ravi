@@ -69,9 +69,10 @@ done
 # -I: as root, never import a module planted in the current directory.
 ADDRESS="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")"
 
-# One renewal at a time: a scheduled run and a manual one must not swap the certificate under each other.
-exec 9>"$TLS/.renew.lock"
-flock -n 9 || fail "another renew-tls.sh is running for $ROOT. Nothing was changed."
+# One renewal at a time, and never during a backup or a restore (the same lock as backup.sh and restore.sh, outside the
+# installation, which a restore moves): a scheduled run and a manual one must not swap the certificate under each other.
+exec 9>/run/ravi-standalone.lock
+flock -n 9 || fail "another backup, restore or certificate renewal is running on this host. Nothing was changed."
 
 compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
 serial() { openssl x509 -noout -serial -in "$1"; }

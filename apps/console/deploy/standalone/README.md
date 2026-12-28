@@ -79,9 +79,8 @@ removal. Backups and restore are below ([Backup and restore](#backup-and-restore
 
 Re-running after a failure is safe: the files it generated are kept and the steps that follow are idempotent. The Ravi
 CLI is never installed or changed by this script (moving it to another release is the job of `ravi update`, which restarts
-the daemon around the change) and a daemon that is up is not restarted. The workflow proves it: it removes the marker of a
-finished installation, runs the same command again, and checks that no secret, certificate or generated file changed, that
-the daemon is the same process, and that the owner's `ravi` link still works.
+the daemon around the change) and a daemon that is up is not restarted. The public workflow does not prove the re-run nor
+the daemon: it installs with `--skip-ravi` (see [Checks](#checks)).
 Running it over a finished installation is refused (`installed.json` exists), and so is another `--root` on a host that
 already has one. It never deletes anything.
 `--skip-daemon` uses the Ravi CLI that is already installed but does not start the daemon; `--skip-ravi` uses neither: the Console
@@ -116,8 +115,8 @@ WhatsApp nor Omni ("Run without Omni"), and does not run the setup wizard:
    environment a process is started with. The `ravi` CLI loads `~/.ravi/.env` into its environment and hands it to PM2
    whenever it starts or restarts the daemon, and `pm2 save` keeps it for a reboot; without this line an agent's call to
    the Console fails the TLS check of the private CA. Restart the daemon with `ravi daemon restart`, which does that;
-   `pm2 restart ravi --update-env` from a shell without the variable would lose it. The workflow checks the daemon
-   process itself and the saved PM2 dump, not only the file.
+   `pm2 restart ravi --update-env` from a shell without the variable would lose it. No workflow checks the daemon process
+   or the saved PM2 dump.
 5. `ravi daemon start` and a wait for the daemon's own `Daemon ready` line (PM2 saying `online` only says it was
    launched), then `ravi settings set defaultTimezone`. The order matters: the daemon creates the state database as it
    starts, and the CLI refuses to create one (`STATE_SCHEMA_NOT_READY`). The Ravi docs list the settings first, which
@@ -207,18 +206,40 @@ sudo ./deploy/standalone/restore.sh --from /root/ravi-standalone-backup.tar.gz
 
 `backup.sh` stops the services, writes one archive (mode 0600) with `installation.json`, `installed.json`, `compose.json`,
 `config/`, `secrets/` and `data/` (the `console`, `workflow` and `keycloak` databases, Keycloak, and with Pages the store and
-the Pages runtime state), and starts the services again, also when writing fails. The archive holds the secrets: keep it like
-`secrets/`. It does not hold `logs/` nor the Ravi daemon state of the invoking user (`~/.ravi`).
+the Pages runtime state), and starts the services again, also when writing fails. Its `backup.json` records the root, the
+address, the image reference of every service with its local image id, and the SHA-256 of every file; the SHA-256 of the
+archive goes to `<archive>.sha256`. The archive holds the secrets: keep it like `secrets/`. It does not hold `logs/` nor the
+Ravi daemon state of the invoking user (`~/.ravi`).
 
-`restore.sh` puts an archive back onto a host that already has an installation at the same address, from the same image and
-with the same Pages domain: the host of the backup, or a new host where `install.sh` ran first with the same `--address`
-and image (OIDC compares the issuer byte for byte). It refuses an archive that does not match, or that holds a name outside
-the installation layout, before it changes anything. The current installation is never deleted: it is moved to
-`<root>.pre-restore-<time>`, and when the restored services do not come up it is moved back. The private CA of the archive
-becomes the one the host trusts.
+`restore.sh` puts an archive back onto the installation it was made from: the same absolute root, the same address (OIDC
+compares the issuer byte for byte), the same Pages domain, and the same image reference for every service, each one the
+same local image id as at backup time. Before it stops anything it checks all of that, the names and types of the archive,
+that it holds every file `backup.json` lists with the recorded SHA-256 and no other, and the archive against
+`<archive>.sha256` when that file is next to it. Then it stops the services, proves that no container of the installation
+is left, moves the current installation to `<root>.pre-restore-<time>-<id>` (never deleted) and the extracted copy into the
+root (mode 0700, with an empty `logs/`), raises the epoch of the authority documents of the restored database (with only
+Postgres up) so the Ravi daemons accept their older version, starts everything and checks that it answers. When a step
+after the swap fails, the restored files go to `<root>.failed-restore-<time>-<id>` and the previous installation is moved
+back and started; each move is checked, and a move that fails stops there and says where each copy is. The private CA of
+the archive becomes the one the host trusts. One backup, restore or certificate renewal runs at a time on the host
+(`/run/ravi-standalone.lock`); a second one is refused before it changes anything.
 
 The end-to-end workflow proves it: after publishing a private page it takes a backup, removes `data/`, restores, and reads the
-same page with the owner's same login.
+same page with the owner's same login; it also runs every refusal above on an altered copy of the archive, a restore whose
+services do not start, and a backup and a restore while the lock is held, checking each time that the installation runs as
+before. The epoch is proven by `src/server/console/authority/authority.db.test.ts` against a real database.
+
+Not guaranteed:
+
+- A restore onto another host. It needs the same root, address and image ids, which only a host that was itself restored
+  or cloned has; installing anew with the same arguments gives new secrets, and is not proven.
+- An image whose local id changed without its content changing (rebuilt locally) is refused, as if it were another image.
+- The epoch floor is the highest epoch the installation served just before the restore, when its database answers, and
+  never below the current Unix time in minutes. A host clock set back after a restore, together with a database that does
+  not answer, can give an epoch no higher than the one a daemon holds; that daemon then keeps refusing the document.
+- The archive is trusted as root's own file: `backup.json` is checked only against the files, and an archive crafted to
+  match itself is not detected unless `<archive>.sha256` is kept elsewhere.
+- Disk space: the restore extracts a full copy next to the root before it swaps.
 
 ## Why the address is made local
 
@@ -268,7 +289,7 @@ without spending retries on the queued reports. To turn it on, add `RAVI_BUG_TRI
 ```
 python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
 node --test deploy/standalone/scheduler.check.mjs
-shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/restore.sh
+shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/restore.sh deploy/standalone/e2e/backup-restore.sh
 ```
 
 `.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner. `ci.yml` calls it, and
@@ -325,8 +346,10 @@ These are facts about today, not promises.
   (`docker compose -p ravi-standalone -f /opt/ravi-standalone/compose.json restart proxy`). The file is only read when the
   proxy starts: **take them out and restart the proxy again** when you are done, or the admin console stays open.
   Keep ports 443 and 8443 (and 9443 with Pages) open to administrators only, as the Requirements say.
-- **An agent answering a turn is not proven by the workflow**, because that needs a model credential. The workflow
-  proves that the daemon is up, ready, private and persistent; the turn is proven on the real machine.
+- **The Ravi daemon is not proven by the public workflow**, which installs with `--skip-ravi`, and neither is an agent
+  answering a turn, which needs a model credential. Proven outside CI: `e2e/bare-ubuntu-pm2.sh`, run by hand in a bare
+  `ubuntu:24.04` container (its first lines say how), checks the apt packages, Node.js 18+, the pinned `nats-server` and
+  NATS with JetStream under PM2. The rest of the daemon bring-up is not proven.
 - **No Omni**: channels that go through it (WhatsApp) are not available. The daemon logs `Omni not configured`, which
   is expected here. `ravi doctor` reports the parts that are not set up (channels, model credential).
 - **PM2 and NATS belong to the invoking user.** `nats-server` is installed in `/usr/local/bin` when the machine has

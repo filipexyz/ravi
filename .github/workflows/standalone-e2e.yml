@@ -50,7 +50,7 @@ jobs:
         run: node --test deploy/standalone/scheduler.check.mjs
       - name: Shell checks
         working-directory: apps/console
-        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/restore.sh
+        run: shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh deploy/standalone/backup.sh deploy/standalone/restore.sh deploy/standalone/e2e/backup-restore.sh
       - name: The installer asks for a Ravi from a signed release
         working-directory: apps/console
         run: sudo bash deploy/standalone/e2e/ravi-required.sh
@@ -503,33 +503,14 @@ jobs:
           export NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/ravi-standalone.crt
           export RAVI_STATE_DIR="$RUNNER_TEMP/ravi-state"
           ravi() { bun "$GITHUB_WORKSPACE/src/cli/index.ts" "$@"; }
-          compose() { sudo docker compose -p ravi-standalone -f "$ROOT/compose.json" "$@"; }
-          backup="$RUNNER_TEMP/backup/ravi-standalone-backup.tar.gz"
-          mkdir -p "$RUNNER_TEMP/backup"
-          sudo "$MACHINE/deploy/standalone/backup.sh" --root "$ROOT" --out "$backup"
-          test "$(sudo stat -c '%a' "$backup")" = 600
-          # The services are back after the backup, and the page still opens.
-          ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | grep -q "$PAGE_MARKER"
-          # Lose everything the installation stores: stop it and remove data/ (Postgres, Keycloak, the store, Pages).
-          compose down --remove-orphans
-          sudo rm -rf "$ROOT/data"
-          # A restore that does not match the installation is refused before anything changes.
-          if sudo "$MACHINE/deploy/standalone/restore.sh" --root "$ROOT" --from "$RUNNER_TEMP/does-not-exist.tar.gz"; then
-            echo "restore.sh accepted a missing archive"; exit 1
-          fi
-          # The installation root is 0700: look inside it as root, one assertion at a time.
-          sudo test -d "$ROOT/secrets"
-          sudo test ! -e "$ROOT/data"
-          sudo "$MACHINE/deploy/standalone/restore.sh" --root "$ROOT" --from "$backup"
-          # Every service is back, and the page published before the backup opens again with the owner's same login:
-          # the session, the organization, the site and its files all came back from the archive.
-          compose ps --format '{{.Service}} {{.State}} {{.Health}}' | tee /dev/stderr | awk '
-            { services++; if ($2 != "running" || $3 == "unhealthy") bad = 1 }
-            END { exit (bad || services != 9) }'
+          # Backup, every refusal of restore.sh on an altered archive, the host lock, a restore whose services do not start
+          # (put back), then the restore after data/ is removed: deploy/standalone/e2e/backup-restore.sh.
+          sudo bash "$GITHUB_WORKSPACE/apps/console/deploy/standalone/e2e/backup-restore.sh" \
+            "$MACHINE/deploy/standalone" "$ROOT" "$RUNNER_TEMP/backup-restore" | tee "$RUNNER_TEMP/evidence/backup-restore.txt"
+          # The page published before the backup opens again with the owner's same login: the session, the organization,
+          # the site and its files all came back from the archive.
           ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | tee "$RUNNER_TEMP/evidence/pages-read-after-restore.json"
           grep -q "$PAGE_MARKER" "$RUNNER_TEMP/evidence/pages-read-after-restore.json"
-          # The installation before the restore is kept, never deleted.
-          sudo bash -c 'ls -d "$1".pre-restore-*' _ "$ROOT" >/dev/null
 
       - name: Collect evidence
         if: always()

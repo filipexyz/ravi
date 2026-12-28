@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { createLocalJWKSet, jwtVerify } from "jose";
 
 import { roleIdFor, withRoleIds } from "@/server/console/authorization/test-helpers";
@@ -197,5 +199,53 @@ describeDb("authority document", () => {
     const people = (row?.content as { people: Array<{ contactId: string }> }).people.map((person) => person.contactId);
     expect(people).not.toContain("c-viewer");
     await db.update(schema.raviActorBindings).set({ status: "active", revokedAt: null }).where(eq(schema.raviActorBindings.id, bindings.viewer));
+  });
+
+  // The restore of the standalone Console (deploy/standalone/restore.sh) runs this file on the restored database before
+  // the Console starts. The daemon holds the newest document it saw; a restored database serves an older version, which
+  // the daemon accepts only with a higher epoch (src/cloud-auth/authority-document.ts, compareWithHeld).
+  const RAISE_EPOCH_SQL = join(import.meta.dir, "../../../../deploy/standalone/raise-authority-epoch.sql");
+  async function raiseEpoch(floor: number) {
+    const text = readFileSync(RAISE_EPOCH_SQL, "utf8").replaceAll("__EPOCH_FLOOR__", String(floor));
+    await db.execute(sql.raw(text));
+  }
+
+  test("a restore from backup serves the backup's lower version with a higher epoch, re-signed, and again on a second restore", async () => {
+    const atBackup = await issue();
+    const [backupRow] = await db.select().from(schema.authorityDocuments).where(eq(schema.authorityDocuments.installationId, installation));
+    // After the backup the viewer becomes admin: the daemon now holds the newer version.
+    await db.update(schema.organizationMemberships).set({ roleId: await roleIdFor(orgId, "admin") }).where(eq(schema.organizationMemberships.userId, users.viewer));
+    const held = await payloadOf((await issue()).jws);
+    expect(held.ver).toBeGreaterThan(atBackup.version);
+
+    // The restore puts back the facts and the document row of the backup.
+    await db.update(schema.organizationMemberships).set({ roleId: await roleIdFor(orgId, "viewer") }).where(eq(schema.organizationMemberships.userId, users.viewer));
+    const restoreRow = async () =>
+      db.update(schema.authorityDocuments).set({ ...backupRow!, installationId: undefined }).where(eq(schema.authorityDocuments.installationId, installation));
+    await restoreRow();
+
+    // Without the raise, the restored Console serves the backup's version at the same epoch: the daemon refuses it.
+    resetAuthorityMemoryForTests();
+    const unraised = await payloadOf((await issue()).jws);
+    expect(unraised.ver).toBeLessThan(held.ver);
+    expect(unraised.epoch).toBe(held.epoch);
+
+    await restoreRow();
+    await raiseEpoch(0);
+    resetAuthorityMemoryForTests();
+    const restored = await issue();
+    const first = await payloadOf(restored.jws);
+    expect(first.ver).toBe(atBackup.version);
+    expect(first.ver).toBeLessThan(held.ver);
+    expect(first.epoch).toBeGreaterThan(held.epoch);
+    // Signed again: never the JWS stored at backup time, which carries the old epoch.
+    expect(restored.jws).not.toBe(backupRow!.signedJws);
+
+    // The same archive restored a second time: the floor is the epoch read before it, so the epoch rises again.
+    await restoreRow();
+    await raiseEpoch(first.epoch);
+    resetAuthorityMemoryForTests();
+    const second = await payloadOf((await issue()).jws);
+    expect(second.epoch).toBeGreaterThan(first.epoch);
   });
 });
