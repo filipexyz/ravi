@@ -78,8 +78,8 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
   no readiness markers) must go through 3.261113.3 before a newer release. The
   update does not take that step by itself: if the target failed after it, the
   automatic rollback went back to 3.261113.3, not to the release that ran before
-  the update. It refuses with `UPDATE_WAYPOINT_REQUIRED` before anything stops,
-  in Portuguese, with the reason and the steps. On a Linux host these steps by
+  the update. It refuses with `UPDATE_WAYPOINT_REQUIRED` before anything stops;
+  the text depends on the install kind (below). On a Linux host these steps by
   hand have not been rehearsed end to end yet: the release that carries this
   refusal stays on hold for Linux customers until they have.
 - What to do depends on how this Ravi was installed:
@@ -137,8 +137,9 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 - `UPDATE_NPM_UNSUPPORTED`: from `ravi update --rollback`, the same install
   kind (`ravi update` itself gives it too, with its own text, for a bun or
   npm global install). The preview, the run and the supervisor's plan under the
-  update lock all refuse before any stop, restore, install or snapshot, and
-  run no subprocess; the snapshot is untouched. Only the supervisor's own
+  update lock all refuse before any stop, restore, install or snapshot; they may
+  read PM2 (`pm2 jlist`) first, stop and restore nothing, and the snapshot is
+  untouched. Only the supervisor's own
   refusal holds the update lock while it checks and leaves
   `<state>/updates/supervisor-refused.json`; the preview and the run refuse in
   the CLI and leave neither. Nothing here
@@ -157,7 +158,7 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 - `ravi update --rollback` shows the way back to the release before the last
   update: the release it leaves, the one it restores, the snapshot's time and
   where what was written since then is kept. Add `--execute` to do it, from a
-  terminal. It works only from the release that update installed, and only
+  terminal. It works only from the release that update installed (a recoverable signed GitHub transaction may go back from either of its two retained releases), and only
   once per snapshot.
 - With `--execute` the rollback runs in the update supervisor, which goes on
   if the terminal closes: then read `<state>/updates/supervisor-result.json`

@@ -145,7 +145,9 @@ CLI that run installed.
   (the incident behind PR #1418). Whatever the update knows of the running
   release (its boot receipt, PM2's record, `--running-release`), the supervisor
   MUST refuse such a state before PM2 is read and before anything stops, with
-  `UPDATE_WAYPOINT_REQUIRED` and a message in Portuguese: the reason (the
+  `UPDATE_WAYPOINT_REQUIRED`. The message of the operator's command is in
+  Portuguese (a signed GitHub release's rebind gives a one-sentence English
+  refusal with no steps, `managed-runtime-rebind.ts`): the reason (the
   release that prepared the state, the target, the waypoint, why the update
   does not go through it alone), that nothing was stopped but the installed
   package (or the checkout) is already the target, and what to do: for a
@@ -155,9 +157,13 @@ CLI that run installed.
   `ravi update --next`); for an installed Ravi, that no `ravi update` command
   takes the step (`ravi update --version` is refused) and that the operator
   must authorize the waypoint separately; and that the
-  RUNBOOK's "Waypoint" section describes each step. (`update-rollback.test.ts`:
+  RUNBOOK's "Waypoint" section describes each step. (`update-rollback.test.ts`,
   "refuses an update that would go through the waypoint, before any stop: the
-  operator takes it by hand".)
+  operator takes it by hand", reads the code, the reason, that no
+  `ravi update --version` step is given, the RUNBOOK reference and that no hop
+  or event follows; the git steps and the wording of each install kind are
+  read by `update-preflight.test.ts` on the message builder, not on the branch
+  `managed-runtime-rebind.ts` takes.)
 - A release that can roll back starts the previous release, on a rollback,
   through that release's own `ravi daemon start`, which stops and deletes a
   pre-PM2 service (`~/Library/LaunchAgents/sh.ravi.daemon.plist`,
@@ -290,7 +296,10 @@ CLI that run installed.
     next to a store on another disk), and the snapshot files move into place.
     `restore.json` MUST list every move and whether it was done, updated after
     each one; a restore that stops MUST end the rollback as `rollback-failed`
-    at the step it stopped at, with nothing started afterwards;
+    at the step it stopped at, with nothing started afterwards (no test makes
+    the restore itself fail inside the executor and reads the absence of a
+    start; the closest ones are a refused PM2 removal and an interrupted
+    helper, `github-distribution.test.ts`);
   - settle thread fence leftovers;
   - put the previous exact release back from its retained signed release (a bun/npm install never gets here:
     it is refused before any stop, see below);
@@ -350,7 +359,11 @@ CLI that run installed.
   refused as before). No run of `ravi update --rollback` that starts from a
   stable bun or npm install succeeds; the way back that runs is (1), and the
   update's own automatic rollback on a signed GitHub release, which has no
-  operator command of its own.
+  operator command of its own. Evidence, by layer: tests exercise the
+  retained-release recovery planned by the retained CLI and the supervisor's
+  schema 3 request (`github-distribution.test.ts`); no test drives the
+  preview's `recover-local` output or the CLI of each retained release through
+  `ravi update --rollback` end to end (a follow-up).
   The rollback of protocol (1), and the automatic one,
   MUST go back to the release before the last update, with its state as of the
   snapshot: stop both processes, restore under the store locks, put back the
@@ -403,13 +416,18 @@ CLI that run installed.
 - An update that can roll back and `ravi update --rollback` MUST refuse a bun or
   npm global install before any stop, restore, install or snapshot, because the
   way back would reinstall the previous release from npm, where Ravi is no
-  longer published. The refusal runs no subprocess (no `pm2`, no install) and
-  plans no snapshot; it may still read PM2 and the state, hold the update lock
-  for the length of the check and, when the supervisor raises it (its plan
-  under the lock), record it in `<state>/updates/supervisor-refused.json`.
+  longer published. The refusal stops no process, restores nothing, installs
+  nothing and plans no snapshot. It may still read PM2 (`pm2 jlist`) and the
+  state before it refuses; the proof of "nothing called" is for the injected
+  executor and rebind only. The update lock and `supervisor-refused.json`
+  belong to the supervisor alone: only its plan under the lock holds the lock
+  for the length of the check and records the refusal there; the preview and
+  the run of the CLI refuse without either.
   This change removed the registry probe that ran before the stop
   (`releaseInRegistry`: a request to the registry for `ravi.bot@<previous>`)
-  and the waypoint's `install -g`. The update refuses with `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`;
+  and the waypoint's `install -g`. The update's managed rebind refuses with `UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`
+  when it plans a bun/npm rollback; the plain `ravi update` of a bun/npm global
+  install is refused earlier, with `UPDATE_NPM_UNSUPPORTED`, before PM2 is read.
   `ravi update --rollback` refuses with `UPDATE_NPM_UNSUPPORTED` in its preview,
   its run and its supervisor's plan under the update lock; `rollBackUpdate`
   returns a failed outcome with no commands and the waypoint hop refuses at

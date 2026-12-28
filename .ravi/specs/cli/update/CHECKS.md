@@ -142,7 +142,10 @@
     context ("gives the previous release's CLI no target routing and no
     runtime context");
   - a bun or npm global install refused before any stop, restore, install or
-    snapshot, with no subprocess of any kind and no snapshot planned: by
+    snapshot, with no snapshot planned. "Nothing called" (no subprocess, no
+    planning) is proven only for the injected executor and rebind, in both
+    methods; the operator's entry may read PM2 (`pm2 jlist`) before it
+    refuses, and its tests use the Bun layout, not an npm one: by
     `rollBackUpdate` (no commands, nothing called), by the update's rebind
     (`UPDATE_PREVIOUS_RELEASE_UNAVAILABLE`), by `ravi update --rollback` in its
     preview, its run and its supervisor (`UPDATE_NPM_UNSUPPORTED`), and by the
