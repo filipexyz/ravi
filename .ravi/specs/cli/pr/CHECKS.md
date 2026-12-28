@@ -110,6 +110,8 @@
   number and packaged guide. Reject string flags and private remote text.
 - In `src/pr/service.test.ts`, the "commit identity guard" cases prove that a
   bad author or a bad committer e-mail alone is refused with its own role and
-  no mutating GitHub call, and that noreply `[bot]` addresses are accepted. Another case proves the next
-  step is the shared amend text, that the old `--expect-sha` is then refused with
-  `LOCAL_HEAD_CHANGED` and the new HEAD is accepted.
+  no mutating GitHub call, and that noreply `[bot]` addresses are accepted. Two cases (refused commit at the top, and under a valid top commit) prove the
+  text names no git command, is the shared one, fits inside 400 characters, and
+  that after the commits are redone the old `--expect-sha` is refused with
+  `LOCAL_HEAD_CHANGED` and the new HEAD is accepted. Another case proves the list
+  of three plus "and N more".

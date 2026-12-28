@@ -910,34 +910,64 @@ describe("commit identity guard", () => {
     expect(f.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
   });
 
-  it("tells the one fix, and the amended commit publishes with the new --expect-sha while the old one is refused", async () => {
-    f = publicationFixture();
-    withIdentity("leak@x", "leak@x");
-    const oldSha = f.sha();
-    const refused = await publish().catch((error) => error);
-    expect(refused.details.suggestedAction).toBe(COMMIT_IDENTITY_RECOVERY_ACTION);
-    expect(publicationRecoveryAction("COMMIT_IDENTITY_INVALID")).toBe(COMMIT_IDENTITY_RECOVERY_ACTION);
-    expect(refused.message).not.toContain("leak@x");
-    expect(refused.details.suggestedAction).toContain("--reset-author");
-    expect(refused.details.suggestedAction).toContain("--expect-sha <new HEAD>");
-    expect(refused.details.suggestedAction).not.toContain("same expected SHA");
+  const commitOk = (message: string) =>
     f.git([
       "-c",
       "user.name=c",
       "-c",
       "user.email=ok@example.test",
       "commit",
-      "--amend",
       "--allow-empty",
-      "--reset-author",
-      "--no-edit",
+      "-m",
+      message,
+      "--author=a <ok@example.test>",
     ]);
-    const newSha = f.sha();
-    expect(newSha).not.toBe(oldSha);
-    await expect(preparePublication({ ...f.input(), expectSha: oldSha }, f.request)).rejects.toMatchObject({
-      code: "LOCAL_HEAD_CHANGED",
-    });
-    await expect(preparePublication({ ...f.input(), expectSha: newSha }, f.request)).resolves.toBeDefined();
+
+  it.each([
+    ["the top commit", 0],
+    ["an ancestor under a valid top commit", 1],
+  ])(
+    "names no git command for %s; redoing the commits and publishing the new SHA is accepted",
+    async (_name, above) => {
+      f = publicationFixture();
+      const base = f.git(["rev-parse", "dev"]).toString().trim();
+      withIdentity("leak@x", "leak@x");
+      for (let i = 0; i < above; i++) commitOk(`above ${i}`);
+      const oldSha = f.sha();
+      f.calls.length = 0;
+      const refused = await publish().catch((error) => error);
+      expect(refused.code).toBe("COMMIT_IDENTITY_INVALID");
+      expect(f.calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+      expect(publicationRecoveryAction("COMMIT_IDENTITY_INVALID")).toBe(COMMIT_IDENTITY_RECOVERY_ACTION);
+      expect(refused.details.suggestedAction).toBe(COMMIT_IDENTITY_RECOVERY_ACTION);
+      const text = `${refused.message} ${refused.details.suggestedAction}`;
+      expect(text).not.toContain("leak@x");
+      for (const word of ["checkout", "amend", "rebase", "allow-empty", "reset-author", "git "])
+        expect(text, word).not.toContain(word);
+      expect(refused.message).toContain("author and committer");
+      expect(refused.details.suggestedAction).toContain("--expect-sha");
+      expect(text.length).toBeLessThan(400);
+      // redo the commits with a real identity, however the person does it
+      f.git(["reset", "--hard", base]);
+      commitOk("identity case");
+      for (let i = 0; i < above; i++) commitOk(`above ${i}`);
+      const newSha = f.sha();
+      expect(newSha).not.toBe(oldSha);
+      await expect(preparePublication({ ...f.input(), expectSha: oldSha }, f.request)).rejects.toMatchObject({
+        code: "LOCAL_HEAD_CHANGED",
+      });
+      await expect(preparePublication({ ...f.input(), expectSha: newSha }, f.request)).resolves.toBeDefined();
+    },
+  );
+
+  it("lists up to three refused commits and counts the rest, inside the 400 character limit", async () => {
+    f = publicationFixture();
+    for (let i = 0; i < 5; i++) withIdentity("leak@x", "ok@example.test");
+    const refused = await publish().catch((error) => error);
+    expect(refused.message).toContain("and 2 more");
+    expect(refused.message).toContain("author e-mail");
+    expect(refused.details.identityRole).toBe("author");
+    expect(refused.message.length + refused.details.suggestedAction.length).toBeLessThan(400);
   });
 
   it("accepts noreply bot addresses", async () => {

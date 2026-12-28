@@ -107,14 +107,28 @@ export function prError(
 }
 
 /**
- * One text for the terminal and the gateway. Amending changes the commit SHA, so the old --expect-sha can no
- * longer match: the step ends with reading the new HEAD and repeating with it.
+ * One text for the terminal and the gateway. It names no git command: which commits to redo, and how, depends on
+ * where they sit in the branch, so the refusal says what is wrong and the step ends with the new --expect-sha.
  */
 export const COMMIT_IDENTITY_RECOVERY_ACTION =
-  "Fix the commit named above, with it checked out: git -c user.name=<operator name> -c user.email=<operator e-mail> commit --amend --reset-author --no-edit " +
-  "(--reset-author sets the author and the same command sets the committer, so this fixes either role). " +
-  "The commit SHA changes, so read the new one with git rev-parse HEAD and rerun ravi pr publish with --expect-sha <new HEAD>. " +
-  "Never run git config user.* in a shared checkout, and do not rebase to fix this.";
+  "Redo the listed commits with your own identity, then publish the new HEAD with ravi pr publish --expect-sha <new HEAD>.";
+
+const COMMIT_IDENTITY_LISTED = 3;
+
+/** The refusal text: which commits, which role, who is expected. Never echoes the received e-mail. */
+export function commitIdentityRefusalMessage(
+  refused: ReadonlyArray<{ sha: string; roles: ReadonlySet<"author" | "committer"> }>,
+): string {
+  const roles = new Set<string>();
+  for (const entry of refused) for (const role of entry.roles) roles.add(role);
+  const roleText = roles.size > 1 ? "author and committer" : (roles.values().next().value ?? "author or committer");
+  const listed = refused
+    .slice(0, COMMIT_IDENTITY_LISTED)
+    .map((entry) => entry.sha.slice(0, 12))
+    .join(", ");
+  const more = refused.length > COMMIT_IDENTITY_LISTED ? ` and ${refused.length - COMMIT_IDENTITY_LISTED} more` : "";
+  return `Commit${refused.length > 1 ? "s" : ""} ${listed}${more} ${refused.length > 1 ? "have" : "has"} a ${roleText} e-mail without a real domain (a placeholder such as r@x); the verified operator's identity is expected, so pr publish did not start.`;
+}
 
 /** Next step per failed-publication code; a code without one gets the generic step. */
 const PUBLICATION_RECOVERY_ACTIONS: ReadonlyMap<string, string> = new Map([

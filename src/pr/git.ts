@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { COMMIT_IDENTITY_RECOVERY_ACTION, LIMITS, prError, SHA } from "./contracts.js";
+import { COMMIT_IDENTITY_RECOVERY_ACTION, commitIdentityRefusalMessage, LIMITS, prError, SHA } from "./contracts.js";
 import { commitSchema, oidSchema, optionalRequest, parseGithub, type GithubRequest } from "./github.js";
 import { runProcess } from "./process.js";
 
@@ -180,6 +180,7 @@ export async function planObjects(
   const seen = new Set<string>();
   const objects: GitObject[] = [];
   const commits: { sha: string; bytes: Buffer; parsed: ReturnType<typeof parseCommit> }[] = [];
+  const refusedIdentity: { sha: string; roles: Set<"author" | "committer"> }[] = [];
   let totalBytes = 0;
   let walked = 0;
   const add = (object: GitObject) => {
@@ -219,21 +220,24 @@ export async function planObjects(
         "LOCAL_HISTORY_INCOMPLETE",
         "A shared remote ancestor is required; initial repository publication is unsupported.",
       );
-    for (const role of ["author", "committer"] as const) {
-      const email = (parsed.payload[role] as { email: string }).email;
-      if (!REAL_EMAIL.test(email))
-        throw prError(
-          "COMMIT_IDENTITY_INVALID",
-          `Commit ${sha.slice(0, 12)} has a ${role} e-mail without a real domain (a placeholder such as r@x); fix that commit and rerun with its new SHA.`,
-          { actualSha: sha, identityRole: role, suggestedAction: COMMIT_IDENTITY_RECOVERY_ACTION },
-        );
-    }
+    const badRoles = new Set<"author" | "committer">();
+    for (const role of ["author", "committer"] as const)
+      if (!REAL_EMAIL.test((parsed.payload[role] as { email: string }).email)) badRoles.add(role);
+    if (badRoles.size) refusedIdentity.push({ sha, roles: badRoles });
     for (const parent of parsed.parents) await walkCommit(parent);
     commits.push({ sha, bytes, parsed });
     if (commits.length > LIMITS.commits)
       throw prError("PUBLICATION_LIMIT", "Too many missing commits in this publication.");
   };
   await walkCommit(head);
+  if (refusedIdentity.length) {
+    const roles = new Set(refusedIdentity.flatMap((entry) => [...entry.roles]));
+    throw prError("COMMIT_IDENTITY_INVALID", commitIdentityRefusalMessage(refusedIdentity), {
+      actualSha: refusedIdentity[0]?.sha,
+      ...(roles.size === 1 ? { identityRole: [...roles][0] } : {}),
+      suggestedAction: COMMIT_IDENTITY_RECOVERY_ACTION,
+    });
+  }
   const walkObject = async (type: "tree" | "blob", sha: string, path = ""): Promise<void> => {
     if (known.has(sha)) return;
     const remote = await optionalRequest(request, `repos/${repo}/git/${type === "tree" ? "trees" : "blobs"}/${sha}`);
