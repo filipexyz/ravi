@@ -58,7 +58,7 @@
     "casesWithoutQueries": []
   },
   "apps/console/src/server/console/access/single-tenant-people.db.test.ts": {
-    "cases": 3,
+    "cases": 6,
     "casesWithoutQueries": []
   },
   "apps/console/src/server/console/agent-inbox.db.test.ts": {

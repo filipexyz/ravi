@@ -19,6 +19,7 @@ import { getConsoleWorkspace, type ConsoleWorkspace } from "@/server/console/wor
 import { db, schema } from "@/server/db";
 
 import { accessActorFromWorkspace } from "./common";
+import { sharePagesAccess } from "./grants";
 import { createOrganizationInvite } from "./invites";
 
 // How people get into a single-tenant OIDC installation (`RAVI_AUTH_MODE=oidc`): the operator adds them with
@@ -43,6 +44,9 @@ const person = (label: string) => ({
 const owner = person("owner");
 const removed = person("removed");
 const newcomer = person("newcomer");
+const late = person("late");
+const projectId = randomUUID();
+const siteId = randomUUID();
 const PROVISIONED = [owner, removed];
 
 const OIDC_ENV: Record<string, string> = {
@@ -83,9 +87,11 @@ async function ownerWorkspace() {
 }
 
 /** The operator command, as a separate process with the installation's environment, the way an operator runs it. */
-async function addMember(args: string[]) {
+async function addMember(args: string[], without: string[] = []) {
+  const env: Record<string, string | undefined> = { ...process.env, ...OIDC_ENV, RAVI_SINGLE_TENANT_BOOTSTRAP: "true" };
+  for (const key of without) delete env[key];
   const child = Bun.spawn([process.execPath, resolve("scripts/add-single-tenant-member.ts"), manifestPath, ...args], {
-    env: { ...process.env, ...OIDC_ENV, RAVI_SINGLE_TENANT_BOOTSTRAP: "true" },
+    env,
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -131,6 +137,12 @@ describeDb("single-tenant OIDC: the operator adds people; invite links and addin
     await db.update(schema.organizationMemberships).set({ status: "removed" })
       .where(and(eq(schema.organizationMemberships.organizationId, organizationId), eq(schema.organizationMemberships.userId, removed.id)));
 
+    await db.insert(schema.projects).values({ id: projectId, name: "P", organizationId, slug: `people-p-${suffix}` });
+    await db.insert(schema.pageSites).values({
+      defaultHostname: `people-${suffix}.pages.example.test`, defaultVisibility: "private", id: siteId, organizationId,
+      projectId, slug: `people-${suffix}`,
+    });
+
     dir = await mkdtemp(join(tmpdir(), "ravi-single-tenant-people-"));
     manifestPath = join(dir, "bootstrap.json");
     await writeFile(manifestPath, `${JSON.stringify({
@@ -145,7 +157,7 @@ describeDb("single-tenant OIDC: the operator adds people; invite links and addin
     globalThis.fetch = realFetch;
     try {
       await db.delete(schema.organizations).where(eq(schema.organizations.id, organizationId));
-      await db.delete(schema.users).where(inArray(schema.users.primaryEmail, [owner, removed, newcomer].map((who) => who.email)));
+      await db.delete(schema.users).where(inArray(schema.users.primaryEmail, [owner, removed, newcomer, late].map((who) => who.email)));
       if (dir) await rm(dir, { recursive: true, force: true });
     } finally {
       for (const [key, value] of savedEnv) {
@@ -238,5 +250,42 @@ describeDb("single-tenant OIDC: the operator adds people; invite links and addin
     expect((await addMember(["--subject", removed.subject, "--email", removed.email, "--name", removed.name])).code).not.toBe(0);
     expect((await membershipOf(removed.id))?.status).toBe("removed");
     await expect(createOidcBrowserSession(identityOf(removed), config())).rejects.toBeInstanceOf(OidcAccessDeniedError);
+  });
+
+  test("in OIDC mode, sharing a page with a new email is refused and creates no user, and an existing user still gets the share", async () => {
+    const actor = accessActorFromWorkspace(await ownerWorkspace());
+    const fresh = `shared-${suffix}@example.test`;
+    expect(await errorCode(sharePagesAccess({ actor, body: { email: fresh, siteId }, requestId: "req-oidc-share" })))
+      .toBe("members_managed_by_operator");
+    expect(await db.select().from(schema.users).where(eq(schema.users.primaryEmail, fresh))).toEqual([]);
+    const shared = await sharePagesAccess({ actor, body: { email: removed.email, siteId }, requestId: "req-oidc-share-existing" });
+    expect(shared).toMatchObject({ userCreated: false, grant: { userId: removed.id } });
+  });
+
+  test("the operator command refuses a database holding another organization, before writing anything", async () => {
+    const other = randomUUID();
+    const before = await readFile(manifestPath, "utf8");
+    await db.insert(schema.organizations).values({ id: other, slug: `people-other-${suffix}`, name: "Other organization" });
+    try {
+      const result = await addMember(["--subject", late.subject, "--email", late.email, "--name", late.name]);
+      expect(result.code).not.toBe(0);
+      expect(result.output).toContain("another organization");
+      expect(await db.select().from(schema.users).where(eq(schema.users.primaryEmail, late.email))).toEqual([]);
+      expect(await db.select().from(schema.authIdentities).where(eq(schema.authIdentities.providerUserId, late.subject))).toEqual([]);
+      expect(await readFile(manifestPath, "utf8")).toBe(before);
+    } finally {
+      await db.delete(schema.organizations).where(eq(schema.organizations.id, other));
+    }
+  });
+
+  test("the operator command runs only with OIDC mode, the bootstrap flag and a database URL", async () => {
+    const before = await readFile(manifestPath, "utf8");
+    for (const missing of ["RAVI_AUTH_MODE", "RAVI_SINGLE_TENANT_BOOTSTRAP", "DATABASE_URL"]) {
+      const result = await addMember(["--subject", late.subject, "--email", late.email, "--name", late.name], [missing]);
+      expect({ missing, code: result.code === 0 ? 0 : 1 }).toEqual({ missing, code: 1 });
+      expect(result.output).toContain("requires explicit OIDC mode, RAVI_SINGLE_TENANT_BOOTSTRAP=true and DATABASE_URL");
+    }
+    expect(await db.select().from(schema.users).where(eq(schema.users.primaryEmail, late.email))).toEqual([]);
+    expect(await readFile(manifestPath, "utf8")).toBe(before);
   });
 });
