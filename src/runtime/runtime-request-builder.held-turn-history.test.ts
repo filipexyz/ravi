@@ -16,7 +16,11 @@ import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { createQueuedRuntimeUserMessage } from "./delivery-queue.js";
 import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
-import { buildRuntimeStartRequest, resolveRuntimePromptSource } from "./runtime-request-builder.js";
+import {
+  buildHeldTurnHistoryRecovery,
+  buildRuntimeStartRequest,
+  resolveRuntimePromptSource,
+} from "./runtime-request-builder.js";
 import type { RuntimeCapabilities, RuntimeSessionHandle } from "./types.js";
 
 const AGENT_ID = "held-history-agent";
@@ -102,15 +106,11 @@ function contactPrompt(contactId: string, chat: ChatRecord, text: string): Runti
   };
 }
 
-/**
- * Starts the session the way the host does, with the stored session resumable, and returns the text of the first two
- * turns handed to the provider. The second turn arrives after the first one is handed over, as in a live session.
- */
+/** Starts the session the way the host does, with the stored session resumable, and returns the launch turn's text. */
 async function turnInputs(input: {
   sessionKey: string;
   sessionName: string;
   first: RuntimeLaunchPrompt;
-  second?: RuntimeLaunchPrompt;
   resumesHeldTurns: boolean | undefined;
 }): Promise<string[]> {
   const session = resolveSession(input.sessionKey);
@@ -171,27 +171,15 @@ async function turnInputs(input: {
       terminalizeTurnAttempt: () => undefined,
     } as unknown as RuntimeCrashRecoveryCoordinator,
   });
-  const inputs: string[] = [];
   const first = await runtimeRequest.prompt.next();
-  if (first.done) throw new Error("expected a first turn");
-  inputs.push(String(first.value.message.content));
-  if (input.second) {
-    // The first turn ended and was saved; the contact answers in a second turn of the same live session.
-    saveMessage(input.sessionName, "user", input.first.prompt);
-    saveMessage(input.sessionName, "assistant", "Qual mês você quer no relatório?");
-    streaming.turnActive = false;
-    streaming.pendingMessages.push(createQueuedRuntimeUserMessage(input.second));
-    const second = await runtimeRequest.prompt.next();
-    if (second.done) throw new Error("expected a second turn");
-    inputs.push(String(second.value.message.content));
-  }
   streaming.done = true;
   await runtimeRequest.prompt.return(undefined);
-  return inputs;
+  if (first.done) throw new Error("expected a first turn");
+  return [String(first.value.message.content)];
 }
 
 describe("a held contact turn on a provider that does not resume held turns", () => {
-  it("gets the session's own history on the first turn and on a later turn", async () => {
+  it("gets the session's own history on the launch turn", async () => {
     const chat = groupChat("120363400000000201@g.us");
     const stranger = createContact({ phone: "5511900000201", name: "Stranger" });
     const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history`;
@@ -200,18 +188,16 @@ describe("a held contact turn on a provider that does not resume held turns", ()
     saveMessage(sessionName, "user", "preciso do relatório de vendas");
     saveMessage(sessionName, "assistant", "Claro. De qual período?");
 
-    const [first, second] = await turnInputs({
+    const [first] = await turnInputs({
       sessionKey,
       sessionName,
       first: contactPrompt(stranger.id, chat, "do mês passado"),
-      second: contactPrompt(stranger.id, chat, "novembro de 2026"),
       resumesHeldTurns: false,
     });
 
     expect(first).toContain("preciso do relatório de vendas");
     expect(first).toContain("De qual período?");
-    expect(second).toContain("Qual mês você quer no relatório?");
-    expect(second).toContain("novembro de 2026");
+    expect(first).toContain("do mês passado");
   });
 
   it("never reads another session's history", async () => {
@@ -247,15 +233,82 @@ describe("a held contact turn on a provider that does not resume held turns", ()
     getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
     saveMessage(sessionName, "user", "pergunta antiga");
 
-    const [first, second] = await turnInputs({
+    const [first] = await turnInputs({
       sessionKey,
       sessionName,
       first: contactPrompt(stranger.id, chat, "resposta"),
-      second: contactPrompt(stranger.id, chat, "outra resposta"),
       resumesHeldTurns: undefined,
     });
 
     expect(first).not.toContain("pergunta antiga");
-    expect(second).not.toContain("pergunta antiga");
+  });
+});
+
+describe("a later held turn in the same live session", () => {
+  const base = { heldTurn: true, statelessObservation: false, historyResetAfterId: undefined };
+
+  it("gets the session's history again, without its own input", () => {
+    const sessionName = "held-later-turn";
+    getOrCreateSession(`agent:${AGENT_ID}:held-later-turn`, AGENT_ID, stateDir!, { name: sessionName });
+    saveMessage(sessionName, "user", "preciso do relatório de vendas");
+    saveMessage(sessionName, "assistant", "Qual mês você quer no relatório?");
+    saveMessage(sessionName, "user", "novembro de 2026");
+
+    const prompt = buildHeldTurnHistoryRecovery({
+      ...base,
+      resumesHeldTurns: false,
+      sessionName,
+      currentInputs: ["novembro de 2026"],
+    });
+
+    expect(prompt).toContain("Qual mês você quer no relatório?");
+    expect(prompt).toContain("preciso do relatório de vendas");
+    expect(prompt).not.toContain("novembro de 2026");
+  });
+
+  it("adds nothing for a provider that resumes held turns, a turn that is not held, or a stateless observer", () => {
+    const sessionName = "held-later-turn-control";
+    getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-control`, AGENT_ID, stateDir!, { name: sessionName });
+    saveMessage(sessionName, "user", "pergunta antiga");
+    const common = { sessionName, historyResetAfterId: undefined, currentInputs: ["nova"] };
+
+    expect(
+      buildHeldTurnHistoryRecovery({
+        ...common,
+        resumesHeldTurns: undefined,
+        heldTurn: true,
+        statelessObservation: false,
+      }),
+    ).toBeUndefined();
+    expect(
+      buildHeldTurnHistoryRecovery({
+        ...common,
+        resumesHeldTurns: false,
+        heldTurn: false,
+        statelessObservation: false,
+      }),
+    ).toBeUndefined();
+    expect(
+      buildHeldTurnHistoryRecovery({ ...common, resumesHeldTurns: false, heldTurn: true, statelessObservation: true }),
+    ).toBeUndefined();
+  });
+
+  it("never reads another session's history", () => {
+    const sessionName = "held-later-turn-a";
+    const otherName = "held-later-turn-b";
+    getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-a`, AGENT_ID, stateDir!, { name: sessionName });
+    getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-b`, AGENT_ID, stateDir!, { name: otherName });
+    saveMessage(sessionName, "user", "minha pergunta");
+    saveMessage(otherName, "user", "segredo de outra conversa");
+
+    const prompt = buildHeldTurnHistoryRecovery({
+      ...base,
+      resumesHeldTurns: false,
+      sessionName,
+      currentInputs: ["continua"],
+    });
+
+    expect(prompt).toContain("minha pergunta");
+    expect(prompt).not.toContain("segredo de outra conversa");
   });
 });

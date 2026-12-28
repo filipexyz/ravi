@@ -1676,26 +1676,15 @@ async function buildRuntimeStartRequestInternal(
     traceTurnStart,
   });
 
-  // A held turn on a provider that never resumes the session's conversation for it (Codex opens a fresh, confined
-  // thread for every such turn) gets this session's durable history again on every held turn, not only the first.
-  // The launch turn is already covered by `recovery`. Only this session's own messages are read, and the turn's own
-  // input is left out of the history: it is the current request.
   function buildHeldTurnRecoveryPrompt(deliverableMessages: RuntimeUserMessage[]): string | undefined {
-    if (runtimeCapabilities.resumesHeldTurns !== false) return undefined;
-    if (runtimeEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] !== "1") return undefined;
-    if (prompt._observation?.memory === "none") return undefined;
-    const currentInput = new Set(deliverableMessages.map((message) => message.message.content));
-    const turnHistory = getRecentHistory(sessionName, 48).filter(
-      (message) => message.id > (session.historyResetAfterId ?? 0),
-    );
-    while (turnHistory.at(-1)?.role === "user" && currentInput.has(turnHistory.at(-1)!.content)) turnHistory.pop();
-    if (turnHistory.length === 0) return undefined;
-    return buildRuntimeContextRecoveryPrompt({
+    return buildHeldTurnHistoryRecovery({
+      resumesHeldTurns: runtimeCapabilities.resumesHeldTurns,
+      heldTurn: runtimeEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1",
+      statelessObservation: prompt._observation?.memory === "none",
       sessionName,
-      history: turnHistory,
-      recoveryKind: "cold_start",
-      latestUserRequest: "Use the current request after the recovered context below.",
-    }).prompt;
+      historyResetAfterId: session.historyResetAfterId,
+      currentInputs: deliverableMessages.map((message) => message.message.content),
+    });
   }
 
   function applySignalsToTurnPrompt(
@@ -1927,4 +1916,33 @@ function assertModelBrokerAttemptBinding(binding: RuntimeCredentialAttemptBindin
   ) {
     throw new Error("Refusing a model-broker attempt that contains local credential material.");
   }
+}
+
+/**
+ * A held turn on a provider that never resumes the session's conversation for it (Codex opens a fresh, confined thread
+ * for every such turn) gets this session's durable history again on every held turn, not only the first; the launch
+ * turn is covered by the builder's own recovery. Only this session's own messages are read, and the turn's own input
+ * is left out of the history: it is the current request.
+ */
+export function buildHeldTurnHistoryRecovery(input: {
+  resumesHeldTurns: boolean | undefined;
+  heldTurn: boolean;
+  statelessObservation: boolean;
+  sessionName: string;
+  historyResetAfterId: number | undefined;
+  currentInputs: readonly string[];
+}): string | undefined {
+  if (input.resumesHeldTurns !== false || !input.heldTurn || input.statelessObservation) return undefined;
+  const currentInput = new Set(input.currentInputs);
+  const turnHistory = getRecentHistory(input.sessionName, 48).filter(
+    (message) => message.id > (input.historyResetAfterId ?? 0),
+  );
+  while (turnHistory.at(-1)?.role === "user" && currentInput.has(turnHistory.at(-1)!.content)) turnHistory.pop();
+  if (turnHistory.length === 0) return undefined;
+  return buildRuntimeContextRecoveryPrompt({
+    sessionName: input.sessionName,
+    history: turnHistory,
+    recoveryKind: "cold_start",
+    latestUserRequest: "Use the current request after the recovered context below.",
+  }).prompt;
 }
