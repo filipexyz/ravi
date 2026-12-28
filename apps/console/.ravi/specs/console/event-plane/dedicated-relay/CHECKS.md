@@ -9,7 +9,7 @@ mode: checks
 
 - Vercel/Neon remain the durable control plane; live frames do not traverse an
   ordinary Vercel Function.
-- The relay application protocol has no OVH, Durable Object, Redis, NATS,
+- The relay application protocol has no hosting-provider, Durable Object, Redis, NATS,
   Kubernetes, process, or socket id in its public identity model.
 - Local and managed Ravi installations use the same relay protocol.
 - Relay availability is independent from Deck, hostd, and Firecracker.

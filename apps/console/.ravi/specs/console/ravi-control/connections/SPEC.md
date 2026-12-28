@@ -31,7 +31,7 @@ connection abstraction with two adapters.
 
 ```text
 Console durable operation
-  -> outbound OVH runtime-control claim
+  -> outbound runtime-control claim from the dedicated host
   -> private host/guest network
   -> narrow @ravi-os/sdk context
   -> local Ravi authority

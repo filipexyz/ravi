@@ -20,3 +20,7 @@ attachments/
 deploy/selfhost/__pycache__/
 deploy/standalone/__pycache__/
 .selfhost-artifacts/
+
+# Python bytecode from local test runs
+__pycache__/
+*.pyc

@@ -178,7 +178,7 @@ Managed P0 uses the existing private adapter:
 
 ```text
 Browser -> Console API/policy/operation ledger
-        -> OVH runtime-control claim/report
+        -> runtime-control claim/report on the dedicated host
         -> private @ravi-os/sdk inside host/guest boundary
         -> canonical local Ravi authority
 ```

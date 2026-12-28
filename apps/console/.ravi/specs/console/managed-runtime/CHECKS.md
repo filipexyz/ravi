@@ -126,7 +126,7 @@ Runtime host validation should additionally prove:
 
 ```bash
 bun test scripts/runtime-hostd.test.ts
-ssh ravi-runtime-ovh-1 'python3 - inventory --hostname ravi-runtime-ovh-1' < scripts/runtime-hostd-smoke.py
+ssh <host> 'python3 - inventory --hostname <host>' < scripts/runtime-hostd-smoke.py
 ls -l /dev/kvm
 egrep -c '(vmx|svm)' /proc/cpuinfo
 ```

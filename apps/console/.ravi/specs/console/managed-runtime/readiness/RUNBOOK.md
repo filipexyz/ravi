@@ -181,7 +181,7 @@ Optional configuration:
 
 ```bash
 MANAGED_RAVI_PROJECT_REF=core \
-MANAGED_RAVI_HOST=ravi-runtime-ovh-1 \
+MANAGED_RAVI_HOST=<host> \
 MANAGED_RAVI_CONSOLE_ORIGIN=https://console.ravi.bot \
 bun scripts/managed-runtime-readiness.ts
 ```

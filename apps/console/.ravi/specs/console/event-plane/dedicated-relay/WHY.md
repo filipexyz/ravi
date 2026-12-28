@@ -30,7 +30,7 @@ The protocol remains deployable on Durable Objects later. No Durable Object
 namespace, object id, location hint, or hibernation primitive belongs in the
 Ravi contract.
 
-## Why Share The OVH Host For P0
+## Why Share The Runtime Host For P0
 
 The current host already has KVM, Firecracker, jailer, Deck, sufficient CPU,
 memory, RAID1 storage, and very low trusted-service load. Sharing it makes the

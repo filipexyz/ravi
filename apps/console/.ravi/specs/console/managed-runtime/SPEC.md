@@ -526,7 +526,7 @@ directly.
 The existing control-plane smoke path is outbound-only:
 
 ```text
-runtime-hostd on OVH
+runtime-hostd on the dedicated host
   -> HTTPS Console internal runtime API
   -> register host/image
   -> request one smoke lease

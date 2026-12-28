@@ -120,9 +120,9 @@ Minimum host requirements for P0:
 - host firewall;
 - Sentry/log forwarding or equivalent error telemetry.
 
-The initial OVH RISE-S class with AMD Ryzen 7 9700X, 16 threads, 64 GB RAM, and
-NVMe RAID1 is suitable for P0 exploration. That specific host name or IP MUST
-NOT become a product API contract.
+A single dedicated host with KVM, NVMe in RAID1 and enough CPU and memory for
+the P0 sandboxes is suitable for P0 exploration. Its host name or IP MUST NOT
+become a product API contract.
 
 ## HostD Control Channel
 

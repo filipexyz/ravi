@@ -27,7 +27,7 @@ provider-neutral outbound remote-control protocol. It gives local and managed
 Ravi installations one governed rendezvous point without placing a long-lived
 socket server inside Vercel Functions or exposing a Ravi listener publicly.
 
-The first relay MAY share the existing OVH dedicated host with trusted runtime
+The first relay MAY share the existing dedicated runtime host with trusted runtime
 infrastructure. Sharing one physical host is a P0 placement choice, not a
 product contract. The relay protocol, tickets, records, and operator semantics
 MUST remain portable to another dedicated host, region, container scheduler, or

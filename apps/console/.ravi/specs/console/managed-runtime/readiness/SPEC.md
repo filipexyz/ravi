@@ -67,7 +67,7 @@ Browser
   -> authenticated Console UI/API
   -> managed instance desired state + operation ledger
 
-OVH dedicated host
+dedicated runtime host
   -> ravi-runtime-control / hostd
      -> outbound Console claim/report/reconcile API
      -> generated @rbbt-ai/ravi-deck-sdk over loopback

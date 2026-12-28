@@ -139,26 +139,26 @@ Firecracker smoke should additionally prove:
 
 Use this path when Console runs on Vercel. The host initiates all network
 connections to Console over HTTPS; Vercel does not join the host private
-network, and the OVH host does not expose a public hostd API.
+network, and the runtime host does not expose a public hostd API.
 
-1. Verify the host inventory from the runtime host. The current OVH host has
+1. Verify the host inventory from the runtime host. If the host has
    Python 3 but not Bun/Node, so use the stdlib runner over SSH/stdin:
 
 ```bash
-ssh ravi-runtime-ovh-1 \
-  'python3 - inventory --hostname ravi-runtime-ovh-1' \
+ssh <host> \
+  'python3 - inventory --hostname <host>' \
   < scripts/runtime-hostd-smoke.py
 ```
 
 2. Run the process smoke against a migrated Console environment:
 
 ```bash
-ssh ravi-runtime-ovh-1 \
+ssh <host> \
   'CONSOLE_URL="https://console.ravi.bot" \
    RAVI_RUNTIME_CONTROL_TOKEN="<runtime-control-token>" \
    VERCEL_AUTOMATION_BYPASS_SECRET="<vercel-bypass-secret-if-needed>" \
    RAVI_RUNTIME_ORGANIZATION_ID="<organization-uuid>" \
-   python3 - smoke --hostname ravi-runtime-ovh-1 --sandbox-id p0-smoke-1' \
+   python3 - smoke --hostname <host> --sandbox-id p0-smoke-1' \
   < scripts/runtime-hostd-smoke.py
 ```
 
@@ -184,7 +184,7 @@ bun run runtime-hostd smoke --sandbox-id p0-local-smoke-1
 
 Expected result:
 
-- `runtime_hosts` has a heartbeat for `ravi-runtime-ovh-1`;
+- `runtime_hosts` has a heartbeat for `<host>`;
 - `runtime_images` has an active `ravi-runtime-hostd:p0-smoke` image record;
 - `runtime_leases` reaches `completed`;
 - `managed_runtime_sessions` reaches `completed`;
@@ -205,13 +205,13 @@ curl -sS -X POST "$CONSOLE_URL/api/internal/runtime/hosts/register" \
   -H "authorization: Bearer $RAVI_RUNTIME_CONTROL_TOKEN" \
   -H "content-type: application/json" \
   -d '{
-    "provider": "ovh",
-    "displayName": "ravi-runtime-ovh-1",
-    "hostname": "ravi-runtime-ovh-1",
-    "region": "bhs",
+    "provider": "other",
+    "displayName": "<host>",
+    "hostname": "<host>",
+    "region": "<region>",
     "environment": "development",
     "placementClasses": ["p0", "firecracker", "x86_64"],
-    "capacity": { "vcpu": 16, "memoryMb": 65536 },
+    "capacity": { "vcpu": 8, "memoryMb": 32768 },
     "health": { "kvm": "unknown" }
   }'
 ```

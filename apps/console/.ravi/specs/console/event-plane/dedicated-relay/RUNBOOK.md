@@ -7,29 +7,23 @@ mode: runbook
 
 ## Initial Host Inventory
 
-The first host is addressed operationally as `ravi-runtime-ovh-1`. Its hostname
-or provider id MUST NOT enter a product API.
+The first host is addressed operationally by an SSH alias (`<host>` below). Its
+hostname or provider id MUST NOT enter a product API.
 
 Use a read-only inventory before planning capacity:
 
 ```bash
-ssh ravi-runtime-ovh-1 \
+ssh <host> \
   'hostname; uname -srmo; nproc; free -h; lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS; df -h /; test -e /dev/kvm && echo kvm=available; command -v firecracker; command -v jailer; ss -lntup'
 ```
 
-Observed on 2026-07-15:
+Record the inventory with the capacity plan, outside this repository. The
+host needs KVM, Firecracker and jailer; no container runtime is required by the
+service layout.
 
-- AMD Ryzen 7 9700X, 16 logical CPUs, 64 GiB RAM;
-- two NVMe devices in RAID1, about 475 GiB usable;
-- KVM, Firecracker, and jailer available;
-- Deck active on loopback port 7317;
-- no container runtime required by the current service layout;
-- legacy Event Plane controller and three NATS microVMs still running;
-- runtime hostd inactive.
-
-The legacy NATS controller/VMs are historical work from the retired shared-NATS
-direction. Drain and remove them only through a separate explicit cleanup task.
-They MUST be absent from relay capacity evidence.
+Workloads left from earlier work on the host MUST be drained and removed through
+a separate explicit cleanup task, and MUST be absent from relay capacity
+evidence.
 
 ## Desired Service Layout
 
