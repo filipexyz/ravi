@@ -1403,13 +1403,6 @@
       "count": 1
     },
     {
-      "id": "src/cli/commands/update.ts:4182d0cbe2f493f2d9b69f88",
-      "file": "src/cli/commands/update.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
       "id": "src/cli/commands/update.ts:5595b1c0101d56d7095f155e",
       "file": "src/cli/commands/update.ts",
       "boundary": "cli",
@@ -1418,13 +1411,6 @@
     },
     {
       "id": "src/cli/commands/update.ts:93e288a912d18b45a71a8cd0",
-      "file": "src/cli/commands/update.ts",
-      "boundary": "cli",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/cli/commands/update.ts:9e93198754850aea4173871b",
       "file": "src/cli/commands/update.ts",
       "boundary": "cli",
       "rule": "catch-without-binding",
@@ -1859,13 +1845,6 @@
     },
     {
       "id": "src/cloud-auth/client.ts:44e41237215836e765a59b4a",
-      "file": "src/cloud-auth/client.ts",
-      "boundary": "cloud-auth",
-      "rule": "catch-without-binding",
-      "count": 1
-    },
-    {
-      "id": "src/cloud-auth/client.ts:4e745b0916c31cab654c5a3f",
       "file": "src/cloud-auth/client.ts",
       "boundary": "cloud-auth",
       "rule": "catch-without-binding",
@@ -5534,7 +5513,7 @@
     }
   ],
   "totals": {
-    "violations": 827,
+    "violations": 824,
     "byDirectory": {
       "src/access": 2,
       "src/adapters": 2,
@@ -5553,9 +5532,9 @@
       "src/channels/slack": 14,
       "src/ci": 1,
       "src/cli": 32,
-      "src/cli/commands": 136,
+      "src/cli/commands": 134,
       "src/cloud-agents": 30,
-      "src/cloud-auth": 11,
+      "src/cloud-auth": 10,
       "src/console-scope": 5,
       "src": 36,
       "src/costs": 2,

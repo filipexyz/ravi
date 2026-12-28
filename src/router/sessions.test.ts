@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
-import { closeRouterDb, dbUpsertChat, getDb } from "./router-db.js";
+import { closeRouterDb, dbClearSessionOutputAttachment, dbUpsertChat, getDb } from "./router-db.js";
 import {
   applySessionRuntimeConfigAtomically,
   attachChatToSession,
@@ -525,6 +525,37 @@ describe("sessions store", () => {
     expect(listSessionSubscriptions(session.sessionKey)).toEqual([
       expect.objectContaining({ chatId: slackChat.id, outputAttachedAt: undefined }),
     ]);
+  });
+
+  it("keeps the selected output stable on inbound sync and distinguishes same-tick selections after reopen", () => {
+    const { sessionKey } = getOrCreateSession("agent:dev:output-sync", "dev", stateDir!);
+    const makeGroup = (platformChatId: string) =>
+      dbUpsertChat({ channel: "slack", instanceId: "main", platformChatId, chatType: "group" });
+    const chat = makeGroup("C123");
+    const second = makeGroup("C456");
+    const select = (chatId: string) => attachChatToSession({ sessionKey, chatId, setOutputTarget: true }).subscription;
+    const first = select(chat.id);
+    closeSessionStore();
+    closeRouterDb();
+    const clock = spyOn(Date, "now").mockReturnValue(first.outputAttachedAt! + 5000);
+    try {
+      expect(select(chat.id)).toMatchObject({ id: first.id, outputAttachedAt: first.outputAttachedAt });
+      // Even with no clock advance, a clear, switch or detach is a real change.
+      clock.mockReturnValue(first.outputAttachedAt!);
+      expect(dbClearSessionOutputAttachment(sessionKey, chat.id)).toBe(true);
+      const reselection = select(chat.id);
+      expect(reselection.outputAttachedAt).toBeGreaterThan(first.outputAttachedAt!);
+      select(second.id);
+      const restored = select(chat.id);
+      expect(restored.outputAttachedAt).toBeGreaterThan(reselection.outputAttachedAt!);
+      detachChatFromSession(sessionKey, chat.id);
+      const reattached = select(chat.id);
+      expect(reattached.id).toBe(first.id);
+      expect(reattached.outputAttachedAt).toBeGreaterThan(restored.outputAttachedAt!);
+      expect(select(chat.id).outputAttachedAt).toBe(reattached.outputAttachedAt);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("marks an ephemeral work session expired so the next cleanup tick can delete it", () => {

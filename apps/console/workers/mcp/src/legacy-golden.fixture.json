@@ -1,0 +1,304 @@
+{
+  "initialize 2025-11-25": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "session-from-client"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"ravi-console\",\"title\":\"Ravi Console\",\"version\":\"0.1.0\"},\"instructions\":\"Ravi Console tools run as you, with your own access to projects, Pages and Bases in this organization. Read tools run at once. Tools that change data return a preview and a confirmationToken first: show the preview to the person and call the tool again with the same arguments and the token only after they agree. Publishing a page (ravi_pages_ship) follows the same preview rule. Changing an existing page's visibility, invites and deletions are not available here.\"}}"
+  },
+  "initialize 2025-06-18": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "session-from-client"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"ravi-console\",\"title\":\"Ravi Console\",\"version\":\"0.1.0\"},\"instructions\":\"Ravi Console tools run as you, with your own access to projects, Pages and Bases in this organization. Read tools run at once. Tools that change data return a preview and a confirmationToken first: show the preview to the person and call the tool again with the same arguments and the token only after they agree. Publishing a page (ravi_pages_ship) follows the same preview rule. Changing an existing page's visibility, invites and deletions are not available here.\"}}"
+  },
+  "initialize 2025-03-26": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "session-from-client"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"ravi-console\",\"title\":\"Ravi Console\",\"version\":\"0.1.0\"},\"instructions\":\"Ravi Console tools run as you, with your own access to projects, Pages and Bases in this organization. Read tools run at once. Tools that change data return a preview and a confirmationToken first: show the preview to the person and call the tool again with the same arguments and the token only after they agree. Publishing a page (ravi_pages_ship) follows the same preview rule. Changing an existing page's visibility, invites and deletions are not available here.\"}}"
+  },
+  "initialize with an unknown version": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "session-from-client"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"ravi-console\",\"title\":\"Ravi Console\",\"version\":\"0.1.0\"},\"instructions\":\"Ravi Console tools run as you, with your own access to projects, Pages and Bases in this organization. Read tools run at once. Tools that change data return a preview and a confirmationToken first: show the preview to the person and call the tool again with the same arguments and the token only after they agree. Publishing a page (ravi_pages_ship) follows the same preview rule. Changing an existing page's visibility, invites and deletions are not available here.\"}}"
+  },
+  "initialize without a session id": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "<random 256-bit base64url>"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{\"listChanged\":false}},\"serverInfo\":{\"name\":\"ravi-console\",\"title\":\"Ravi Console\",\"version\":\"0.1.0\"},\"instructions\":\"Ravi Console tools run as you, with your own access to projects, Pages and Bases in this organization. Read tools run at once. Tools that change data return a preview and a confirmationToken first: show the preview to the person and call the tool again with the same arguments and the token only after they agree. Publishing a page (ravi_pages_ship) follows the same preview rule. Changing an existing page's visibility, invites and deletions are not available here.\"}}"
+  },
+  "ping": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "session-from-client"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}"
+  },
+  "tools/list": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "session-from-client"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"ravi_bases_views_query\",\"title\":\"Query a view\",\"description\":\"Reads rows\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"}},\"required\":[\"project\"]},\"annotations\":{\"title\":\"Query a view\",\"readOnlyHint\":true,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}},{\"name\":\"ravi_bases_views_rows_create\",\"title\":\"Add a row\",\"description\":\"Adds a row\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\"},\"confirmationToken\":{\"type\":\"string\"}}},\"annotations\":{\"title\":\"Add a row\",\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":false,\"openWorldHint\":false}}]}}"
+  },
+  "tools/call of a read": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "session-from-client"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"rows\\\":[{\\\"name\\\":\\\"Ana\\\"}]}\"}],\"structuredContent\":{\"rows\":[{\"name\":\"Ana\"}]},\"isError\":false}}"
+  },
+  "tools/call of a write: the preview": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "session-from-client"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Confirmation needed. Add a row. Nothing has changed yet.\\n\\nWhat will change:\\n- name: Ana\\n\\nShow this to the person. Only if they agree, call ravi_bases_views_rows_create again with the same arguments plus \\\"confirmationToken\\\": \\\"rmc2.payload.sig\\\" (valid until 2026-10-18T12:05:00.000Z).\"}],\"structuredContent\":{\"status\":\"confirmation_required\",\"operationId\":\"ravi.bases.views.rows.create\",\"changes\":[{\"label\":\"name\",\"value\":\"Ana\"}],\"confirmationToken\":\"rmc2.payload.sig\",\"expiresAt\":\"2026-10-18T12:05:00.000Z\"},\"isError\":false}}"
+  },
+  "tools/call of a write: the confirm": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "session-from-client"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":\"five\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"rowId\\\":\\\"r1\\\"}\"}],\"structuredContent\":{\"rowId\":\"r1\"},\"isError\":false}}"
+  },
+  "an unknown method": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "session-from-client"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":6,\"error\":{\"code\":-32601,\"message\":\"Method not found: resources/list\"}}"
+  },
+  "a notification": {
+    "status": 202,
+    "headers": [
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": ""
+  },
+  "a client response": {
+    "status": 202,
+    "headers": [
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": ""
+  },
+  "GET": {
+    "status": 405,
+    "headers": [
+      [
+        "allow",
+        "POST, DELETE"
+      ],
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"error\":\"method_not_allowed\",\"requestId\":\"req_test\"}"
+  },
+  "DELETE": {
+    "status": 204,
+    "headers": [
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": ""
+  },
+  "an array body": {
+    "status": 400,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"error\":\"payload_invalid\",\"requestId\":\"req_test\"}"
+  },
+  "a body that is not JSON": {
+    "status": 400,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"error\":\"payload_invalid\",\"requestId\":\"req_test\"}"
+  },
+  "an empty object": {
+    "status": 202,
+    "headers": [
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": ""
+  },
+  "a message without the jsonrpc member": {
+    "status": 200,
+    "headers": [
+      [
+        "content-type",
+        "application/json"
+      ],
+      [
+        "mcp-session-id",
+        "session-from-client"
+      ],
+      [
+        "x-ravi-request-id",
+        "req_test"
+      ]
+    ],
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":{}}"
+  }
+}

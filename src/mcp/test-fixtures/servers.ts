@@ -1,6 +1,6 @@
 /**
  * MCP server fixtures for the gateway tests, built with
- * `@modelcontextprotocol/server` 2.4.0: one server definition served either
+ * `@modelcontextprotocol/server` 2.6.0: one server definition served either
  * over HTTP (`createMcpHandler` on `Bun.serve`, both protocol eras) or over
  * stdio (`stdio-server.ts`, legacy only or both eras).
  *

@@ -1,0 +1,288 @@
+{
+  "generatedBy": "ravi src/credentials/inventory-sync.ts (paginateCredentialInventoryPayload, maxBytes 3800)",
+  "pages": [
+    {
+      "schema": "credentials.inventory/v1",
+      "generatedAt": 1795521600000,
+      "degraded": false,
+      "degradedReasons": [],
+      "total": 3,
+      "items": [],
+      "audit": [
+        {
+          "at": 1795521600000,
+          "provider": "slack",
+          "connection": "cliente-1",
+          "action": "chat.postMessage x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x",
+          "decision": "allow",
+          "resultStatus": "secret_resolved",
+          "errorCode": null
+        },
+        {
+          "at": 1795521599000,
+          "provider": "slack",
+          "connection": "cliente-1",
+          "action": "chat.postMessage x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x",
+          "decision": "allow",
+          "resultStatus": "secret_resolved",
+          "errorCode": null
+        },
+        {
+          "at": 1795521598000,
+          "provider": "slack",
+          "connection": "cliente-1",
+          "action": "chat.postMessage x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x",
+          "decision": "allow",
+          "resultStatus": "secret_resolved",
+          "errorCode": null
+        },
+        {
+          "at": 1795521597000,
+          "provider": "slack",
+          "connection": "cliente-1",
+          "action": "chat.postMessage x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x",
+          "decision": "allow",
+          "resultStatus": "secret_resolved",
+          "errorCode": null
+        },
+        {
+          "at": 1795521596000,
+          "provider": "slack",
+          "connection": "cliente-1",
+          "action": "chat.postMessage x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x",
+          "decision": "allow",
+          "resultStatus": "secret_resolved",
+          "errorCode": null
+        },
+        {
+          "at": 1795521595000,
+          "provider": "slack",
+          "connection": "cliente-1",
+          "action": "chat.postMessage x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x",
+          "decision": "allow",
+          "resultStatus": "secret_resolved",
+          "errorCode": null
+        },
+        {
+          "at": 1795521594000,
+          "provider": "slack",
+          "connection": "cliente-1",
+          "action": "chat.postMessage x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x",
+          "decision": "allow",
+          "resultStatus": "secret_resolved",
+          "errorCode": null
+        },
+        {
+          "at": 1795521593000,
+          "provider": "slack",
+          "connection": "cliente-1",
+          "action": "chat.postMessage x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x",
+          "decision": "allow",
+          "resultStatus": "secret_resolved",
+          "errorCode": null
+        },
+        {
+          "at": 1795521592000,
+          "provider": "slack",
+          "connection": "cliente-1",
+          "action": "chat.postMessage x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x",
+          "decision": "allow",
+          "resultStatus": "secret_resolved",
+          "errorCode": null
+        },
+        {
+          "at": 1795521591000,
+          "provider": "slack",
+          "connection": "cliente-1",
+          "action": "chat.postMessage x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x",
+          "decision": "allow",
+          "resultStatus": "secret_resolved",
+          "errorCode": null
+        },
+        {
+          "at": 1795521590000,
+          "provider": "slack",
+          "connection": "cliente-1",
+          "action": "chat.postMessage x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x",
+          "decision": "allow",
+          "resultStatus": "secret_resolved",
+          "errorCode": null
+        }
+      ],
+      "snapshotId": "fixture-snapshot",
+      "page": 1,
+      "pages": 4
+    },
+    {
+      "schema": "credentials.inventory/v1",
+      "generatedAt": 1795521600000,
+      "degraded": false,
+      "degradedReasons": [],
+      "total": 3,
+      "items": [
+        {
+          "id": "github:ci",
+          "provider": "github",
+          "connection": "ci",
+          "label": "[redacted] pasted",
+          "backend": "vault",
+          "secretRefAlias": "vault:github:ci",
+          "status": "disabled",
+          "scopes": [],
+          "owner": null,
+          "purpose": null,
+          "createdAt": 1795549971070,
+          "updatedAt": 1795549971070,
+          "rotatedAt": null,
+          "expiresAt": null,
+          "disabledAt": 1795549971070,
+          "lastUsedAt": null,
+          "storage": {
+            "available": true,
+            "exists": true,
+            "version": 4,
+            "createdAt": 1795435200000,
+            "updatedAt": 1795518000000,
+            "deleted": false
+          }
+        }
+      ],
+      "audit": [],
+      "snapshotId": "fixture-snapshot",
+      "page": 2,
+      "pages": 4
+    },
+    {
+      "schema": "credentials.inventory/v1",
+      "generatedAt": 1795521600000,
+      "degraded": false,
+      "degradedReasons": [],
+      "total": 3,
+      "items": [
+        {
+          "id": "google:wide",
+          "provider": "google",
+          "connection": "wide",
+          "label": null,
+          "backend": "vault",
+          "secretRefAlias": "vault:google:wide",
+          "status": "active",
+          "scopes": [
+            "https://www.googleapis.com/auth/resource-0",
+            "https://www.googleapis.com/auth/resource-1",
+            "https://www.googleapis.com/auth/resource-10",
+            "https://www.googleapis.com/auth/resource-11",
+            "https://www.googleapis.com/auth/resource-12",
+            "https://www.googleapis.com/auth/resource-13",
+            "https://www.googleapis.com/auth/resource-14",
+            "https://www.googleapis.com/auth/resource-15",
+            "https://www.googleapis.com/auth/resource-16",
+            "https://www.googleapis.com/auth/resource-17",
+            "https://www.googleapis.com/auth/resource-18",
+            "https://www.googleapis.com/auth/resource-19",
+            "https://www.googleapis.com/auth/resource-2",
+            "https://www.googleapis.com/auth/resource-20",
+            "https://www.googleapis.com/auth/resource-21",
+            "https://www.googleapis.com/auth/resource-22",
+            "https://www.googleapis.com/auth/resource-23",
+            "https://www.googleapis.com/auth/resource-24",
+            "https://www.googleapis.com/auth/resource-25",
+            "https://www.googleapis.com/auth/resource-26",
+            "https://www.googleapis.com/auth/resource-27",
+            "https://www.googleapis.com/auth/resource-28",
+            "https://www.googleapis.com/auth/resource-29",
+            "https://www.googleapis.com/auth/resource-3",
+            "https://www.googleapis.com/auth/resource-30",
+            "https://www.googleapis.com/auth/resource-31",
+            "https://www.googleapis.com/auth/resource-32",
+            "https://www.googleapis.com/auth/resource-33",
+            "https://www.googleapis.com/auth/resource-34",
+            "https://www.googleapis.com/auth/resource-35",
+            "https://www.googleapis.com/auth/resource-36",
+            "https://www.googleapis.com/auth/resource-37",
+            "https://www.googleapis.com/auth/resource-38",
+            "https://www.googleapis.com/auth/resource-39",
+            "https://www.googleapis.com/auth/resource-4",
+            "https://www.googleapis.com/auth/resource-40",
+            "https://www.googleapis.com/auth/resource-41",
+            "https://www.googleapis.com/auth/resource-42",
+            "https://www.googleapis.com/auth/resource-43",
+            "https://www.googleapis.com/auth/resource-44",
+            "https://www.googleapis.com/auth/resource-45",
+            "https://www.googleapis.com/auth/resource-46",
+            "https://www.googleapis.com/auth/resource-47",
+            "https://www.googleapis.com/auth/resource-48",
+            "https://www.googleapis.com/auth/resource-49",
+            "https://www.googleapis.com/auth/resource-5",
+            "https://www.googleapis.com/auth/resource-50",
+            "https://www.googleapis.com/auth/resource-51",
+            "https://www.googleapis.com/auth/resource-52",
+            "https://www.googleapis.com/auth/resource-53",
+            "+10 more"
+          ],
+          "owner": null,
+          "purpose": null,
+          "createdAt": 1795549971069,
+          "updatedAt": 1795549971069,
+          "rotatedAt": null,
+          "expiresAt": null,
+          "disabledAt": null,
+          "lastUsedAt": null,
+          "storage": {
+            "available": true,
+            "exists": true,
+            "version": 4,
+            "createdAt": 1795435200000,
+            "updatedAt": 1795518000000,
+            "deleted": false
+          }
+        }
+      ],
+      "audit": [],
+      "snapshotId": "fixture-snapshot",
+      "page": 3,
+      "pages": 4
+    },
+    {
+      "schema": "credentials.inventory/v1",
+      "generatedAt": 1795521600000,
+      "degraded": false,
+      "degradedReasons": [],
+      "total": 3,
+      "items": [
+        {
+          "id": "slack:cliente-1",
+          "provider": "slack",
+          "connection": "cliente-1",
+          "label": "Bearer [REDACTED] for ops 😀",
+          "backend": "vault",
+          "secretRefAlias": "vault:slack:cliente-1",
+          "status": "active",
+          "scopes": [
+            "chat:write"
+          ],
+          "owner": "luis",
+          "purpose": "Daily report",
+          "createdAt": 1795549971067,
+          "updatedAt": 1795549971067,
+          "rotatedAt": null,
+          "expiresAt": null,
+          "disabledAt": null,
+          "lastUsedAt": 1795521600000,
+          "storage": {
+            "available": true,
+            "exists": true,
+            "version": 4,
+            "createdAt": 1795435200000,
+            "updatedAt": 1795518000000,
+            "deleted": false
+          }
+        }
+      ],
+      "audit": [],
+      "snapshotId": "fixture-snapshot",
+      "page": 4,
+      "pages": 4
+    }
+  ]
+}

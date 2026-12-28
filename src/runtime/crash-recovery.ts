@@ -19,9 +19,16 @@ import { RUNTIME_TURN_ATTEMPT_INPUT_MUTATED_METADATA_KEY, sqliteCrashRecoverySto
  * stall the loop for tens of seconds. A 30s lease expired under a measured
  * ~93s stall on 2026-10-20, which fail-closed the daemon and discarded every
  * in-flight turn even though the heartbeat write itself was still the owner's.
- * 120s keeps the fence meaningful while leaving room for that stall.
+ * The 120s lease that followed expired three times on 2026-12-26 (14:46, 16:28
+ * and 18:19 BRT) with the host at load 150-600: back-to-back synchronous
+ * queries of 0.3-6 s kept the loop busy for 106 s or more (maxLagMs 39392,
+ * cpuShare 0.12, Slack thread reconciliation 97 s) and no heartbeat ran.
+ * 300s covers that stall. The price is on a real crash: restart recovery waits
+ * for the dead boot's lease, so its turns resume up to 300s later instead of
+ * 120s. A lease that still expires keeps failing closed; nothing renews after
+ * expiry.
  */
-export const DEFAULT_CRASH_RECOVERY_LEASE_MS = 120_000;
+export const DEFAULT_CRASH_RECOVERY_LEASE_MS = 300_000;
 export const DEFAULT_CRASH_RECOVERY_HEARTBEAT_INTERVAL_MS = 10_000;
 
 export interface RuntimeCrashRecoveryTimer {

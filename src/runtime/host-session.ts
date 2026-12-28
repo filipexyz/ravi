@@ -11,6 +11,8 @@ import type { RuntimeCredentialAttemptBinding } from "./credential-types.js";
 import type { ProviderCapacityRetryState } from "./provider-capacity-retry.js";
 import type { SkillGatePersistedListener } from "./skill-gate.js";
 import type {
+  restartContact,
+  RestartContact,
   BootstrapInput,
   ChannelBackendPromptMetadata,
   MessageActorMetadata,
@@ -76,6 +78,8 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   deliveryBarrierSource?: DeliveryBarrierSource;
   taskBarrierTaskId?: string;
   commands?: RaviCommandPromptMetadata[];
+  /** Already recorded on independent notes. Include only in the turn trace. */
+  heldCommands?: RaviCommandPromptMetadata[];
   /** Original launch envelope used to recreate session metadata after an interrupt restart. */
   launchPrompt?: RuntimeLaunchPrompt;
   pendingId?: string;
@@ -100,6 +104,10 @@ export interface RuntimeUserMessage extends RuntimePromptMessage {
   retainedSupplement?: true;
   /** Trusted restart snapshot only. The transport never supplies queue atoms. */
   bootstrapInput?: BootstrapInput;
+  /** Scoped to a single restored contact. Excluded from transport and snapshot JSON. */
+  [restartContact]?: RestartContact;
+  /** Only persisted in a subsequent trusted restart snapshot of an unconsumed atom. */
+  savedRestartEpoch?: string;
   /** Trusted snapshot fields. Transport prompts cannot specify these. */
   restartTarget?: { sessionKey: string; createdAt: number };
   /** Host binding of the queue, independent of the prompt's requested agent. */

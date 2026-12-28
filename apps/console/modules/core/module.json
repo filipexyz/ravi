@@ -1,0 +1,90 @@
+{
+  "id": "core",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Organizations, members, invites, projects, audit and API keys. Every other module builds on it.",
+  "provides": {
+    "core/tenancy": {
+      "version": "1.0.0"
+    },
+    "core/entitlements": {
+      "version": "1.0.0",
+      "extensionPoint": true
+    },
+    "core/platform-operators": {
+      "version": "1.0.0",
+      "extensionPoint": true
+    },
+    "core/operations": {
+      "version": "1.0.0",
+      "contributionPoint": true
+    },
+    "core/org-settings-panels": {
+      "version": "1.0.0",
+      "contributionPoint": true
+    },
+    "core/console-api": {
+      "version": "1.0.0",
+      "contributionPoint": true
+    }
+  },
+  "requires": {},
+  "features": [
+    "console.projects",
+    "console.github",
+    "console.audit",
+    "console.settings"
+  ],
+  "tables": {
+    "names": [
+      "organizations",
+      "organization_memberships",
+      "organization_teams",
+      "organization_team_members",
+      "organization_roles",
+      "organization_invites",
+      "organization_policies",
+      "users",
+      "projects",
+      "project_memberships",
+      "project_teams",
+      "api_keys",
+      "audit_events"
+    ]
+  },
+  "fkTargets": [],
+  "jobs": [],
+  "connectors": [
+    "ravi.projects.list"
+  ],
+  "sources": [
+    "src/server/admin/projects*.ts",
+    "src/server/console/authorization/**",
+    "src/server/console/entitlements*.ts",
+    "src/server/console/events*.ts",
+    "src/server/console/feature-access*.ts",
+    "src/server/console/github-*.ts",
+    "src/server/console/github-owner/**",
+    "src/server/console/internal-feature-api.ts",
+    "src/server/console/manage-page.ts",
+    "src/server/console/members.ts",
+    "src/server/console/operators*.ts",
+    "src/server/console/project-access*.ts",
+    "src/server/console/projects*.ts",
+    "src/server/console/read-model.ts",
+    "src/server/console/run-scope*.ts",
+    "src/server/console/settings*.ts",
+    "src/server/console/usage-records*.ts",
+    "src/server/console/workspace*.ts",
+    "src/server/db/postgres-errors*.ts",
+    "src/server/db/unique-conflict*.ts"
+  ],
+  "events": {
+    "emits": [
+      "organization.created",
+      "project.moved",
+      "usage.recorded"
+    ],
+    "consumes": {}
+  }
+}

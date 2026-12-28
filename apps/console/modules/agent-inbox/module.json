@@ -1,0 +1,41 @@
+{
+  "id": "agent-inbox",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "The agent inbox and agent requests.",
+  "provides": {
+    "agent-inbox/inbox": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "ravi-link/installations": "^1"
+  },
+  "features": [],
+  "tables": {
+    "prefix": [
+      "agent_inbox_"
+    ],
+    "names": [
+      "agent_requests"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "ravi-link"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/console/agent-inbox.ts",
+    "src/server/console/agent-inbox.test.ts",
+    "src/server/console/agent-inbox.db.test.ts"
+  ],
+  "events": {
+    "emits": [
+      "inbox.item.recorded"
+    ],
+    "consumes": {}
+  }
+}

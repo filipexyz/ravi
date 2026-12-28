@@ -9,7 +9,12 @@ import {
   refreshCredentialsForStore,
 } from "./client.js";
 import { cloudAgentsErrorToContract } from "../cli/cloud-agents-contract.js";
-import { CloudAuthError, isRetryableCloudAuthError } from "./errors.js";
+import {
+  CloudAuthError,
+  isAwaitingLoginError,
+  isRetryableCloudAuthError,
+  RenewalAnswerUnreadableError,
+} from "./errors.js";
 import { cloudLoginLostPath } from "./login-lost.js";
 import type { CloudCredentials } from "./types.js";
 
@@ -862,6 +867,104 @@ describe("ConsoleApiClient", () => {
     expect(onLoginLost).toHaveBeenCalledTimes(1);
     expect(onLoginLost.mock.calls[0]?.[0].code).toBe("CREDENTIALS_INVALID");
   });
+
+  // 26/12: the Console rotated the token (the next holders got 409 with the same one) but the answer of the renewal could not
+  // be read, and the client called it "invalid credentials" and removed the saved login. A success status with no readable
+  // credentials is an unknown, not a refusal: the login stays saved, its token is never sent again, and the owner is told.
+  for (const [name, answer] of [
+    ["an empty body", () => new Response("", { status: 200 })],
+    [
+      "a body that is not JSON",
+      () =>
+        new Response("<html>gateway</html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }),
+    ],
+    ["JSON without the tokens", () => jsonResponse({ user: { email: "alice@example.com" } }, 200)],
+    ["text that names a secret", () => new Response("PRIVATE_RESPONSE", { status: 200 })],
+    [
+      "a body that breaks while it is read",
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"accessToken":"a",'));
+              controller.error(new TypeError("connection reset"));
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    ],
+  ] as const) {
+    it(`keeps the saved login when the renewal answers a success status with ${name}`, async () => {
+      let deleted = false;
+      let calls = 0;
+      const onLoginLost = mock((_error: CloudAuthError, _credentials: CloudCredentials) => {});
+      const client = new ConsoleApiClient({
+        actorContact: () => null,
+        consoleUrl: "https://console.example",
+        fetch: async () => {
+          calls += 1;
+          expectRefreshLock();
+          return answer();
+        },
+      });
+      const renew = () =>
+        refreshCredentialsForStore({
+          client,
+          onLoginLost,
+          credentials: makeCredentials(),
+          read: () => makeCredentials(),
+          write: () => {},
+          delete: () => {
+            deleted = true;
+          },
+          deleteIfHolding: () => {
+            deleted = true;
+            return "removed";
+          },
+        });
+
+      const first = await renew().then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(first).toBeInstanceOf(RenewalAnswerUnreadableError);
+      expect((first as CloudAuthError).code).not.toBe("CREDENTIALS_INVALID");
+      expect((first as CloudAuthError).message).not.toContain("gateway");
+      // Every unreadable answer keeps the status it came with; the size is known when the body was read whole.
+      expect((first as RenewalAnswerUnreadableError).httpStatus).toBe(200);
+      expect((first as RenewalAnswerUnreadableError).code).toBe("CONSOLE_REQUEST_TIMEOUT");
+      expect(isAwaitingLoginError(first)).toBe(true);
+      // No text of the answer anywhere in the chain of causes (a JSON parse error quotes what it failed on).
+      let link: unknown = first;
+      while (link instanceof Error) {
+        expect(link.message).not.toContain("gateway");
+        expect(link.message).not.toContain("accessToken");
+        expect(link.message).not.toContain("PRIVATE_RESPONSE");
+        link = link.cause;
+      }
+      if (name === "a body that is not JSON") {
+        expect((first as RenewalAnswerUnreadableError).contentType).toBe("text/html");
+        expect((first as RenewalAnswerUnreadableError).bodyBytes).toBe(20);
+      }
+      if (name === "JSON without the tokens") {
+        expect((first as RenewalAnswerUnreadableError).contentType).toBe("application/json");
+        expect((first as RenewalAnswerUnreadableError).bodyBytes).toBeGreaterThan(0);
+      }
+      if (name === "an empty body") expect((first as RenewalAnswerUnreadableError).bodyBytes).toBe(0);
+      expect(deleted).toBe(false);
+      expect(onLoginLost).toHaveBeenCalledTimes(1);
+      expect(calls).toBe(1);
+
+      // The token the Console may have rotated is not sent again by the next renewal.
+      const second = await renew().then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(second).toBeInstanceOf(CloudAuthError);
+      expect(calls).toBe(1);
+      expect(deleted).toBe(false);
+    });
+  }
 
   it("creates, polls and cancels link requests without sending installation ids", async () => {
     const calls: FetchCall[] = [];

@@ -39,11 +39,10 @@ import {
 
 export type Transition = { from: string; to: string; active: string | null };
 type Get = (url: string, options: RequestInit) => Promise<Response>;
-type Selection = { stable?: boolean; next?: boolean; version?: string; expectedIntegrity?: string };
+type Selection = { stable?: boolean; next?: boolean; version?: string };
 
 export function choose(policy: Policy, saved: Channel | undefined, options: Selection): Pin {
   check([options.next, options.stable, options.version].filter(Boolean).length <= 1, "conflicting selectors");
-  check(!options.expectedIntegrity, "npm SRI cannot authorize a GitHub release");
   const channel = targetChannel(saved, options.stable, options.next);
   return selectPin(policy, channel, options.version?.replace(/^v/, ""));
 }

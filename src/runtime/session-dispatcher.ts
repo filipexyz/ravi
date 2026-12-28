@@ -36,11 +36,25 @@ import {
   type BootstrapState,
 } from "./start-admission-inbox.js";
 import { configStore } from "../config-store.js";
+import {
+  acceptsRunInput,
+  bindRestartContact,
+  matchesReleasedContact,
+  restartContactConsumed,
+  hasClosedRunContacts,
+  interruptedContactAtClose,
+  humanInput,
+  runAtKey,
+  restartRunAllowed,
+} from "../automation/run-admission.js";
 import { interceptOwnerClaimPrompt } from "./owner-claim-intake.js";
 import { DecisionDispatchRejectedError } from "../decisions/model.js";
 import {
+  restartContact,
+  inheritedContact,
   bootstrapBinding,
   boundNotes,
+  heldCommands,
   heldNoteId,
   recoveryTarget,
   releasedInput,
@@ -65,6 +79,8 @@ import {
   remainingQueueParts,
   reassignedInputAttempted,
   scheduleWorkSuccessors,
+  isReleasedContact,
+  ReleasedContactRejected,
   blockingPause,
   hasPausedWork,
   holdPausedInput,
@@ -177,6 +193,7 @@ import { triggerAuthorityLendsOwner, triggerOwnSessionAdmitsPrompt } from "../tr
 import { normalizePromptTaskBarrierTaskId } from "./host-env.js";
 import {
   CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY,
+  buildDaemonRestartResumePrompt,
   captureRestartTurnAuthority,
   readRestartPendingMessages,
   DAEMON_RESTART_INTERRUPTED_ATTEMPT_METADATA_KEY,
@@ -262,6 +279,93 @@ import {
 } from "./session-pool.js";
 
 const log = logger.child("runtime:session-dispatcher");
+
+// Delivery provenance still carries the task binding. Only automation
+// cleanup and capture need to distinguish a contact with an inherited task.
+function activeContactTurn(session: RuntimeHostStreamingSession) {
+  if (!session.turnActive) return false;
+  if (session.currentTurnProvenance?.origin === "human") return true;
+  return (
+    session.currentTurnProvenance?.origin === "task" &&
+    session.pendingMessages.some(
+      (m) =>
+        !!m.pendingId &&
+        session.currentTurnPendingIds?.includes(m.pendingId) &&
+        !!m.launchPrompt?._inheritedTaskBarrierTaskId &&
+        humanInput(m.launchPrompt),
+    )
+  );
+}
+
+function narrowClosedRestart(key: string, prompt: RuntimeLaunchPrompt) {
+  const wake = prompt._daemonRestartResume;
+  if (
+    !wake ||
+    wake.sessionKey !== key ||
+    wake.noticeOnly ||
+    interruptedContactAtClose(key, wake.restartEpoch, prompt._automationChildRunId) ||
+    (!prompt._automationChildRunId &&
+      (wake.pendingOnly ||
+        dbGetDaemonRestartSessionSnapshot(wake.restartEpoch, key)?.metadata?.humanContinuation === true)) ||
+    !hasClosedRunContacts(key, wake.restartEpoch, prompt._automationChildRunId)
+  )
+    return prompt;
+  const narrowed = buildDaemonRestartResumePrompt({
+    restartEpoch: wake.restartEpoch,
+    reason: "automation_child_run_closed",
+    sessionKey: key,
+    mode: "pending_only",
+    runtimeProvider: wake.runtimeProvider,
+  });
+  narrowed._daemonRestartResume = { ...wake, ...narrowed._daemonRestartResume!, updateContinuation: undefined };
+  if (prompt._agentId) narrowed._agentId = prompt._agentId;
+  if (prompt[recoveryTarget]) narrowed[recoveryTarget] = prompt[recoveryTarget];
+  return narrowed;
+}
+
+// Re-plan only the atoms that still belong to this deferred delivery.
+// Reloading the whole epoch here could pick up a sibling's accepted inputs.
+function refreshDeferredRestart(key: string, original: RuntimeLaunchPrompt, messages: RuntimeUserMessage[]) {
+  const wake = narrowClosedRestart(key, original);
+  if (!acceptsRunInput(key, wake)) return;
+  const eligible = messages.filter(
+    (message) =>
+      isCurrentBootstrapInput(message) &&
+      !restartContactConsumed(message, key) &&
+      (wake !== original ? humanInput(message.launchPrompt) : acceptsRunInput(key, message.launchPrompt)),
+  );
+  for (const message of eligible) message.refreshBoundNotes?.(message);
+  const refreshed = buildStashedRestartPrompt(eligible);
+  if (!refreshed) return;
+  const prompt = {
+    ...refreshed,
+    ...(wake[recoveryTarget] ? { [recoveryTarget]: wake[recoveryTarget] } : {}),
+    _agentId: wake._agentId ?? refreshed._agentId,
+    _daemonRestartResume: wake._daemonRestartResume,
+    _automationChildRunId: wake._automationChildRunId ?? refreshed._automationChildRunId,
+    _modelBrokerTurnId: wake._modelBrokerTurnId,
+  };
+  return { prompt, messages: eligible };
+}
+
+function admitAutomationInput(
+  sessionKey: string,
+  prompt: RuntimeLaunchPrompt | undefined,
+  stage: "intake" | "immediate" | "restore" | "reservation",
+) {
+  if (acceptsRunInput(sessionKey, prompt)) return true;
+  const run = runAtKey(sessionKey);
+  log.info("automation_run_input_rejected", {
+    sessionKey,
+    stage,
+    runId: run?.id,
+    expectedRunId: prompt?._automationChildRunId,
+    reason: !run ? "missing_or_reassigned" : run.status === "closed" ? "closed" : "identity_mismatch",
+  });
+  if (stage !== "restore" && isReleasedContact(prompt)) throw new ReleasedContactRejected("Contact admission refused");
+  return false;
+}
+
 // Transport restarts escalate instead of hammering a provider that just dropped
 // the connection. The budget stays at two restarts; the schedule only spaces
 // them out (attempt 1 → 1s, attempt 2 → 5s, attempt 3 → 15s if the budget ever
@@ -473,6 +577,7 @@ export class RuntimeSessionDispatcher {
   private readonly releasingTaskStarts = new Set<string>();
   readonly pendingStarts: PendingRuntimeSessionStart[] = [];
   readonly startReservations = new Set<string>();
+  private readonly contactRetries = new WeakMap<RuntimeUserMessage[], { key: string; runId: string }>();
   readonly stashedMessages = new Map<string, RuntimeUserMessage[]>();
   /** Pending IDs of restored credential holds already reported as expired in this process. */
   private readonly expiredRestartHolds = new Set<string>();
@@ -1643,6 +1748,8 @@ export class RuntimeSessionDispatcher {
         });
         continue;
       }
+      if (session.sessionKey && runAtKey(session.sessionKey) && sessionKeyForWork(sessionName) !== session.sessionKey)
+        continue;
       const terminalTurnConsumed = session.currentCrashRecoveryTerminal !== undefined;
       const scheduledCapacityMessages = getScheduledCapacityRestartMessages(session, this.options.crashRecovery);
       const snapshotBase =
@@ -1730,6 +1837,7 @@ export class RuntimeSessionDispatcher {
         lastActivityAt: session.lastActivity || stoppedAt,
         metadata: {
           live: true,
+          ...(activeContactTurn(session) ? { activeHumanTurn: true } : {}),
           queueOwner: noteOwnerFor(liveOwner),
           turnActive: session.turnActive,
           starting: session.starting,
@@ -1849,6 +1957,26 @@ export class RuntimeSessionDispatcher {
     let recorded = 0;
     for (const snapshot of snapshots.values()) {
       if (!snapshot.nonIdle) continue;
+      const key = snapshot.sessionKey;
+      const run = runAtKey(key);
+      const runOwner = run ? getSession(key) : undefined;
+      const hadPending = snapshot.pendingMessages.length > 0;
+      snapshot.pendingMessages = snapshot.pendingMessages.filter((message) =>
+        acceptsRunInput(key, message.launchPrompt),
+      );
+      if (hadPending && !snapshot.pendingMessages.length && !snapshot.metadata.turnActive) continue;
+      if (run?.status === "open") snapshot.metadata.automationChildRunId = run.id;
+      if (run?.status === "closed" && run.surface !== "headless") {
+        // Closing automation doesn't close a person's conversation. A queued
+        // contact alone never grants the interrupted producer another turn.
+        if (!snapshot.metadata.activeHumanTurn && !snapshot.pendingMessages.length) continue;
+        snapshot.metadata.humanContinuation = true;
+        if (!snapshot.metadata.activeHumanTurn) {
+          snapshot.metadata[CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY] = "pending_only";
+          snapshot.metadata[RESTART_TURN_AUTHORITY_METADATA_KEY] = captureRestartTurnAuthority(undefined);
+        }
+      }
+      if (!restartRunAllowed(key, snapshot.metadata)) continue;
       if (resolveCrashRecoveryRestartResumeMode(snapshot.metadata) === "skip" && snapshot.pendingMessages.length > 0) {
         snapshot.metadata[CRASH_RECOVERY_RESTART_RESUME_MODE_METADATA_KEY] = "pending_only";
       }
@@ -1868,7 +1996,11 @@ export class RuntimeSessionDispatcher {
           const message = withoutStartConfirmation(stashed);
           const target = message.launchPrompt?.[recoveryTarget];
           if (target) message.restartTarget = target;
+          else if (runOwner && !message.restartTarget)
+            message.restartTarget = { sessionKey: key, createdAt: runOwner.createdAt };
           const binding = message.launchPrompt?.[bootstrapBinding];
+          const marker = message[restartContact];
+          if (marker && !marker.handedOff) return { ...message, savedRestartEpoch: marker.epoch };
           if (!binding) return message;
           const { original, receipt, dependency } = binding;
           return { ...message, bootstrapInput: { original, receipt, dependency } };
@@ -1999,6 +2131,12 @@ export class RuntimeSessionDispatcher {
           };
     const requestedKey = identity.sessionName ?? identity.sessionKey ?? "(unknown)";
     const resolved = resolveRuntimeStreamingSession(this.streamingSessions, identity);
+    if (
+      abortReason === "automation_child_run_closed" &&
+      identity.sessionKey &&
+      (resolved?.session.sessionKey !== identity.sessionKey || activeContactTurn(resolved.session))
+    )
+      return false;
     // A reset starts a history with no cut tool call in it: a notice still waiting would describe nothing. A
     // person's stop writes the same cut results a runtime cut does: a waiting notice would call it a runtime cut.
     if (abortDropsRestartNotices(abortReason)) {
@@ -2326,6 +2464,7 @@ export class RuntimeSessionDispatcher {
           this.blockedAfterTask.add(sessionName);
           return;
         }
+        const key = sessionKeyForWork(sessionName);
         let { prompt, restartMessages } = start;
         if (prompt._daemonRestartResume && !restartDestinationMatches(sessionName, prompt)) {
           // A new owner cannot inherit an accepted restart.
@@ -2348,21 +2487,18 @@ export class RuntimeSessionDispatcher {
                 log.error("Failed to notify an expired credential hold after a task", { sessionName, error }),
               );
           }
-          for (const message of restartMessages) message.refreshBoundNotes?.(message);
-          // An archived tail must not veto the remaining inputs.
-          const refreshed = buildStashedRestartPrompt(restartMessages);
+          const refreshed = refreshDeferredRestart(key, prompt, restartMessages);
           if (!refreshed) {
             queued.shift();
             if (expiredHolds.length)
               this.releaseDroppedOrLeftEmpty(sessionName, prompt._daemonRestartResume, expiredHolds);
             continue;
           }
-          prompt = {
-            ...refreshed,
-            _agentId: prompt._agentId ?? refreshed._agentId,
-            _daemonRestartResume: prompt._daemonRestartResume,
-            _modelBrokerTurnId: prompt._modelBrokerTurnId,
-          };
+          prompt = refreshed.prompt;
+          restartMessages = refreshed.messages;
+        } else if (!acceptsRunInput(key, prompt)) {
+          queued.shift();
+          continue;
         }
         // A released credential wait whose deadline passed while the task ran (or while this start was prepared) is
         // settled here, the queue that owns it: never started, its origin told once, its owed restarts given back, and
@@ -2438,12 +2574,18 @@ export class RuntimeSessionDispatcher {
     defer?: () => DeferredPromptDelivery,
   ): Promise<void> {
     assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
-    // Only the dispatcher can attest inheritance. Clear producer claims before
-    // debounce or intake. Trusted queued retries keep their original classification.
-    if (prompt._inheritedTaskBarrierTaskId !== undefined) {
+    const key = sessionKeyForWork(sessionName);
+    // A host receipt survives pause. No wire field can attest inheritance.
+    if (prompt[restartContact]) {
+      if (!matchesReleasedContact(key, prompt)) throw new ReleasedContactRejected("Stale released contact");
+    } else if (!prompt[inheritedContact]?.pendingId && prompt._inheritedTaskBarrierTaskId !== undefined) {
       prompt = { ...prompt };
       delete prompt._inheritedTaskBarrierTaskId;
     }
+    prompt = narrowClosedRestart(key, prompt);
+    if (!admitAutomationInput(key, prompt, "intake")) return;
+    const run = runAtKey(key);
+    if (run?.status === "open" && !humanInput(prompt)) prompt = { ...prompt, _automationChildRunId: run.id };
     if (supplement)
       prompt = {
         ...prompt,
@@ -2522,6 +2664,7 @@ export class RuntimeSessionDispatcher {
         throw new Error("Task assignment agent is unavailable");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention agent is unavailable");
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
+      if (isReleasedContact(prompt)) throw new ReleasedContactRejected("no_agent");
       return;
     }
 
@@ -2552,6 +2695,7 @@ export class RuntimeSessionDispatcher {
       !prompt._daemonRestartResume &&
       !isBootstrap(prompt) &&
       !prompt[retainedSupplement] &&
+      !isReleasedContact(prompt) &&
       !prompt[bootstrapBinding] &&
       !isThreadAttentionPrompt(prompt) &&
       // A returned restart report goes straight to the admission that checks its origin: a timer keyed only by the
@@ -2709,6 +2853,8 @@ export class RuntimeSessionDispatcher {
       if (this.debounceStates.get(sessionName) !== state || timer !== state.timer) return;
       this.debounceStates.delete(sessionName);
       clearTimeout(timer);
+      // Group by execution as well as sender. Each batch rechecks admission
+      // inside its delivery lane so a failed lookup still settles its receipt.
       const batches = groupDebouncedRuntimePrompts(state.messages);
       log.info("Debounce: flushing", { sessionName, messageCount: state.messages.length, batchCount: batches.length });
       for (const batch of batches) {
@@ -2821,6 +2967,13 @@ export class RuntimeSessionDispatcher {
   ): Promise<void> {
     assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
     if (this.refuseForeignRestartReport(sessionName, prompt)) return;
+    const admissionKey = sessionKeyOverride ?? sessionKeyForWork(sessionName);
+    prompt = narrowClosedRestart(admissionKey, prompt);
+    if (!admitAutomationInput(admissionKey, prompt, "immediate")) return;
+    if (!prompt._automationChildRunId && !humanInput(prompt)) {
+      const run = runAtKey(admissionKey);
+      if (run?.status === "open") prompt = { ...prompt, _automationChildRunId: run.id };
+    }
     if (holdPausedInput(sessionKeyOverride ?? sessionKeyForWork(sessionName), prompt, { admitted: true })) return;
     if (!prompt._resumeStashedMessages) {
       this.runtimeRecoveryRestartAttempts.delete(sessionName);
@@ -2865,6 +3018,12 @@ export class RuntimeSessionDispatcher {
     // paths append the actual atoms when waking the adapter. A replacement
     // start takes them here, after planning, just like a cold start.
     const startWithStagedInputs = async (retainReleasedSlot: boolean) => {
+      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) {
+        // A stale replacement cannot inherit the released slot. A contact
+        // re-enters planning and reserves normally, like any other arrival.
+        if (retainReleasedSlot) this.drainPendingStarts();
+        return resumeContactAfterClose();
+      }
       const coldInputs = daemonRestartMessages;
       // Cold inputs are staged in the stash with their owner binding. Only the
       // matching owner can take them (matchesRestoredOwner), so a reused name never
@@ -2925,6 +3084,19 @@ export class RuntimeSessionDispatcher {
         taskBarrierTaskId: inheritedTaskBarrierTaskId,
         _inheritedTaskBarrierTaskId: inheritedTaskBarrierTaskId,
       };
+      // Only this assignment can attest a live contact. Transport admission
+      // alone can precede the dispatcher and does not establish inheritance.
+      if (!prompt[restartContact] && humanInput(prompt)) {
+        const run = runAtKey(admissionKey);
+        if (run && run.surface !== "headless") {
+          prompt[inheritedContact] = {
+            key: admissionKey,
+            runId: run.id,
+            contactId: prompt.source?.contactId,
+            taskId: inheritedTaskBarrierTaskId,
+          };
+        }
+      }
     }
     if (classifyRuntimeSessionStartLane(sessionName, prompt) === "interactive") {
       this.dropQueuedObserverPendingStarts();
@@ -2945,6 +3117,7 @@ export class RuntimeSessionDispatcher {
         throw new Error("Task assignment agent is unavailable");
       if (isThreadAttentionPrompt(prompt)) throw new Error("Thread attention agent is unavailable");
       this.reportPromptIntakeFailure(sessionName, prompt, agentId);
+      if (isReleasedContact(prompt)) throw new ReleasedContactRejected("no_agent");
       return;
     }
     const restoreConsumedNotes = () => this.restoreNotes(sessionName, noteOwner, consumedNotes);
@@ -2962,7 +3135,25 @@ export class RuntimeSessionDispatcher {
     };
     const startForPrompt = (retainReleasedSlot: boolean) =>
       startWithStagedInputs(retainReleasedSlot).catch((error) => restoreOnCapacityRefusal(error));
+    // A mixed wake can lose its producer while admission awaits a plan.
+    // The transport still owns the wake. Await the independent contact's
+    // admission (or propagate its failure) before returning to the consumer.
+    const resumeContactAfterClose = async (): Promise<void> => {
+      restoreConsumedNotes();
+      consumedNotes.length = 0;
+      if (isReleasedContact(prompt)) throw new ReleasedContactRejected("Contact refused after planning");
+      const key = sessionKeyForWork(sessionName);
+      if (!prompt._daemonRestartResume || key !== admissionKey) return;
+      const wake = narrowClosedRestart(key, prompt);
+      if (wake === prompt) return;
+      if (!deferredRestartMessages) return this.handlePromptImmediate(sessionName, wake, key);
+      const next = refreshDeferredRestart(key, prompt, deferredRestartMessages);
+      if (next) await this.handlePromptImmediate(sessionName, next.prompt, key, next.messages);
+    };
+    // A bound job can expire after queueing and before adapter pull.
+    // Keep independent notes for a turn that can outlive that producer.
     if (
+      (prompt._automationChildRunId === undefined || !prompt._jobOutcome) &&
       (!sessionEntry || sessionEntry.agentId === agentId) &&
       (!noteOwner || (noteOwner.agentId === agentId && noteOwner.executorId === agent.id))
     ) {
@@ -2986,6 +3177,7 @@ export class RuntimeSessionDispatcher {
         // apps answered, so a runtime replaced while they ran is the one that counts.
         continuity: () => appHookContinuityOf(this.streamingSessions.get(sessionName)),
       });
+      if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return resumeContactAfterClose();
       existing = this.streamingSessions.get(sessionName);
     }
     prompt[bootstrapBinding]?.validate?.();
@@ -3125,6 +3317,7 @@ export class RuntimeSessionDispatcher {
     }
     // Planning crosses the session lane. Do not push into the new owner of a reused name.
     assertRecoveryTarget(prompt, sessionName, this.streamingSessions.get(sessionName)?.sessionKey);
+    if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return resumeContactAfterClose();
     if (modelBrokerPlan && prompt._modelBrokerTurnId !== modelBrokerTurnId) {
       prompt = { ...prompt, _modelBrokerTurnId: modelBrokerTurnId };
     }
@@ -4070,6 +4263,7 @@ export class RuntimeSessionDispatcher {
         rejected = true;
         continue;
       }
+      if (!admitAutomationInput(sessionKey, message.launchPrompt, "restore")) continue;
       const result = this.restorePendingInput(sessionName, sessionKey, message);
       if (result === "reject") {
         rejected = true;
@@ -4139,6 +4333,13 @@ export class RuntimeSessionDispatcher {
       transferred.size > 0 &&
       pendingMessages.some((m) => !m.restartReceipt && restartInputIds(m).some((id) => transferred.has(id)));
     const candidates = [...pendingMessages];
+    const run = pendingMessages.length ? runAtKey(sessionKey) : null;
+    if (run && run.surface !== "headless") {
+      for (const atom of pendingMessages) {
+        if (!atom.launchPrompt?.[bootstrapBinding]?.dependency)
+          bindRestartContact(atom, sessionKey, restartResume.restartEpoch);
+      }
+    }
     // A credential hold restores the first input itself. Otherwise a valid
     // generation owns exactly one wake, never another copy of the first input.
     if (!restartResume.pendingOnly && !heldFirst && !alreadyContinuing && (dependency || (!rejected && !pausedInput))) {
@@ -4178,6 +4379,10 @@ export class RuntimeSessionDispatcher {
     });
     const restored = owedCandidates.filter((message) => {
       if (!message.pendingId) return true;
+      if (restartContactConsumed(message, sessionKey)) {
+        alreadyDelivered++;
+        return false;
+      }
       const sameInput = (other: RuntimeUserMessage) => other.pendingId === message.pendingId;
       // An accepted task wait owns even ordinary successors for this epoch.
       // An ordinary stash alone is not proof that a consumer will drain it.
@@ -4259,7 +4464,9 @@ export class RuntimeSessionDispatcher {
       binding.onRestartYield = () => {
         if (handedOff) return;
         receipt.commit();
-        handedOff = true;
+        return () => {
+          handedOff = true;
+        };
       };
       return true;
     });
@@ -4295,6 +4502,8 @@ export class RuntimeSessionDispatcher {
     const combined = agentId && appPromptHooksOn(agentId) ? fenceRestoredMessages(restored) : restored;
     if (destination) for (const message of combined) message.restoredFor = { sessionKey, agentId: destination };
     const restartPrompt = buildStashedRestartPrompt(combined);
+    if (restartPrompt && prompt._automationChildRunId)
+      restartPrompt._automationChildRunId = prompt._automationChildRunId;
     if (!restartPrompt) {
       return null;
     }
@@ -4316,6 +4525,7 @@ export class RuntimeSessionDispatcher {
     return {
       prompt: {
         ...restartPrompt,
+        ...(prompt[recoveryTarget] ? { [recoveryTarget]: prompt[recoveryTarget] } : {}),
         _agentId:
           restartResume.destinationAgentId ??
           restartResume.reservationOwner ??
@@ -4362,6 +4572,7 @@ export class RuntimeSessionDispatcher {
       onRuntimeRegistered?: () => void;
     } = {},
   ): Promise<void> {
+    const launchKey = sessionKeyForWork(sessionName);
     const restart = prompt._daemonRestartResume;
     const stashOwner = prompt._resumeStashedMessages && !restart ? queueOwnerKey(sessionName) : undefined;
     if (restart) this.assertRestartRuntime(sessionName, prompt);
@@ -4371,6 +4582,7 @@ export class RuntimeSessionDispatcher {
     const leaveReviewAttempts: Array<() => void> = [];
     try {
       prompt[bootstrapBinding]?.validate?.();
+      if (!admitAutomationInput(sessionKeyForWork(sessionName), prompt, "reservation")) return;
       reserved = await this.reserveRuntimeSessionStart(sessionName, prompt, options);
       if (!reserved) {
         return;
@@ -4535,6 +4747,7 @@ export class RuntimeSessionDispatcher {
       }
       // The last point before a cold start: a returned restart report goes only to its origin (B29).
       if (this.refuseForeignRestartReport(sessionName, prompt)) return;
+      if (!admitAutomationInput(sessionKeyForWork(sessionName), prompt, "reservation")) return;
       this.inFlightStartPrompts.set(sessionName, prompt);
       await startRuntimeSession({
         sessionName,
@@ -4583,6 +4796,124 @@ export class RuntimeSessionDispatcher {
       }
       this.retryBlockedAfterTask();
       if (expired.length) await this.notifyCredentialExpiry(sessionName, expired);
+      // A close during reservation or broker resolution can leave a person's
+      // accepted follow-up behind the discarded producer. Release ownership first.
+      if (
+        reserved &&
+        !this.streamingSessions.has(sessionName) &&
+        !this.pendingStartSessions.has(sessionName) &&
+        !this.startingSessions.has(sessionName) &&
+        !this.credentialWaiter.has(sessionName) &&
+        this.stashedMessages.has(sessionName) &&
+        launchKey === sessionKeyForWork(sessionName) &&
+        !acceptsRunInput(launchKey, prompt)
+      ) {
+        const run = runAtKey(launchKey);
+        if (run?.status === "closed" && run.surface !== "headless") {
+          const stash = this.stashedMessages.get(sessionName)!;
+          const target = currentQueueOwner(sessionName);
+          const contacts = stash.filter(
+            (m) => matchesRestoredOwner(m, target) && humanInput(m.launchPrompt) && isCurrentBootstrapInput(m),
+          );
+          const successor = buildStashedRestartPrompt(contacts);
+          if (successor && humanInput(successor)) {
+            // The producer rolls back staged atoms by object identity. Transfer
+            // ownership before starting the contact, retaining pending IDs so a
+            // transport retry deduplicates without moving it behind later input.
+            const selected = new Set(contacts);
+            const queue = stash.flatMap((m) =>
+              !matchesRestoredOwner(m, target) ? [m] : selected.has(m) ? [{ ...m }] : [],
+            );
+            this.stashedMessages.set(sessionName, queue);
+            await this.startContactSuccessor(
+              sessionName,
+              successor,
+              queue,
+              { key: launchKey, runId: run.id },
+              !!prompt._daemonRestartResume,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // An ordinary job cannot re-enter a closed run on transport retry. Its
+  // already accepted contacts need a retry owner independent of that job.
+  // Tie ownership to this exact queue so draining or replacing it cancels
+  // the retry without keeping any discarded messages alive.
+  private async startContactSuccessor(
+    name: string,
+    prompt: RuntimeLaunchPrompt,
+    queue: RuntimeUserMessage[],
+    owner: { key: string; runId: string },
+    transportOwnsFailure = false,
+  ) {
+    let resolved = false;
+    try {
+      await this.startStreamingSession(name, prompt);
+      resolved = true;
+    } finally {
+      // The launcher may report a preparation failure and return normally.
+      // A resolved start without a consumer transfers no responsibility.
+      if (
+        (resolved || !transportOwnsFailure) &&
+        this.stashedMessages.get(name) === queue &&
+        !this.streamingSessions.has(name) &&
+        !this.credentialWaiter.has(name) &&
+        !this.startingSessions.has(name) &&
+        !this.pendingStartSessions.has(name)
+      )
+        this.contactRetries.set(queue, owner);
+    }
+  }
+
+  private retryContactSuccessors() {
+    if (!this.options.crashRecovery.acceptingDeliveries) return;
+    for (const [name, queue] of this.stashedMessages) {
+      const owner = this.contactRetries.get(queue);
+      if (!owner) continue;
+      const { key, runId } = owner;
+      const run = runAtKey(key);
+      if (
+        sessionKeyForWork(name) !== key ||
+        run?.id !== runId ||
+        run.status !== "closed" ||
+        run.surface === "headless"
+      ) {
+        this.contactRetries.delete(queue);
+        continue;
+      }
+      if (
+        this.streamingSessions.has(name) ||
+        this.pendingStartSessions.has(name) ||
+        this.startingSessions.has(name) ||
+        this.startReservations.has(name) ||
+        this.credentialWaiter.has(name) ||
+        isWorkPaused(key)
+      )
+        continue;
+      const target = currentQueueOwner(name);
+      const contacts = queue.filter(
+        (m) =>
+          matchesRestoredOwner(m, target) &&
+          humanInput(m.launchPrompt) &&
+          isCurrentBootstrapInput(m) &&
+          !restartContactConsumed(m, key),
+      );
+      const prompt = buildStashedRestartPrompt(contacts);
+      if (!prompt || !humanInput(prompt)) {
+        this.contactRetries.delete(queue);
+        continue;
+      }
+      if (!this.hasRuntimeSessionPoolSlotForStart(name, prompt)) continue;
+      this.contactRetries.delete(queue);
+      const selected = new Set(contacts);
+      const remaining = queue.filter((m) => !matchesRestoredOwner(m, target) || selected.has(m));
+      this.stashedMessages.set(name, remaining);
+      void this.startContactSuccessor(name, prompt, remaining, owner).catch((error) => {
+        log.warn("Contact start retry failed", { sessionName: name, error });
+      });
     }
   }
 
@@ -5006,16 +5337,22 @@ export class RuntimeSessionDispatcher {
     } = {},
   ): Promise<void> {
     this.retainReassignedStash(sessionName);
-    const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);
-    if (current) this.stashedMessages.set(sessionName, current);
+    const current = this.stashedMessages.get(sessionName);
+    if (!current) return;
     const owner = currentQueueOwner(sessionName);
-    const stashed = current?.filter((message) => matchesRestoredOwner(message, owner));
-    if (!stashed || stashed.length === 0) {
-      // Another owner's held atoms stay where they are.
-      if (!current?.length) this.stashedMessages.delete(sessionName);
-      return;
-    }
-
+    const admitted = (message: RuntimeUserMessage) =>
+      acceptsRunInput(sessionKeyForWork(sessionName), message.launchPrompt);
+    // A name can hold several generations. Only vet and remove this owner's atoms.
+    const stashed: RuntimeUserMessage[] = [];
+    const keep = current.filter((message) => {
+      if (!matchesRestoredOwner(message, owner)) return true;
+      if (!isCurrentBootstrapInput(message) || !admitted(message)) return false;
+      stashed.push(message);
+      return true;
+    });
+    if (!keep.length) this.stashedMessages.delete(sessionName);
+    else if (keep.length !== current.length) this.stashedMessages.set(sessionName, keep);
+    if (!stashed.length) return;
     let prompt = buildStashedRestartPrompt(stashed);
     if (!prompt) {
       return;
@@ -5198,7 +5535,10 @@ export class RuntimeSessionDispatcher {
       if (!refreshedPrompt) {
         return;
       }
-      prompt = refreshedPrompt;
+      prompt = refreshedStash.every(admitted)
+        ? refreshedPrompt
+        : buildStashedRestartPrompt(refreshedStash.filter(admitted));
+      if (!prompt) return;
       traceIdentity = this.resolvePendingStartTraceIdentity(sessionName, prompt);
     }
 
@@ -5225,6 +5565,7 @@ export class RuntimeSessionDispatcher {
       },
     });
 
+    if (!acceptsRunInput(sessionKeyForWork(sessionName), prompt)) return;
     // Admitted (a suppressed restart records nothing): the notice waits, bound to the cut surface, for the
     // first delivered turn of that surface, whichever runtime delivers it.
     recordRuntimeRestartNotice(this.restartNotices, sessionName, reason, options.cutSource, {
@@ -5491,6 +5832,7 @@ export class RuntimeSessionDispatcher {
     idleEvicted.push(...observerReclaimed);
     const orphanTasks = this.auditOrphanTaskSessions();
     const timedOutStarts = this.failExpiredPendingStarts(now);
+    this.retryContactSuccessors();
     return { idleEvicted, stuckReleased, orphanTasks, timedOutStarts };
   }
 
@@ -5695,7 +6037,15 @@ export class RuntimeSessionDispatcher {
     const lastDebounced = debounce?.messages.at(-1);
     // Never onto a trigger fire that lends its owner's authority, nor onto an observation notice
     // (an observer turn emits no observation events): `!!` text is someone else's.
-    if (!prompt[bootstrapBinding] && debounce && lastDebounced && !promptRunsOnlyItsOwnText(lastDebounced)) {
+    // A bound producer can expire before flush. Keep the note independent
+    // until an eligible turn takes it through the usual held-note path.
+    if (
+      !prompt[bootstrapBinding] &&
+      debounce &&
+      lastDebounced &&
+      lastDebounced._automationChildRunId === undefined &&
+      !promptRunsOnlyItsOwnText(lastDebounced)
+    ) {
       // Ride along with the batch that is already waiting so arrival order
       // holds, without extending its window.
       const joined = appendSkipTurnText(lastDebounced, prompt);
@@ -5726,11 +6076,15 @@ export class RuntimeSessionDispatcher {
         },
       );
     this.restoreWaitingNotes(sessionName);
+    // Ordinary notes keep command provenance for the next trace, without
+    // carrying a source, task, or producer envelope into that turn.
+    const note = prompt[bootstrapBinding]
+      ? prompt
+      : prompt.commands?.length
+        ? { prompt: prompt.prompt, commands: prompt.commands }
+        : prompt.prompt;
     const owner = prompt[recoveryTarget] ?? sessionEntry ?? getSession(sessionName) ?? undefined;
-    const held = [
-      ...(this.heldSkipTurnMessages.get(sessionName, owner) ?? []),
-      prompt[bootstrapBinding] ? prompt : prompt.prompt,
-    ];
+    const held = [...(this.heldSkipTurnMessages.get(sessionName, owner) ?? []), note];
     this.heldSkipTurnMessages.set(sessionName, held, owner);
     const receipt = prompt[bootstrapBinding]?.dependency;
     if (receipt && prompt[heldNoteId]) holdBootstrapNote(receipt, prompt[heldNoteId]);
@@ -5771,10 +6125,10 @@ export class RuntimeSessionDispatcher {
     if (!held) {
       return prompt;
     }
-    const independent: string[] = [];
+    const independent: (string | RuntimeLaunchPrompt)[] = [];
     const text: string[] = [];
     for (const note of held) {
-      if (typeof note === "string" && prompt[retainedSupplement]) {
+      if ((typeof note === "string" || !note[bootstrapBinding]) && prompt[retainedSupplement]) {
         independent.push(note);
         continue;
       }
@@ -5790,14 +6144,24 @@ export class RuntimeSessionDispatcher {
     }
     this.heldSkipTurnMessages.set(sessionName, independent, target);
     if (!text.length) return prompt;
-    const notes = consumed.flatMap(({ note }) => (typeof note === "string" ? [] : [note]));
+    const notes = consumed.flatMap(({ note }) => (typeof note !== "string" && note[bootstrapBinding] ? [note] : []));
+    const commands = consumed.flatMap(({ note }) =>
+      typeof note !== "string" && !note[bootstrapBinding] ? (note.commands ?? []) : [],
+    );
     const carrier = resolveRuntimePromptText(prompt);
     const combined = { ...prompt, _runtimePrompt: combineSessionSurfacePromptContents([...text, carrier]) };
+    // The held commands already belong to their own history rows.
+    if (commands.length) combined[heldCommands] = commands;
     if (notes.length) {
       const key = getSessionByName(sessionName)?.sessionKey ?? sessionName;
       combined[boundNotes] = {
         notes,
-        parts: [...consumed.map(({ note }) => (typeof note === "string" ? note : null)), carrier],
+        parts: [
+          ...consumed.map(({ note }) =>
+            typeof note === "string" ? note : note[bootstrapBinding] ? null : note.prompt,
+          ),
+          carrier,
+        ],
         refresh: (message) => this.refreshBoundNotes(sessionName, key, message),
       };
     }
@@ -6740,6 +7104,7 @@ function getDebounceCompatibilityKey(prompt: RuntimeLaunchPrompt): string {
 
   return JSON.stringify({
     agentId: prompt._agentId ?? "",
+    runId: prompt._automationChildRunId,
     taskBarrierTaskId,
     deliveryClass,
     source: prompt.source ? getMessageTargetKey(prompt.source) : "",
@@ -7072,8 +7437,11 @@ function cloneRuntimeUserMessage(message: RuntimeUserMessage): RuntimeUserMessag
   const cloned = JSON.parse(JSON.stringify(carrier)) as RuntimeUserMessage;
   if (foldedFrom) cloned.foldedFrom = foldedFrom.map(cloneRuntimeUserMessage);
   // JSON isolates mutable transport data but omits host-only callbacks and symbols.
+  if (message[restartContact]) cloned[restartContact] = message[restartContact];
   if (message.refreshBoundNotes) cloned.refreshBoundNotes = message.refreshBoundNotes;
   if (cloned.launchPrompt && message.launchPrompt) {
+    const inherited = message.launchPrompt[inheritedContact];
+    if (inherited) cloned.launchPrompt[inheritedContact] = { ...inherited };
     if (cloned.pauseReceipt && cloned.queueOwner && cloned.pendingId) {
       cloned.launchPrompt[releasedInput] = {
         receipt: cloned.pauseReceipt,

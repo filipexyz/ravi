@@ -21,6 +21,8 @@ export function startRotatingConsole(input: {
   refreshToken: string;
   installationId: string;
   delayMs?: number;
+  /** Rotates the token as usual, then answers 200 with a body that is not credentials (26/12: an unreadable answer). */
+  unreadableAnswer?: boolean;
 }): RotatingConsole {
   let current = input.refreshToken;
   let previous: string | null = null;
@@ -43,6 +45,9 @@ export function startRotatingConsole(input: {
         generation += 1;
         current = `refresh-${generation}`;
         inGrace = true;
+        if (input.unreadableAnswer) {
+          return new Response("<html>upstream</html>", { status: 200, headers: { "content-type": "text/html" } });
+        }
         return Response.json({
           credentials: {
             accessToken: `access-${generation}`,

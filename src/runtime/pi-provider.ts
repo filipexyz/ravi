@@ -48,6 +48,7 @@ import {
   isPiPermissionHooksReadyEvent,
   materializePiPermissionExtensionFile,
   formatPiDynamicToolUiResponse,
+  piDynamicToolLogEntry,
   isPiDynamicToolUiTitle,
   parsePiDynamicToolUiRequest,
   PI_PERMISSION_BRIDGE_UNAVAILABLE_MESSAGE,
@@ -2279,10 +2280,8 @@ async function* answerPiExtensionUiRequest(
         reason: error instanceof Error ? error.message : "Ravi host tool execution failed.",
       };
     }
-    log.info("Answered Pi dynamic tool request", {
-      toolName: dynamicRequest.toolName,
-      success: result.success,
-    });
+    const outcome = piDynamicToolLogEntry(dynamicRequest.toolName, result);
+    log[outcome.level](outcome.message, outcome.data);
     await transport.writeMessage(formatPiDynamicToolUiResponse(dynamicRequest, result));
     return;
   }

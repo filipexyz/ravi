@@ -1,7 +1,7 @@
 /**
  * Credentials and login of registered MCP servers (spec mcp, Credentials And
  * Login), against a fake authorization server and an OAuth-protected MCP
- * server built with `@modelcontextprotocol/server` 2.4.0 (after SDK probe d1).
+ * server built with `@modelcontextprotocol/server` 2.6.0 (after SDK probe d1).
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, readdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";

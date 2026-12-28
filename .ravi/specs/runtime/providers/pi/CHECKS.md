@@ -92,6 +92,7 @@
 - Active-turn burst: send multiple messages while Pi is responding; trace should show repeated `dispatch.native_steer`, and Pi should process them through native steering rather than one Ravi-concatenated prompt.
 - Tool-using prompt emits tool start/end and then completes.
 - A task observer on Pi calls `tasks_show`; the daemon log shows "Answered Pi dynamic tool request" and no "bridge did not answer".
+- A Pi host tool that fails (for example `sessions_inform` to a missing session) shows the cause to the model, with "may have run" and "temporary failure" kept for a command failure, and the daemon log has a "Pi dynamic tool request failed" line with the same reason on one line (`pi-tool-permissions.test.ts`, "failed host tool calls reach the model with their cause").
 - Interrupt during text streaming ends as interrupted, not failed.
 - Model switch changes subsequent execution metadata.
 - Restart/resume uses Pi session state only when cwd matches.

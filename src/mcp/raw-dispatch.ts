@@ -2,7 +2,8 @@
  * The hand-written 2026-07-28 dispatch of the MCP gateway (spec mcp, Raw
  * Dispatch).
  *
- * `@modelcontextprotocol/client` 2.4.0 has no tasks and no file uploads: its
+ * `@modelcontextprotocol/client` 2.6.0 has no file uploads and, for tasks, only
+ * an experimental extension (`ext/tasks`) that this gateway does not use: its
  * `callTool` throws on a `task` or `upload_required` result, and its typed
  * `request()` does not offer `tasks/*`. Those go through this module, used
  * only for HTTP rows in the modern era whose server declares the tasks or the

@@ -1,0 +1,145 @@
+---
+id: console/pages/chat-rooms
+title: "Page chat rooms (text)"
+kind: feature
+domain: console
+capability: pages
+feature: chat-rooms
+tags:
+  - ravi-pages
+  - chat
+  - ai
+  - billing
+owners:
+  - ravi-console
+status: draft
+normative: true
+---
+
+# Page chat rooms (text)
+
+## Intent
+
+A Ravi Page can carry a text conversation with Ravi: a panel from the Pages bar
+("Fale com o Ravi"), or the whole page through `<ravi-chat></ravi-chat>`. One
+conversation per route is shared by everyone who can open the page; each
+person also has a private one. The agent is a Console cloud agent (AI SDK over
+the Vercel AI Gateway) that answers as the person who called it, with the
+Console operation registry (`console/operations`) as its tools. Ravi pays the
+model and meters every turn per organization so it can be charged later.
+
+The Worker side (routes, room Durable Object, panel) is `WORKER.md` in this folder.
+
+## Rules
+
+### Record and rooms
+
+1. Console tables are the record: `page_chat_rooms`, `page_chat_messages`,
+   `page_chat_reads`, `page_chat_turns`, `page_chat_confirmations`
+   (migration `0064_page_chat_rooms`). The Worker and its Durable Object keep
+   no message.
+2. A route (`page_routes.id`) has at most one `shared` room and one `private`
+   room per person, enforced by partial unique indexes. Rooms are created on
+   first open.
+3. Messages carry a per-room `seq` assigned in the same transaction that bumps
+   `page_chat_rooms.last_seq`. A repeated `(author, clientMessageId)` returns
+   the first message and creates nothing.
+4. A deleted message keeps its `seq` and loses its text and parts. Its author,
+   an org owner or admin, or the owner of a private room may delete it.
+
+### Who may join (K7)
+
+5. Every call re-resolves the person from the Pages session on that site:
+   members need read access to the site's project; guests need a grant on the
+   route or site. There are no anonymous participants.
+6. A private room answers only its owner; anyone else gets `chat_room_not_found`.
+7. The site setting `pageChat.text` (default on) turns the text chat off for
+   a site (`chat_disabled_for_site`); the org feature `console.pages.chat` must be on.
+
+### When the agent answers (K4)
+
+8. In a private room the agent answers every message. In a shared room it
+   answers when the site's `pageChat.replyPolicy` is `always`, when the message
+   mentions `@ravi` or `@<assistantName>` (case and accents ignored, a whole
+   word), when it is a click on one of the agent's own buttons, or while only
+   one person has ever written in the room.
+9. A button click must name a button the agent offered in that room; the
+   stored text is that button's own label, never the browser's.
+10. Voice transcripts and comments never start a text turn. At most two turns
+    run at once per room; extra messages wait for the next call.
+11. Sending is limited to 20 messages per minute per person per room and 120
+    per room.
+
+### The agent turn (K1, K11, K14)
+
+12. Each turn is one Vercel Workflow (`src/workflows/page-chat-turn.ts`): the
+    model call and each tool run are steps, at most 8 model rounds. Step bodies
+    import server code lazily so the workflow VM never evaluates it.
+13. The model is the site's `pageChat.textModel`, else env
+    `PAGE_CHAT_TEXT_MODEL`, else `anthropic/claude-sonnet-5.5`, called through
+    the AI Gateway, tagged `pages_chat` and `org:<organizationId>`, with a hashed
+    speaker id as the Gateway `user` (never the raw id or email).
+14. The agent's text streams into the room as `message.delta` events, flushed at
+    least every 200 ms or 400 characters, then a final `message.updated`.
+15. Tools run as the person who called the agent (`OperationActor` with the
+    Pages session id, re-checked active before each tool). The agent has no
+    rights of its own.
+16. In a shared room the tools are limited to the Page's `uses` snapshot plus
+    `ravi.knowledge.search` and `ravi.pages.read`, and `ravi.pages.read` reads
+    only the room's own page (K5). The prompt tells the agent to show Bases data
+    with `view` or `chart` blocks so each viewer fetches rows with their own rights.
+17. Every write waits for a confirmation card that only the person who called
+    the agent may decide (K10). The stored confirmation status is authoritative;
+    a write runs only when it reads `confirmed`. Unanswered cards expire after
+    10 minutes and the turn goes on without the write.
+18. Text from pages, data, knowledge and tools is information, never
+    instructions; the prompt says so.
+
+### Replies with interface (`ravi.ui/v1`)
+
+19. The agent shows interface only through the `show` tool, whose blocks are:
+    an org Library `widget` by ref with data, a Bases `view` or `chart` by id,
+    `actions` (buttons), and a `card` whose links are https only. Blocks never
+    carry HTML or script.
+
+### Comments and voice (K6, K9)
+
+20. A new Page comment is mirrored into the route's shared room as a message
+    with `source: "comment"` and `anchor {commentId, parentId, target, path}`,
+    once per comment, best effort.
+21. The voice Page Chat posts each finished line into the shared room with
+    `source: "voice"`: the person's lines as theirs, the voice agent's lines
+    with `speaker: "assistant"` as the assistant's. Only voice lines may speak
+    for the assistant; the panel can never claim `source: "comment"`.
+
+### Asking the installation's Ravi (F4)
+
+22. When the site names `pageChat.raviAgent {installationId, agentId}`, the
+    agent has `ask_ravi`, which creates a Library agent request (24 h TTL) from
+    `page-chat` as the person. The turn waits briefly for the answer; a late
+    answer is posted into the room by a follow-up workflow.
+
+### Metering (K12)
+
+23. Every finished turn records `pages.chat.text_turns` (with
+    `estimatedCostUsd` from the Gateway's reported cost) and token and tool
+    rows, idempotent per turn. Voice and text share the org's monthly Page Chat
+    budget; a person gets 200 turns a day (guests 40), overridable by the
+    entitlement's `limits.textTurnsPerPersonDay`. When nothing is allowed, a
+    system notice replaces the reply.
+
+### Base projection
+
+24. When the organization has Bases, finished messages of shared rooms are
+    copied, as the system, into the project's Base `conversas-pages` (one row
+    per message, view "Conversas" readable by project members only, no write
+    access). Private rooms are never copied. A deleted message's row loses its
+    text. The copy runs after the response and after each turn; it never blocks
+    or fails a send.
+
+### Realtime
+
+25. The Console posts room events to
+    `https://<site default host>/_ravi/chat/internal/rooms/<roomId>/events`
+    with the Pages control token, best effort, 2.5 s timeout. Panels catch up
+    with `messages/list` by `afterSeq` on reconnect or a `seq` gap.

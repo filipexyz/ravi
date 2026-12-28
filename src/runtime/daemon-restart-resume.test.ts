@@ -782,6 +782,7 @@ describe("daemon restart verify-and-continue for turns interrupted mid-action", 
     );
 
     expect(published[0]?.payload.prompt).toContain("tenta retomar sozinho");
+    expect(published[0]?.payload.prompt).toContain("em até ~5 min");
     // A turn without recorded authority is not resumed: the notice must not promise it.
     expect(published[0]?.payload.prompt).toContain("não é retomado e recebe só um aviso");
     expect(published[0]?.payload.prompt).not.toContain("Não mande retomar essas de novo");

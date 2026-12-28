@@ -1,0 +1,51 @@
+{
+  "id": "mcp",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "MCP bridges and MCP OAuth.",
+  "provides": {
+    "mcp/bridges": {
+      "version": "1.0.0"
+    },
+    "mcp/agent-bridges": {
+      "version": "1.0.0",
+      "contributionPoint": true
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1"
+  },
+  "features": [],
+  "tables": {
+    "prefix": [
+      "mcp_"
+    ]
+  },
+  "fkTargets": [
+    "core"
+  ],
+  "jobs": [
+    {
+      "id": "worker-usage-rollup",
+      "worker": "wrangler.mcp.toml",
+      "schedule": "0 3 * * *"
+    }
+  ],
+  "connectors": [],
+  "sources": [
+    "src/server/mcp/**",
+    "workers/mcp/**",
+    "src/features/mcp/**"
+  ],
+  "events": {
+    "emits": [],
+    "consumes": {
+      "project.moved": "src/server/mcp/module.ts#moveProjectMcpRows"
+    }
+  },
+  "contributes": {
+    "core/org-settings-panels": [
+      "src/features/mcp/skills-setting-panel.tsx#OrgSettingsMcpSkillsPanel"
+    ]
+  }
+}

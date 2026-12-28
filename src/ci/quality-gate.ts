@@ -288,7 +288,7 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/mcp/authorize.test.ts",
     "src/mcp/secrets.test.ts",
     "src/mcp/import.test.ts",
-    // Gateway core: connections, era verdicts, catalog, result caps, trace (fixtures on SDK 2.4.0).
+    // Gateway core: connections, era verdicts, catalog, result caps, trace (fixtures on SDK 2.6.0).
     "src/mcp/gateway.test.ts",
     // Login, logout, stored OAuth/bearer credentials and the locked refresh (fake authorization server).
     "src/mcp/oauth-provider.test.ts",
@@ -446,6 +446,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Context keys stored only as hashes: issuance, lookup, hash-as-key refusal, migration.
     "src/runtime/context-key-hash.test.ts",
     "src/runtime/crash-recovery-store.test.ts",
+    // Crash recovery coordinator: default lease length, heartbeat renewal and fail-closed expiry.
+    "src/runtime/crash-recovery.test.ts",
     "src/runtime/observation-plane.test.ts",
     "src/runtime/runtime-request-context.test.ts",
     // Golden of the authority a direct human turn is issued, byte for byte.

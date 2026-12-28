@@ -328,23 +328,34 @@ describe("RuntimeCrashRecoveryCoordinator", () => {
     expect(ownershipNotifications).toHaveLength(1);
   });
 
-  it("holds the default boot lease through a 90s event-loop stall", () => {
+  it("holds the default boot lease through a 240s event-loop stall", () => {
     const { coordinator, store, setNow } = createHarness({ leaseMs: DEFAULT_CRASH_RECOVERY_LEASE_MS });
 
-    expect(DEFAULT_CRASH_RECOVERY_LEASE_MS).toBe(120_000);
+    expect(DEFAULT_CRASH_RECOVERY_LEASE_MS).toBe(300_000);
 
     coordinator.start();
-    // 2026-10-20: a contended write stalled the loop ~93s on production. The
-    // heartbeat still owned the row, but the 30s lease had already elapsed.
-    setNow(91_000);
+    // 2026-12-26: at load 150-600 back-to-back synchronous queries kept the
+    // loop busy for 106 s or more and the 120s lease expired three times.
+    setNow(241_000);
 
     expect(() => coordinator.heartbeatNow()).not.toThrow();
 
     expect(coordinator.acceptingDeliveries).toBe(true);
     expect(inputOf<"heartbeatBootEpoch">(store.calls[1]!)).toMatchObject({
-      heartbeatAt: 91_000,
-      leaseExpiresAt: 91_000 + DEFAULT_CRASH_RECOVERY_LEASE_MS,
+      heartbeatAt: 241_000,
+      leaseExpiresAt: 241_000 + DEFAULT_CRASH_RECOVERY_LEASE_MS,
     });
+  });
+
+  it("still fails closed when the default boot lease has elapsed", () => {
+    const { coordinator, store, setNow } = createHarness({ leaseMs: DEFAULT_CRASH_RECOVERY_LEASE_MS });
+
+    const boot = coordinator.start();
+    setNow(boot.startedAt + DEFAULT_CRASH_RECOVERY_LEASE_MS);
+
+    expect(() => coordinator.heartbeatNow()).toThrow("Crash recovery boot lease expired before heartbeat");
+    expect(coordinator.acceptingDeliveries).toBe(false);
+    expect(store.calls.filter((call) => call.operation === "heartbeatBoot")).toHaveLength(0);
   });
 
   it("creates one active boot, unrefs its timer, and renews boot before active attempts", () => {

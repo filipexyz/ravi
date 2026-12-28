@@ -238,6 +238,26 @@ the server returns an auth-expired response.
 If refresh fails with revoked, reused, or invalid credentials, the CLI MUST
 delete local credentials and require `ravi login`.
 
+A renewal the Console answers with a success status whose body holds no readable
+credentials (an empty body, a body that is not JSON, JSON without both tokens, or a
+body that breaks while it is read, other than this process's own deadline or cancel)
+is NOT a refusal: the Console rotates the refresh token when it accepts a renewal, so
+it may already have renewed the login. It is a renewal that did not finish
+(`RenewalAnswerUnreadableError`, a `ConsoleRequestInterruptedError` with
+`CONSOLE_REQUEST_TIMEOUT`, `purpose: "login_refresh"`, `mayHaveRun: false` and not
+transient, the same pair as every wait for a new login: the command that needed the
+login did not run, and the doubt about the rotation lives in the marked token): the CLI
+MUST keep the saved login, MUST NOT send that refresh token again (limit, shared with
+the interrupted renewal: the mark is written to disk after the answer; if that write
+fails, only this process holds it and another process could send the token), MUST record the
+lost-login notice for the owner, and queued work keeps its attempt as for any wait for
+a new login. Its words carry only the HTTP status, a content type that passes the
+MIME `type/subtype` token grammar (anything else is named "an unexpected content type")
+and the body size, never the body, and the CLI contract points to approving a new login. Covered by
+the `keeps the saved login when the renewal answers a success status with ...` cases in
+`src/cloud-auth/client.test.ts`, the rotating test Console case in
+`src/cloud-auth/refresh-race.test.ts` and `src/cli/console-refusal.test.ts`.
+
 ### One Refresh Per Machine
 
 The Console rotates the refresh token on every use and revokes the whole CLI
@@ -276,7 +296,7 @@ machine (`refreshCredentialsForStore`, `src/cloud-auth/client.ts`):
 
 When a refusal loses the login, or a renewal does not finish and is not sent again
 (the local interruption `CONSOLE_REQUEST_TIMEOUT` or `CONSOLE_REQUEST_CANCELLED`, see
-the cloud error codes below), the CLI MUST record it in
+the cloud error codes below, or a renewal answer that could not be read), the CLI MUST record it in
 `<state>/cloud-auth/login-lost.json` (code, time, user id, user email,
 organization; no token). No record is made while another account is the saved
 login: nothing was lost for the owner, and the link would make the old account
