@@ -331,6 +331,8 @@ ensure_node() {
   major="$(node_major)"
   if [ -n "$major" ] && [ "$major" -ge 18 ]; then return 0; fi
   command -v apt-get >/dev/null 2>&1 || { echo "Node.js 18 or newer is required by PM2, and there is no apt-get to install it" >&2; return 1; }
+  # The package lists may be empty or stale: ensure_packages runs apt-get update only when it installs something.
+  DEBIAN_FRONTEND=noninteractive apt-get update -qq || return 1
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs || return 1
   major="$(node_major)"
   if [ -z "$major" ] || [ "$major" -lt 18 ]; then
