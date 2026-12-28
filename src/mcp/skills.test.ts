@@ -3,7 +3,7 @@
  *
  * Commands run where the daemon runs them: over a real host CLI gateway
  * socket to `McpSkillsCommands`, which uses the daemon's MCP gateway against
- * a skills fixture server (SDK 2.4.0 skills extension). The Library side (the
+ * a skills fixture server (SDK 2.6.0 skills extension). The Library side (the
  * generated plugin, the per-turn gate, the allowlist and a Console sync) is
  * checked against the same state.
  */

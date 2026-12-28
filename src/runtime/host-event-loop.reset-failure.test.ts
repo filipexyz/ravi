@@ -327,7 +327,8 @@ async function fixture(
       resetRefusalHook = hook;
     },
     expireLease: () => {
-      clockOffset = 240_000;
+      // Past the default 300s crash recovery lease (DEFAULT_CRASH_RECOVERY_LEASE_MS).
+      clockOffset = 600_000;
     },
     onRuntimeSink: (hook: NonNullable<typeof runtimeSink>) => {
       runtimeSink = hook;

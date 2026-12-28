@@ -60,9 +60,10 @@ confirmation bound to the operator; automations and unknown speakers decline.
 
 ## Hand-written raw dispatch
 
-SDK 2.4.0 has no tasks or files runtime and its client rejects `task` and
-`upload_required` results even with a passthrough schema. The pre-1.0 tasks
-extension package needs a newer zod and still needs a raw dispatch. A small
+SDK 2.6.0 has no files runtime and only an experimental tasks client extension
+(`ext/tasks`), and its client `callTool` still rejects `task` and
+`upload_required` results even with a passthrough schema. A raw dispatch is
+still needed for both. A small
 hand-written dispatch, used only for servers that declare those extensions,
 is less code to trust.
 

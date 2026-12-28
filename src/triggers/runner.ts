@@ -790,6 +790,7 @@ export class TriggerRunner {
     // `isolated` trigger a person owns has one; nothing else enters it.
     let ownSessionKey: string | null = null;
     // Set for a `--thread` fire: the session its run reports to, and its visible surface if any.
+    let threadRunId: string | undefined;
     let threadParentName: string | null = null;
     let threadSurface: { adapter: ChildRunSurfaceAdapter; runId: string; parent: SessionEntry } | null = null;
 
@@ -869,6 +870,7 @@ export class TriggerRunner {
       if (!run) return;
       sessionName = run.sessionName;
       threadParentName = run.parentName;
+      threadRunId = run.runId;
       threadSurface = run.surfaced ?? null;
     } else {
       const targetName = opts.test
@@ -978,6 +980,7 @@ export class TriggerRunner {
     if (threadSurface) {
       // Published by the surface once it binds the run's session; never here, never with a source.
       setChildRunLaunch(threadSurface.runId, {
+        _automationChildRunId: threadSurface.runId,
         prompt,
         _trigger: true,
         _triggerId: trigger.id,
@@ -1014,6 +1017,7 @@ export class TriggerRunner {
       }
     } else {
       await publishSessionPrompt(sessionName, {
+        ...(threadRunId ? { _automationChildRunId: threadRunId } : {}),
         prompt,
         source,
         _trigger: true,
@@ -1047,6 +1051,7 @@ export class TriggerRunner {
   ): {
     sessionName: string;
     parentName: string;
+    runId: string;
     surfaced?: { adapter: ChildRunSurfaceAdapter; runId: string; parent: SessionEntry };
   } | null {
     const now = Date.now();
@@ -1093,7 +1098,7 @@ export class TriggerRunner {
         surfaceRef: childRunSurfaceRef(runId),
         now,
       });
-      return { sessionName: pending, parentName, surfaced: { adapter, runId, parent } };
+      return { runId, sessionName: pending, parentName, surfaced: { adapter, runId, parent } };
     }
     const childKey = `agent:${agentId}:trigger:${trigger.id}:run:${runId}`;
     const childName = ensureUniqueName(`${slugify(agentId).slice(0, 24)}-run-${runId}`);
@@ -1111,7 +1116,7 @@ export class TriggerRunner {
       childSessionName: childName,
       now,
     });
-    return { sessionName: childName, parentName };
+    return { runId, sessionName: childName, parentName };
   }
 
   /**

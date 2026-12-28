@@ -616,7 +616,7 @@ Code: `src/cli/commands/mcp.ts` (`tools`, `call`), `src/mcp/cli-pair.ts`.
 Code: `src/mcp/gateway.ts` (calls, refresh), `src/mcp/list-cache.ts` (catalog freshness), `src/mcp/connections.ts`
 (clients, transports, era verdicts), `src/mcp/stdio-transport.ts`,
 `src/mcp/catalog.ts`, `src/mcp/trace.ts`; client
-`@modelcontextprotocol/client` 2.4.0, pinned exactly.
+`@modelcontextprotocol/client` 2.6.0, pinned exactly.
 
 - One MCP client per server row, in the daemon, shared by all agents. The
   daemon starts the gateway with its other runners and stops it (closing every

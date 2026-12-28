@@ -88,6 +88,7 @@ import {
   ConsoleRequestInterruptedError,
   isAwaitingLoginError,
   isCloudAuthError,
+  RenewalAnswerUnreadableError,
 } from "../../cloud-auth/errors.js";
 import { readCloudCredentials } from "../../cloud-auth/storage.js";
 import { INBOX_NATS_SUBJECT } from "../../inbox/types.js";
@@ -3068,6 +3069,16 @@ function normalizeChartBody(input: BasesJsonObject): BasesJsonObject {
 export function withImportProgress(error: CloudAuthError, progress: Record<string, unknown>): CloudAuthError {
   // A wait that ended here is this process's own outcome (the contract reads the class, never a field of a response):
   // keep the class, with `mayHaveRun`, `retryable` and the words of the interruption, and add only the progress.
+  // An unreadable renewal answer keeps its own class and words (the Console answered; it did not time out).
+  if (error instanceof RenewalAnswerUnreadableError) {
+    const kept = new RenewalAnswerUnreadableError({
+      status: error.httpStatus,
+      contentType: error.contentType,
+      bodyBytes: error.bodyBytes,
+      cause: error.cause,
+    });
+    return Object.assign(kept, { details: { ...(error.details ?? {}), importProgress: progress } });
+  }
   if (error instanceof ConsoleRequestInterruptedError) {
     const kept = new ConsoleRequestInterruptedError(
       error.code === "CONSOLE_REQUEST_TIMEOUT" ? "timeout" : "cancelled",

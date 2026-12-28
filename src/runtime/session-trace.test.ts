@@ -3537,12 +3537,12 @@ describe("runtime session trace instrumentation", () => {
       });
   }
 
-  function attachSpeakingOutputChat(): RuntimeMessageTarget {
+  function attachSpeakingOutputChat(group = false): RuntimeMessageTarget {
     const outputChat = dbUpsertChat({
       channel: "whatsapp",
       instanceId: "main",
-      platformChatId: "compaction-gate@s.whatsapp.net",
-      chatType: "dm",
+      platformChatId: group ? "100001234567@g.us" : "compaction-gate@s.whatsapp.net",
+      chatType: group ? "group" : "dm",
       title: "compaction-gate",
     });
     attachChatToSession({ sessionKey: SESSION_KEY, chatId: outputChat.id, setOutputTarget: true });
@@ -3901,50 +3901,233 @@ describe("runtime session trace instrumentation", () => {
     }
   });
 
-  it.each(["missing", "silent", "valid", "default"] as const)(
-    "resolves the dispatched cron destination before using a main chat (%s)",
-    async (mode) => {
-      const stream = await import("../omni/session-stream.js");
-      const { dbCreateCronJob, dbGetCronJob } = await import("../cron/cron-db.js");
-      const { getCronRun } = await import("../cron/run-db.js");
-      const { CronRunner } = await import("../cron/runner.js");
-      updateSessionName(SESSION_KEY, SESSION_NAME);
-      const target = attachSpeakingOutputChat();
-      expect(resolveSessionOutputTarget({ sessionKey: SESSION_KEY, fallback: undefined }).target?.canonicalChatId).toBe(
-        target.canonicalChatId,
-      );
-      const job = dbCreateCronJob({
-        name: "destination",
-        schedule: { type: "at", at: Date.now() + 60_000 },
-        message: "check",
-        agentId: AGENT_ID,
-        ownerPrincipal: "operator",
-        sessionTarget: "main",
-        replySession: mode === "default" ? undefined : mode === "valid" ? SESSION_NAME : "vanished-session",
+  function attachThreadOutput(): RuntimeMessageTarget {
+    const threadId = "1234567890.123456";
+    const chat = dbUpsertChat({
+      channel: "slack",
+      instanceId: "main",
+      platformChatId: `C123#${threadId}`,
+      chatType: "group",
+    });
+    attachChatToSession({ sessionKey: SESSION_KEY, chatId: chat.id, setOutputTarget: true });
+    return {
+      channel: "slack",
+      accountId: "main",
+      instanceId: "main",
+      chatId: "C123",
+      canonicalChatId: chat.id,
+      threadId,
+    };
+  }
+
+  it.each([
+    "missing",
+    "silent",
+    "valid",
+    "default",
+    "isolated",
+    "same-output",
+    "reattached",
+    "reselected",
+    "isolated-silent",
+    "isolated-silent-unbound",
+    "group-alias",
+    "bare-id",
+    "expired",
+    "other-account-channel",
+    "slack-thread",
+    "changed-thread",
+    "other-input",
+    "new-generation",
+    "new-agent",
+    "new-subscription",
+    "remapped",
+    "disabled",
+    "changed-account",
+    "changed-channel",
+    "changed-instance",
+    "changed-canonical",
+    "changed-output",
+    "wrong-account",
+    "wrong-thread",
+    "old-run",
+    "detached",
+    "changed-source",
+  ] as const)("resolves the dispatched cron destination before using a main chat (%s)", async (mode) => {
+    const stream = await import("../omni/session-stream.js");
+    const { dbCreateCronJob, dbGetCronJob } = await import("../cron/cron-db.js");
+    const { getCronRun, admittedIsolatedReply, recordCronDelivery, reconcileCronDelivery } = await import(
+      "../cron/run-db.js"
+    );
+    const { CronRunner } = await import("../cron/runner.js");
+    updateSessionName(SESSION_KEY, SESSION_NAME);
+    const isolated = !["missing", "silent", "valid", "default"].includes(mode);
+    const threaded = mode === "slack-thread" || mode === "changed-thread";
+    const silent = mode === "silent" || mode === "isolated-silent" || mode === "isolated-silent-unbound";
+    const delivers = ["valid", "default", "isolated", "same-output", "slack-thread", "group-alias"].includes(mode);
+    const target = threaded ? attachThreadOutput() : attachSpeakingOutputChat(isolated);
+    expect(resolveSessionOutputTarget({ sessionKey: SESSION_KEY, fallback: undefined }).target?.canonicalChatId).toBe(
+      target.canonicalChatId,
+    );
+    const { closeRouterDb, dbListSessionChatSubscriptions, dbUpsertInstance, dbGetSessionOutputAttachment } =
+      await import("../router/router-db.js");
+    const { closeSessionStore, updateSessionThreadId, setSessionEphemeral } = await import("../router/sessions.js");
+    if (isolated) {
+      dbUpsertInstance({ name: "group-account", instanceId: "main", channel: target.channel });
+      if (threaded) updateSessionThreadId(SESSION_KEY, target.threadId!);
+      if (mode === "other-input") {
+        const input = dbUpsertChat({
+          channel: "whatsapp",
+          instanceId: "main",
+          platformChatId: "input@g.us",
+          chatType: "group",
+        });
+        attachChatToSession({ sessionKey: SESSION_KEY, chatId: input.id, setOutputTarget: false });
+      }
+      updateSessionSource(SESSION_KEY, {
+        channel: threaded ? "slack" : "whatsapp-baileys",
+        accountId: "group-account",
+        chatId: mode === "other-input" ? "input@g.us" : mode === "group-alias" ? "group:100001234567" : target.chatId,
       });
-      const runner = new CronRunner();
-      const launch = spyOn(stream, "publishSessionPrompt").mockImplementation(async () => {});
-      const prompt = await (async () => {
+      if (mode === "wrong-thread") updateSessionThreadId(SESSION_KEY, "not-the-parent");
+    }
+    const job = dbCreateCronJob({
+      name: "destination",
+      schedule: { type: "at", at: Date.now() + 60_000 },
+      message: "check",
+      agentId: AGENT_ID,
+      ownerPrincipal: "operator",
+      sessionTarget: isolated ? "isolated" : "main",
+      accountId: mode === "wrong-account" ? "other" : undefined,
+      replySession:
+        mode === "default" ? undefined : isolated ? SESSION_KEY : mode === "valid" ? SESSION_NAME : "vanished-session",
+    });
+    const runner = new CronRunner();
+    const launch = spyOn(stream, "publishSessionPrompt").mockImplementation(async () => {});
+    const prompt = await (async () => {
+      try {
+        await runner.triggerJob(job.id);
+        expect(launch).toHaveBeenCalledTimes(1);
+        if (!isolated) expect(launch.mock.calls[0]![0]).toBe(SESSION_NAME);
+        else expect(launch.mock.calls[0]![0]).not.toBe(SESSION_NAME);
+        return JSON.parse(JSON.stringify(launch.mock.calls[0]![1])) as import("./message-types.js").RuntimeLaunchPrompt;
+      } finally {
+        launch.mockRestore();
+      }
+    })();
+    expect(prompt.deliveryBarrier).toBe("after_response");
+    const sessionKey = isolated ? `agent:${AGENT_ID}:cron:${job.id}` : SESSION_KEY;
+    if (isolated) {
+      // Reopen the persisted admission with no cached source or execution attachment.
+      closeSessionStore();
+      closeRouterDb();
+      expect(dbListSessionChatSubscriptions(sessionKey)).toHaveLength(0);
+      const run = getCronRun(prompt._cronRunId!)!;
+      const pin = admittedIsolatedReply(run.id, job.id, run.session_name);
+      if (mode === "isolated") {
+        expect(admittedIsolatedReply(run.id, "other-job", run.session_name)).toBeUndefined();
+        expect(admittedIsolatedReply(run.id, job.id, "other-worker")).toBeUndefined();
+      }
+      if (["other-input", "wrong-thread", "wrong-account"].includes(mode)) {
+        expect(pin).toBeUndefined();
+      } else {
+        expect(pin?.chatId).toBe(target.canonicalChatId);
+      }
+      const selection = { sessionKey: SESSION_KEY, chatId: target.canonicalChatId!, setOutputTarget: true };
+      if (mode === "same-output" || mode === "reattached") {
+        // Inbound sync reselects the existing output. Make the time difference
+        // deterministic and exercise same-tick row reuse on actual reattachment.
+        const clock = spyOn(Date, "now").mockReturnValue(pin!.outputAt! + (mode === "same-output" ? 500 : 0));
         try {
-          await runner.triggerJob(job.id);
-          expect(launch).toHaveBeenCalledTimes(1);
-          expect(launch.mock.calls[0]![0]).toBe(SESSION_NAME);
-          return launch.mock.calls[0]![1] as unknown as import("./message-types.js").RuntimeLaunchPrompt;
+          if (mode === "reattached") detachChatFromSession(SESSION_KEY, selection.chatId);
+          const result = attachChatToSession(selection);
+          expect(result.subscription.id).toBe(pin!.subscriptionId);
+          if (mode === "same-output") {
+            expect(result.created).toBe(false);
+            expect(result.subscription.outputAttachedAt).toBe(pin!.outputAt);
+          } else {
+            expect(result.subscription.outputAttachedAt).toBeGreaterThan(pin!.outputAt!);
+          }
         } finally {
-          launch.mockRestore();
+          clock.mockRestore();
         }
-      })();
-      expect(prompt.deliveryBarrier).toBe("after_response");
-      const session = makeSession();
+      }
+      if (mode === "expired") setSessionEphemeral(SESSION_KEY, -1000);
+      if (mode === "bare-id") prompt.source!.chatId = "100001234567";
+      if (mode === "new-generation") {
+        // Keep the subscription intact to isolate the session-generation check.
+        getDb().query("UPDATE sessions SET created_at = created_at + 1 WHERE session_key = ?").run(SESSION_KEY);
+      }
+      if (mode === "new-agent") {
+        dbCreateAgent({ id: "replacement", cwd: stateDir! });
+        getOrCreateSession(SESSION_KEY, "replacement", stateDir!);
+      }
+      if (mode === "new-subscription") {
+        getDb().query("UPDATE session_chat_subscriptions SET id = id + 1000 WHERE id = ?").run(pin!.subscriptionId);
+      }
+      if (mode === "remapped" || mode === "disabled" || mode === "other-account-channel") {
+        dbUpsertInstance({
+          name: "group-account",
+          instanceId: mode === "remapped" ? "other" : "main",
+          channel: mode === "other-account-channel" ? "slack" : "whatsapp",
+          enabled: mode !== "disabled",
+        });
+      }
+      if (mode === "changed-source") prompt.source!.chatId = "different@g.us";
+      if (mode === "changed-account") prompt.source!.accountId = "other";
+      if (mode === "changed-channel") prompt.source!.channel = "slack";
+      if (mode === "changed-instance") prompt.source!.instanceId = "other";
+      if (mode === "changed-canonical") prompt.source!.canonicalChatId = "another-chat";
+      if (mode === "changed-thread") prompt.source!.threadId = "different";
+      if (mode === "detached") {
+        detachChatFromSession(SESSION_KEY, target.canonicalChatId!);
+        // Even the same chat now attached to the worker cannot resurrect the binding.
+        attachChatToSession({ sessionKey, chatId: target.canonicalChatId!, setOutputTarget: true });
+      }
+      if (mode === "old-run" || mode === "isolated-silent-unbound") {
+        getDb()
+          .query(
+            "UPDATE cron_runs SET notification_json = json_remove(notification_json, '$.isolatedReply') WHERE id = ?",
+          )
+          .run(prompt._cronRunId!);
+      }
+      if (mode === "changed-output" || mode === "reselected") {
+        const other = dbUpsertChat({
+          channel: "whatsapp",
+          instanceId: "main",
+          platformChatId: "another@g.us",
+          chatType: "group",
+        });
+        attachChatToSession({ sessionKey: SESSION_KEY, chatId: other.id, setOutputTarget: true });
+        if (mode === "reselected") {
+          attachChatToSession(selection);
+          expect(dbGetSessionOutputAttachment(SESSION_KEY)?.id).toBe(pin!.subscriptionId);
+        }
+      }
+    }
+    const publications: unknown[] = [];
+    natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
+      if (topic.endsWith(".response")) publications.push(data);
+    });
+    const dispatched = JSON.stringify(prompt);
+    const missing = !delivers && mode !== "isolated-silent";
+    const playTurn = async (replay = false) => {
+      const prompt = JSON.parse(dispatched) as import("./message-types.js").RuntimeLaunchPrompt;
+      const runId = replay ? "run-2" : "run-1";
+      const session = isolated ? getSession(sessionKey)! : makeSession();
+      const sessionName = session.name!;
+      const streamingSessions = new Map<string, RuntimeHostStreamingSession>();
       const streaming = makeStreamingSession({
         agentMode: "active",
         turnActive: false,
-        lastBoundReplyTarget: target,
+        sessionKey,
+        lastBoundReplyTarget: isolated ? source : target,
         pendingMessages: [createQueuedRuntimeUserMessage(prompt)],
       });
+      streamingSessions.set(sessionName, streaming);
       const { runtimeRequest } = await buildRuntimeStartRequest({
-        runId: "run-1",
-        sessionName: SESSION_NAME,
+        runId,
+        sessionName,
         prompt,
         session,
         agent: makeAgent(),
@@ -3956,7 +4139,7 @@ describe("runtime session trace instrumentation", () => {
         },
         runtimeCapabilities: capabilities,
         sessionCwd: stateDir!,
-        dbSessionKey: SESSION_KEY,
+        dbSessionKey: sessionKey,
         model: MODEL,
         runtimeResolution: {
           options: { model: MODEL },
@@ -3971,55 +4154,93 @@ describe("runtime session trace instrumentation", () => {
         defaultRuntimeProviderId: "claude",
         crashRecovery,
       });
-      const publications: unknown[] = [];
-      natsEmitSpy?.mockImplementation(async (topic: string, data: unknown) => {
-        if (topic.endsWith(".response")) publications.push(data);
-      });
       try {
         expect((await runtimeRequest.prompt.next()).done).toBe(false);
-        const missing = mode === "missing" || mode === "silent";
-        if (missing) {
+        if (missing || replay) {
           expect(streaming.currentSource).toBeUndefined();
           expect(streaming.currentReplyTarget).toBeNull();
         }
         await runTraceLoop(
           streaming,
           makeRuntimeSession([
-            { type: "assistant.message", text: mode === "silent" ? "@@SILENT@@" : "fixture result" },
+            { type: "assistant.message", text: silent ? "@@SILENT@@" : "fixture result" },
             { type: "turn.complete", providerSessionId: "provider-after", usage: { inputTokens: 1, outputTokens: 1 } },
           ]),
           {
+            runId,
+            sessionName,
+            session,
+            streamingSessions,
             safeEmit: async (topic, data) => {
               if (topic.endsWith(".runtime")) await runner.handleRuntimeEvent({ topic, data });
             },
           },
         );
-        expect(publications).toHaveLength(missing ? 0 : 1);
-        const run = getCronRun(prompt._cronRunId!);
-        if (mode === "missing") {
-          expect(run).toMatchObject({
-            turn_status: "ok",
-            status: "error",
-            delivery_status: "dropped",
-            delivery_reason: "missing_target",
-          });
-          expect(dbGetCronJob(job.id)).toMatchObject({ lastStatus: "error", lastDeliveryReason: "missing_target" });
-          expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
-        } else if (mode === "silent") {
-          expect(run).toMatchObject({ turn_status: "ok", status: "ok", delivery_status: null });
-        } else {
-          expect(publications[0]).toMatchObject({
-            target: { canonicalChatId: target.canonicalChatId },
-            _cronDelivery: { runId: prompt._cronRunId, jobId: job.id },
-          });
-        }
       } finally {
         streaming.done = true;
         streaming.onTurnComplete?.();
         await runtimeRequest.prompt.return?.(undefined);
       }
-    },
-  );
+    };
+    await playTurn();
+    const sessionName = getSession(sessionKey)!.name!;
+    expect(publications).toHaveLength(delivers ? 1 : 0);
+    const run = getCronRun(prompt._cronRunId!);
+    if (isolated) expect(dbListSessionChatSubscriptions(sessionKey)).toHaveLength(mode === "detached" ? 1 : 0);
+    if (missing && !silent) {
+      expect(run).toMatchObject({
+        turn_status: "ok",
+        status: "error",
+        delivery_status: "dropped",
+        delivery_reason: "missing_target",
+      });
+      expect(dbGetCronJob(job.id)).toMatchObject({ lastStatus: "error", lastDeliveryReason: "missing_target" });
+      expect(dbGetCronJob(job.id)?.nextRunAt).toBeUndefined();
+    } else if (silent) {
+      expect(run).toMatchObject({ turn_status: "ok", status: "ok", delivery_status: null });
+    } else {
+      expect(publications[0]).toMatchObject({
+        target: {
+          channel: target.channel,
+          canonicalChatId: target.canonicalChatId,
+          chatId: target.chatId,
+          instanceId: "main",
+          ...(threaded ? { threadId: target.threadId } : {}),
+        },
+        _cronDelivery: { runId: prompt._cronRunId, jobId: job.id },
+      });
+      if (mode === "same-output") {
+        const { claimChannelOutboundReceipt, recordChannelOutboundSent } = await import(
+          "../channels/outbound-receipts.js"
+        );
+        const reply = publications[0] as import("./message-types.js").ResponseMessage;
+        const ref = reply._cronDelivery!;
+        expect(run).toMatchObject({ turn_status: "ok", status: "pending", delivery_status: "pending" });
+        expect(JSON.parse(run!.pending_emits!)).toEqual([reply._emitId]);
+        expect(admittedIsolatedReply(ref.runId, job.id, sessionName)).toBeUndefined();
+        const claim = {
+          idempotencyKey: "fixture-key",
+          requestFingerprint: "fixture-hash",
+          owner: "sender",
+          jobId: "outgoing",
+          requestId: "request",
+          sessionName,
+          provider: "fixture",
+        };
+        recordCronDelivery(ref, sessionName, reply._emitId!, { status: "queued" }, [claim.jobId]);
+        claimChannelOutboundReceipt(claim);
+        expect(reconcileCronDelivery(ref.runId, 0)).toBeNull();
+        recordChannelOutboundSent({ ...claim, sentAt: Date.now() });
+        expect(reconcileCronDelivery(ref.runId, 0)).toMatchObject({ status: "ok", delivery_status: "delivered" });
+        expect(recordCronDelivery(ref, sessionName, reply._emitId!, { status: "delivered" })).toBeNull();
+        expect(reconcileCronDelivery(ref.runId, 0)).toBeNull();
+        // Replay the serialized prompt on a fresh worker after the terminal.
+        await playTurn(true);
+        expect(publications).toHaveLength(1);
+        expect(getCronRun(ref.runId)).toMatchObject({ status: "ok", delivery_status: "delivered" });
+      }
+    }
+  });
 
   it("registers the exact cron reply before publication and never waits for deliberate silence", async () => {
     const { dbCreateCronJob } = await import("../cron/cron-db.js");

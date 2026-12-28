@@ -24,6 +24,14 @@ export const TEST_FILE_PATTERN = /[._](?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|mt
 export const DEDICATED_RUNNERS: Readonly<Record<string, readonly string[]>> = {
   "scripts/test-direct-interrupted-retention.ts": ["src/runtime/direct-interrupted-retention.test.ts"],
   "scripts/test-retained-preload.ts": ["src/test/retained-preload-contract.fixture.test.ts"],
+  // The Console tests that resolve paths from the working directory, run from apps/console.
+  "scripts/test-console-cwd.ts": [
+    "apps/console/src/server/console/bug-report-follow.test.ts",
+    "apps/console/src/server/console/operations/handlers.test.ts",
+    "apps/console/src/server/mcp/scopes.test.ts",
+  ],
+  // The Console database suites, run against a disposable Postgres; the script requires the platform-operator suite.
+  "scripts/test-console-db.ts": ["apps/console/src/server/console/operators.db.test.ts"],
 };
 
 export type PackageScripts = Readonly<Record<string, string>>;

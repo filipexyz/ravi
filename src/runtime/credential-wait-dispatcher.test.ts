@@ -65,6 +65,8 @@ import {
 import {
   bootstrapBinding,
   CancelledBootstrapInput,
+  inheritedContact,
+  releasedInput,
   resolveNativeWake,
   type RuntimeLaunchPrompt,
 } from "./message-types.js";
@@ -9394,6 +9396,41 @@ describe("recovery admission under contention", () => {
     } finally {
       await input.return(undefined);
     }
+  });
+
+  it("keeps the inherited run and queue owner on repause and clears both on reassignment", async () => {
+    const { drainReleasedWork, scheduleWorkSuccessors } = await import("./work-pause.js");
+    const db = getDb();
+    const { createdAt } = getSession(SESSION_KEY)!;
+    const owner = { sessionKey: SESSION_KEY, createdAt, agentId: "main", executorId: "main" };
+    const inherited = { key: SESSION_KEY, runId: "run-A", taskId: "task-A" };
+    const atom = createQueuedRuntimeUserMessage({ prompt: "contact", [inheritedContact]: inherited });
+    const pendingId = atom.pendingId!;
+    scheduleWorkSuccessors(SESSION_KEY, [{ ...atom, queueOwner: owner }]);
+    const rows = (): unknown[][] =>
+      db
+        .query(`SELECT receipt,state,inherited_run_id,queue_binding,retained_pending_id,
+      json_extract(payload,'$.savedInheritedContact.pendingId') FROM work_pause_inputs WHERE session_key=?`)
+        .values(SESSION_KEY);
+    const receipt = rows()[0]![0];
+    const waiting = [[receipt, "waiting", inherited.runId, JSON.stringify({ owner, pendingId }), null, pendingId]];
+    expect(rows()).toEqual(waiting);
+    const queued: ReturnType<typeof createQueuedRuntimeUserMessage>[] = [];
+    await drainReleasedWork(async (_name, prompt: RuntimeLaunchPrompt) => {
+      expect(prompt[inheritedContact]).toEqual({ ...inherited, pendingId });
+      expect(prompt[releasedInput]).toMatchObject({ receipt, owner, pendingId });
+      queued.push(createQueuedRuntimeUserMessage(prompt));
+    });
+    expect(queued.map((m) => m.pendingId)).toEqual([pendingId]);
+    scheduleWorkSuccessors(SESSION_KEY, queued);
+    expect(rows()).toEqual(waiting);
+    db.query("UPDATE sessions SET agent_id=? WHERE session_key=?").run("other-agent", SESSION_KEY);
+    const start = mock(async () => {});
+    await drainReleasedWork(start);
+    await drainReleasedWork(start);
+    expect(start).not.toHaveBeenCalled();
+    expect(rows()).toEqual([[receipt, "recorded", null, null, pendingId, null]]);
+    expect(listLocalInboxItems().filter((item) => item.sourceType === "runtime_agent_changed")).toHaveLength(1);
   });
 
   it("REV-B2 claim fences changed owners and never notifies for recovery context", async () => {

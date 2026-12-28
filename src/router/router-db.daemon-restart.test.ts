@@ -243,6 +243,40 @@ describe("daemon restart delivery ledger", () => {
     ]);
   });
 
+  it("upgrades the pause ledger without inferring a run from old payloads or clearing host evidence on reopen", () => {
+    if (!stateDir) throw new Error("missing isolated state dir");
+    const legacy = openStateDatabase(join(stateDir, "ravi.db"));
+    const payload = JSON.stringify({
+      taskBarrierTaskId: "t",
+      _inheritedTaskBarrierTaskId: "t",
+      savedInheritedContact: { runId: "serialized-claim" },
+    });
+    try {
+      prepareThreadFence(legacy);
+      legacy.exec(`CREATE TABLE work_pause_inputs (
+        receipt TEXT PRIMARY KEY, pause_id TEXT, session_key TEXT NOT NULL,
+        session_created_at INTEGER, payload TEXT NOT NULL, admitted INTEGER NOT NULL, state TEXT NOT NULL
+          CHECK(state IN ('waiting','recorded','claimed','accepted'))
+      )`);
+      legacy
+        .query("INSERT INTO work_pause_inputs(receipt,session_key,payload,admitted,state) VALUES(?,?,?,1,'waiting')")
+        .run("old", "agent:main:main", payload);
+    } finally {
+      legacy.close();
+    }
+
+    const read = () =>
+      getDb().query("SELECT receipt,payload,state,inherited_run_id FROM work_pause_inputs ORDER BY receipt").all();
+    const original = { receipt: "old", payload, state: "waiting", inherited_run_id: null };
+    expect(read()).toEqual([original]);
+    getDb()
+      .query(`INSERT INTO work_pause_inputs(receipt,session_key,payload,admitted,state,inherited_run_id)
+      VALUES(?,?,?,1,'waiting',?)`)
+      .run("verified", "agent:main:main", payload, "host-run");
+    closeRouterDb();
+    expect(read()).toEqual([original, { ...original, receipt: "verified", inherited_run_id: "host-run" }]);
+  });
+
   it("migrates a legacy delivery table and reads its rows as resume deliveries", () => {
     if (!stateDir) throw new Error("missing isolated state dir");
     const legacy = openStateDatabase(join(stateDir, "ravi.db"));

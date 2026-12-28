@@ -1,0 +1,348 @@
+{
+  "apps/console/src/app/api/cli/projects/refusal-matrix.db.test.ts": {
+    "cases": 10,
+    "casesWithoutQueries": [
+      "what a caller learns through the CLI routes (real routes, real database) > anonymous callers learn nothing about any of it",
+      "what a caller learns through the CLI routes (real routes, real database) > covers every persona listed in the matrix"
+    ]
+  },
+  "apps/console/src/server/admin/pages-unique-conflict.db.test.ts": {
+    "cases": 3,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/admin/pages.db.test.ts": {
+    "cases": 6,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/admin/projects-unique-conflict.db.test.ts": {
+    "cases": 1,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/admin/projects.db.test.ts": {
+    "cases": 8,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/connectors/approvals.db.test.ts": {
+    "cases": 3,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/connectors/cli-connect.db.test.ts": {
+    "cases": 3,
+    "casesWithoutQueries": [
+      "POST /api/cli/connectors/connect/start rule > a developer starts; the Worker gets the CLI session and installation, no project",
+      "POST /api/cli/connectors/connect/start rule > a role without connectors is refused before the Worker is called"
+    ]
+  },
+  "apps/console/src/server/connectors/connect-grants.db.test.ts": {
+    "cases": 3,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/connectors/consent.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/connectors/installations.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/connectors/member-removal.db.test.ts": {
+    "cases": 3,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/access/access.db.test.ts": {
+    "cases": 6,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/access/requests.db.test.ts": {
+    "cases": 3,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/agent-inbox.db.test.ts": {
+    "cases": 3,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/authority/authority.db.test.ts": {
+    "cases": 9,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/authorization/role-admin.db.test.ts": {
+    "cases": 9,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/authorization/roles-parity.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": [
+      "default roles keep the old grants > the fixture names only actions of the catalog, and the old owner held all of them"
+    ]
+  },
+  "apps/console/src/server/console/bases/compiler.db.test.ts": {
+    "cases": 149,
+    "casesWithoutQueries": [
+      "bases compiler against Postgres > covers every operator of every column kind"
+    ]
+  },
+  "apps/console/src/server/console/bases/live-notices.db.test.ts": {
+    "cases": 9,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/bases/review.db.test.ts": {
+    "cases": 20,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/bases/service.db.test.ts": {
+    "cases": 29,
+    "casesWithoutQueries": [
+      "tamperCursor > bases service (db) > a rewritten tail can leave the decoded bytes as they were: the padding bits of the last character are ignored",
+      "tamperCursor > bases service (db) > changes exactly one decoded byte for every length modulo 3, and keeps the format of the token"
+    ]
+  },
+  "apps/console/src/server/console/bases/widget.db.test.ts": {
+    "cases": 7,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/bases/workflow.db.test.ts": {
+    "cases": 15,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/bug-triage-jobs.db.test.ts": {
+    "cases": 4,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/bug-unique-conflict.db.test.ts": {
+    "cases": 2,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/calendar/calendar.db.test.ts": {
+    "cases": 6,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/github-app.db.test.ts": {
+    "cases": 10,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/knowledge/audience.db.test.ts": {
+    "cases": 11,
+    "casesWithoutQueries": [
+      "knowledge audience and scope (DB) > gates: entitlement off gives KNOWLEDGE_DISABLED (org) and PROJECT_ACCESS_DENIED (project); no DELETE"
+    ]
+  },
+  "apps/console/src/server/console/knowledge/capture.db.test.ts": {
+    "cases": 14,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/knowledge/e2e.db.test.ts": {
+    "cases": 13,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/knowledge/f2.db.test.ts": {
+    "cases": 12,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/knowledge/marks.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/knowledge/retrieval.db.test.ts": {
+    "cases": 1,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/library/agents.db.test.ts": {
+    "cases": 4,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/library/directory.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/library/library.db.test.ts": {
+    "cases": 10,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/library/pins.db.test.ts": {
+    "cases": 3,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/library/proposals.db.test.ts": {
+    "cases": 8,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/library/widget-script.db.test.ts": {
+    "cases": 4,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/library/widgets-themes.db.test.ts": {
+    "cases": 13,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/meetings/sharing.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/operations/agent-product.db.test.ts": {
+    "cases": 3,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/operations/library-skills.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/operators.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": [
+      "the open distribution never mints a platform operator at sign-in > the open composition installs no platform-operators service, so the default (nobody) answers"
+    ]
+  },
+  "apps/console/src/server/console/pages.db.test.ts": {
+    "cases": 2,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/pages/capture-unique-conflict.db.test.ts": {
+    "cases": 1,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/pages/chat-rooms/store.db.test.ts": {
+    "cases": 4,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/pages/chat/usage.db.test.ts": {
+    "cases": 2,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/pages/connectors/host.db.test.ts": {
+    "cases": 14,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/pages/connectors/knowledge-search.db.test.ts": {
+    "cases": 4,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/pages/connectors/salas.db.test.ts": {
+    "cases": 19,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/pages/kit/kit.db.test.ts": {
+    "cases": 8,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/pages/live-revoke.db.test.ts": {
+    "cases": 7,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/pages/publish-scale.db.test.ts": {
+    "cases": 9,
+    "casesWithoutQueries": [
+      "publishing a release on a large site > the batch sizes keep a statement far under the PostgreSQL limit of 65535 bind parameters and above a handful of rows"
+    ]
+  },
+  "apps/console/src/server/console/pages/site-unique-conflict.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/project-create-access.db.test.ts": {
+    "cases": 1,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/project-isolation.db.test.ts": {
+    "cases": 18,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/projects-unique-conflict.db.test.ts": {
+    "cases": 2,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/salas/presence.db.test.ts": {
+    "cases": 76,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/salas/remote/reservations.db.test.ts": {
+    "cases": 6,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/settings-unique-conflict.db.test.ts": {
+    "cases": 2,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/teams.db.test.ts": {
+    "cases": 9,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/vault-inventory.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/console/widgets/library-tools.db.test.ts": {
+    "cases": 11,
+    "casesWithoutQueries": [
+      "library widget and theme tools (db) > themes/check reports diagnostics, contrast and css, from the draft when there are errors",
+      "library widget and theme tools (db) > themes/default answers the built-in theme files",
+      "library widget and theme tools (db) > widgets/check compiles, and reports template and example errors with positions"
+    ]
+  },
+  "apps/console/src/server/console/workspace.db.test.ts": {
+    "cases": 12,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/credentials/intakes.db.test.ts": {
+    "cases": 19,
+    "casesWithoutQueries": [
+      "credential intakes by link > goes only to the installation's own account: a request for another member is refused",
+      "credential intakes by link > refuses a request longer than ten minutes"
+    ]
+  },
+  "apps/console/src/server/db/postgres-errors.db.test.ts": {
+    "cases": 1,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/db/unique-conflict.db.test.ts": {
+    "cases": 4,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/mcp/bridge-classes.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/mcp/confirmations.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/mcp/console-tasks.db.test.ts": {
+    "cases": 9,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/mcp/migration-0074.db.test.ts": {
+    "cases": 13,
+    "casesWithoutQueries": [
+      "migration 0074 > a fresh database and one taken from 0073 end with the same catalog",
+      "migration 0074 > adds write only to active bridges that called a write tool in the last 90 days",
+      "migration 0074 > the backfill names every MCP write of the operations fixture, by tool name and by dotted id, and nothing else"
+    ]
+  },
+  "apps/console/src/server/mcp/module.db.test.ts": {
+    "cases": 1,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/mcp/oauth-cimd.db.test.ts": {
+    "cases": 3,
+    "casesWithoutQueries": []
+  },
+  "apps/console/src/server/mcp/org-settings.db.test.ts": {
+    "cases": 4,
+    "casesWithoutQueries": []
+  },
+  "apps/console/workers/connectors/src/agent-exec.db.test.ts": {
+    "cases": 22,
+    "casesWithoutQueries": []
+  },
+  "apps/console/workers/connectors/src/calendar-sync.db.test.ts": {
+    "cases": 5,
+    "casesWithoutQueries": []
+  },
+  "apps/console/workers/connectors/src/connect-flow.db.test.ts": {
+    "cases": 31,
+    "casesWithoutQueries": []
+  },
+  "apps/console/workers/connectors/src/exec-policy.db.test.ts": {
+    "cases": 22,
+    "casesWithoutQueries": []
+  }
+}

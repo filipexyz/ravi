@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { attachChatToSession, getOrCreateSession } from "../router/sessions.js";
-import { dbUpsertChat, dbUpsertChatMessage } from "../router/router-db.js";
+import { closeRouterDb, dbUpsertChat, dbUpsertChatMessage, getDb } from "../router/router-db.js";
+import { SlackWebApiClient } from "./slack/client.js";
+import { claimCardEdit, dueCardRetries, isCardEditPending } from "./slack/thread-card-store.js";
 import { SlackChatActionDelivery } from "./slack/socket-mode.js";
 import { createSlackThreadLifecycle, getSlackThreadLifecycle } from "./slack/thread-lifecycle-store.js";
 import type { NativeChatActionDelivery, NativeTextDelivery } from "./native/types.js";
@@ -726,6 +728,121 @@ describe("channel outbound consumer", () => {
     afterEach(async () => {
       await cleanupIsolatedRaviState(stateDir);
       stateDir = null;
+    });
+
+    function managedEdit() {
+      const record = createSlackThreadLifecycle({
+        requestId: "slack-thread:inactive",
+        parentSessionKey: "ravi-channels",
+        parentSessionName: "ravi-channels",
+        accountId: "T1",
+        instanceId: "slack-main",
+        platformChatId: "C123",
+        initialPrompt: "Test edit",
+      });
+      const revision = claimCardEdit(record, "first", "running", Date.now());
+      const base = makeActionJob();
+      const action = base.request.content;
+      if (!revision || action.type !== "chat_action" || action.actionId !== "message.edit")
+        throw new Error("bad fixture");
+      const job: ChannelOutboundJob = {
+        ...base,
+        request: {
+          ...base.request,
+          content: { ...action, threadCard: { status: "open" }, threadCardRevision: revision },
+        },
+      };
+      return { job, record };
+    }
+
+    function editOptions(reply: () => Promise<Response>) {
+      const client = new SlackWebApiClient({
+        appToken: "fixture",
+        botToken: "fixture",
+        fetchImpl: Object.assign(reply, { preconnect: () => {} }),
+      });
+      return {
+        deliveries: [],
+        actionDeliveries: [new SlackChatActionDelivery(client)],
+        persistDeliveredChatAction: mock(() => ({ canonicalMessageId: "cm_123" })),
+        emitEvent: mock(async () => {}),
+      };
+    }
+
+    it("records is_inactive before ACK and never reclaims the same card after restart", async () => {
+      const { job, record } = managedEdit();
+      const reply = mock(async () => Response.json({ ok: false, error: "is_inactive" }));
+      const options = editOptions(reply);
+      const failed = { disposition: "ack", status: "failed", retryable: false, phase: "send" };
+      expect(await processChannelOutboundJob(job, options)).toMatchObject(failed);
+      expect(options.persistDeliveredChatAction).not.toHaveBeenCalled();
+      const key = job.request.idempotencyKey;
+      const owner = getChannelOutboundReceipt(key)?.claimOwner;
+      expect(owner).toBeTruthy();
+      closeRouterDb();
+      resetUnrecordedFinalRefusalsForTests();
+      expect(getChannelOutboundFinalFailure(key)?.error).toContain("is_inactive");
+      const later = Date.now() + 3_600_000;
+      expect(dueCardRetries(later)).not.toContain(record.requestId);
+      expect(claimCardEdit(record, "first", "running", later)).toBeNull();
+      expect(await processChannelOutboundJob(job, { ...editOptions(reply), now: () => later })).toMatchObject(failed);
+      expect(getChannelOutboundReceipt(key)?.claimOwner).toBe(owner);
+      expect(reply).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the is_inactive refusal across restart if releasing the claim fails", async () => {
+      const { job } = managedEdit();
+      const reply = mock(async () => Response.json({ ok: false, error: "is_inactive" }));
+      const first = await processChannelOutboundJob(job, {
+        ...editOptions(reply),
+        receiptStore: {
+          ...sqliteChannelOutboundReceiptStore,
+          releaseClaimAsFinal: () => {
+            throw new Error("claim release unavailable");
+          },
+        },
+      });
+      expect(first.disposition).toBe("nak");
+      resetUnrecordedFinalRefusalsForTests();
+      closeRouterDb();
+      expect(await processChannelOutboundJob(job, editOptions(reply))).toMatchObject({
+        disposition: "ack",
+        status: "failed",
+        retryable: false,
+        error: "Slack chat.update failed: is_inactive",
+      });
+      expect(reply).toHaveBeenCalledTimes(1);
+    });
+
+    it("rolls back the is_inactive refusal if stopping the revision fails", async () => {
+      const { job, record } = managedEdit();
+      getDb().exec(`CREATE TEMP TRIGGER fail_stop BEFORE UPDATE OF retry_at ON slack_thread_card_updates
+        WHEN NEW.retry_at IS NULL BEGIN SELECT RAISE(ABORT, 'cannot stop card'); END`);
+      const options = editOptions(async () => Response.json({ ok: false, error: "is_inactive" }));
+      expect(await processChannelOutboundJob(job, options)).toMatchObject({ disposition: "nak", retryable: true });
+      closeRouterDb();
+      expect(getChannelOutboundFinalFailure(job.request.idempotencyKey)).toBeNull();
+      expect(isCardEditPending(record.requestId, "first")).toBe(true);
+    });
+
+    it("retries transient card edits even if the error detail mentions is_inactive", async () => {
+      const { job, record } = managedEdit();
+      const reply = mock(async () => Response.json({ ok: false, error: "internal_error", provided: "is_inactive" }));
+      expect(await processChannelOutboundJob(job, editOptions(reply))).toMatchObject({
+        disposition: "nak",
+        retryable: true,
+        phase: "send",
+      });
+      closeRouterDb();
+      expect(getChannelOutboundFinalFailure(job.request.idempotencyKey)).toBeNull();
+      expect(isCardEditPending(record.requestId, "first")).toBe(true);
+      const retry = editOptions(async () => Response.json({ ok: true, channel: "C123", ts: "1711111111.000100" }));
+      expect(await processChannelOutboundJob(job, { ...retry, now: () => Date.now() + 60_000 })).toMatchObject({
+        disposition: "ack",
+        status: "delivered",
+      });
+      expect(retry.persistDeliveredChatAction).toHaveBeenCalledTimes(1);
+      expect(isCardEditPending(record.requestId, "first")).toBe(false);
     });
 
     it("drain waits for an admitted delivery callback and its durable complete receipt before ACK", async () => {

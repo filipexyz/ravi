@@ -1,6 +1,6 @@
 ---
 title: Install Ravi
-description: Install Ravi from npm, run the setup wizard, choose a model provider and talk to your first agent from the terminal.
+description: Install Ravi from a signed GitHub release, run the setup wizard, choose a model provider and talk to your first agent from the terminal.
 icon: download
 ---
 
@@ -10,10 +10,10 @@ At the end of this page the Ravi daemon runs under PM2, the `main` agent answers
 
 You need a macOS or Linux machine with:
 
-- **Bun 1.0 or newer**, with `~/.bun/bin` on your `PATH`. Install it from [bun.sh](https://bun.sh), then open a new shell. Ravi runs on Bun, and the setup wizard installs global tools with `bun add -g`, which puts them in `~/.bun/bin`.
+- **Bun 1.0 or newer**, with `~/.bun/bin` on your `PATH`. Install it from [bun.sh](https://bun.sh), then open a new shell. Ravi and its installer run on Bun. PM2 and Omni are installed with `bun add -g`, which puts them in `~/.bun/bin`.
 - **Node.js 18 or newer.** Ravi runs its processes under PM2, and PM2 requires Node.js 18 or newer.
 - **A model credential.** For Claude: a Claude Code OAuth token (`sk-ant-oat01-...`, printed by `claude setup-token` in Claude Code) or an Anthropic API key. For Codex: the `codex` CLI on your `PATH`.
-- **PostgreSQL for Omni.** Ravi needs a NATS server with JetStream, and `ravi setup` gets one by installing Omni, which also bridges WhatsApp. Omni keeps its data in PostgreSQL. By default `omni install` uses an embedded server (`pgserve`, installed by autopg); when that is not on your `PATH`, it falls back to `postgresql://postgres:postgres@localhost:5432/omni`. Either install autopg with the command Omni suggests, or have PostgreSQL reachable at that URL:
+- **PostgreSQL for Omni.** Ravi needs a NATS server with JetStream, and `omni install` starts one; Omni also bridges WhatsApp. Omni keeps its data in PostgreSQL. By default `omni install` uses an embedded server (`pgserve`, installed by autopg); when that is not on your `PATH`, it falls back to `postgresql://postgres:postgres@localhost:5432/omni`. Either install autopg with the command Omni suggests, or have PostgreSQL reachable at that URL:
 
   ```bash
   curl -fsSL https://raw.githubusercontent.com/automagik-dev/autopg/main/install.sh -o autopg-install.sh
@@ -26,19 +26,43 @@ You need a macOS or Linux machine with:
 Only using Slack? You can skip Omni and PostgreSQL. See [Run without Omni](#run-without-omni-slack-only) at the end of this page.
 
 <Note>
-These docs follow the `next` release channel (`ravi.bot@next`). The `latest` channel is older and lacks Bases, the one-command `ravi pages ship`, the `explicit-only` permission profile and governed chats.
+These docs follow the `next` release channel. The `latest` channel (the old npm release) is older and lacks Bases, the one-command `ravi pages ship`, the `explicit-only` permission profile and governed chats.
 </Note>
 
 ## Install
 
 <Steps>
   <Step title="Install the CLI">
+    Ravi is no longer published to npm. Each release is a signed GitHub release of [filipexyz/ravi](https://github.com/filipexyz/ravi/releases) with, per platform (`darwin-arm64`, `darwin-x64`, `linux-arm64-gnu`, `linux-x64-gnu`), a package (`.bin.gz` and its `.json`) and a signed catalog, plus three shared files: `ravi-trust-anchor.json` (the public key), `ravi-bootstrap.js` (the installer) and `ravi-stage-from-dir.js` (the importer). Use the newest release that carries the `ravi-next-*` files (marked Pre-release for now), not the one with the "Latest" badge, which is an old release with no files. Its number, without the `v`, is the `<version>` below (for example `3.261222.4`). Run every step as the user that will run Ravi:
+
+    1. Download those files for your platform into a new, empty directory.
+    2. Check the anchor against the copy in the repository. Download [`release/trust-anchor.json`](https://raw.githubusercontent.com/filipexyz/ravi/main/release/trust-anchor.json) from `main` (the raw file) and compare it with the `ravi-trust-anchor.json` you downloaded: `cmp ravi-trust-anchor.json trust-anchor.json`, or compute the fingerprint of each with `jq -r .publicKey <file> | xxd -r -p | sha256sum` (on macOS, `shasum -a 256`) and compare the two values. If they differ, stop. A match proves the release file is the one in the repository, not that the repository account is trustworthy: both come from the same GitHub account. A fingerprint sent by the maintainer through another channel would be the stronger check; there is no such public channel yet.
+    3. Install the anchor in your home, mode 600: `install -m 600 ravi-trust-anchor.json ~/.ravi-release-trust-<platform>.json`.
+    4. Check where the two tools come from before you run them: `gh attestation verify ravi-bootstrap.js --repo filipexyz/ravi --signer-workflow filipexyz/ravi/.github/workflows/release-signed.yml --source-ref refs/heads/main --deny-self-hosted-runners`, and the same for `ravi-stage-from-dir.js`. The attestation alone does not prove the release was approved: it is made before the approval. Also check, as the [release runbook](https://github.com/filipexyz/ravi/blob/main/design/release-ci-operator.md) does (section 10, step 5), that the `sha256sum` of each tool equals the `tool-sha256 <name> <hash>` line in the Prepare log of the run that published the release, and that this run shows the approval (`gh api repos/filipexyz/ravi/actions/runs/<id>/approvals`).
+    5. Import the release and install it:
+
     ```bash
-    bun add -g ravi.bot@next
-    ravi --version
+    bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <directory> --version <version>
+    bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --fresh --execute
+    ~/.ravi/distribution/current/bin/ravi --version
     ```
 
-    If Ravi is already installed, `ravi update --next` moves it to the `next` channel. On a host that already runs Ravi, always update with `ravi update`, never with `bun add -g`: `ravi update` stops and starts the daemon and the channel runner on the new release. On a global install whose daemon wrote a boot record (3.261104.2 on), it also keeps a snapshot of the state and rolls back on its own when the new release does not come up; a source checkout or an older release has neither. `ravi update --rollback` shows how to go back to the release before the last update, with its state; add `--execute` to do it.
+    Without `--execute` the installer only prints its plan. `--fresh` is only for an account that never ran Ravi: it refuses when PM2 lists a `ravi` or `ravi-channels` process or `~/.ravi` holds databases, and without `pm2` on your `PATH` it also requires that `~/.pm2` does not exist and `~/.ravi` holds only `distribution` and `updates`. A fresh install starts no daemon, channel runner or NATS and adds no global command: the active release is `~/.ravi/distribution/current/bin/ravi`, so put `~/.ravi/distribution/current/bin` on your `PATH`. Each release lives in its own folder under `~/.ravi/distribution/releases/`; your state stays in `~/.ravi`.
+
+    To update, see [Update](#update). `ravi update --rollback` shows how to go back to the release before the last update, with its state; add `--execute` to do it. Neither a normal update between two signed releases nor a rollback has been run yet on macOS.
+
+    Already running Ravi from a global Bun install? Do not use `--fresh`. The automatic migration checks, before changing anything, that the host is Linux x64; the old install is the global Bun package (not `npm -g`) at version 3.261213.13; you run it as a regular user, not root; the state is in `~/.ravi`; PM2 runs exactly one `ravi` process from that package; and the `ravi` on your `PATH` is a link to it. Anything else is refused and nothing is changed. If your version differs, the refusal tells you to update the current install with its own `ravi update` to 3.261213.13 first. To migrate, follow steps 1 to 4, import the `next` release, then run `bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --execute`: it stops the old install, copies its databases and starts the new release. Keep the `ravi-bootstrap.js` you checked: it is what takes you back. If the migration stops halfway, `bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --recover` shows what the recovery will do and `--recover --execute` does it; when it asks for approval, run the full line it prints, with the same prefix.
+  </Step>
+  <Step title="Install PM2 and Omni">
+    On an install from a GitHub release, `ravi setup` does not install anything: it stops with "setup requires pre-provisioned PM2 and Omni" when either is missing from your `PATH`. Both are third-party npm packages. Install them first, then let Omni start its NATS server:
+
+    ```bash
+    bun add -g pm2 @automagik/omni
+    omni install
+    export PATH="$HOME/.ravi/distribution/current/bin:$PATH"   # add this line to your shell profile too
+    ```
+
+    `omni install` starts two PM2 processes: `omni-nats` (NATS with JetStream on port 4222) and `omni-api` (port 8882).
   </Step>
   <Step title="Run the setup wizard">
     ```bash
@@ -49,13 +73,13 @@ These docs follow the `next` release channel (`ravi.bot@next`). The `latest` cha
 
     | Step | What it does |
     |---|---|
-    | 1. Omni Infrastructure | Installs PM2 (`bun add -g pm2`) and Omni (`bun add -g @automagik/omni`) if they are missing, then runs `omni install`. Omni starts two PM2 processes: `omni-nats` (NATS with JetStream on port 4222) and `omni-api` (port 8882). |
+    | 1. Omni Infrastructure | Checks that `pm2` and `omni` are on your `PATH` and stops if either is missing. On an install from a GitHub release it installs neither and does not start Omni; the previous step does. |
     | 2. Ambiente | Creates `~/.ravi/.env` and asks for a Claude credential. Type `OAuth token` in full to paste a Claude Code token; any other answer means `API key`. Then it asks for an optional OpenAI key (audio transcription) and a model (`sonnet`, `haiku` or `opus`). |
-    | 3. Daemon | Starts the daemon under PM2 (`ravi daemon start`) and runs `pm2 save`. On a new machine the daemon creates the state database as it starts, and `ravi` commands cannot read it before then, so this step waits (up to 45 seconds) until the daemon has prepared its state. |
+    | 3. Daemon | Starts the daemon of the active release under PM2, if it is not already registered, checks the PM2 registration and runs `pm2 save --force`. On a new machine the daemon creates the state database as it starts, and `ravi` commands cannot read it before then, so this step waits (up to 45 seconds) until the daemon has prepared its state. |
     | 4. Agente | The daemon creates the `main` agent when it first starts, so this step only lists it. |
     | 5. Configurações | Asks your time zone, then WhatsApp DM and group policies. The policy answers are saved as global settings and do not change any instance. You set the real policies per instance on the channel pages. When it has written them, the wizard tells the running daemon so they apply right away; otherwise the daemon picks them up within 30 seconds. |
 
-    The wizard prints "Configuração completa!" even when an Omni or PM2 step ended in a warning, so read any warning lines above it. If the daemon did not prepare its state, the wizard skips steps 4 and 5 and prints "Configuração incompleta" instead: the usual cause is that `nats-server` is not running, because the daemon is ready only after it connects to it. Check that, read `ravi daemon logs` and, once it shows `Daemon ready`, run `ravi setup` again. Its final hint, `ravi agents chat main`, is not a real command. Use the commands in [Talk to your agent](#talk-to-your-agent) instead.
+    The wizard has not been run yet on a clean account installed from a GitHub release. On the old npm install it prints "Configuração completa!" even when an Omni or PM2 step ended in a warning, so read any warning lines above it. If the daemon did not prepare its state, the wizard skips steps 4 and 5 and prints "Configuração incompleta" instead: the usual cause is that `nats-server` is not running, because the daemon is ready only after it connects to it. Check that, read `ravi daemon logs` and, once it shows `Daemon ready`, run `ravi setup` again. Its final hint, `ravi agents chat main`, is not a real command. Use the commands in [Talk to your agent](#talk-to-your-agent) instead.
   </Step>
   <Step title="Create the agent's instructions file">
     ```bash
@@ -169,20 +193,23 @@ Run `pm2 save` again whenever PM2 gets a new process, for example after `ravi ch
 
 ## Update
 
+On an install from a GitHub release, `ravi update` only activates a release that the imported catalog authorizes, so import the new release first, after the same checks as in [Install the CLI](#install), then update:
+
 ```bash
+bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js <directory> --version <version>
 ravi update --next
 ```
 
-This installs the newest `next` build, remembers the channel, and reconciles the managed daemon and channel runner with the updated bundle. Every managed process that was online is restarted; stopped processes are not started. Restart is a required part of `ravi update`: there is no `--no-restart` bypass. Native channel intake is interrupted while the runner restarts.
+The update needs PM2 on your `PATH` and refuses without it. A plain `ravi update` follows the channel of the active release, which is `next`. There is no signed `latest` release yet, and `ravi update --stable` is refused. `--version <version>` installs one exact release the catalog authorizes. The imported catalog is valid for 90 days. Every managed process that was online is restarted; stopped processes are not started. Native channel intake is interrupted while the runner restarts. Afterwards, check `ravi daemon status --json` and `ravi channels status --json`; the installed version alone does not prove what either process is running.
 
-Once you have run it with `--next`, a plain `ravi update` stays on `next`. Before that, a plain `ravi update` installs `latest`. `ravi update --stable` switches to `latest`, and `--version <version>` installs one exact release. After a manual package install, inspect `ravi daemon status --json` and `ravi channels status --json`; the installed version alone does not prove what either process is running.
+This section does not apply to an install that still updates from npm. To move it to the GitHub releases, see the migration paragraph in [Install the CLI](#install).
 
 ## Run without Omni (Slack only)
 
 <Accordion title="Run your own NATS server instead of Omni">
   Ravi only needs a NATS server with JetStream at `NATS_URL` (default `nats://127.0.0.1:4222`). Omni is one way to get it. If you will only use Slack, you can run NATS yourself and skip Omni and PostgreSQL. This is an advanced path.
 
-  `ravi setup` always tries to install Omni, whose `omni-nats` would compete for port 4222, so run these commands in place of the wizard (step 2 above):
+  `ravi setup` needs Omni (on the old npm install it installs it, and its `omni-nats` would compete for port 4222), so skip the "Install PM2 and Omni" step and run these commands in place of the wizard. This path has not been run yet on an install from a GitHub release:
 
   ```bash
   bun add -g pm2
@@ -197,7 +224,7 @@ Once you have run it with `--next`, a plain `ravi update` stays on `next`. Befor
 
   The daemon comes first because it is what creates the state database; `ravi settings set` before it fails with `STATE_SCHEMA_NOT_READY`. On a new machine `ravi daemon start` returns once the daemon has prepared its state, so the next command can use it. If the daemon does not get ready within 45 seconds, the command warns on stderr and still exits `0`. The usual cause is that `nats-server` is not running: check your `nats` process with `pm2 ls`, read `ravi daemon logs`, and wait for `Daemon ready` before `ravi settings set`.
 
-  Then continue with step 3 and [Choose the model provider](#choose-the-model-provider). `-js` turns on JetStream, which Ravi requires.
+  Then continue with "Create the agent's instructions file" and [Choose the model provider](#choose-the-model-provider). `-js` turns on JetStream, which Ravi requires.
 
   The daemon logs `Omni not configured` and `Creating gateway without omni`. Slack does not go through Omni, so you can ignore both. `ravi daemon status` shows `omni-nats` and `omni-api` as `not managed by PM2`; use `pm2 ls` to see your `nats` process.
 

@@ -1,3 +1,4 @@
+import { acceptsRunInput, commitRestartContacts, restartContactConsumed } from "../automation/run-admission.js";
 import { transferBootstrapNotes } from "./start-admission-inbox.js";
 import { markRestartTaskReportDelivered } from "./restart-background-tasks.js";
 import {
@@ -47,11 +48,14 @@ import {
   type RuntimeUserMessage,
 } from "./host-session.js";
 import {
+  restartContact,
+  inheritedContact,
   bootstrapBinding,
   recoveryTarget,
   resolveNativeWake,
   releasedInput,
   boundNotes,
+  heldCommands,
   heldNoteId,
   CancelledBootstrapInput,
   retainedSupplement,
@@ -129,7 +133,9 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
     deliveryBarrierSource: prompt.deliveryBarrierSource,
     taskBarrierTaskId: prompt.taskBarrierTaskId,
     commands: prompt.commands,
+    ...(prompt[heldCommands] ? { heldCommands: prompt[heldCommands] } : {}),
     launchPrompt: cloneRuntimeLaunchPrompt(prompt),
+    ...(prompt[restartContact] ? { [restartContact]: prompt[restartContact] } : {}),
     ...(prompt[boundNotes]
       ? {
           noteParts: prompt[boundNotes].parts,
@@ -156,6 +162,8 @@ export function createQueuedRuntimeUserMessage(prompt: RuntimePromptDeliveryMess
       prompt[releasedInput]?.pendingId ??
       prompt[bootstrapBinding]?.receipt ??
       prompt._workRetry?.pendingId ??
+      prompt[restartContact]?.pendingId ??
+      prompt[inheritedContact]?.pendingId ??
       // The restart handoff ledger keys on this ID, so it must not repeat inside a session.
       randomUUID().replaceAll("-", "").slice(0, 12),
     ...(prompt._workRetry
@@ -540,6 +548,8 @@ function hasPendingRestartReceipt(message: RuntimeUserMessage): boolean {
 }
 
 function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | null {
+  // A folded steering input would lose the restored atom's receipt identity.
+  if (message[restartContact]) return null;
   const prompt = message.launchPrompt;
   const backend = prompt?._channelBackend;
   const source = prompt?.source;
@@ -559,6 +569,7 @@ function channelSteeringCompatibilityKey(message: RuntimeUserMessage): string | 
     prompt._turnOrigin ||
     message.replay === true ||
     message.clientMessageId ||
+    (message.heldCommands?.length ?? 0) > 0 ||
     (message.commands?.length ?? 0) > 0 ||
     (prompt.commands?.length ?? 0) > 0 ||
     context.isEditedMessage === true ||
@@ -663,6 +674,7 @@ function foldQueuedHumanSteering(session: RuntimeHostStreamingSession, first: Ru
       provenance.background &&
       candidate.deliveryBarrier === "after_response" &&
       !candidate.launchPrompt?._channelBackend &&
+      !candidate.heldCommands?.length &&
       !candidate.commands?.length &&
       !candidate.launchPrompt?.commands?.length
     )
@@ -952,6 +964,7 @@ function progressReportEnvelope(message: RuntimeUserMessage): object | null {
     prompt._heartbeat ||
     prompt._sessionFollowup ||
     prompt._mcpCall ||
+    (message.heldCommands?.length ?? 0) > 0 ||
     (message.commands?.length ?? 0) > 0 ||
     (prompt.commands?.length ?? 0) > 0
   )
@@ -1217,7 +1230,11 @@ export interface RuntimeMessageGeneratorOptions {
   onCapacityRetryCancelled?: (input: { deliverableMessages: RuntimeUserMessage[] }) => void | Promise<void>;
   onBootstrapCancelled?: (
     attemptId: string,
-    reason: CancelledBootstrapInput["reason"] | "bound_notes_changed" | "native_wake_invalidated",
+    reason:
+      | CancelledBootstrapInput["reason"]
+      | "bound_notes_changed"
+      | "native_wake_invalidated"
+      | "automation_child_run_closed",
   ) => void | Promise<void>;
   onSteeringFold?: (older: RuntimeUserMessage[]) => void | Promise<void>;
   beforeTurnStart?: (input: { deliverableMessages: RuntimeUserMessage[]; combinedPrompt: string }) => void;
@@ -1727,7 +1744,9 @@ export async function* createRuntimeMessageGenerator({
     return true;
   };
   const keepCurrentInput = (message: RuntimeUserMessage): boolean => {
-    const reason = bootstrapInputRejection(message);
+    const reason = restartContactConsumed(message, session.sessionKey ?? sessionName)
+      ? "restart_input_already_delivered"
+      : bootstrapInputRejection(message);
     if (!reason) return true;
     const binding = message.launchPrompt?.[bootstrapBinding];
     recordRuntimeTraceEvent({
@@ -1816,6 +1835,7 @@ export async function* createRuntimeMessageGenerator({
   while (!session.done) {
     const seen = new Set<string>();
     session.pendingMessages = filterQueue(session.pendingMessages, (message) => {
+      if (!acceptsRunInput(session.sessionKey ?? sessionName, message.launchPrompt)) return false;
       if (!isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message))
         return replacements.has(message);
       const receipt = message.restartReceipt;
@@ -1835,7 +1855,9 @@ export async function* createRuntimeMessageGenerator({
     if (session.pendingMessages.some((m) => m.launchPrompt?.[resolveNativeWake]))
       session.pendingMessages = session.pendingMessages.filter((m) => !lostNotice(m));
     // Prune before priority, task barriers and opening a thread in beforeTurnStart.
-    if (session.pendingMessages.some((message) => message.launchPrompt?.[bootstrapBinding])) {
+    if (
+      session.pendingMessages.some((message) => message[restartContact] || message.launchPrompt?.[bootstrapBinding])
+    ) {
       session.pendingMessages = session.pendingMessages.filter(keepCurrentInput);
     }
     // No turn is in flight here: the same restored input queued twice (an owed turn and a group that folded it) is
@@ -1971,6 +1993,16 @@ export async function* createRuntimeMessageGenerator({
       ? (deliverable[0]?.clientMessageId ?? `ravi:${randomUUID()}`)
       : `ravi:${randomUUID()}`;
     const terminalReplayAllowed = deliverable.every((message) => message.terminalReplayAllowed !== false);
+    const previousClientIds = deliverable.some((message) => message[restartContact])
+      ? deliverable.map((message) => message.clientMessageId)
+      : undefined;
+    const restoreUnhanded = () => {
+      markUnhandedAfterFailure(session, deliverable);
+      // An unyielded provisional ID looks like a completed attempt to a pause during cleanup.
+      if (previousClientIds) {
+        for (const [i, message] of deliverable.entries()) message.clientMessageId = previousClientIds[i];
+      }
+    };
     // The attempt nonce a copy arrived with identifies the attempt it replays, before this handoff gives it a new one.
     const arrivedAs = new Map(deliverable.map((message) => [message, message.restartAttempt]));
     const restartAttempt = randomUUID();
@@ -2065,7 +2097,12 @@ export async function* createRuntimeMessageGenerator({
       if (traceTurnStart) {
         const traceTurn = await traceTurnStart({
           combinedPrompt: promptContent,
-          deliverableMessages: deliverable.map((message) => ({ ...message })),
+          deliverableMessages: deliverable.map((message) => ({
+            ...message,
+            ...(message.heldCommands?.length
+              ? { commands: [...message.heldCommands, ...(message.commands ?? [])] }
+              : {}),
+          })),
         });
         if (traceTurn) {
           session.currentTraceTurnId = traceTurn.turnId;
@@ -2077,7 +2114,7 @@ export async function* createRuntimeMessageGenerator({
         }
       }
     } catch (error) {
-      markUnhandedAfterFailure(session, deliverable);
+      restoreUnhanded();
       endTurn();
       settlePromptTransform(sessionName, promptTransform, "release", "turn preparation failed");
       session.durableTurnPreparationFailed = true;
@@ -2130,14 +2167,24 @@ export async function* createRuntimeMessageGenerator({
         }
       }
       // The transform, durable trace and restored capacity wait all yield. Recheck every atom at handoff.
+      const key = session.sessionKey ?? sessionName;
+      // A pause can put the same receipt on both the atom and its launch prompt.
+      // Classify it before the broader admission check can mask the reason.
+      const staleContacts = new Set(deliverable.filter((message) => restartContactConsumed(message, key)));
+      const expiredInputs = new Set(
+        deliverable.filter((message) => !staleContacts.has(message) && !acceptsRunInput(key, message.launchPrompt)),
+      );
       const held = new Set(
         filterQueue(
           deliverable,
-          (message) => !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message),
+          (message) => {
+            if (staleContacts.has(message) || expiredInputs.has(message)) return true;
+            return !isCurrentTaskDispatch(session.sessionKey, message.launchPrompt) || heldOrSettled(message);
+          },
           promptTransform,
         ),
       );
-      if (session.done || held.size) {
+      if (session.done || held.size > staleContacts.size) {
         // The durable row is the sole owner. A mixed cohort's unblocked atoms still belong to the queue.
         session.pendingMessages = session.pendingMessages.flatMap((message) =>
           held.has(message) ? (replacements.get(message) ?? []) : [message],
@@ -2146,10 +2193,20 @@ export async function* createRuntimeMessageGenerator({
         replacements.clear();
         session.pendingCapacityRetry = undefined;
         session.capacityRetrySnapshotSaved = false;
-        settlePromptTransform(sessionName, promptTransform, "release", "work paused");
+        settlePromptTransform(
+          sessionName,
+          promptTransform,
+          "release",
+          expiredInputs.size ? "automation child run closed" : "work paused",
+        );
         endTurn();
         session.turnActive = false;
         session.onTurnComplete = null;
+        // A close during trace preparation can leave a durable attempt even
+        // though no input reached the provider. Seal only this attempt.
+        if (expiredInputs.size && !session.done && session.currentCrashRecoveryAttemptId && onBootstrapCancelled) {
+          await onBootstrapCancelled(session.currentCrashRecoveryAttemptId, "automation_child_run_closed");
+        }
         if (split && !session.done) {
           if (!session.currentCrashRecoveryAttemptId) {
             session.currentTurnPendingIds = undefined;
@@ -2163,21 +2220,20 @@ export async function* createRuntimeMessageGenerator({
         }
         return;
       }
-      if (restoredRetry) {
-        for (const message of deliverable) {
-          if (message.providerCapacityRetry) {
-            const { startedAt, retries } = message.providerCapacityRetry;
-            message.providerCapacityRetry = { startedAt, retries };
-          }
-          message.replay = false;
-        }
-      }
       // Preparation may have yielded to closure or abandonment. The host must
       // seal the unused attempt before a successor can take its place.
       let cancelled: CancelledBootstrapInput["reason"] | undefined;
-      for (const message of deliverable) {
-        cancelled = bootstrapInputRejection(message);
-        if (cancelled) break;
+      if (staleContacts.size) {
+        // A concurrent handoff invalidates only that restored atom. Rebuild
+        // the turn for any unrelated messages that arrived alongside it.
+        session.pendingMessages = session.pendingMessages.filter((m) => !staleContacts.has(m));
+        session.pendingCapacityRetry = undefined;
+        cancelled = "restart_input_already_delivered";
+      } else {
+        for (const message of deliverable) {
+          cancelled = bootstrapInputRejection(message);
+          if (cancelled) break;
+        }
       }
       // A restored input the provider already took, or another turn holds, never goes out twice. A composed atom
       // gives back only the inputs still owed, in their order; the next pass composes them again. A replay the host
@@ -2200,7 +2256,7 @@ export async function* createRuntimeMessageGenerator({
         const reason = cancelled ?? (lost.length ? "native_wake_invalidated" : "bound_notes_changed");
         // An invalid supplement is terminal. A changed note set leaves the
         // carrier queued for fresh preparation, never yield the stale attempt.
-        if (cancelled && !restartTaken.size) discardRetryCohort();
+        if (cancelled && !staleContacts.size && !restartTaken.size) discardRetryCohort();
         settlePromptTransform(sessionName, promptTransform, "release", reason);
         if (lost.length) endTurn();
         if (session.currentCrashRecoveryAttemptId) {
@@ -2218,22 +2274,6 @@ export async function* createRuntimeMessageGenerator({
       }
       session.pendingCapacityRetry = undefined;
       session.capacityRetrySnapshotSaved = false;
-      // A rollback proves the adapter never saw this turn. Let the existing
-      // preparation-failure path retain the entire cohort for another pull.
-      const claims = deliverable.flatMap((m) =>
-        m.restartReceipt && !m.restartReceipt.committed ? [m.restartReceipt] : [],
-      );
-      if (claims.length) {
-        try {
-          dbClaimRestartHeldInputs(claims);
-        } catch (error) {
-          session.durableTurnPreparationFailed = true;
-          settlePromptTransform(sessionName, promptTransform, "release", "restart claim failed");
-          throw error;
-        }
-        for (const claim of claims) claim.committed = true;
-      }
-      settlePromptTransform(sessionName, promptTransform, "commit");
       // Not consumed here: the adapter can still fail before it sends the prompt. The host consumes it on the
       // provider's first event for this turn (`acknowledgeRuntimeRestartNotice`); a turn that fails to prepare,
       // a capacity wait that gives up, or an adapter that fails before sending leaves it waiting.
@@ -2254,21 +2294,54 @@ export async function* createRuntimeMessageGenerator({
           thinking: session.currentThinking,
         },
       };
-      // Nothing asynchronous may separate this receipt from the first adapter pull.
+      const claims = deliverable.flatMap((m) =>
+        m.restartReceipt && !m.restartReceipt.committed ? [m.restartReceipt] : [],
+      );
+      try {
+        // No yield receipt or in-memory handoff may survive a failed claim.
+        const afterCommit: Array<() => void> = [];
+        const transfer = () => {
+          if (claims.length) dbClaimRestartHeldInputs(claims);
+          for (const message of deliverable) {
+            const binding = message.launchPrompt?.[bootstrapBinding];
+            const confirm = binding?.onRestartYield?.();
+            if (confirm) afterCommit.push(confirm);
+            if (binding?.receipt && session.currentCrashRecoveryAttemptId && session.traceRunId && message.pendingId) {
+              recordLocalInboxSystemEvent(binding.receipt, "bootstrap_yielded", {
+                sessionKey: session.sessionKey,
+                runId: session.traceRunId,
+                pendingId: message.pendingId,
+                attemptId: session.currentCrashRecoveryAttemptId,
+              });
+            }
+            if (message.boundNotes) transferBootstrapNotes(message.boundNotes);
+          }
+        };
+        commitRestartContacts(deliverable, key, () => {
+          if (deliverable.some((message) => message.boundNotes || message.launchPrompt?.[bootstrapBinding]))
+            getDb().transaction(transfer).immediate();
+          else transfer();
+        });
+        for (const confirm of afterCommit) confirm();
+        for (const claim of claims) claim.committed = true;
+        for (const message of deliverable) {
+          delete message.unhandedAfterFailure;
+          for (const part of message.foldedFrom ?? []) delete part.unhandedAfterFailure;
+        }
+      } catch (error) {
+        // Nothing reached the adapter. Keep the durable attempt attached for
+        // terminalization, but let pre-yield recovery carry the whole queue.
+        session.durableTurnPreparationFailed = true;
+        restoreUnhanded();
+        session.turnActive = false;
+        session.currentTurnPendingIds = undefined;
+        session.onTurnComplete = null;
+        settlePromptTransform(sessionName, promptTransform, "release", "restart claim failed");
+        throw error;
+      }
       for (const message of deliverable) {
-        delete message.unhandedAfterFailure;
-        for (const part of message.foldedFrom ?? []) delete part.unhandedAfterFailure;
         const binding = message.launchPrompt?.[bootstrapBinding];
         if (!binding && !message.boundNotes) continue;
-        binding?.onRestartYield?.();
-        if (binding?.receipt && session.currentCrashRecoveryAttemptId && session.traceRunId && message.pendingId) {
-          recordLocalInboxSystemEvent(binding.receipt, "bootstrap_yielded", {
-            sessionKey: session.sessionKey,
-            runId: session.traceRunId,
-            pendingId: message.pendingId,
-            attemptId: session.currentCrashRecoveryAttemptId,
-          });
-        }
         // History can be reconstructed on a later cold start. A bound input
         // belongs there only after its final veto and the required receipt.
         const saveInput = (prompt: RuntimeLaunchPrompt, turnId?: string) => {
@@ -2294,12 +2367,23 @@ export async function* createRuntimeMessageGenerator({
             log.error("Could not record bound input history", { sessionName, error });
           }
         };
-        if (message.boundNotes) transferBootstrapNotes(message.boundNotes);
         for (const [index, note] of message.boundNotes?.entries() ?? []) {
           saveInput(note, message.pendingId ? `${message.pendingId}:note:${note.inboxId ?? index}` : undefined);
         }
         if (binding) saveInput(message.launchPrompt!, message.pendingId);
       }
+      // Only a successful handoff spends the schedule. Recovery may still
+      // pause the unyielded atom under its previous physical client ID.
+      if (restoredRetry) {
+        for (const message of deliverable) {
+          if (message.providerCapacityRetry) {
+            const { startedAt, retries } = message.providerCapacityRetry;
+            message.providerCapacityRetry = { startedAt, retries };
+          }
+          message.replay = false;
+        }
+      }
+      settlePromptTransform(sessionName, promptTransform, "commit");
       // The ledger receipts of the restored atoms of this turn, folded ones included, are written when the
       // provider acknowledges the turn (`acknowledgeRestartHandoffs`), never here: a stop before that must
       // restore them again, and nothing written here can fail the handoff or be left behind by it.

@@ -163,8 +163,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
           [
             "notice-feedback-" + capacity,
             "session-launcher",
-            'await reportAbandonedPlan(modelBrokerPlanClaim, "provider_resolution_failed");',
-            'await (await import("./model-broker-planning.js")).abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");',
+            'await reportAbandonedPlan(modelBrokerPlanClaim, "provider_resolution_failed");\n    }\n    throw error;',
+            'await (await import("./model-broker-planning.js")).abandonClaimedRuntimeModelBrokerPlan(modelBrokerPlanClaim, "provider_resolution_failed");\n    }\n    throw error;',
             "B7 provider restart — feedback rejected " + capacity + " — AR",
             "error: expect(received).toBeInstanceOf",
           ] as const,
@@ -789,8 +789,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       [
         "terminal-credential",
         "session-dispatcher",
-        "this.retainReassignedStash(sessionName);\n    const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);",
-        "const current = this.stashedMessages.get(sessionName)?.filter(isCurrentBootstrapInput);",
+        "this.retainReassignedStash(sessionName);\n    const current = this.stashedMessages.get(sessionName);",
+        "const current = this.stashedMessages.get(sessionName);",
         "REV-N12 rechecks the terminal owner after waiting for credential",
         "toHaveBeenCalled",
       ],
@@ -1127,7 +1127,7 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
         "clear-on-pull",
         "delivery-queue",
         "delete message.unhandedAfterFailure;",
-        "",
+        "{}",
         "SEC-N18 failed group evidence",
         "toBeUndefined",
       ],
@@ -1185,7 +1185,9 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
         " || hasPendingRestartReceipt(message)",
         "",
         "CONC-N1 failed claim keeps the preparing input ahead of a fresh interrupt",
-        'Received: "claim failure: interrupt, kept=1"',
+        // A failed claim clears the active IDs before stashing. Even with the
+        // interrupt guard removed both inputs survive, but the interrupt won.
+        'Received: "claim failure: interrupt, kept=2"',
       ],
       [
         "interrupt-unacknowledged",
@@ -1478,8 +1480,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       [
         "paused-abandonment",
         "session-launcher",
-        "await abandonOrDefer(staleTask",
-        "await abandonRuntimeStartAttempt(runtimeCredentialAttempt, staleTask",
+        "await abandonOrDefer(\n        staleRun",
+        "await abandonRuntimeStartAttempt(runtimeCredentialAttempt, staleRun",
         "COR-N5 reconciles abandonment",
         "toEqual",
       ],
@@ -1526,8 +1528,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       [
         "restart-spent-late",
         "delivery-queue",
-        "|| heldOrSettled(message),",
-        "|| holdPausedAtom(session.sessionKey, message),",
+        "|| heldOrSettled(message);",
+        "|| holdPausedAtom(session.sessionKey, message);",
         "COR-N2 checks restart ownership — handoff",
         "toEqual",
       ],
@@ -1574,8 +1576,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       [
         "paused-wake",
         "work-pause",
-        "if (transferPausedRestartInputs(wake.restartEpoch, key)) return true;",
-        "",
+        "disposition = transferPausedRestartInputs(wake.restartEpoch, key, scope, requiredRun);",
+        'disposition = "transferred";',
         "B11 pause after publication — intake — offset -1 ms",
         "toEqual",
       ],
@@ -2339,8 +2341,8 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
       [
         "cor-n1-paused-record-restart",
         "work-pause",
-        "    const prompt = withoutForeignConfirmation(JSON.parse(row.payload) as RuntimeLaunchPrompt);\n",
-        "    const prompt = JSON.parse(row.payload) as RuntimeLaunchPrompt;\n",
+        "    const prompt = withoutForeignConfirmation(stored);\n",
+        "    const prompt = stored;\n",
         "a paused record keeps its start confirmation only in the process after a restart",
         "toBeTrue",
       ],

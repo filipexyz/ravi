@@ -80,3 +80,4 @@ status: active
 - `.ravi/specs/**` is not excluded from CI via `paths-ignore` for pull_request events.
 - The gate runs without Notion, Devin, or external API secrets.
 - A documentation-only pull request (every changed file is markdown under `docs/`, `design/`, `.ravi/specs/`, an internal plugin's skills or the repository root) runs `docs-tests` and skips `tests`, `swift` and `whatsapp-native-loop`; any other change, a push, a manual run or a failed `changes` runs and requires all of them; `src/ci/quality-gate-shards.test.ts` runs the gate's verdict program over every combination of results and the path rule over allowed and forbidden files.
+- `standalone-e2e` is required exactly when `changes` sets `standalone` to `true` and must be skipped otherwise: a failed, cancelled or skipped run on a change that asked for it fails the gate, and so does a run where it was not asked for (`src/ci/quality-gate-shards.test.ts`).

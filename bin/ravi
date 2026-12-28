@@ -51,7 +51,7 @@ BUILD_ENTRY="$PROJECT_DIR/src/cli/index.ts"
 if [ ! -f "$BUILD_ENTRY" ]; then
   if [ ! -f "$BUNDLE" ]; then
     echo "ravi: no bundle at $BUNDLE and no source tree to rebuild it from." >&2
-    echo "      Reinstall: bun install -g ravi.bot  (or: npm install -g ravi.bot)" >&2
+    echo "      Reinstall Ravi from a signed GitHub release: see docs/start/install" >&2
     exit 1
   fi
   exec "${RAVI_BUN[@]}" "$BUNDLE" "$@"

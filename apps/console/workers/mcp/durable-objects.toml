@@ -1,0 +1,18 @@
+# The Durable Object bindings of the MCP Worker, without any account, route or resource id.
+# A deployment copies these blocks into its own Worker configuration. The entry-module test
+# (src/entry-exports.test.ts) checks this file against the Worker in both directions: the binding
+# names against the DurableObjectNamespace members of src/env.ts, the classes the migrations create
+# against the bound classes, and the Durable Object classes the entry exports against the bound
+# classes; where a full Worker configuration is present, it must carry the same bindings and migrations.
+
+[[durable_objects.bindings]]
+name = "RAVI_MCP_RATE_LIMIT_BRIDGE"
+class_name = "BridgeRateLimitDO"
+
+[[durable_objects.bindings]]
+name = "RAVI_MCP_RATE_LIMIT_CLIENT"
+class_name = "ClientRateLimitDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BridgeRateLimitDO", "ClientRateLimitDO"]

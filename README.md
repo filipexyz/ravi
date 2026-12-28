@@ -58,13 +58,19 @@ Machine identity owned by the organization, with admin approval and a removal th
 
 ## Quick start
 
-You need macOS or Linux with Bun 1.0+ (`~/.bun/bin` on your `PATH`), Node.js 18+ (for PM2) and a Claude credential: a Claude Code OAuth token or an Anthropic API key. `ravi setup` installs PM2 and Omni, which runs the NATS server Ravi needs and keeps its data in PostgreSQL. [Install Ravi](https://docs.ravi.bot/start/install) covers the prerequisites and a Slack-only path without Omni.
+You need macOS or Linux (x64 or arm64) with Bun 1.0+ (`~/.bun/bin` on your `PATH`), Node.js 18+ (for PM2) and a Claude credential: a Claude Code OAuth token or an Anthropic API key. Ravi is no longer published to npm: it ships as signed [GitHub releases](https://github.com/filipexyz/ravi/releases), installed with the release's `ravi-bootstrap.js`. [Install Ravi](https://docs.ravi.bot/start/install) has the download and verification steps, the move from an old npm install, and a Slack-only path without Omni. PM2 and Omni are third-party npm packages: install them before `ravi setup`, which only checks for them. Omni runs the NATS server Ravi needs and keeps its data in PostgreSQL.
 
 ```bash
-bun add -g ravi.bot@next     # on an existing install: ravi update --next
-ravi setup                   # PM2, Omni (NATS), ~/.ravi/.env, starts the daemon
+# in a directory with the release files for your platform, after checking them (see Install Ravi):
+bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js . --version <version>
+bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --fresh --execute
+export PATH="$HOME/.ravi/distribution/current/bin:$PATH"
+bun add -g pm2 @automagik/omni && omni install              # Omni starts the NATS server
+ravi setup                   # ~/.ravi/.env, starts the daemon
 ravi agents sync-instructions --agent main --materialize-missing
 ```
+
+Already running Ravi? See [Update](https://docs.ravi.bot/start/install#update) and the migration paragraph of [Install Ravi](https://docs.ravi.bot/start/install).
 
 The built-in default provider is `codex`, but the wizard collects a Claude credential. Point the `main` agent at Claude:
 
@@ -87,7 +93,7 @@ ravi sessions send main "hi" -a main -w  # -a creates the session the first time
 
 To start the conversation over, run `ravi sessions reset main --execute`; without `--execute` it only prints the plan and exits 3. To use Codex instead, see the Codex tab in [Install Ravi](https://docs.ravi.bot/start/install).
 
-The `ravi.bot@latest` channel is older: it lacks Bases, the one-command `ravi pages ship` and the `explicit-only` profile. These docs follow `@next`.
+The `latest` channel (the old npm release) is older: it lacks Bases, the one-command `ravi pages ship` and the `explicit-only` profile. These docs follow the `next` channel.
 
 ## Connect a channel
 
@@ -141,7 +147,7 @@ const agents = await ravi.agents.list();
 const reply = await ravi.sessions.send("main", "Summarize today's work.", { wait: true });
 ```
 
-Method names follow the CLI: `ravi instances routes add` is `ravi.instances.routes.add(...)`. Sessions, tasks and events stream live over SSE. The Dart (`ravi_sdk`) and Swift (`RaviSDK`) clients are generated from the same registry, and the daemon serves its OpenAPI 3.1 spec at `/api/v1/_meta/openapi.json` for any other language. The npm and pub.dev packages are released separately and can trail `ravi.bot@next`; the sources in `packages/` always match the CLI of the same commit. See [SDKs and HTTP gateway](https://docs.ravi.bot/guides/sdk).
+Method names follow the CLI: `ravi instances routes add` is `ravi.instances.routes.add(...)`. Sessions, tasks and events stream live over SSE. The Dart (`ravi_sdk`) and Swift (`RaviSDK`) clients are generated from the same registry, and the daemon serves its OpenAPI 3.1 spec at `/api/v1/_meta/openapi.json` for any other language. The npm and pub.dev packages are released separately and can trail the `next` release; the sources in `packages/` always match the CLI of the same commit. See [SDKs and HTTP gateway](https://docs.ravi.bot/guides/sdk).
 
 ## Learn more
 
