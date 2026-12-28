@@ -46,6 +46,8 @@ fail() { printf 'renew-tls.sh: %s\n' "$*" >&2; exit 1; }
 case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
 while [ "${#ROOT}" -gt 1 ] && [ "${ROOT%/}" != "$ROOT" ]; do ROOT="${ROOT%/}"; done
 case "$WITHIN_DAYS" in '' | *[!0-9]*) fail "--within-days must be a whole number of days" ;; esac
+[ "${#WITHIN_DAYS}" -le 4 ] || fail "--within-days must be at most 9999"
+WITHIN_DAYS=$((10#$WITHIN_DAYS))
 [ -e "$ROOT/installed.json" ] || fail "$ROOT holds no finished installation. Nothing was changed."
 if [ -e "$HOST_RECORD" ] && [ "$(cat "$HOST_RECORD")" != "$ROOT" ]; then
   fail "this host's installation is $(cat "$HOST_RECORD"), not $ROOT. Nothing was changed."
@@ -58,14 +60,26 @@ done
 # -I: as root, never import a module planted in the current directory.
 ADDRESS="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["address"])' "$ROOT/installed.json")"
 
+# One renewal at a time: a scheduled run and a manual one must not swap the certificate under each other.
+exec 9>"$TLS/.renew.lock"
+flock -n 9 || fail "another renew-tls.sh is running for $ROOT. Nothing was changed."
+
+compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
+serial() { openssl x509 -noout -serial -in "$1"; }
+
+# A run that was killed between putting the new certificate in place and confirming the proxy serves it leaves
+# server.crt.previous behind. Put the previous certificate back and restart the proxy, so the file and what the proxy
+# serves agree again before deciding anything.
+if [ -f "$TLS/server.crt.previous" ]; then
+  log "an earlier run did not finish; putting the previous certificate back"
+  mv "$TLS/server.crt.previous" "$TLS/server.crt"
+  compose restart proxy || fail "the previous certificate is back in place, but the proxy did not restart; run: docker compose -p $PROJECT -f $ROOT/compose.json restart proxy"
+fi
+
 if [ "$FORCE" -eq 0 ] && openssl x509 -checkend "$((WITHIN_DAYS * 86400))" -noout -in "$TLS/server.crt" >/dev/null; then
   log "the server certificate is valid for more than $WITHIN_DAYS days ($(openssl x509 -enddate -noout -in "$TLS/server.crt")); nothing to do"
   exit 0
 fi
-
-# One renewal at a time: a scheduled run and a manual one must not swap the certificate under each other.
-exec 9>"$TLS/.renew.lock"
-flock -n 9 || fail "another renew-tls.sh is running for $ROOT. Nothing was changed."
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -83,30 +97,38 @@ san() { openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null | tail -n +
 pub() { openssl x509 -in "$1" -noout -pubkey | openssl pkey -pubin -outform der | sha256sum | cut -d' ' -f1; }
 [ "$(pub "$WORK/server.crt")" = "$(pub "$TLS/server.crt")" ] || fail "the new certificate has another key. Nothing was changed."
 
+# From here until the proxy is confirmed to serve the new certificate, any exit (a failed step, Ctrl-C, SIGTERM) puts the
+# previous certificate back and restarts the proxy. A kill that no trap sees is handled by the next run (see above).
+SWAPPED=0
+put_back() {
+  if [ "$SWAPPED" -eq 1 ] && [ -f "$TLS/server.crt.previous" ]; then
+    mv "$TLS/server.crt.previous" "$TLS/server.crt"
+    compose restart proxy || true
+  fi
+  SWAPPED=0
+}
+trap 'put_back; rm -rf "$WORK"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 cp -p "$TLS/server.crt" "$TLS/server.crt.previous"
 install -m 0444 "$WORK/server.crt" "$TLS/server.crt.next"
+SWAPPED=1
 mv "$TLS/server.crt.next" "$TLS/server.crt"
 
-compose() { docker compose -p "$PROJECT" -f "$ROOT/compose.json" "$@"; }
 log "restarting the proxy"
-if ! compose restart proxy; then
-  mv "$TLS/server.crt.previous" "$TLS/server.crt"
-  compose restart proxy || true
-  fail "the proxy did not restart with the new certificate; the previous one is back in place."
-fi
+compose restart proxy || fail "the proxy did not restart with the new certificate; the previous one is back in place."
 
-# What a client sees: the certificate the proxy now serves on the Console port expires later than the one it replaced.
-served_end=""
+# What a client sees: the proxy serves, on the Console port, the certificate now in the file (same serial number).
+want="$(serial "$TLS/server.crt")"
+served=""
 for _ in $(seq 1 40); do
-  served_end="$(openssl s_client -connect "${ADDRESS}:443" -CAfile "$TLS/ca.crt" </dev/null 2>/dev/null \
-    | openssl x509 -noout -enddate 2>/dev/null || true)"
-  [ "$served_end" = "$(openssl x509 -noout -enddate -in "$TLS/server.crt")" ] && break
+  served="$(openssl s_client -connect "${ADDRESS}:443" -CAfile "$TLS/ca.crt" </dev/null 2>/dev/null \
+    | openssl x509 -noout -serial 2>/dev/null || true)"
+  [ "$served" = "$want" ] && break
   sleep 3
 done
-if [ "$served_end" != "$(openssl x509 -noout -enddate -in "$TLS/server.crt")" ]; then
-  mv "$TLS/server.crt.previous" "$TLS/server.crt"
-  compose restart proxy || true
-  fail "the proxy does not serve the new certificate (it served '${served_end:-nothing}'); the previous one is back in place."
-fi
+[ "$served" = "$want" ] || fail "the proxy does not serve the new certificate (it served '${served:-nothing}'); the previous one is back in place."
+SWAPPED=0
 rm -f "$TLS/server.crt.previous"
 log "renewed: $(openssl x509 -noout -enddate -in "$TLS/server.crt")"

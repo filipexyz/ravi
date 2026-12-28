@@ -364,6 +364,53 @@ jobs:
           code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS/login")"
           case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "console /login -> $code"; exit 1 ;; esac
           ravi pages read "$PAGE_URL" --custom-domain --console "https://$ADDRESS" --json | grep -q "$PAGE_MARKER"
+          # The checks before the swap and the rollback after it: each failing run must leave the certificate on disk
+          # and the one the proxy serves exactly as they were, and no server.crt.previous behind.
+          renew="$MACHINE/deploy/standalone/renew-tls.sh"
+          tls="$ROOT/secrets/tls"
+          crt_sha() { sudo sha256sum "$tls/server.crt" | cut -d' ' -f1; }
+          refused() {
+            local want="$1" sha0 serial0
+            shift
+            sha0="$(crt_sha)"
+            serial0="$(served -serial)"
+            if "$@" >"$RUNNER_TEMP/renew-refused.txt" 2>&1; then cat "$RUNNER_TEMP/renew-refused.txt"; echo "expected a failure: $want"; exit 1; fi
+            grep -q "$want" "$RUNNER_TEMP/renew-refused.txt" || { cat "$RUNNER_TEMP/renew-refused.txt"; echo "expected: $want"; exit 1; }
+            test "$(crt_sha)" = "$sha0"
+            sudo test ! -e "$tls/server.crt.previous"
+            test "$(served -serial)" = "$serial0"
+          }
+          # Other names: the installer's openssl.cnf without the Pages wildcard.
+          sudo cp -p "$tls/openssl.cnf" "$RUNNER_TEMP/openssl.cnf.keep"
+          sudo sed -i "s/^subjectAltName=.*/subjectAltName=IP:$ADDRESS/" "$tls/openssl.cnf"
+          refused 'other names than the current one' sudo "$renew" --root "$ROOT" --force
+          sudo cp -p "$RUNNER_TEMP/openssl.cnf.keep" "$tls/openssl.cnf"
+          # Another key: a new server.key signs a certificate the capture browser pin would reject.
+          sudo cp -p "$tls/server.key" "$RUNNER_TEMP/server.key.keep"
+          sudo openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$tls/server.key"
+          refused 'has another key' sudo "$renew" --root "$ROOT" --force
+          sudo cp -p "$RUNNER_TEMP/server.key.keep" "$tls/server.key"
+          # Does not verify: a ca.crt with the same key but CA:FALSE still signs, and the chain check must refuse it.
+          sudo cp -p "$tls/ca.crt" "$RUNNER_TEMP/ca.crt.keep"
+          printf '[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nO=not a CA\n[v3]\nbasicConstraints=critical,CA:FALSE\n' >"$RUNNER_TEMP/notca.cnf"
+          sudo openssl req -x509 -new -key "$tls/ca.key" -config "$RUNNER_TEMP/notca.cnf" -days 30 -out "$tls/ca.crt"
+          refused 'does not verify against the CA' sudo "$renew" --root "$ROOT" --force
+          sudo cp -p "$RUNNER_TEMP/ca.crt.keep" "$tls/ca.crt"
+          # Rollback: a docker whose restart fails, then one whose restart does nothing (the proxy keeps the old one).
+          mkdir -p "$RUNNER_TEMP/fakebin-fail" "$RUNNER_TEMP/fakebin-noop"
+          real_docker="$(command -v docker)"
+          printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = restart ] && exit 1; done\nexec %s "$@"\n' "$real_docker" >"$RUNNER_TEMP/fakebin-fail/docker"
+          printf '#!/bin/sh\nfor a in "$@"; do [ "$a" = restart ] && exit 0; done\nexec %s "$@"\n' "$real_docker" >"$RUNNER_TEMP/fakebin-noop/docker"
+          chmod +x "$RUNNER_TEMP/fakebin-fail/docker" "$RUNNER_TEMP/fakebin-noop/docker"
+          refused 'did not restart with the new certificate' sudo env PATH="$RUNNER_TEMP/fakebin-fail:$PATH" "$renew" --root "$ROOT" --force
+          refused 'does not serve the new certificate' sudo env PATH="$RUNNER_TEMP/fakebin-noop:$PATH" "$renew" --root "$ROOT" --force
+          # A run killed after the swap leaves server.crt.previous: the next run puts it back and restarts the proxy.
+          sudo cp -p "$tls/server.crt" "$tls/server.crt.previous"
+          sudo "$renew" --root "$ROOT" | tee "$RUNNER_TEMP/renew-recover.txt"
+          grep -q 'did not finish' "$RUNNER_TEMP/renew-recover.txt"
+          sudo test ! -e "$tls/server.crt.previous"
+          code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS/login")"
+          case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "console /login after the refused runs -> $code"; exit 1 ;; esac
 
       - name: Collect evidence
         if: always()
