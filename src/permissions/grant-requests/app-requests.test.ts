@@ -837,7 +837,7 @@ describe("app install and trust approved by the owner in the channel", () => {
     }, 30_000);
 
     it("review of #1426 B2: an official request made on one Ravi is refused at the owner's yes when Ravi left the version's engines range", async () => {
-      officialApp("0.2.0", { engines: { ravi: ">=3.261 <3.262" } });
+      officialApp("0.2.0", { engines: { ravi: ">=3.261222.0 <3.261223.0" } });
       publishRepo();
       clock = new Date(clock.getTime() + 25 * 60 * 60 * 1000);
       const source = store.source;
@@ -850,11 +850,11 @@ describe("app install and trust approved by the owner in the channel", () => {
       const { request } = await requestGrant({ plan, requester }, deps([adapter]));
 
       // Ravi is updated before the owner answers; the staged copy is the same tree.
-      setAppStoreSourceForTest({ source, fetcher, now: () => clock, raviVersion: "3.262001.1" });
+      setAppStoreSourceForTest({ source, fetcher, now: () => clock, raviVersion: "3.261228.1" });
       const refused = decide(request.id, APPROVAL_TEST_SLACK_OWNER_PHONE, owner.id);
       if (refused.kind !== "decided") throw new Error("not decided");
       expect(refused.request.outcome).toBe("failed");
-      expect(refused.request.reason).toContain("needs Ravi >=3.261 <3.262; this is 3.262001.1");
+      expect(refused.request.reason).toContain("needs Ravi >=3.261222.0 <3.261223.0; this is 3.261228.1");
       expect(readReceipt("blog", env)).toBeNull();
 
       // Control: the same copy accepted on a Ravi inside the range installs.
