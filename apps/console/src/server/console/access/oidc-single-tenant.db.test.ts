@@ -222,8 +222,9 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
     expect(await db.select().from(schema.authIdentities).where(eq(schema.authIdentities.providerUserId, `kc-other-${suffix}`))).toEqual([]);
     expect(await db.select().from(schema.users).where(eq(schema.users.primaryEmail, linked.email))).toHaveLength(1);
 
-    // The same subject from another issuer is someone else: the identity lookup by issuer (`oidc-store.ts`, the
-    // `provider` filter) refuses it. The earlier issuer check of `resolveOidcWorkspace` is defence in depth, not proven here.
+    // The same subject from another issuer is someone else and is refused. This case checks that result only: the test
+    // configuration keeps the original issuer, so the issuer guard at the top of `resolveOidcWorkspace` returns before the
+    // identity lookup, and the `provider` filter of that lookup is not isolated here.
     await expect(createOidcBrowserSession(identityOf(linked, { issuer: `https://other-${suffix}.example.test/realms/ravi` }), config()))
       .rejects.toBeInstanceOf(OidcAccessDeniedError);
 

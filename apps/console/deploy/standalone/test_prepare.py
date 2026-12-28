@@ -127,8 +127,8 @@ class InstallationTest(unittest.TestCase):
         self.assertEqual([user["role"] for user in bootstrap["users"]], ["owner"])
 
     def test_no_workos_variable_in_the_env_files(self):
-        # The standalone path is OIDC with the local IdP: no environment the installer writes names WorkOS, so the
-        # end-to-end sign-in runs with every WORKOS_* absent (the run also checks the live Console container).
+        # The standalone path is OIDC with the local IdP: none of the env files generated for the basic installation (no
+        # Pages domain) names WorkOS. The end-to-end run also checks the live Console container.
         names = sorted(path.stem for path in (self.root / "secrets").glob("*.env"))
         self.assertIn("console", names)
         for name in names:
