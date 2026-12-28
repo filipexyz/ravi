@@ -107,7 +107,7 @@ NOT be the only accepted copy.
 Data Plane requests MUST use one of these Ravi-owned credentials:
 
 - local installation token from `console/auth/local-ravi-link`;
-- managed runtime lease token from `console/managed-runtime`;
+- managed runtime lease token from `console/managed-runtime` (not in this tree yet; arrives with the cloud modules port);
 - connector Worker service identity from `console/connectors`;
 - internal service HMAC or mTLS credential for trusted server-to-server calls.
 

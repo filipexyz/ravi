@@ -332,7 +332,7 @@ the product surfaces used by the shell.
 - Feature access remains the coarse product gate; action capabilities and
   resource permissions remain the fine-grained gate.
 - Provider-specific details MUST remain behind Console-owned service modules.
-- OSS `ravi.bot` MAY consume public CLI/HTTP contracts but MUST NOT receive
-  proprietary Console policy or business-brain specs.
+- The core runtime MAY consume public CLI/HTTP contracts but MUST NOT take on
+  Console policy or business-brain specs.
 - Generated clients MUST preserve response sanitization and must not expose raw
   provider payloads by default.

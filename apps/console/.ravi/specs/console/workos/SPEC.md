@@ -77,7 +77,7 @@ Product authorization MUST use the Ravi `platform_operators` row, not the raw
 WorkOS metadata object or session permission claims. AuthKit `permissions[]`
 exist on the session but are organization-scoped and MUST NOT gate `/manage`.
 
-Detailed rules live in `console/platform-operators`.
+Detailed rules live in `console/platform-operators` (not in this tree yet; arrives with the cloud modules port).
 
 ## Logout
 

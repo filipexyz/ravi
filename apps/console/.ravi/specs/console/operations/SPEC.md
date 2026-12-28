@@ -34,7 +34,7 @@ catalog for ids, schemas and dispatch. Code: `src/server/console/operations/`.
    only, open to guests), `ravi.pages.read` (page text, at most 20 000
    characters per read, marked untrusted) and `ravi.cloud_agents.runs.start`
    (write) / `ravi.cloud_agents.runs.get` (read), which run the cloud agents
-   service as the person (`console/managed-runtime/claude-managed-agents`) and
+   service as the person (`console/managed-runtime/claude-managed-agents`; not in this tree yet, arrives with the cloud modules port) and
    keep its error codes. A cloud run token never gets `runs.start`.
    `ravi.pages.ship` (write, MCP only) publishes a page; see rule 11. The
    MCP-only handler operations of rule 12 complete the list.
@@ -188,7 +188,7 @@ catalog for ids, schemas and dispatch. Code: `src/server/console/operations/`.
     - `ravi.channels.deliver` (`cloud-delivery.ts`, the cloud-agents
       module): posts into the chat session a cloud run was started from,
       and only from such a run; project-bound; always asks.
-    - External agents (`cloud-actions.ts`): `ravi.actions.cursor.launch`
+    - External agents (`cloud-actions.ts`; not in this tree yet, arrives with the cloud modules port): `ravi.actions.cursor.launch`
       and `ravi.actions.devin.start` start a Cursor background agent or a
       Devin session with the organization's key, from a project the
       person can write; project-bound; always wait for a person's

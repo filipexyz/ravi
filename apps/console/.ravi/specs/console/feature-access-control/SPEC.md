@@ -69,7 +69,7 @@ without changing the key.
 
 `console.bugs_ops` MUST NOT be used. Platform bug-ops is a global management
 surface gated by the Ravi `platform_operators` mirror, not an organization
-entitlement. See `console/platform-operators`.
+entitlement. See `console/platform-operators` (not in this tree yet; arrives with the cloud modules port).
 
 ## Resolution
 

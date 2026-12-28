@@ -32,7 +32,7 @@ opaque to each other.
 ## Boundary
 
 Ravi Pages hosting, `ravi.page`, site releases, private access, quotas, billing,
-and edge policy are proprietary Console concerns.
+and edge policy are Console concerns.
 
 Open-source `ravi.bot` MAY store generic local artifact publish metadata and
 events. It MUST NOT own Ravi Pages product policy. The local ledger only records

@@ -5,7 +5,7 @@ kind: capability
 domain: console
 capability: business-brain
 tags:
-  - proprietary
+  - cloud
   - business-brain
 owners:
   - ravi-console
@@ -17,19 +17,17 @@ normative: true
 
 ## Intent
 
-Ravi Console is the proprietary business brain for Ravi Cloud.
+Ravi Console is the business brain for Ravi Cloud.
 
 It is the system that understands the commercial, operational, customer, project, provider, billing, and automation state of the Ravi platform.
 
-Console is not just a UI over Ravi primitives. It is the closed-source product intelligence layer that turns those primitives into a business.
+Console is not just a UI over Ravi primitives. It is the product intelligence layer that turns those primitives into a business.
 
-## Proprietary Boundary
+## Console and core boundary
 
-Everything in the business brain is proprietary by default.
+The Console, business brain included, is MIT-licensed and lives in `apps/console` of the public `ravi` repository (Luís, 2026-12-28). The boundary that matters is between the Console and the core runtime (everything outside `apps/console`), not between closed and open code.
 
-The business brain MUST NOT be copied into open-source `ravi.bot`.
-
-Open-source Ravi MAY expose generic primitives, but it MUST NOT own:
+The core runtime MAY expose generic primitives, but it MUST NOT own:
 
 - customer intelligence;
 - commercial product strategy;
@@ -44,7 +42,7 @@ Open-source Ravi MAY expose generic primitives, but it MUST NOT own:
 - monetization logic;
 - customer-facing Console workflows.
 
-Any extraction from this repo into OSS MUST be explicit, reviewed, and separately licensed.
+Moving any of these from `apps/console` into the core runtime MUST be explicit and reviewed.
 
 ## Responsibilities
 
@@ -127,7 +125,7 @@ Audit MUST NOT store raw secrets, provider credentials, private keys, session co
 
 ## Acceptance Criteria
 
-- A new engineer understands that `ravi-console` is proprietary business infrastructure, not OSS.
+- A new engineer understands that the business brain lives in `apps/console`, not in the core runtime.
 - Product features that monetize, govern, host, automate, or explain Ravi Cloud belong here by default.
-- Open-source `ravi.bot` can evolve independently without inheriting closed commercial product rules.
+- The core runtime can evolve independently without inheriting commercial product rules.
 - Agents can use Console context only through permissioned, auditable business-brain APIs.
