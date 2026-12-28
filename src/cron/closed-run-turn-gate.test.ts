@@ -4091,6 +4091,53 @@ describe("native task origin edge cases from review (B2 and B5 of #1500)", () =>
     expect(outcome.skipped).toContainEqual({ sessionKey: key, reason: "session_missing" });
   });
 
+  it("keeps an unread start origin refused when the task is recovered at boot", async () => {
+    const { recordSessionEvent } = await import("../session-trace/session-trace-db.js");
+    const { createStoreLostBackgroundTaskDeps, recoverLostBackgroundTasks } = await import(
+      "../runtime/restart-background-tasks.js"
+    );
+    const run = fixture("native-boot-unread", true);
+    const key = run.childSessionKey;
+    const name = run.childSessionName;
+    await closeChildRun(run, null);
+    pruneClosedChildRuns("cron", "fixture", 0, Date.now() + 2 * 86400_000);
+    const bootStartedAt = Date.now();
+    const started = (taskId: string, unread: boolean) =>
+      recordSessionEvent({
+        sessionKey: key,
+        sessionName: name,
+        agentId: "main",
+        eventType: "background_task.started",
+        eventGroup: "session",
+        timestamp: bootStartedAt - 1000,
+        payloadJson: {
+          taskId,
+          ownerAgentId: "main",
+          automationRunId: null,
+          ...(unread ? { originUnresolved: true } : {}),
+        },
+      });
+    started("boot-unread", true);
+    started("boot-free", false);
+    const payloads: Array<Record<string, unknown>> = [];
+    await recoverLostBackgroundTasks(
+      { restartEpoch: "native-boot-unread", reason: "supervised_restart", bootStartedAt },
+      createStoreLostBackgroundTaskDeps(async (_name, payload) => {
+        payloads.push(payload);
+      }),
+    );
+    const wakes = payloads.map((payload) => payload._backgroundTask as { taskIds: string[]; originUnresolved?: true });
+    expect(wakes.map((wake) => [wake.taskIds, wake.originUnresolved === true])).toEqual([
+      [["boot-unread"], true],
+      [["boot-free"], false],
+    ]);
+    const { dispatcher, starts } = observeStarts();
+    for (const payload of payloads) await dispatcher.handlePrompt(name, payload as never);
+    expect(starts).toHaveBeenCalledTimes(1);
+    expect(starts.mock.calls[0]![1].prompt).toContain("boot-free");
+    expect(starts.mock.calls[0]![1].prompt).not.toContain("boot-unread");
+  });
+
   it("matches open tasks to the persisted owner, not the executor that recorded them", async () => {
     const { tasksOwnedBy } = await import("../runtime/restart-background-tasks.js");
     const tasks = [

@@ -3651,6 +3651,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
                     ownerAgentId: backgroundTask.task.origin.ownerAgentId,
                     automationRunId: backgroundTask.task.origin.automationRunId,
                     originCapturedAt: backgroundTask.task.origin.capturedAt,
+                    // Persisted so a restart still refuses an origin that could not be read at start.
+                    ...(backgroundTask.task.origin.unresolved ? { originUnresolved: true } : {}),
                   }
                 : {}),
             },

@@ -44,6 +44,8 @@ export interface OpenBackgroundTask {
    * `undefined` means the start predates the field, and the wake keeps the old rule.
    */
   automationRunId?: string | null;
+  /** The origin execution could not be read at start: its wake is refused at admission, as live. */
+  originUnresolved?: true;
   taskId: string;
   description: string | null;
   startedAt: number;
@@ -69,6 +71,7 @@ function groupByOrigin(tasks: OpenBackgroundTask[]): OpenBackgroundTask[][] {
     const key = JSON.stringify([
       taskOwnerAgentId(task),
       task.automationRunId === undefined ? "legacy" : task.automationRunId,
+      task.originUnresolved === true,
     ]);
     const list = groups.get(key) ?? [];
     list.push(task);
@@ -207,7 +210,12 @@ export async function recoverLostBackgroundTasks(
         kind: "native_task_lost" as const,
         taskIds: group.map((task) => task.taskId),
         ...(runId !== undefined && owner
-          ? { originSessionKey: sessionKey, originAgentId: owner, originAutomationRunId: runId }
+          ? {
+              originSessionKey: sessionKey,
+              originAgentId: owner,
+              originAutomationRunId: runId,
+              ...(group[0].originUnresolved ? { originUnresolved: true as const } : {}),
+            }
           : {}),
       };
       try {
@@ -275,7 +283,8 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
             json_extract(s.payload_json, '$.description') AS description,
             json_extract(s.payload_json, '$.ownerAgentId') AS owner_agent_id,
             json_type(s.payload_json, '$.automationRunId') AS run_type,
-            json_extract(s.payload_json, '$.automationRunId') AS run_id
+            json_extract(s.payload_json, '$.automationRunId') AS run_id,
+            json_type(s.payload_json, '$.originUnresolved') AS unresolved_type
           FROM session_events s
           WHERE s.event_type = 'background_task.started'
             AND s.timestamp >= ? AND s.timestamp < ?
@@ -299,6 +308,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
         owner_agent_id: string | null;
         run_type: string | null;
         run_id: string | null;
+        unresolved_type: string | null;
       }>;
       return rows.map((row) => ({
         sessionKey: row.session_key,
@@ -311,6 +321,7 @@ export function createStoreLostBackgroundTaskDeps(publish: BackgroundWakePublish
           : row.run_type === "text" && typeof row.run_id === "string"
             ? { automationRunId: row.run_id }
             : {}),
+        ...(row.unresolved_type === "true" ? { originUnresolved: true as const } : {}),
         taskId: row.task_id,
         description: row.description,
         startedAt: row.timestamp,
