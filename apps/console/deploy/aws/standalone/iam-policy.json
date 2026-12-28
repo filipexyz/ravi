@@ -1,0 +1,242 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadWhatTheModuleLooksUp",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeAddresses",
+        "ec2:DescribeAddressesAttribute",
+        "ec2:DescribeImages",
+        "ec2:DescribeInstanceCreditSpecifications",
+        "ec2:DescribeInstanceTypeOfferings",
+        "ec2:DescribeInstanceTypes",
+        "ec2:DescribeInstances",
+        "ec2:DescribeKeyPairs",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeRouteTables",
+        "ec2:DescribeSecurityGroupRules",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeTags",
+        "ec2:DescribeVolumes",
+        "ec2:DescribeVpcAttribute",
+        "ec2:DescribeVpcs"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1"
+        }
+      }
+    },
+    {
+      "Sid": "ReadTheAttributesOfTheModulesMachineOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstanceAttribute",
+        "ec2:GetInstanceUefiData"
+      ],
+      "Resource": "arn:aws:ec2:sa-east-1:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1",
+          "aws:ResourceTag/Project": "ravi-standalone"
+        }
+      }
+    },
+    {
+      "Sid": "LaunchOnlyTheMachineOfTheModule",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:sa-east-1:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1",
+          "aws:RequestTag/Project": "ravi-standalone",
+          "ec2:InstanceType": "t3.large"
+        }
+      }
+    },
+    {
+      "Sid": "LaunchTheDiskOfTheModuleOnly",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:sa-east-1:*:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1",
+          "aws:RequestTag/Project": "ravi-standalone",
+          "ec2:VolumeType": "gp3"
+        },
+        "NumericLessThanEquals": {
+          "ec2:VolumeSize": "60"
+        },
+        "Bool": {
+          "ec2:Encrypted": "true"
+        },
+        "NumericLessThanEqualsIfExists": {
+          "ec2:VolumeIops": "3000",
+          "ec2:VolumeThroughput": "125"
+        }
+      }
+    },
+    {
+      "Sid": "LaunchFromImagesOfTheOwnerOfTheModuleOnly",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:sa-east-1::image/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1",
+          "ec2:Owner": "099720109477"
+        }
+      }
+    },
+    {
+      "Sid": "LaunchInsideOnlyTheGroupOfTheModule",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:sa-east-1:*:security-group/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1",
+          "aws:ResourceTag/Project": "ravi-standalone"
+        }
+      }
+    },
+    {
+      "Sid": "LaunchOnTopOfWhatItIsGiven",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:sa-east-1:*:key-pair/*",
+        "arn:aws:ec2:sa-east-1:*:network-interface/*",
+        "arn:aws:ec2:sa-east-1:*:subnet/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1"
+        }
+      }
+    },
+    {
+      "Sid": "CreateTheAddressTheGroupAndTheKeyWithTheProjectTag",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:AllocateAddress",
+        "ec2:CreateSecurityGroup",
+        "ec2:ImportKeyPair"
+      ],
+      "Resource": [
+        "arn:aws:ec2:sa-east-1:*:elastic-ip/*",
+        "arn:aws:ec2:sa-east-1:*:key-pair/*",
+        "arn:aws:ec2:sa-east-1:*:security-group/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1",
+          "aws:RequestTag/Project": "ravi-standalone"
+        }
+      }
+    },
+    {
+      "Sid": "CreateTheGroupInsideTheVpc",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSecurityGroup",
+      "Resource": "arn:aws:ec2:sa-east-1:*:vpc/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1"
+        }
+      }
+    },
+    {
+      "Sid": "TagWhatIsCreatedWhileItIsCreated",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1",
+          "ec2:CreateAction": [
+            "AllocateAddress",
+            "AuthorizeSecurityGroupEgress",
+            "AuthorizeSecurityGroupIngress",
+            "CreateSecurityGroup",
+            "ImportKeyPair",
+            "RunInstances"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ChangeOrRemoveOnlyWhatCarriesTheProjectTag",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DeleteKeyPair",
+        "ec2:DeleteSecurityGroup",
+        "ec2:ReleaseAddress",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:RevokeSecurityGroupIngress",
+        "ec2:TerminateInstances"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1",
+          "aws:ResourceTag/Project": "ravi-standalone"
+        }
+      }
+    },
+    {
+      "Sid": "ActOnGroupsAndAddressesOnlyWhenTheyCarryTheProjectTag",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:AssociateAddress",
+        "ec2:AuthorizeSecurityGroupEgress",
+        "ec2:AuthorizeSecurityGroupIngress",
+        "ec2:DisassociateAddress"
+      ],
+      "Resource": [
+        "arn:aws:ec2:sa-east-1:*:elastic-ip/*",
+        "arn:aws:ec2:sa-east-1:*:instance/*",
+        "arn:aws:ec2:sa-east-1:*:security-group/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1",
+          "aws:ResourceTag/Project": "ravi-standalone"
+        }
+      }
+    },
+    {
+      "Sid": "TheUntaggedEdgesOfThoseCalls",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:AssociateAddress",
+        "ec2:DisassociateAddress"
+      ],
+      "Resource": "arn:aws:ec2:sa-east-1:*:network-interface/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1"
+        }
+      }
+    },
+    {
+      "Sid": "TheRulesWhileTheyAreAuthorized",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:AuthorizeSecurityGroupEgress",
+        "ec2:AuthorizeSecurityGroupIngress"
+      ],
+      "Resource": "arn:aws:ec2:sa-east-1:*:security-group-rule/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "sa-east-1"
+        }
+      }
+    }
+  ]
+}

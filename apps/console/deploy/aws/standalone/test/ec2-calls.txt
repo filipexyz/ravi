@@ -1,0 +1,36 @@
+# The EC2 API actions the AWS provider calls for this module, one per line, as test/moto-apply.sh sees them (create, plan,
+# a change of administrators, destroy). iam-policy.json allows exactly these (test/iam-policy-check.sh), plus ec2:CreateTags.
+# To rewrite after a module or provider change: UPDATE_EC2_CALLS=1 test/moto-apply.sh
+AllocateAddress
+AssociateAddress
+AuthorizeSecurityGroupEgress
+AuthorizeSecurityGroupIngress
+CreateSecurityGroup
+DeleteKeyPair
+DeleteSecurityGroup
+DescribeAddresses
+DescribeAddressesAttribute
+DescribeImages
+DescribeInstanceAttribute
+DescribeInstanceCreditSpecifications
+DescribeInstanceTypeOfferings
+DescribeInstanceTypes
+DescribeInstances
+DescribeKeyPairs
+DescribeNetworkInterfaces
+DescribeRouteTables
+DescribeSecurityGroupRules
+DescribeSecurityGroups
+DescribeSubnets
+DescribeTags
+DescribeVolumes
+DescribeVpcAttribute
+DescribeVpcs
+DisassociateAddress
+GetInstanceUefiData
+ImportKeyPair
+ReleaseAddress
+RevokeSecurityGroupEgress
+RevokeSecurityGroupIngress
+RunInstances
+TerminateInstances

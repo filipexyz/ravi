@@ -1,0 +1,11 @@
+# Terraform working files. State stays on the machine that applied: it holds
+# addresses and the key pair, and it is the only record of what exists.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+# Local settings. The example is committed.
+*.tfvars
+*.tfvars.json
+!terraform.tfvars.example
