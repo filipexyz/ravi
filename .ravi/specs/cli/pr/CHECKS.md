@@ -108,3 +108,13 @@
   simulated GitHub requests and an injected runtime probe.
 - In `src/cli/remote-gateway.test.ts`, verify the pause headline, phase, PR
   number and packaged guide. Reject string flags and private remote text.
+- In `src/pr/service.test.ts`, the "commit identity guard" cases prove that a
+  bad author or a bad committer e-mail alone is refused with its own role and
+  no mutating GitHub call, and that noreply `[bot]` addresses are accepted. Two cases (refused commit at the top, and under a valid top commit) prove the
+  text names no git command, is the shared one, fits inside 400 characters, and
+  that after the commits are redone the old `--expect-sha` is refused with
+  `LOCAL_HEAD_CHANGED` and preparing with the new HEAD is accepted (preparation,
+  not the full publication). A case with two bad commits proves the first
+  refusal names the top one, the second names the one still bad, and preparing
+  after both are redone is accepted. Another case proves the list of three plus
+  "and N more" in the local text.

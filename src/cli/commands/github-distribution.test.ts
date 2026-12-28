@@ -1423,7 +1423,10 @@ describe("return to a legacy global predecessor", () => {
         if (reads === 1) return f.processes;
         throw new Error("pm2 unreadable");
       },
-      relinkPath: () => (moves++, "relinked"),
+      relinkPath: () => {
+        moves++;
+        return "relinked";
+      },
     });
     expect(moves).toBe(1); // the link was moved before the second read
     expect(outcome).toEqual({ ok: false, kind: "unconfirmed", reason: "pm2 unreadable", pathMayHaveMoved: true });
