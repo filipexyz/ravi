@@ -50,7 +50,7 @@ const WRITERS: Record<string, number> = {
   // a chat grant created and revoked.
   "src/permissions/contact-chat-grants.ts": 2,
   // contact policy tags, activation, removal and identity unlink (the policy's tags count only while allowed).
-  "src/contacts.ts": 4,
+  "src/contacts.ts": 5,
 };
 
 function sourceFiles(dir: string): string[] {
@@ -345,6 +345,32 @@ describe("writers of a contact's authority", () => {
         dryRun: true,
       }),
     );
+  });
+
+  it("refuses changing the agents allowed to serve a contact with permissions, without the owner (round 8, adversarial N-B)", () => {
+    upsertContact("+15550000079", "Served Holder");
+    const holder = getContact("+15550000079")!;
+    dbEnsureContactChatGrant({
+      contactId: holder.id,
+      profileSlug: "permission-x",
+      scopeType: "chat",
+      scopeId: "chat-aa",
+    });
+    const setAgents = (agents: string[] | null) => () => updateContact(holder.phone, { allowedAgents: agents });
+    expect(refusal(() => runWithContext(agentTurn, setAgents(["other-agent"]))).code).toBe(
+      "FULL_ACCESS_APPROVAL_REQUIRED",
+    );
+    expect(getContact(holder.phone)?.allowedAgents ?? null).toBeNull();
+    runWithContext(ownerTurn("owner-11"), setAgents(["main", "other-agent"]));
+    expect(getContact(holder.phone)?.allowedAgents).toEqual(["main", "other-agent"]);
+    // The same list in another order changes nothing and is not refused; clearing it is refused.
+    runWithContext(agentTurn, setAgents(["other-agent", "main"]));
+    expect(refusal(() => runWithContext(agentTurn, setAgents(null))).code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect([...(getContact(holder.phone)?.allowedAgents ?? [])].sort()).toEqual(["main", "other-agent"]);
+    // A contact without authority: an ordinary routing setting.
+    upsertContact("+15550000080", "Plain Served");
+    runWithContext(agentTurn, () => updateContact("+15550000080", { allowedAgents: ["main"] }));
+    expect(getContact("+15550000080")?.allowedAgents).toEqual(["main"]);
   });
 
   it("finds a profile's holders in every spelling the provider reads (security B1 of round 6)", () => {

@@ -117,8 +117,11 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   chat grant created or revoked, a chat tag that scopes a chat grant bound to
   or removed from a chat, a change to what a permission profile confers while
   any contact holds it (a new profile included), and a contact's activation,
-  merge, removal or identity change (an unlinked identity included) while it
-  holds any authority. An agent's runtime ceiling written through `permissions
+  merge, removal or identity change (an unlinked identity included), or a change
+  to the agents allowed to serve it, while it holds any authority. Linking an
+  identity and changing a contact's email are refused by the command guards
+  (`contacts link`, `contacts set email`), not by the storage writers; today only
+  those commands call them. An agent's runtime ceiling written through `permissions
   allow --to agent:<id>`, `permissions resolve`, the executor ceiling of a grant
   and the apply of a grant (`ensureAgentCeilingCapability`) follows the same
   rule, before any check of whether the write changes anything. `ravi agents
@@ -140,7 +143,7 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   contact authority tables, or when a known writer has fewer guard calls than
   writers; it counts per file, so a new writer inside a listed file is
   caught only by review. It does not cover an agent's defaults
-  (`agents.defaults`) nor `apply-grant`. A held turn (or one narrowed to chat grants)
+  (`agents.defaults`), `apply-grant` nor `platform_identities`. A held turn (or one narrowed to chat grants)
   grants no permission through `permissions allow` or `resolve` with
   `--apply` (refused with `PERMISSION_DENIED`), to itself or anyone; the other
   writers of permission tags and profiles need admin authority, which the

@@ -47,12 +47,13 @@
   refused from an agent turn and written from the owner's turn or the
   terminal; a profile no contact holds and a label-only write MUST NOT be
   refused; a new profile a contact already holds, the removal of a contact that
-  holds permissions and the unlink of one of its identities MUST be refused
-  from an agent turn; a held turn MUST NOT grant any permission
+  holds permissions, the unlink of one of its identities and a change to the
+  agents allowed to serve it MUST be refused from an agent turn; a held turn MUST NOT grant any permission
   (`contact-authority-writers.test.ts`, "refuses every write to a contact's
   authority", "finds a profile's holders in every spelling", "refuses creating
   a profile a contact already holds, removing a contact", "refuses unlinking an
-  identity of a contact with permissions";
+  identity of a contact with permissions", "refuses changing the agents allowed
+  to serve a contact with permissions";
   `permissions.test.ts`, "refuses use:tool:Bash to a contact from an agent
   turn, before any write", "refuses any grant written from a person's turn
   held below the agent", "refuses a second profile with an executable";

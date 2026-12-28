@@ -1369,6 +1369,28 @@ function assertContactActivationAllowed(
   warnOperatorBreakGlass(`activating contact:${input.contactId}`, reasons);
 }
 
+/**
+ * The agents allowed to serve a contact decide which agent's ceiling a person's turn runs under, so for a contact that
+ * holds any authority (the shell included) changing them is the owner's write (adversarial N-B, round 8 of #1565).
+ * Judged before any write, only when the list actually changes.
+ */
+function assertContactAllowedAgentsAllowed(
+  database: Database,
+  input: { contactId: string; allowedAgents?: string[] | null },
+): void {
+  if (input.allowedAgents === undefined) return;
+  const previous = database
+    .prepare("SELECT allowed_agents_json FROM contact_policies WHERE contact_id = ?")
+    .get(input.contactId) as { allowed_agents_json: string | null } | undefined;
+  const before = [...((parseJsonArray(previous?.allowed_agents_json ?? null) as string[] | null) ?? [])].sort();
+  const after = [...(input.allowedAgents ?? [])].sort();
+  if (before.length === after.length && before.every((agent, index) => agent === after[index])) return;
+  assertBreakGlassStoreWrite(
+    `allowed agents of contact:${input.contactId}`,
+    contactsHoldingAuthorityReasons([input.contactId]),
+  );
+}
+
 /** Contact ids whose contact policy carries at least one tag (read-only; `ravi tags doctor`). */
 export function listContactIdsWithPolicyTags(): string[] {
   const rows = ensureDb()
@@ -3306,6 +3328,7 @@ function upsertCanonicalContactPolicy(
   // here, before any write, whatever code path calls this.
   assertContactPolicyTagsAllowed(database, input.contactId, input.tags);
   assertContactActivationAllowed(database, input);
+  assertContactAllowedAgentsAllowed(database, input);
   assertContactBlockTransitionAllowed(database, input);
   database
     .prepare(
