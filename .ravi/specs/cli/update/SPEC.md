@@ -161,9 +161,10 @@ CLI that run installed.
   "refuses an update that would go through the waypoint, before any stop: the
   operator takes it by hand", reads the code, the reason, that no
   `ravi update --version` step is given, the RUNBOOK reference and that no hop
-  or event follows; the git steps and the wording of each install kind are
-  read by `update-preflight.test.ts` on the message builder, not on the branch
-  `managed-runtime-rebind.ts` takes.)
+  or event follows; `update-preflight.test.ts` reads the English builder
+  `waypointRequiredMessage`; the Portuguese steps of the real refusal
+  (`waypointByHandMessage`, the branch `managed-runtime-rebind.ts` takes)
+  have no test that reads them.)
 - A release that can roll back starts the previous release, on a rollback,
   through that release's own `ravi daemon start`, which stops and deletes a
   pre-PM2 service (`~/Library/LaunchAgents/sh.ravi.daemon.plist`,

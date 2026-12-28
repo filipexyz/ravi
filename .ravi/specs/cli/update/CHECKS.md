@@ -232,8 +232,10 @@
   `--running-release`, with the Portuguese reason, the RUNBOOK reference, no
   `ravi update --version` instruction and no hop or recorded event ("refuses an
   update that would go through the waypoint, before any stop: the operator
-  takes it by hand"; the steps by hand are read only on the message builder,
-  `update-preflight.test.ts`); out of reach until the waypoint's redesign (backlog), and
+  takes it by hand"; `update-preflight.test.ts` reads the English builder
+  `waypointRequiredMessage` only; the Portuguese steps of the real refusal,
+  `waypointByHandMessage` (`managed-runtime-rebind.ts:546` passes
+  `manualOnly`), have no test that reads them, a named follow-up); out of reach until the waypoint's redesign (backlog), and
   so not required of this release: the hop's supervisor path, its second pass,
   and the judgement of a daemon with no boot record from PM2's record or
   `--running-release` (whose only consumer is that path; the flag is accepted
