@@ -132,3 +132,14 @@ For first intake with a recorded execution ID after visible pruning, mark the wa
 For COR-N7, close the visible run before capture and prune it after publication but before intake. Compare free and paused delivery of a contact with an inherited task and no execution ID. Check the committed queue at ACK, release, pull the original pending ID once and replay twice without another turn. Withhold generation evidence and restore it on retry. Verify that an explicit task folded with a contact cannot follow it into the queue.
 
 For 5039701130, begin with the live execution and either a snapshot without an execution ID or a failed transfer write. Withhold the ID, prune before retry, recover from disk and redeliver after the pause ends. Require the original execution, owner and exclusions on the pointer and no ACK until a matching refusal commits. For 5039701140, deliver a different execution first. Retry through a matching wake's transfer and separately through its refusal. Only that matching wake can settle. Keep the other delivery pending across boot.
+
+### Native task origin
+
+Run `bun test src/cron/closed-run-turn-gate.test.ts -t "native task outcomes keep the execution of their origin"` and `bun test src/runtime/session-trace.test.ts -t "fixes the owner and execution of a native task"` in the isolated test environment.
+
+- "fences an outcome of a pruned execution and never lends it to the next one": a task started under visible execution A finishes after A is closed and pruned. The real dispatcher starts no turn. After execution C opens on the same key, the old outcome stays refused, also when it names C as producer. A task of C starts once with C's execution.
+- "admits a task started after pruning as independent work, and fences it once a run appears": a task started after pruning records no execution and is admitted; once an execution exists on its key, the same outcome is refused.
+- "keeps the independent task admitted on a conversation with no execution at all": an outcome on a key that never had an execution starts once, without an execution ID.
+- "splits a boot report by origin execution and fences the pruned one": one lost task of pruned A and one independent task on the same session produce two wakes; only the independent one starts a turn.
+- "reports to the persisted owner while a fallback executor runs, live and at boot": the origin names the persisted owner, not the executor; publication reaches the owner's name once; after the name changes owner the publisher refuses once, before any send, without retry; at boot a start recorded by the executor still resolves to the owner and the restart turn's report covers it.
+- "fixes the owner and execution of a native task at its start and wakes that owner": through the real host loop, the start event records the owner and execution, and the wake published after the turn names the same origin.

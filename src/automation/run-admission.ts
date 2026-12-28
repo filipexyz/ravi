@@ -182,9 +182,8 @@ function nativeTaskOriginHolds(key: string, prompt: Partial<RuntimeLaunchPrompt>
   const originRun = originKey === key ? run : runAtKey(originKey);
   const origin = wake.originAutomationRunId;
   if (origin === null) return !originRun;
-  if (typeof origin !== "string" || originRun?.id !== origin) return false;
-  // On its own key the producer field and the origin are the same fact; two different executions prove neither.
-  return originKey !== key || prompt?._automationChildRunId === undefined || prompt._automationChildRunId === origin;
+  // A producer field naming another execution is refused by the destination's own rule below.
+  return typeof origin === "string" && originRun?.id === origin;
 }
 
 export function acceptsRunInput(key: string, prompt?: Partial<RuntimeLaunchPrompt>): boolean {
