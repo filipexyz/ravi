@@ -96,7 +96,8 @@ export const ACTOR_BREAK_GLASS_SOURCE = "actor-break-glass";
 export function isActorBreakGlassDeny(capability: ContextCapability): boolean {
   if (!capability.permission.startsWith("deny_")) return false;
   const permission = capability.permission.slice("deny_".length);
-  return [...BREAK_GLASS_TARGETS, HELD_TURN_MARK].some(
+  // MUTANT (evidence for #1565, DO NOT MERGE): the held mark dropped from the deny shape.
+  return [...BREAK_GLASS_TARGETS].some(
     (target) =>
       target.permission === permission &&
       target.objectType === capability.objectType &&
