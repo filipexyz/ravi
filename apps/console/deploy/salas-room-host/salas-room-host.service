@@ -1,0 +1,26 @@
+# Ravi Salas room host. Installed as /etc/systemd/system/salas-room-host.service on the media VM.
+# KillMode=control-group (the default, stated on purpose): if the host dies, systemd also stops every Resenha
+# worker it spawned, so no voice session outlives the registry that admitted it.
+[Unit]
+Description=Ravi Salas room host (room registry and Resenha workers)
+After=network-online.target livekit.service
+Wants=network-online.target
+
+[Service]
+User=ravi
+Group=ravi
+WorkingDirectory=/opt/salas-room-host/current
+# Non-secret settings; then the host keys (Ed25519 identity, Console order public key, LiveKit); then the
+# model keys the voice workers use. No database URL, Pages key or Console token belongs in any of them.
+EnvironmentFile=/etc/salas-room-host/host.env
+EnvironmentFile=/etc/salas-room-host/secrets.env
+EnvironmentFile=-/etc/resenha.env
+ExecStart=/usr/local/bin/bun scripts/salas-room-host.ts
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
