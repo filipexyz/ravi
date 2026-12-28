@@ -168,12 +168,14 @@ Agents MUST be guided toward explainable least-privilege requests.
   recorded denial and produce the least-privilege provider-owned plan. Applying
   a plan that writes a contact's authority or an agent's ceiling is the owner's
   write (their own turn or the operator terminal); from another agent turn it
-  is refused with `FULL_ACCESS_APPROVAL_REQUIRED` (`permissions/agent-identity`;
-  `permissions.test.ts`, "refuses ${capabilities} to a contact from an agent
-  turn, before any write"), except a turn held below the agent, which is
-  refused earlier with `PERMISSION_DENIED` (`permissions.test.ts`, "refuses
-  any grant written from a person's turn held below the agent, even one with
-  the admin shortcut").
+  is refused with `FULL_ACCESS_APPROVAL_REQUIRED` (`permissions/agent-identity`),
+  except a turn held below the agent, which is refused earlier with
+  `PERMISSION_DENIED`. The tests drive `allow --apply`
+  (`src/cli/commands/permissions.test.ts`, "refuses ${capabilities} to a
+  contact from an agent turn, before any write" and "refuses any grant written
+  from a person's turn held below the agent, even one with the admin
+  shortcut"); `resolve` applies through the same plan
+  (`src/cli/commands/permissions.ts`, read, not a separate test).
 - Agents SHOULD use `ravi permissions allow <profile> --to <subject> --agent
   <agent-id>` for recurring access instead of emitting long raw command lists.
   Raw capabilities belong in `--capabilities` as profile bootstrap evidence.

@@ -113,15 +113,21 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   own (or the operator terminal, or an owner-approved grant), every write that
   changes a contact's authority is refused with `FULL_ACCESS_APPROVAL_REQUIRED`
   and nothing is written, whatever it gives or takes (no content analysis).
-  That code is the guard's (`contact-authority-writers.test.ts`, "refuses
-  every write to a contact's authority from an agent turn; the owner's turn and
-  the terminal write it"); a command that first checks its own permission
-  refuses earlier with `PERMISSION_DENIED`, also writing nothing: removing a
-  permission tag without admin authority (`privileged-contact-writes.test.ts`,
-  "refuses removing the owner's permission tag without admin authority") and
-  any grant from a turn held below the agent (`permissions.test.ts`, "refuses
-  any grant written from a person's turn held below the agent, even one with
-  the admin shortcut").
+  That code is the store guard's, proven by calling the writers directly
+  (`src/permissions/contact-authority-writers.test.ts`, "refuses every write
+  to a contact's authority from an agent turn; the owner's turn and the
+  terminal write it"). A command that judges first refuses earlier with its
+  own code, also writing nothing: removing a permission tag without admin
+  authority gives `PERMISSION_DENIED`
+  (`src/permissions/privileged-contact-writes.test.ts`, "refuses removing the
+  owner's permission tag without admin authority"); any grant from a turn held
+  below the agent gives `PERMISSION_DENIED`
+  (`src/cli/commands/permissions.test.ts`, "refuses any grant written from a
+  person's turn held below the agent, even one with the admin shortcut");
+  blocking a contact from a turn that is not the owner's gives
+  `OWNER_REQUIRED_TO_BLOCK` (`src/permissions/source/block-policy.test.ts`,
+  "a refused block through the command leaves nothing half done: the grants
+  stay and the contact stays allowed").
   The writes: a contact's permission tag or policy tag added or removed, a
   chat grant created or revoked, a chat tag that scopes a chat grant bound to
   or removed from a chat, a change to what a permission profile confers while
