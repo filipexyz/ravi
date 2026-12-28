@@ -23,9 +23,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { CliExpectedError } from "../cli/expected-error.js";
 import { currentConsoleInvocation } from "../sdk/gateway/console-context.js";
 import type { TagDefinition } from "../tags/types.js";
-import { canWithCapabilities } from "./capability-snapshot.js";
 import { contactSandboxModeOfValue } from "./contact-sandbox-mode.js";
 import { normalizePermissionTag } from "./permission-tags.js";
+import { capabilitiesReachShell } from "./source/shell-reach.js";
 
 export interface CapabilityLike {
   permission: string;
@@ -164,7 +164,7 @@ export function shellGrantReasons(capabilities: readonly CapabilityLike[]): stri
       objectId: capability.objectId.trim(),
       source: "grant",
     }));
-  return canWithCapabilities(asGranted, "use", "tool", "Bash") ? ["use:tool:Bash (the shell)"] : [];
+  return capabilitiesReachShell(asGranted) ? ["use:tool:Bash (the shell)"] : [];
 }
 
 /** Whether a break-glass write is refused here: an agent turn or a Console invocation, outside an approved grant. */
