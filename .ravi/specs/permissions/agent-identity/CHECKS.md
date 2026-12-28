@@ -37,38 +37,22 @@
   (a trusted app call, one literal host Ravi CLI call) MUST keep working for
   that person (`restricted-turn.test.ts`), and the owner MUST keep the shell in
   the same chat (`runtime-request-context.test.ts`).
-- A grant to a contact that reaches the shell (`use:tool:Bash`, `use:tool:*`)
-  MUST be refused from an agent turn before any write and MUST be written from
-  the operator terminal; a held turn MUST NOT grant any permission, with the
-  admin shortcut or without (`permissions.test.ts`, "refuses use:tool:Bash to a
-  contact from an agent turn", "refuses any grant written from a person's turn
-  held below the agent", "writes the shell grant from the operator terminal";
-  `break-glass.test.ts`, "counts a contact grant that reaches the shell"). A
-  profile a contact holds MUST NOT be redefined to reach the shell from an
-  agent turn, through `permissions allow --to agent` or `tags set ... metadata`,
-  and the owner's turn MUST write it (`permissions.test.ts`, "refuses
-  redefining a profile a contact holds"; `tags.test.ts`, "refuses tags set
-  metadata"); a write that changes the capabilities of a profile that reaches
-  the shell before or after it (one more executable, such as
-  `execute:executable:bun`) MUST be refused from an agent turn and written from
-  the owner's turn or the terminal, and a write that leaves them unchanged
-  MUST NOT be refused (`permissions.test.ts`, "refuses adding an executable to
-  a profile that already reaches the shell"; `tags.test.ts`, "adds an
-  executable to a shell profile"; `contact-authority-writers.test.ts`, "refuses
-  any change to a profile that already reaches the shell"); a new chat binding
-  of a tag that scopes a chat grant conferring the shell or break-glass MUST be
-  refused from an agent turn, and a tag rule MUST NOT add it
-  (`contact-authority-writers.test.ts`, "refuses tagging a chat with a tag that
-  scopes a shell chat grant"; `engine.test.ts`, "never adds to a chat a tag
-  that scopes a shell chat grant"); every writer of the authority store MUST go
-  through the one decision (`contact-authority-writers.test.ts`).
-- A write MUST be judged on the effective authority of each contact it
-  reaches: a second profile with only an executable, granted to a contact
-  that already holds the shell, or a change to any profile such a contact
-  holds, MUST be refused from an agent turn and written from the owner's turn
-  (`contact-authority-writers.test.ts`, "judges a write on the contact's
-  effective authority"; `permissions.test.ts`, "refuses a second profile with
-  an executable"). The held mark MUST travel
+- Without the owner, a write to a contact's authority MUST be refused: a
+  chat grant (with or without the shell), a contact permission tag added or
+  removed, a revoked grant (even one that only denies), a change to a profile
+  any contact holds in any spelling (`permission.extra`, `permission_extra`,
+  `PERMISSION-EXTRA`, `permission:extra`, a grant in another case) MUST be
+  refused from an agent turn and written from the owner's turn or the
+  terminal; a profile no contact holds and a label-only write MUST NOT be
+  refused; a held turn MUST NOT grant any permission
+  (`contact-authority-writers.test.ts`, "refuses every write to a contact's
+  authority", "finds a profile's holders in every spelling";
+  `permissions.test.ts`, "refuses use:tool:Bash to a contact from an agent
+  turn", "refuses any grant written from a person's turn held below the
+  agent", "refuses a second profile with an executable"; `tags.test.ts`); a
+  chat tag that scopes a chat grant MUST NOT be bound from an agent turn, and
+  a tag rule MUST NOT add or remove it (`contact-authority-writers.test.ts`,
+  "scopes a chat grant"; `engine.test.ts`). The held mark MUST travel
   through a relay and MUST NOT revoke a turn on renewal, also when the person
   gains the shell mid-turn, and a turn that becomes held mid-turn MUST be
   revoked (`relay-caller.test.ts`, `runtime-request-context-lifetime.test.ts`).

@@ -59,16 +59,17 @@ function withoutPermissionTags(
 }
 
 /**
- * Tag rules never add to a chat a tag that scopes contact chat grants conferring break-glass or the shell: the rule runs
- * outside any turn, so the binding would carry those grants to the chat without the owner (review of #1565, round 4).
+ * Tag rules never add to or remove from a chat a tag that scopes contact chat grants: the rule runs outside any turn,
+ * so it would change those contacts' authority in that chat without the owner (review of #1565, rounds 4 and 7).
  */
 function withoutAuthorityScopeChatTags(
   slugs: string[],
+  action: "add" | "remove",
   skipped: Array<{ reason: string; detail?: Record<string, unknown> }>,
 ): string[] {
   return slugs.filter((slug) => {
     if (chatTagScopeGrantReasons(slug).length === 0) return true;
-    skipped.push({ reason: "authority-scope-tag-forbidden", detail: { tag: slug, action: "add" } });
+    skipped.push({ reason: "authority-scope-tag-forbidden", detail: { tag: slug, action } });
     return false;
   });
 }
@@ -257,9 +258,14 @@ export function applyChatRule(options: ApplyChatRuleOptions): ApplyRuleResult {
     const { added, removed } = appliedTags(action);
     const normalizedAdded = withoutAuthorityScopeChatTags(
       withoutPermissionTags(normalizeSlugs(added), "add", skipped),
+      "add",
       skipped,
     );
-    const normalizedRemoved = withoutPermissionTags(normalizeSlugs(removed), "remove", skipped);
+    const normalizedRemoved = withoutAuthorityScopeChatTags(
+      withoutPermissionTags(normalizeSlugs(removed), "remove", skipped),
+      "remove",
+      skipped,
+    );
 
     const guardedAdded: string[] = [];
     for (const slug of normalizedAdded) {

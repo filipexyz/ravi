@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getDb, getRaviDbPath } from "../router/router-db.js";
 import { dbGetTagDefinition } from "../tags/tag-db.js";
-import { assertBreakGlassStoreWrite, contactsWriteShellReasons, grantProfileBreakGlassReasons } from "./break-glass.js";
+import { assertBreakGlassStoreWrite, CONTACT_AUTHORITY_REASON, grantProfileBreakGlassReasons } from "./break-glass.js";
 
 /**
  * Provider-owned storage for chat-scoped contact permission grants.
@@ -100,8 +100,8 @@ export function dbEnsureContactChatGrant(key: ContactChatGrantKey & { createdBy?
   // break-glass is refused for an agent turn, whatever wrote it.
   assertBreakGlassStoreWrite(`chat grant ${key.profileSlug} for contact:${key.contactId}`, [
     ...grantProfileBreakGlassReasons(key.profileSlug, dbGetTagDefinition),
-    // Round 6: the contact's effective authority (every profile it holds) before and after this grant.
-    ...contactsWriteShellReasons([{ contactId: key.contactId, addedProfiles: [key.profileSlug] }]),
+    // Round 7 of the review of #1565: every chat grant is the contact's authority.
+    CONTACT_AUTHORITY_REASON,
   ]);
   const now = Date.now();
   const id = `pcg_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
@@ -119,6 +119,12 @@ export function dbEnsureContactChatGrant(key: ContactChatGrantKey & { createdBy?
 
 export function dbDeleteContactChatGrant(key: ContactChatGrantKey): boolean {
   ensureContactChatGrantSchema();
+  // Round 7: revoking a grant changes the contact's authority too (it may lift a deny the owner set).
+  if (dbGetContactChatGrant(key)) {
+    assertBreakGlassStoreWrite(`revoking chat grant ${key.profileSlug} for contact:${key.contactId}`, [
+      CONTACT_AUTHORITY_REASON,
+    ]);
+  }
   const result = getDb()
     .prepare(
       `DELETE FROM permission_contact_chat_grants

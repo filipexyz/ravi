@@ -8,6 +8,7 @@ import { runWithContext, type ToolContext } from "../context.js";
 import type { ContextCapability } from "../../router/router-db.js";
 import { tagsDoctorReturnSchema } from "./operational-return-schemas.js";
 import { TagCommands } from "./tags.js";
+import { dbEnsureContactChatGrant } from "../../permissions/contact-chat-grants.js";
 
 let stateDir: string | null = null;
 
@@ -31,13 +32,20 @@ function withoutLogs<T>(run: () => T): T {
 }
 
 describe("TagCommands", () => {
-  it("refuses tags set metadata that makes a permission profile reach the shell, from an agent turn (review of #1565)", () => {
+  it("refuses tags set metadata on a permission profile a contact holds, from an agent turn (review of #1565)", () => {
     dbCreateTagDefinition({
       slug: "permission-viewer",
       label: "Viewer",
       kind: "system",
       source: "permissions",
       metadata: { permissions: { capabilities: ["use:tool:WebFetch"] } },
+    });
+    // A contact holds the profile (written from the terminal), so the profile is that contact's authority.
+    dbEnsureContactChatGrant({
+      contactId: "tags-holder",
+      profileSlug: "permission-viewer",
+      scopeType: "chat",
+      scopeId: "chat-t",
     });
     const admin = {
       agentId: "tags-shell-agent",
@@ -85,6 +93,12 @@ describe("TagCommands", () => {
       kind: "system",
       source: "permissions",
       metadata: { permissions: { capabilities: ["use:tool:Bash", "execute:executable:ravi"] } },
+    });
+    dbEnsureContactChatGrant({
+      contactId: "tags-holder",
+      profileSlug: "permission-media",
+      scopeType: "chat",
+      scopeId: "chat-t",
     });
     const admin = {
       agentId: "tags-widen-agent",

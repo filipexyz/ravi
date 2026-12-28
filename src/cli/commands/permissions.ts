@@ -125,12 +125,11 @@ import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
   contactAuthorityWriteRefused,
-  contactsWriteShellReasons,
+  CONTACT_AUTHORITY_REASON,
   permissionProfileCapabilities,
-  profileWriteShellReasons,
+  profileWriteAuthorityReasons,
   isAdminProfileSlug,
   profileBreakGlassReasons,
-  shellGrantReasons,
   tagDefinitionBreakGlassReasons,
 } from "../../permissions/break-glass.js";
 import { confinedToSessionWorkspace } from "../../permissions/source/hold.js";
@@ -1337,36 +1336,25 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
       },
     });
   }
-  // The shell of a person runs with the agent's executables (`bun`, `node`), so granting it to a contact needs the
-  // owner, like break-glass: the operator terminal or an owner-approved grant (review of #1565, B1).
-  // Two ways to widen a contact's shell: bind a profile that reaches it, or change what a profile reaching the shell
-  // (before or after) confers, such as one more executable (every contact holding the profile gets it; round 4).
-  // The storage sinks refuse both; this gives the good error first.
-  const shellAfter = shellGrantReasons(capabilities);
-  // Round 6: judged on each contact's effective authority (every profile it holds), before and after.
+  // Round 7 of the review of #1565: a grant to a contact, or a change to a profile some contact holds, is that
+  // contact's authority; from a turn that is not the verified owner's it is refused. The storage sinks refuse it too;
+  // this gives the good error first.
   const shellGrant = [
     ...new Set([
-      ...(contacts.length > 0 ? shellAfter : []),
-      ...profileWriteShellReasons(tagSlug, permissionProfileCapabilities(existingTag), capabilities),
-      ...contactsWriteShellReasons(
-        contacts.map((contact) => ({
-          contactId: contact.id,
-          override: { slug: tagSlug, capabilities },
-          addedProfiles: [tagSlug],
-        })),
-      ),
+      ...(contacts.length > 0 ? [CONTACT_AUTHORITY_REASON] : []),
+      ...profileWriteAuthorityReasons(tagSlug, permissionProfileCapabilities(existingTag), capabilities),
     ]),
   ];
   if (input.apply && breakGlass.length === 0 && contactAuthorityWriteRefused(shellGrant)) {
     const message =
-      "Not written: a profile that reaches the shell (use:tool:Bash), when bound to a contact or when what it confers changes, gives whoever holds it the agent's executables, as break-glass does; only the owner writes it.";
+      "Not written: this changes a contact's permissions (a grant to a contact, or a profile a contact holds); only the owner writes them.";
     contractFail(op, "FULL_ACCESS_APPROVAL_REQUIRED", message, {
       asJson: input.asJson,
       exitCode: CONTRACT_EXIT_POLICY,
       diagnostic: errorDiagnostic(message, { operation: op }),
       details: {
         suggestedAction:
-          "Preview without --apply. The owner gives the shell from their own turn or from the operator terminal (the same command); no other agent turn can.",
+          "Preview without --apply. The owner runs the same command from their own turn (their verified DM) or from the operator terminal; no other agent turn can.",
       },
     });
   }

@@ -103,37 +103,28 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   contact grants, only the executables of those grants. Commands are checked by
   executable, not by path: an executable that reads files (`cat`, `git`) reads
   outside the session workspace too; the file tools stay confined. That reach
-  is what the operator grants with the shell, so giving it is guarded: every
-  write that widens a contact's shell asks one decision
-  (`contactAuthorityWriteRefused`, permissions/break-glass), the one that
-  guards break-glass. A contact's capabilities come only from permission
-  profile definitions, its global profile tags and its chat grants, and every
-  writer of those three goes through it, judged on the EFFECTIVE authority of
-  each contact the write reaches (the union of every profile, tag and grant it
-  holds, read without denies): when it reaches the shell before or after the
-  write, only the owner's own turn or the terminal writes it
-  (`contactsWriteShellReasons`). For a contact, a profile naming any
-  executable, or a deny on an executable or on the shell, counts as shell
-  power whichever profile carries Bash. The writers: a new contact tag binding, a new
-  chat binding of a tag that scopes chat grants (it carries them to that chat),
-  and any write that changes the capabilities of a profile that reaches the
-  shell before or after the write, one more executable included
-  (`src/tags/tag-db.ts`, one predicate, `profileShellWriteReasons`), a new chat grant
-  (`src/permissions/contact-chat-grants.ts`); the command guards
-  (`permissions allow`/`resolve`, `contacts tag`, contact activation and
-  identity changes) ask it first for the good error. For the shell it allows
-  the operator terminal and the verified owner's own turn (an owner-approved
-  grant opens it too, but the only such approval today is full access, which
-  already carries break-glass); every other agent turn, held or not, is
-  refused with `FULL_ACCESS_APPROVAL_REQUIRED` and nothing is written. A
-  contact merge is not a widening: it moves a shell grant or tag like any
-  other (only break-glass is dropped), and only the owner's turn or the
-  operator terminal can merge, activate or re-identify a contact that holds
-  the shell. Tag rules run outside any turn, so they never add to a chat a tag
-  that scopes a chat grant conferring the shell or break-glass. A ratchet
-  (`contact-authority-writers.test.ts`) fails when a file outside the known
-  writers writes those tables, or when a known writer has fewer guard calls
-  than writers; it counts per file, so a new writer inside a listed file is
+  is what the operator grants with the shell. Without the owner, a write to a
+  contact's authority is refused: from a turn that is not the verified owner's
+  own (or the operator terminal, or an owner-approved grant), every write that
+  changes a contact's authority is refused with `FULL_ACCESS_APPROVAL_REQUIRED`
+  and nothing is written, whatever it gives or takes (no content analysis).
+  The writes: a contact's permission tag or policy tag added or removed, a
+  chat grant created or revoked, a chat tag that scopes a chat grant bound to
+  or removed from a chat, a change to what a permission profile confers while
+  any contact holds it, and a contact's activation, merge or identity change
+  while it holds any authority. A profile's holders are found in every
+  spelling the provider reads (`normalizePermissionTag` for tags, the tag
+  store's slug normalizer for grants). One decision decides
+  (`contactAuthorityWriteRefused`, permissions/break-glass); the storage
+  writers (`src/tags/tag-db.ts`, `src/permissions/contact-chat-grants.ts`,
+  `src/contacts.ts`) ask it, and the command guards ask it first for the good
+  error. The owner's turn writes a contact's authority, the shell included;
+  break-glass still needs the operator terminal or an approved request. Tag
+  rules run outside any turn, so they never add or remove a chat tag that
+  scopes a chat grant. A ratchet (`contact-authority-writers.test.ts`) fails
+  when a file outside the known writers writes those tables, or when a known
+  writer has fewer guard calls than writers; it counts per file, so a new
+  writer inside a listed file is
   caught only by review. A held turn (or one narrowed to chat grants)
   grants no permission through `permissions allow` or `resolve` with
   `--apply` (refused with `PERMISSION_DENIED`), to itself or anyone; the other

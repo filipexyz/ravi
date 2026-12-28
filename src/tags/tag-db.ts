@@ -5,8 +5,9 @@ import {
 } from "../permissions/command-access-kind-migration.js";
 import {
   assertBreakGlassStoreWrite,
-  contactsWriteShellReasons,
-  definitionWriteShellReasons,
+  CONTACT_AUTHORITY_REASON,
+  chatTagScopeAuthorityReasons,
+  definitionWriteAuthorityReasons,
   slugBreakGlassReasons,
 } from "../permissions/break-glass.js";
 import { isPermissionPolicyTag } from "../permissions/permission-tags.js";
@@ -455,10 +456,11 @@ export function dbCreateTagDefinition(input: CreateTagDefinitionInput): TagDefin
   const createdBy = normalizeOptionalText(input.createdBy);
   const label = input.label.trim() || slug;
   const metadataJson = stringifyRecord(input.metadata);
-  // Sink guard (review of #1565): a permission profile that reaches the shell gives it to whoever holds the profile.
+  // Sink guard (review of #1565, round 7): a profile some contact already holds (a pending grant, a tag) is that
+  // contact's authority.
   assertBreakGlassStoreWrite(
     `permission profile ${slug}`,
-    definitionWriteShellReasons(slug, null, { kind, source, metadata: input.metadata } as TagDefinition),
+    definitionWriteAuthorityReasons(slug, null, { kind, source, metadata: input.metadata } as TagDefinition),
   );
   db.prepare(
     `
@@ -508,11 +510,11 @@ export function dbUpdateTagDefinition(input: UpdateTagDefinitionInput): TagDefin
   const metadata = input.metadata === undefined ? previous.metadata : assertRecord(input.metadata, "Tag metadata");
   const updatedBy = normalizeOptionalText(input.updatedBy);
   const now = Date.now();
-  // Sink guard (review of #1565, round 4): a write that changes what a profile reaching the shell (before or after)
-  // confers reaches every contact that holds it, whichever command or code path wrote it.
+  // Sink guard (review of #1565, round 7): a change to what a profile confers reaches every contact holding it,
+  // whichever command or code path wrote it.
   assertBreakGlassStoreWrite(
     `permission profile ${slug}`,
-    definitionWriteShellReasons(slug, previous, { ...previous, kind, source, metadata } as TagDefinition),
+    definitionWriteAuthorityReasons(slug, previous, { ...previous, kind, source, metadata } as TagDefinition),
   );
 
   getDb()
@@ -664,10 +666,8 @@ export function dbUpsertTagBinding(input: UpsertTagBindingInput): TagBinding {
       assetType === "contact"
         ? [
             ...slugBreakGlassReasons(slug, dbGetTagDefinition),
-            // Round 6: the contact's effective authority (every profile it holds) before and after this binding.
-            ...(isPermissionPolicyTag(slug)
-              ? contactsWriteShellReasons([{ contactId: assetId, addedProfiles: [slug] }])
-              : []),
+            // Round 7 of the review of #1565: any permission tag on a contact is the contact's authority.
+            ...(isPermissionPolicyTag(slug) ? [CONTACT_AUTHORITY_REASON] : []),
           ]
         : chatTagScopeGrantReasons(slug),
     );
@@ -783,6 +783,18 @@ export function dbDeleteTagBinding(input: {
   const assetId = input.assetId.trim();
   const existing = getExistingBindingRow(tag.id, assetType, assetId);
   if (!existing) return false;
+  // Sink guard (review of #1565, round 7): taking a permission tag off a contact, or a grant scope tag off a chat,
+  // changes a contact's authority too (it may lift a deny the owner set).
+  if (assetType === "contact" || assetType === "chat") {
+    assertBreakGlassStoreWrite(
+      `removing tag ${slug} from ${assetType}:${assetId}`,
+      assetType === "contact"
+        ? isPermissionPolicyTag(slug)
+          ? [CONTACT_AUTHORITY_REASON]
+          : []
+        : chatTagScopeAuthorityReasons(slug),
+    );
+  }
   const previous = rowToTagBinding(existing);
   const result = db
     .prepare(

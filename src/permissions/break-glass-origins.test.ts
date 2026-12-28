@@ -199,11 +199,12 @@ describe("the break-glass refusal says where the power is", () => {
       true,
     );
     expect(contactBreakGlassReasons(contact.id)).toEqual([]);
-    // The break-glass refusal is gone, and what is left is the block's own rule: an agent never lifts a block.
+    // The break-glass refusal is gone; the contact still holds other grants, so its activation stays the owner's
+    // (review of #1565, round 7), and an agent never lifts a block either.
     runWithContext(ADMIN_AGENT, () => {
-      expect(caught(() => new ContactsCommands().approve(contact.id, undefined, undefined, true))).toMatchObject({
-        code: "OWNER_REQUIRED_TO_UNBLOCK",
-      });
+      const refusal = caught(() => new ContactsCommands().approve(contact.id, undefined, undefined, true));
+      expect(String(refusal.message)).not.toContain("break-glass");
+      expect(["FULL_ACCESS_APPROVAL_REQUIRED", "OWNER_REQUIRED_TO_UNBLOCK"]).toContain(String(refusal.code));
     });
     expect(getContact(contact.id)?.status).toBe("blocked");
     // The operator at the terminal (the owner) lifts it.
@@ -230,7 +231,7 @@ describe("the break-glass refusal says where the power is", () => {
     expect(getContact(contact.id)?.status).toBe("allowed");
   });
 
-  it("refuses exactly what the reasons-only guard refused: no break-glass, no refusal", () => {
+  it("a contact that holds only a narrow grant is not break-glass, and its activation is the owner's (round 7)", () => {
     dbCreateTagDefinition({
       slug: "permission-reader",
       label: "Reader",
@@ -253,9 +254,13 @@ describe("the break-glass refusal says where the power is", () => {
       scopeId: chat.id,
     });
     expect(contactBreakGlassOrigins(contact.id)).toEqual([]);
-    runWithContext(ADMIN_AGENT, () => {
-      new ContactsCommands().approve(contact.id, undefined, undefined, true);
-    });
+    const refusal = runWithContext(ADMIN_AGENT, () =>
+      caught(() => new ContactsCommands().approve(contact.id, undefined, undefined, true)),
+    );
+    expect(refusal).toMatchObject({ code: "FULL_ACCESS_APPROVAL_REQUIRED" });
+    expect(String(refusal.message)).not.toContain("break-glass");
+    expect(getContact(contact.id)?.status).toBe("pending");
+    new ContactsCommands().approve(contact.id, undefined, undefined, true);
     expect(getContact(contact.id)?.status).toBe("allowed");
   });
 });

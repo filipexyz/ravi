@@ -25,6 +25,7 @@ import { currentConsoleInvocation } from "../sdk/gateway/console-context.js";
 import type { TagDefinition } from "../tags/types.js";
 import { contactSandboxModeOfValue } from "./contact-sandbox-mode.js";
 import { normalizePermissionTag } from "./permission-tags.js";
+import { callerIsOwnerSide } from "./source/block-policy.js";
 import { confinedToSessionWorkspace } from "./source/hold.js";
 import { ownerContactOfTurn, personContactOfTurn } from "./source/issued-marks.js";
 import { capabilitiesReachShell } from "./source/shell-reach.js";
@@ -171,28 +172,45 @@ export function shellGrantReasons(capabilities: readonly CapabilityLike[]): stri
 
 export const SHELL_GRANT_REASON = "use:tool:Bash (the shell)";
 
-/** The reasons that are break-glass power proper (the shell left out): what a contact merge never carries over. */
+/**
+ * A write that changes a contact's authority (review of #1565, round 7): a contact's permission tags or chat grants
+ * (added or removed), a chat tag that scopes chat grants, a permission profile some contact holds, a contact's
+ * activation, merge or identity. No content analysis: from a turn that is not the verified owner's, every such write is
+ * refused, whatever it gives or takes.
+ */
+export const CONTACT_AUTHORITY_REASON = "a contact's permissions";
+
+/** The reasons that are break-glass power proper (the shell and plain contact authority left out). */
 export function breakGlassOnlyReasons(reasons: readonly string[]): string[] {
-  return reasons.filter((reason) => reason !== SHELL_GRANT_REASON);
+  return reasons.filter((reason) => reason !== SHELL_GRANT_REASON && reason !== CONTACT_AUTHORITY_REASON);
 }
 
 /**
- * THE decision on a write that widens a contact's authority (review of #1565): break-glass power, and the shell. Every
- * writer asks it: the storage sinks (a new contact tag binding, a new chat binding of a grant scope tag, a new chat
- * grant, any change to a profile that reaches the shell before or after it), the command guards that give the good error first (`permissions allow`/`resolve`,
- * `contacts tag`, the contact changes that activate or re-identify a contact). Refused from an agent turn or a Console
- * invocation, outside an owner-approved grant. The operator terminal is never refused. The shell alone may also come
- * from the verified owner's own turn (rule of the operator, 28/12: whoever the owner gives the shell keeps it); break-glass
- * never does. Pinned by `contact-authority-writers.test.ts`.
+ * THE decision on a write that changes a contact's authority (review of #1565). Every writer asks it: the storage
+ * sinks (contact tag bindings and policy tags, chat grants, chat bindings of grant scope tags, profile definitions a
+ * contact holds) and the command guards that give the good error first. Refused from an agent turn or a Console
+ * invocation, outside an owner-approved grant. The operator terminal is never refused. A contact's authority (the
+ * shell included) may also be written from the verified owner's own turn; break-glass never is. Pinned by
+ * `contact-authority-writers.test.ts`.
  */
-export function contactAuthorityWriteRefused(reasons: readonly string[]): boolean {
-  if (reasons.length === 0 || approvalOpen() || !callerIsAgentOrRemote()) return false;
-  return !(reasons.every((reason) => reason === SHELL_GRANT_REASON) && turnActsAsVerifiedOwner());
+export function contactAuthorityWriteRefused(
+  reasons: readonly string[],
+  options: { honorApproval?: boolean } = {},
+): boolean {
+  // The approved scope opens only the storage sinks an approved request writes through; the command guards of
+  // `contacts tag` and contact changes never honored it (correction N4 of round 6), so they pass honorApproval: false.
+  if (reasons.length === 0 || !callerIsAgentOrRemote()) return false;
+  if ((options.honorApproval ?? true) && approvalOpen()) return false;
+  return !(breakGlassOnlyReasons(reasons).length === 0 && turnActsAsVerifiedOwner());
 }
 
-/** The turn is the verified owner's own (the issuer marks only the owner's turns), not held below the agent. */
+/**
+ * The turn is the verified owner's own: the issuer's owner mark on the owner's own unheld turn, or the installation
+ * owner's direct human turn as the block policy judges it (`callerIsOwnerSide`, the same owner who blocks and unblocks).
+ */
 function turnActsAsVerifiedOwner(): boolean {
   if (currentConsoleInvocation()) return false;
+  if (callerIsOwnerSide()) return true;
   const { getContext } = require("../cli/context.js") as typeof import("../cli/context.js");
   const context = getContext()?.context;
   const owner = ownerContactOfTurn(context?.metadata);
@@ -208,77 +226,13 @@ function capabilityKeys(capabilities: readonly CapabilityLike[]): string {
   return [
     ...new Set(
       capabilities.map(
-        // Same normalization as the provider and the matcher: trim only, case kept (security lens N2, round 5).
+        // Same normalization as the provider and the matcher: trim only, case kept.
         (capability) => `${capability.permission.trim()}:${capability.objectType.trim()}:${capability.objectId.trim()}`,
       ),
     ),
   ]
     .sort()
     .join("\n");
-}
-
-/**
- * THE predicate on a write to a permission profile (round 4 of the review of #1565, B1): a write that changes what a
- * profile confers (its capabilities, or whether it is a profile at all) while the profile reaches the shell before OR
- * after the write. Every contact holding the profile gets the change, so the write asks `contactAuthorityWriteRefused`:
- * adding an executable (`execute:executable:bun`) to a shell profile widens the shell as much as granting the shell.
- * `null` is "no profile" (absent, or a tag that is not a permission profile). Empty when nothing the shell reaches moves.
- */
-export function profileShellWriteReasons(
-  before: readonly CapabilityLike[] | null,
-  after: readonly CapabilityLike[] | null,
-): string[] {
-  const reach = [...new Set([...shellGrantReasons(before ?? []), ...shellGrantReasons(after ?? [])])];
-  if (reach.length === 0) return [];
-  if (before && after && capabilityKeys(before) === capabilityKeys(after)) return [];
-  return reach;
-}
-
-/** A stored profile's capabilities by slug (the definition under that exact slug), for the effective-set check. */
-function storedProfileCapabilities(slug: string): CapabilityLike[] | null {
-  const { dbGetTagDefinition } = require("../tags/tag-db.js") as typeof import("../tags/tag-db.js");
-  return profileCapabilitiesOf(dbGetTagDefinition(slug));
-}
-
-/**
- * THE predicate on the contacts a write reaches (round 6 of the review of #1565): a contact's power is the union of
- * every profile, tag and grant it holds, so the write is judged on that union, before and after. If any contact the
- * write reaches has an effective authority that reaches the shell before OR after the write, the write asks
- * `contactAuthorityWriteRefused` (the owner's own turn or the terminal). No "did it grow" analysis: any change to the
- * authority of a contact that touches the shell needs the owner.
- */
-export function contactsWriteShellReasons(
-  writes: readonly import("./source/contact-shell-reach.js").ContactShellReachInput[],
-): string[] {
-  if (writes.length === 0) return [];
-  const { contactReachesShell } =
-    require("./source/contact-shell-reach.js") as typeof import("./source/contact-shell-reach.js");
-  for (const write of writes) {
-    if (
-      contactReachesShell({ contactId: write.contactId }, storedProfileCapabilities) ||
-      contactReachesShell(write, storedProfileCapabilities)
-    ) {
-      return [SHELL_GRANT_REASON];
-    }
-  }
-  return [];
-}
-
-/** The shell the joined authority of several contacts reaches (a merge). */
-export function contactsUnionShellReasons(contactIds: readonly string[]): string[] {
-  const ids = [...new Set(contactIds.filter(Boolean))];
-  if (ids.length < 2) return [];
-  const { contactProfileSlugs } =
-    require("./source/contact-shell-reach.js") as typeof import("./source/contact-shell-reach.js");
-  const [first, ...rest] = ids;
-  return contactsWriteShellReasons([{ contactId: first!, addedProfiles: rest.flatMap(contactProfileSlugs) }]);
-}
-
-/** Contacts holding a profile in any scope (the ones a change of its definition reaches). */
-export function profileHolderContacts(slug: string): string[] {
-  const { profileHolders } =
-    require("./source/contact-shell-reach.js") as typeof import("./source/contact-shell-reach.js");
-  return profileHolders(slug);
 }
 
 /** Whether a profile write changes what the profile confers (its capabilities, or being a profile at all). */
@@ -290,30 +244,42 @@ export function profileDefinitionChanges(
   return capabilityKeys(before) !== capabilityKeys(after);
 }
 
-/**
- * A write to a profile definition: the profile itself reaching the shell before or after, or, when what it confers
- * changes, any contact holding it whose effective authority reaches the shell before or after.
- */
-export function profileWriteShellReasons(
+function holders(): typeof import("./source/contact-authority-holders.js") {
+  return require("./source/contact-authority-holders.js") as typeof import("./source/contact-authority-holders.js");
+}
+
+/** Contacts holding a profile in any scope and spelling (the ones a change of its definition reaches). */
+export function profileHolderContacts(slug: string): string[] {
+  return holders().profileHolders(slug);
+}
+
+/** `[CONTACT_AUTHORITY_REASON]` when any of these contacts holds a permission tag or a chat grant. */
+export function contactsHoldingAuthorityReasons(contactIds: readonly string[]): string[] {
+  return contactIds.some((contactId) => holders().contactHoldsAuthority(contactId)) ? [CONTACT_AUTHORITY_REASON] : [];
+}
+
+/** `[CONTACT_AUTHORITY_REASON]` when a chat tag scopes some contact's chat grant. */
+export function chatTagScopeAuthorityReasons(slug: string): string[] {
+  return holders().chatTagGrantHolders(slug).length > 0 ? [CONTACT_AUTHORITY_REASON] : [];
+}
+
+/** A write to a profile definition that changes what it confers, while some contact holds it. */
+export function profileWriteAuthorityReasons(
   slug: string,
   before: readonly CapabilityLike[] | null,
   after: readonly CapabilityLike[] | null,
 ): string[] {
-  const own = profileShellWriteReasons(before, after);
-  if (own.length > 0) return own;
   if (!profileDefinitionChanges(before, after)) return [];
-  return contactsWriteShellReasons(
-    profileHolderContacts(slug).map((contactId) => ({ contactId, override: { slug, capabilities: after } })),
-  );
+  return profileHolderContacts(slug).length > 0 ? [CONTACT_AUTHORITY_REASON] : [];
 }
 
-/** `profileWriteShellReasons` over two stored definitions (the storage sink of `tag_definitions`). */
-export function definitionWriteShellReasons(
+/** `profileWriteAuthorityReasons` over two stored definitions (the storage sink of `tag_definitions`). */
+export function definitionWriteAuthorityReasons(
   slug: string,
   before: TagDefinition | null | undefined,
   after: TagDefinition | null | undefined,
 ): string[] {
-  return profileWriteShellReasons(slug, profileCapabilitiesOf(before), profileCapabilitiesOf(after));
+  return profileWriteAuthorityReasons(slug, profileCapabilitiesOf(before), profileCapabilitiesOf(after));
 }
 
 /** A profile's capabilities as the provider reads them, for the command guard. */
@@ -587,10 +553,10 @@ export function assertBreakGlassStoreWrite(action: string, reasons: readonly str
   if (!contactAuthorityWriteRefused(reasons)) return;
   if (breakGlassOnlyReasons(reasons).length === 0) {
     throw new CliExpectedError(
-      `${action}: this write reaches ${SHELL_GRANT_REASON}, so whoever holds it gets the agent's executables; only the owner writes it.`,
+      `${action}: this write changes a contact's permissions; only the owner writes them.`,
       "FULL_ACCESS_APPROVAL_REQUIRED",
       3,
-      "Nothing was written. The owner gives the shell from their own turn or from the operator terminal; no other agent turn can.",
+      "Nothing was written. The owner runs the same command from their own turn (their verified DM) or from the operator terminal; no other agent turn can.",
     );
   }
   throw new CliExpectedError(

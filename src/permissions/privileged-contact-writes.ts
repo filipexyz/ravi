@@ -17,8 +17,10 @@ import { readPermissionTagCapabilities } from "./authorization-guidance.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
   breakGlassCapabilities,
+  breakGlassOnlyReasons,
+  CONTACT_AUTHORITY_REASON,
   contactAuthorityWriteRefused,
-  contactsUnionShellReasons,
+  contactsHoldingAuthorityReasons,
   isPermissionProfileDefinition,
   tagDefinitionBreakGlassReasons,
 } from "./break-glass.js";
@@ -26,6 +28,9 @@ import { dbListContactChatGrants, dbListContactChatGrantsCoveringChat } from "./
 import { contactPermissionPolicyTags } from "./contact-policy-permissions-provider.js";
 import { isPermissionPolicyTag, normalizePermissionTag } from "./permission-tags.js";
 import "./source/owner-check.js";
+
+/** Command guards never honor an approved scope (only the storage sinks do). */
+const COMMAND_GUARD = { honorApproval: false } as const;
 import { getScopeContext, isScopeEnforced } from "./scope.js";
 import { logger } from "../utils/logger.js";
 
@@ -101,7 +106,7 @@ function breakGlassDenied(message: string): CliExpectedError {
  * Refuse giving break-glass power by tagging, from an agent turn or a Console
  * invocation (spec permissions/break-glass). Holding admin does not lift this.
  * The local operator terminal keeps the owner bootstrap (`ravi contacts tag
- * <contact> permission-owner`). Removing a tag is never refused here.
+ * <contact> permission-owner`). Removing a tag is judged at the storage sink.
  */
 export function assertBreakGlassTagWriteAllowed(action: string, addedSlugs: readonly string[]): void {
   const reasons = addedSlugs.flatMap((raw) => {
@@ -109,7 +114,25 @@ export function assertBreakGlassTagWriteAllowed(action: string, addedSlugs: read
     const slug = normalizePermissionTag(raw);
     return slug ? tagDefinitionBreakGlassReasons(slug, dbGetTagDefinition(slug)) : [];
   });
-  if (!contactAuthorityWriteRefused(reasons)) return;
+  if (!contactAuthorityWriteRefused(reasons, COMMAND_GUARD)) {
+    // Round 7 of the review of #1565: any permission tag on a contact is the contact's authority; only the owner adds it.
+    const authority = addedSlugs.some(isPermissionPolicyTag) ? [CONTACT_AUTHORITY_REASON] : [];
+    if (!contactAuthorityWriteRefused(authority, COMMAND_GUARD)) return;
+    throw new CliExpectedError(
+      `${action}: a permission tag on a contact is that contact's permissions; only the owner adds it.`,
+      "FULL_ACCESS_APPROVAL_REQUIRED",
+      3,
+      "Nothing was written. The owner runs the same command from their own turn (their verified DM) or from the operator terminal; no other agent turn can.",
+    );
+  }
+  if (breakGlassOnlyReasons(reasons).length === 0) {
+    throw new CliExpectedError(
+      `${action}: a permission tag on a contact is that contact's permissions; only the owner adds it.`,
+      "FULL_ACCESS_APPROVAL_REQUIRED",
+      3,
+      "Nothing was written. The owner runs the same command from their own turn (their verified DM) or from the operator terminal; no other agent turn can.",
+    );
+  }
   throw breakGlassDenied(
     `${action}: ${[...new Set(reasons)].join(", ")} confers break-glass power; an agent never grants it by tagging.`,
   );
@@ -253,18 +276,19 @@ const OPERATOR_TEXT = "the operator of this installation, at a terminal on the h
 export function assertNoBreakGlassContactChange(action: string, contactIds: readonly string[]): void {
   const origins = contactIds.flatMap(contactBreakGlassOrigins);
   const reasons = [...new Set(origins.flatMap((origin) => origin.reasons))];
-  if (!contactAuthorityWriteRefused(reasons)) {
-    // Round 6 of the review of #1565: a merge joins the contacts' authorities; the union may reach the shell even
-    // when neither does alone (one profile with the shell, another with `execute:executable:bun`).
-    const union = contactsUnionShellReasons(contactIds);
-    if (!contactAuthorityWriteRefused(union)) return;
+  if (breakGlassOnlyReasons(reasons).length === 0) {
+    // Round 7 of the review of #1565: changing the identity, activation or merge of a contact that holds any
+    // permission authority (the shell included) changes that authority; only the owner does it.
+    const authority = [...reasons, ...contactsHoldingAuthorityReasons(contactIds)];
+    if (!contactAuthorityWriteRefused(authority, COMMAND_GUARD)) return;
     throw new CliExpectedError(
-      `${action}: together these contacts reach ${union.join(", ")}, which gives the agent's executables; only the owner changes them.`,
+      `${action}: the contact holds permissions; only the owner changes its identity, activation or merge.`,
       "FULL_ACCESS_APPROVAL_REQUIRED",
       3,
-      "Nothing was written. The owner runs it from their own turn or from the operator terminal; no other agent turn can.",
+      "Nothing was written. The owner runs the same command from their own turn (their verified DM) or from the operator terminal; no other agent turn can.",
     );
   }
+  if (!contactAuthorityWriteRefused(reasons, COMMAND_GUARD)) return;
   const revokeCommands = [...new Set(origins.map((origin) => origin.revokeCommand))];
   const widening = origins.filter((origin) => origin.widensChatAccess).map((origin) => origin.scope);
   const owners = ownerContactRefs();
