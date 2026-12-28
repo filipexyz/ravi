@@ -16,12 +16,14 @@
   conflicting existing email, revoked membership, or another organization.
 - Database suites run by `bun scripts/test-console-db.ts` in the `Console app` CI job
   (each with `ACCESS_TEST_DATABASE_URL` on its own migrated database):
-  - `src/server/console/access/oidc-single-tenant.db.test.ts`: member removal refuses the
+  - `src/server/console/access/oidc-single-tenant.db.test.ts`: an invite still pending from
+    before invites were refused lets nobody in and links nobody; member removal refuses the
     open browser session and the CLI token on the next request and a new sign-in; members
     are linked by issuer and subject only; an unverified email never opens a session.
   - `src/server/console/access/member-sessions.db.test.ts`: removal revokes the member's
-    browser and CLI sessions, and adding them back (from the settings, or with an invite
-    issued before invites were refused in this mode) restores none.
+    browser sessions, CLI sessions and approved CLI device logins, and adding them back
+    (from the settings, or with an invite issued before invites were refused in this mode)
+    restores none.
   - `src/server/console/access/single-tenant-people.db.test.ts`: the operator command
     provisions a new person by subject and a re-run changes nothing; it refuses the same
     email under another subject, another role for an existing subject, a removed member, a
@@ -40,8 +42,9 @@
 - After membership/user/org revocation, existing browser session and runtime
   issuer+subject resolver both refuse access. Login MUST NOT reactivate anything.
 - Removing a member revokes their browser sessions, CLI sessions and approved CLI
-  device logins in that organization, and adding them back (settings or invite)
-  restores none of those, while a role change revokes nothing:
+  device logins in that organization, and adding them back (settings, or an invite
+  issued before invites were refused in this mode) restores none of those, while a
+  role change revokes nothing:
   `src/server/console/access/member-sessions.db.test.ts` (Console database tests).
   Not covered: MCP OAuth tokens of the member are not revoked on removal or
   re-admission (their use still requires an active membership).

@@ -11,18 +11,18 @@ import { authenticateCliRequest } from "@/server/cli/auth";
 import { DEFAULT_CLI_SCOPES } from "@/server/cli/config";
 import { CliApiError } from "@/server/cli/errors";
 import { signCliAccessToken } from "@/server/cli/tokens";
-import { withRoleIds } from "@/server/console/authorization/test-helpers";
+import { roleIdFor, withRoleIds } from "@/server/console/authorization/test-helpers";
 import { removeConsoleOrganizationMember } from "@/server/console/members";
 import { ConsoleWorkspaceSelectionRequiredError, getConsoleWorkspace } from "@/server/console/workspace";
 import { db, schema } from "@/server/db";
 
-import { accessActorFromWorkspace } from "./common";
-import { createOrganizationInvite } from "./invites";
+import { generateOrganizationInviteToken, ORGANIZATION_INVITE_TTL_MS, organizationInviteTokenHash } from "./invites";
 
 // `console/auth/single-tenant-oidc` (SPEC.md and CHECKS.md): the three identity flows of a standalone installation
 // (`RAVI_AUTH_MODE=oidc`), through the code the Console runs and a real database, with no WorkOS variable and no global `fetch`.
-// - Invite: an owner signed in through OIDC issues one; the invited person, signing in at the IdP with the invited and
-//   verified email, is refused and nothing links them, because only identities provisioned by issuer and subject sign in.
+// - Invite: an invite still pending from before invite links were refused in this mode does not let anyone in; the
+//   invited person, signing in at the IdP with the invited and verified email, is refused and nothing links them,
+//   because only identities provisioned by issuer and subject sign in.
 // - Revocation: removing a member in the Console refuses their open browser session and their `ravi login` token on the
 //   next request, and a new sign-in.
 // - Member link: by issuer and subject only; the email at the IdP neither links nor rewrites the Ravi person.
@@ -115,6 +115,14 @@ async function cliRefusal(token: string) {
   }
 }
 
+/** The organization's memberships as (id, user, status), in a stable order. */
+async function memberships() {
+  return (await db.select({ id: schema.organizationMemberships.id, userId: schema.organizationMemberships.userId,
+    status: schema.organizationMemberships.status }).from(schema.organizationMemberships)
+    .where(eq(schema.organizationMemberships.organizationId, organizationId)))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
 describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => {
   beforeAll(async () => {
     for (const key of Object.keys(process.env)) {
@@ -160,19 +168,19 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
     }
   });
 
-  test("an owner signed in through OIDC issues an invite; the invited person, signed in at the IdP with that verified email, is refused and nothing links them", async () => {
+  test("an invite still pending from before invites were refused lets nobody in: the invited person, signed in at the IdP with that verified email, is refused and nothing links them", async () => {
     const workspace = await getConsoleWorkspace(await authFromSession(await signIn(owner)));
     expect(workspace.mode).toBe("oidc");
     expect(workspace.organization.id).toBe(organizationId);
 
-    const created = await createOrganizationInvite({
-      actor: accessActorFromWorkspace(workspace),
-      body: { email: invitee.email, role: "viewer" },
-      origin: config().origin,
-      requestId: "req-oidc-invite",
+    // A pending invite as the invite flow stored it before this mode refused new invites (written directly: issuing one
+    // now is refused, see `single-tenant-people.db.test.ts`).
+    await db.insert(schema.organizationInvites).values({
+      email: invitee.email, expiresAt: new Date(Date.now() + ORGANIZATION_INVITE_TTL_MS), invitedByActorType: "user",
+      invitedByUserId: owner.id, metadataJson: { requestId: "req-oidc-invite", source: "console.access.invites" },
+      organizationId, roleId: await roleIdFor(organizationId, "viewer"), tokenHash: organizationInviteTokenHash(generateOrganizationInviteToken()),
     });
-    expect(created.url.startsWith(`${origin}/invite/rvinv_`)).toBe(true);
-    expect(created.invite).toMatchObject({ email: invitee.email, role: "viewer" });
+    const membershipsBefore = await memberships();
 
     // The IdP account exists and its email is the invited one, verified; its subject was never provisioned. Accepting
     // needs a Console session, and no session opens.
@@ -181,11 +189,12 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
     await expect(createOidcBrowserSession(identityOf(invitee), config())).rejects.toBeInstanceOf(OidcAccessDeniedError);
     expect(await db.select().from(schema.users).where(eq(schema.users.primaryEmail, invitee.email))).toEqual([]);
     expect(await db.select().from(schema.authIdentities).where(eq(schema.authIdentities.providerUserId, invitee.subject))).toEqual([]);
-    // CHANGES with how OIDC installations add people: today an invite can be issued (above) and stays pending, because
-    // nobody new can accept it. The pull request that changes invites replaces only these parts, never the MUST STAY one.
-    const [invite] = await db.select({ status: schema.organizationInvites.status }).from(schema.organizationInvites)
+    expect(await memberships()).toEqual(membershipsBefore);
+    // The invite is still pending and nothing linked it.
+    const [invite] = await db.select({ status: schema.organizationInvites.status, acceptedByUserId: schema.organizationInvites.acceptedByUserId })
+      .from(schema.organizationInvites)
       .where(and(eq(schema.organizationInvites.organizationId, organizationId), eq(schema.organizationInvites.email, invitee.email)));
-    expect(invite?.status).toBe("pending");
+    expect(invite).toEqual({ status: "pending", acceptedByUserId: null });
     expect(fetched).toEqual([]);
   });
 
