@@ -13,7 +13,7 @@ import { CliApiError } from "@/server/cli/errors";
 import { signCliAccessToken } from "@/server/cli/tokens";
 import { withRoleIds } from "@/server/console/authorization/test-helpers";
 import { removeConsoleOrganizationMember } from "@/server/console/members";
-import { getConsoleWorkspace } from "@/server/console/workspace";
+import { ConsoleWorkspaceSelectionRequiredError, getConsoleWorkspace } from "@/server/console/workspace";
 import { db, schema } from "@/server/db";
 
 import { accessActorFromWorkspace } from "./common";
@@ -201,7 +201,7 @@ describeDb("single-tenant OIDC: invite, revocation and member link (db)", () => 
     expect(await cliRefusal(cli)).toBe("ORG_ACCESS_DENIED");
     await expect(getConsoleWorkspace({
       mode: "oidc", oidc: { ...identityOf(leaver), userId: leaver.id }, viewer: { name: leaver.name, email: leaver.email, mark: "L" },
-    })).rejects.toThrow();
+    })).rejects.toBeInstanceOf(ConsoleWorkspaceSelectionRequiredError);
     // Signing in again at the IdP opens nothing and reactivates nothing.
     await expect(createOidcBrowserSession(identityOf(leaver), config())).rejects.toBeInstanceOf(OidcAccessDeniedError);
     const [after] = await db.select({ status: schema.organizationMemberships.status }).from(schema.organizationMemberships)
