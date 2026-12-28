@@ -7,7 +7,7 @@ icon: shield
 By the end of this page you will know what an agent is allowed to do, who can drive it from a chat, how to give one person more power in one group, how approvals work, and how to find out why something was denied.
 
 <Note>
-This page describes the `next` release channel. In `@latest` (3.260927.5) there is no `explicit-only` profile, no governed chats (`--chat`, `--chat-tag`, `--force`), and no `ravi permissions deny` or `list`.
+This page describes the `next` release channel. In the old `latest` npm release (3.260927.5) there is no `explicit-only` profile, no governed chats (`--chat`, `--chat-tag`, `--force`), and no `ravi permissions deny` or `list`.
 </Note>
 
 ## How it fits together
@@ -99,7 +99,7 @@ The check is on each call, not on the server. A local MCP server registered in R
 </Warning>
 
 <Note>
-As of 24 Nov 2026 the check on MCP tools and on tools outside Ravi's built-in list is in `@next`, and so is the `@path` rule. In `@latest`, Claude Code runs both kinds of tool without the ceiling, from any chat, and reads a file named as `@path` in a message.
+As of 24 Nov 2026 the check on MCP tools and on tools outside Ravi's built-in list is in the `next` channel, and so is the `@path` rule. In the old `latest` npm release, Claude Code runs both kinds of tool without the ceiling, from any chat, and reads a file named as `@path` in a message.
 </Note>
 
 **When changes apply.** From the agent's next turn. Ravi revokes the agent's live permission contexts when you change the ceiling, and the Bash check of a running turn reads the new ceiling at its next command. You do not need to restart the daemon or reset sessions.
@@ -166,7 +166,7 @@ A Ravi App runs with a child context that carries only what its manifest asks fo
 - The audit shows the chain turn, then `app:<consumer>`, then `app:<provider>`. A composed app's credential is revoked, with the credentials it handed down, when its process ends. If the revocation itself fails, the run's result is unchanged, a warning is logged ("Could not revoke the app child context at the end of its operation") and the credential lives until its TTL.
 
 <Note>
-As of 19 Nov 2026, app composition is in `@next` and not yet in `@latest`. Composition mediates what a context may ask of Ravi; it is not OS-level isolation, because a consumer and its provider run as the same user.
+As of 19 Nov 2026, app composition is in the `next` channel and not yet in the old `latest` npm release. Composition mediates what a context may ask of Ravi; it is not OS-level isolation, because a consumer and its provider run as the same user.
 </Note>
 
 ## Admin tags on contacts
