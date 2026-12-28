@@ -474,9 +474,9 @@ function sameRuntimePath(left: string | null | undefined, right: string | null |
   return normalizedLeft !== null && normalizedLeft === normalizeRuntimePath(right);
 }
 
-function globalInstallCommand(method: GlobalInstallMethod, packageTag: string): string {
-  return method === "bun" ? `bun install -g ${packageTag}` : `npm install -g ${packageTag}`;
-}
+/** What to do with a bun/npm global install of Ravi: it cannot be updated from npm any more. */
+const STALE_GLOBAL_INSTALL_FIX =
+  "Ravi is no longer updated from npm: reinstall from a signed GitHub release (docs/start/install), or remove that install";
 
 function channelFlag(channel: UpdateChannel): string {
   return channel === "next" ? "--next" : "--stable";
@@ -495,7 +495,6 @@ export function buildSourceUpdateOutcome(input: SourceUpdateOutcomeInput): Sourc
     (install) => !sameRuntimePath(install.packageRoot, input.sourceRoot),
   );
 
-  const packageTag = packageTagForChannel(input.channel);
   const warnings: string[] = [];
   if (pathCli && !pathCli.updated) {
     const install = staleInstalls.find((candidate) => sameRuntimePath(candidate.packageRoot, pathCli.packageRoot));
@@ -503,7 +502,7 @@ export function buildSourceUpdateOutcome(input: SourceUpdateOutcomeInput): Sourc
     const location = install
       ? `a ${install.method} global install`
       : `a separate install (${pathCli.packageRoot ?? pathCli.path})`;
-    const alternative = install ? `  (or: ${globalInstallCommand(install.method, packageTag)})` : "";
+    const alternative = install ? `  (or: ${STALE_GLOBAL_INSTALL_FIX})` : "";
     warnings.push(
       `ravi on PATH (${pathCli.path}) is ${location}${version}, not this checkout; it was not updated. ` +
         `Fix: ravi update ${channelFlag(input.channel)}${alternative}`,
@@ -514,7 +513,7 @@ export function buildSourceUpdateOutcome(input: SourceUpdateOutcomeInput): Sourc
     const version = install.version ? ` at ${install.version}` : "";
     const location = install.packageRoot ? ` (${install.packageRoot})` : "";
     warnings.push(
-      `${install.method} global install${version}${location} was not updated. Fix: ${globalInstallCommand(install.method, packageTag)}`,
+      `${install.method} global install${version}${location} was not updated. Fix: ${STALE_GLOBAL_INSTALL_FIX}.`,
     );
   }
 
@@ -1192,7 +1191,7 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
       CONTRACT_EXIT_USAGE,
     );
   }
-  if (!sourceRoot) fail("Could not resolve Ravi source checkout. Set RAVI_REPO or use a global install.");
+  if (!sourceRoot) fail("Could not resolve Ravi source checkout. Set RAVI_REPO to a Ravi source checkout.");
 
   const branch = await updateSource(sourceRoot, channel as UpdateChannel, reporter);
   const target = resolveUpdatedManagedRuntimeTarget(sourceRoot);

@@ -17,7 +17,6 @@ import {
   readFileSync,
   renameSync,
   statSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { checkSavedProcesses, checkSavedTopology } from "./distribution/saved-processes.js";
@@ -326,346 +325,18 @@ export class UpdateLegacyServiceError extends Error {
 
 export const UPDATE_PREVIOUS_RELEASE_UNAVAILABLE = "UPDATE_PREVIOUS_RELEASE_UNAVAILABLE";
 
-/** Whether the npm registry answers for `ravi.bot@<release>`: a rollback installs it again. */
-export type ReleaseAvailability = { ok: true } | { ok: false; reason: string; cause?: unknown };
-
-/**
- * A probe before any stop: the release a rollback would install again must be in the registry now. Found out after
- * the stop (a release that does not exist, a typo in `--running-release`), the host stays down; on a host with no
- * shell access nobody can fix that by hand.
- */
-export async function releaseInRegistry(
-  release: string,
-  method: GlobalInstallMethod = "bun",
-  options: { env?: NodeJS.ProcessEnv; home?: string; fetchRelease?: typeof fetch } = {},
-): Promise<ReleaseAvailability> {
-  const registry = readInstallerRegistry(method, options.env ?? process.env, options.home ?? homedir());
-  if (registry.problem) return { ok: false, reason: `${registry.problem}, so ravi.bot@${release} cannot be looked up` };
-  // Only an http or https registry is asked; any other value is refused without being echoed.
-  if (!httpRegistry(registry.url))
-    return { ok: false, reason: `${NOT_AN_HTTP_REGISTRY} cannot be asked for ravi.bot@${release}` };
-  const url = `${registry.url}/ravi.bot/${encodeURIComponent(release)}`;
-  // Every message and record names the registry this way; the address the request goes to is never shown.
-  const shown = displayedRegistry(registry.url);
-  let response: Response;
-  try {
-    response = await (options.fetchRelease ?? fetch)(url, {
-      headers: registry.headers,
-      signal: AbortSignal.timeout(15_000),
-    });
-  } catch (cause) {
-    return registryUnanswered(release, shown, [url, registry.url, registry.address], registry.secrets, cause);
-  }
-  if (response.status === 404) return { ok: false, reason: `ravi.bot@${release} is not in the registry at ${shown}` };
-  if (response.status === 401 || response.status === 403)
-    return {
-      ok: false,
-      reason:
-        `the registry at ${shown} answered ${response.status} for ravi.bot@${release}, asked with ` +
-        `${registry.credential ? `the ${registry.credential}` : "no credential"}. The check sends what the installer ` +
-        "would: for that host, `_authToken`, `_auth` or `username` and `_password` in ~/.npmrc, the token or user " +
-        "and password of bun's install registry in bunfig.toml, or a `user:password@` in the address",
-    };
-  if (!response.ok)
-    return { ok: false, reason: `the registry at ${shown} answered ${response.status} for ravi.bot@${release}` };
-  return { ok: true };
-}
-
-const NOT_AN_HTTP_REGISTRY = "the configured registry (not an http(s) URL)";
-
-/**
- * The registry as an http or https URL, or null. Any other value is neither shown nor asked: a URL parser reads
- * `user:password@host/path` as the scheme `user:`, so its password would pass for a path.
- */
-function httpRegistry(url: string): URL | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    // no-cause: A value that does not parse is not an http(s) URL; it is neither shown nor asked.
-    return null;
-  }
-  return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed : null;
-}
-
-/**
- * The registry as a message or a record names it: without user, password, query and fragment, any of which can carry
- * a credential (`https://user:password@host/`). A value that is not an http or https URL is not shown at all.
- */
-export function displayedRegistry(url: string): string {
-  const shown = httpRegistry(url);
-  if (!shown) return NOT_AN_HTTP_REGISTRY;
-  shown.username = "";
-  shown.password = "";
-  shown.search = "";
-  shown.hash = "";
-  return shown.toString().replace(/\/+$/, "");
-}
-
-/**
- * A registry that does not answer is a reason to refuse too. Its error goes on only as its name, its code and its
- * message with the request's addresses (and a password in them) taken out: the raw error of `fetch` can carry the
- * address the request went to, credentials included.
- */
-function registryUnanswered(
-  release: string,
-  shown: string,
-  addresses: string[],
-  secrets: string[],
-  cause: unknown,
-): ReleaseAvailability {
-  const error = cause instanceof Error ? cause : null;
-  // The whole addresses first (they become the shown one), then the credentials in any form left (they become ***).
-  const credentials = [
-    ...secrets,
-    ...addresses.flatMap((address) => {
-      try {
-        const { password, username } = new URL(address);
-        return [password, safeDecode(password), ...(username.length >= 3 ? [username, safeDecode(username)] : [])];
-      } catch {
-        // no-cause: An address that is not a URL has no credential to take apart; it is taken out as a whole.
-        return [];
-      }
-    }),
-  ];
-  const longestFirst = (values: string[]) =>
-    values.filter((value) => value.length > 0).sort((a, b) => b.length - a.length);
-  let message = error ? error.message : String(cause);
-  for (const address of longestFirst(addresses)) message = message.split(address).join(shown);
-  for (const credential of longestFirst(credentials)) message = message.split(credential).join("***");
-  const code = (error as { code?: unknown } | null)?.code;
-  const sanitized = new Error(`${typeof code === "string" ? `${code}: ` : ""}${message}`);
-  sanitized.name = error?.name ?? "Error";
-  if (typeof code === "string") (sanitized as Error & { code?: string }).code = code;
-  return {
-    ok: false,
-    reason: `the registry at ${shown} did not answer for ravi.bot@${release} (${sanitized.message})`,
-    cause: sanitized,
-  };
-}
-
-function safeDecode(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    // no-cause: A value that does not decode is taken out as written.
-    return value;
-  }
-}
-
-const PUBLIC_REGISTRY = "https://registry.npmjs.org";
-
-/**
- * The registry the installer reads ravi.bot from, so the probe sees what the install sees (a mirror included): its
- * environment first (`BUN_CONFIG_REGISTRY` for bun, `npm_config_registry`), then `~/.npmrc` (both read it, and bun
- * prefers it to its own config; the last `registry=` line wins), then bun's `bunfig.toml` `[install] registry`, then
- * the public registry. With it, the credential the installer would send there, and to that host only: what `~/.npmrc`
- * gives that host (`_authToken`, `_auth`, `username` and `_password`), else the token or the user and password of
- * bun's registry entry, else a `user:password@` in the address (taken off the address); `${VAR}` expanded from the
- * environment. Never printed, logged or recorded.
- */
-export function installerRegistry(
-  method: GlobalInstallMethod,
-  env: NodeJS.ProcessEnv = process.env,
-  home: string = homedir(),
-): { url: string; headers: Record<string, string> } {
-  const { url, headers } = readInstallerRegistry(method, env, home);
-  return { url, headers };
-}
-
-type InstallerRegistry = {
-  url: string;
-  /** The address as configured, credentials included: taken out of any text that could quote it. */
-  address: string;
-  headers: Record<string, string>;
-  /** Which credential goes along, by its source (never its value), or null. */
-  credential: string | null;
-  /** Every credential value, to take out of any text that could quote them. */
-  secrets: string[];
-  /** Why the installer's configuration cannot be read as the installer would (the check refuses), or null. */
-  problem: string | null;
-};
-
-function readInstallerRegistry(method: GlobalInstallMethod, env: NodeJS.ProcessEnv, home: string): InstallerRegistry {
-  const read = (path: string): string | null => {
-    try {
-      return readFileSync(path, "utf8");
-    } catch {
-      // no-cause: A config file that does not exist (or cannot be read) does not set the registry.
-      return null;
-    }
-  };
-  const expand = (value: string) => value.replace(/\$\{([A-Za-z0-9_]+)\}/g, (_, name: string) => env[name] ?? "");
-  const npmrc = read(join(home, ".npmrc"));
-  // The last line for a key wins, as in npm's ini reading. Cut at the first `=` (linear, whatever the line holds),
-  // and a value in quotes loses them, as npm and bun read `_authToken="${NPM_TOKEN}"`.
-  const unquote = (value: string): string => {
-    const quote = value[0];
-    if (value.length < 2 || (quote !== '"' && quote !== "'") || value[value.length - 1] !== quote) return value;
-    if (quote === '"') {
-      try {
-        const parsed: unknown = JSON.parse(value);
-        if (typeof parsed === "string") return parsed;
-      } catch {
-        // no-cause: Not a JSON string: the text between the quotes is the value.
-      }
-    }
-    return value.slice(1, -1);
-  };
-  const npmrcValue = (key: string): string | null => {
-    let value: string | null = null;
-    for (const line of (npmrc ?? "").split("\n")) {
-      const entry = line.trim();
-      if (!entry || entry[0] === "#" || entry[0] === ";") continue;
-      const equals = entry.indexOf("=");
-      if (equals <= 0 || entry.slice(0, equals).trim() !== key) continue;
-      value = expand(unquote(entry.slice(equals + 1).trim()));
-    }
-    return value;
-  };
-  type BunRegistry = { url: string; token: string | null; username: string | null; password: string | null };
-  // A TOML string: basic, in double quotes, with its escapes, or literal, in single quotes.
-  const tomlString = "\"((?:[^\"\\\\]|\\\\.)*)\"|'([^']*)'";
-  // A code point outside Unicode (`\UFFFFFFFF`) or a lone surrogate is not a character: bun refuses the file, and so
-  // does the check, with a reason instead of a thrown RangeError.
-  let problem: string | null = null;
-  const unescape = (basic: string): string =>
-    basic.replace(/\\(u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)/g, (_, escape: string) => {
-      if (escape.length > 1) {
-        const code = Number.parseInt(escape.slice(1), 16);
-        if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) {
-          problem = "bun's install registry in bunfig.toml has an escape that is not a character";
-          return "";
-        }
-        return String.fromCodePoint(code);
-      }
-      return ({ b: "\b", t: "\t", n: "\n", f: "\f", r: "\r" } as Record<string, string>)[escape] ?? escape;
-    });
-  // bun reads a whole value `$NAME` (or `${NAME}`) from the environment, as its `getAuto` does.
-  const bunValue = (basic: string | undefined, literal: string | undefined): string => {
-    const value = basic !== undefined ? unescape(basic) : (literal ?? "");
-    const whole = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/.exec(value);
-    return whole ? (env[whole[1]!] ?? "") : expand(value);
-  };
-  const bunfigRegistry = (): BunRegistry | null => {
-    const bunfig =
-      read(join(env.XDG_CONFIG_HOME ?? join(home, ".config"), ".bunfig.toml")) ?? read(join(home, ".bunfig.toml"));
-    const install = bunfig ? /\[install\]([\s\S]*?)(?:\n\[|$)/.exec(bunfig)?.[1] : undefined;
-    if (!install) return null;
-    const plain = new RegExp(`\\bregistry\\s*=\\s*(?:${tomlString})`).exec(install);
-    if (plain) return { url: bunValue(plain[1], plain[2]), token: null, username: null, password: null };
-    // A quoted value may hold a brace (`"${TOKEN}"`): the entry ends at the first brace outside quotes.
-    const entry = /\bregistry\s*=\s*\{((?:"(?:[^"\\]|\\.)*"|'[^']*'|[^}"'])*)\}/.exec(install)?.[1];
-    const field = (name: string): string | null => {
-      const match = entry ? new RegExp(`\\b${name}\\s*=\\s*(?:${tomlString})`).exec(entry) : null;
-      return match ? bunValue(match[1], match[2]) : null;
-    };
-    const url = field("url");
-    return url ? { url, token: field("token"), username: field("username"), password: field("password") } : null;
-  };
-  const bun = method === "bun" ? bunfigRegistry() : null;
-  // bun reads `~/.npmrc` over its own `bunfig.toml` for the registry.
-  const configured =
-    (method === "bun" ? env.BUN_CONFIG_REGISTRY : undefined) ??
-    env.npm_config_registry ??
-    env.NPM_CONFIG_REGISTRY ??
-    npmrcValue("registry") ??
-    bun?.url ??
-    null;
-  const raw = (configured?.trim() || PUBLIC_REGISTRY).replace(/\/+$/, "");
-  const secrets: string[] = [];
-  const basic = (user: string, password: string) => {
-    const encoded = Buffer.from(`${user}:${password}`, "utf8").toString("base64");
-    secrets.push(user, password, encoded);
-    return `Basic ${encoded}`;
-  };
-  let url = raw;
-  let parsed: URL | null = null;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    // no-cause: A registry that is not a URL gets no credential; the probe refuses to ask it.
-  }
-  // A `user:password@` goes as Basic, never in the address the request goes to (or that an error could quote).
-  let userinfo: { user: string; password: string } | null = null;
-  if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:") && (parsed.username || parsed.password)) {
-    userinfo = { user: safeDecode(parsed.username), password: safeDecode(parsed.password) };
-    secrets.push(parsed.username, parsed.password);
-    parsed.username = "";
-    parsed.password = "";
-    url = parsed.toString().replace(/\/+$/, "");
-  }
-  // Every scope of that host, most specific first, as npm and bun look a credential up: `//host/a/b/`, `//host/a/`,
-  // `//host/`.
-  const segments = parsed ? parsed.pathname.split("/").filter(Boolean) : [];
-  const scopes = parsed
-    ? segments
-        .map((_, index) => `//${parsed!.host}/${segments.slice(0, segments.length - index).join("/")}/`)
-        .concat(`//${parsed.host}/`)
-    : [];
-  const scoped = (key: string): string | null => {
-    for (const scope of scopes) {
-      const value = npmrcValue(`${scope}:${key}`);
-      if (value) return value;
-    }
-    return null;
-  };
-  let authorization: string | null = null;
-  let credential: string | null = null;
-  // ~/.npmrc's credential for that host comes first: bun applies it over its own registry entry, and it is what this
-  // check sent before it read the other forms.
-  const token = scoped("_authToken");
-  const auth = scoped("_auth");
-  const username = scoped("username");
-  const password = scoped("_password");
-  const bunEntry = bun && configured?.trim() === bun.url ? bun : null;
-  if (token) {
-    authorization = `Bearer ${token}`;
-    secrets.push(token);
-    credential = "_authToken of ~/.npmrc";
-  } else if (auth) {
-    authorization = `Basic ${auth}`;
-    secrets.push(auth, Buffer.from(auth, "base64").toString("utf8"));
-    credential = "_auth of ~/.npmrc";
-  } else if (username && password) {
-    secrets.push(password);
-    authorization = basic(username, Buffer.from(password, "base64").toString("utf8"));
-    credential = "username and _password of ~/.npmrc";
-  } else if (bunEntry?.token) {
-    authorization = `Bearer ${bunEntry.token}`;
-    secrets.push(bunEntry.token);
-    credential = "token of bun's install registry";
-  } else if (bunEntry?.username && bunEntry.password !== null) {
-    authorization = basic(bunEntry.username, bunEntry.password);
-    credential = "user and password of bun's install registry";
-  } else if (userinfo) {
-    authorization = basic(userinfo.user, userinfo.password);
-    credential = "user and password in the registry's address";
-  }
-  return {
-    url,
-    address: raw,
-    headers: authorization ? { authorization } : {},
-    credential,
-    secrets: secrets.filter((value) => value.length >= 3),
-    problem,
-  };
-}
+/** Why a rollback or a waypoint hop never installs from npm: Ravi is no longer published there. */
+export const NPM_ROLLBACK_UNSUPPORTED =
+  "Ravi is no longer installed from npm, so this update or rollback cannot reinstall a release from the registry. " +
+  "Reinstall Ravi from a signed GitHub release (see docs/start/install).";
 
 /** The update would have no way back: the release it rolls back to cannot be installed now. Nothing was stopped. */
 export class UpdatePreviousReleaseUnavailableError extends Error {
   readonly code = UPDATE_PREVIOUS_RELEASE_UNAVAILABLE;
-  constructor(
-    input: { reason: string; previousRelease: string; targetVersion: string; declared: boolean },
-    options?: ErrorOptions,
-  ) {
+  constructor(input: { reason: string; previousRelease: string; targetVersion: string }, options?: ErrorOptions) {
     super(
-      `${UPDATE_PREVIOUS_RELEASE_UNAVAILABLE}: ${input.reason}, and this update goes back to Ravi ` +
-        `${input.previousRelease} only by installing it again. Nothing was stopped: Ravi ${input.previousRelease} keeps ` +
-        `serving, but the installed package is already Ravi ${input.targetVersion}. ` +
-        (input.declared
-          ? "That release came from --running-release: check it and run the same `ravi update` again."
-          : "Run the same `ravi update` again once the registry has it; `ravi daemon status` shows what runs meanwhile."),
+      `${UPDATE_PREVIOUS_RELEASE_UNAVAILABLE}: ${input.reason} Nothing was stopped: Ravi ${input.previousRelease} ` +
+        `keeps serving, but the installed package is already Ravi ${input.targetVersion}.`,
       options,
     );
     this.name = "UpdatePreviousReleaseUnavailableError";
@@ -805,15 +476,13 @@ export function planOperatorRollback(input: {
 function cutShort(
   stateDir: string,
   manifest: UpdateSnapshotManifest,
-  method: GlobalInstallMethod | null,
+  _method: GlobalInstallMethod | null,
   keep: boolean,
 ): string {
   const directory = join(updateSnapshotsDir(stateDir), manifest.id);
   if (manifest.distribution)
     return "Interrupted local restore. Inspect restore.json and both retained releases. Start nothing.";
-  const install = method
-    ? `${method} install -g ravi.bot@${manifest.previousRelease}`
-    : `bun install -g ravi.bot@${manifest.previousRelease} (npm install -g for an npm install)`;
+  const install = `reinstall Ravi ${manifest.previousRelease} from a signed GitHub release (docs/start/install)`;
   const start = [install, "ravi daemon start", "ravi channels start", "ravi daemon status"];
   const restored = existsSync(join(directory, "restore.json"));
   // Without its copies the snapshot cannot come back, and its restore never began: the state and the installed
@@ -871,8 +540,6 @@ export type OperatorRollbackSupervisorDependencies = {
   installMethod?: GlobalInstallMethod | null;
   rollBack?: typeof rollBackUpdate;
   recordResult?: typeof recordUpdateSupervisorResult;
-  /** `releaseInRegistry` (tests). */
-  releaseAvailable?: (release: string, method: GlobalInstallMethod) => Promise<ReleaseAvailability>;
 };
 
 /** A result that cannot be written (a full disk) does not undo the rollback that ran: say so, and go on. */
@@ -900,16 +567,9 @@ export async function superviseOperatorRollback(deps: OperatorRollbackSupervisor
       `the last snapshot is now ${manifest.id} (${manifest.createdAt}), not the ${deps.snapshotId} the preview ` +
         "named; preview again.",
     );
-  // The same probe as an update's, before any stop: the rollback installs that release again.
-  const available =
-    plan.method === "github"
-      ? { ok: true as const }
-      : await (deps.releaseAvailable ?? releaseInRegistry)(plan.previousRelease, plan.method);
-  if (!available.ok)
-    throw new UpdateRollbackUnavailableError(
-      `${available.reason}, and the rollback installs Ravi ${plan.previousRelease} again, so it cannot run now.`,
-      { cause: available.cause },
-    );
+  // Before any stop: a rollback of a bun/npm global install would reinstall the release from npm, where Ravi is no
+  // longer published.
+  if (plan.method !== "github") throw new UpdateRollbackUnavailableError(NPM_ROLLBACK_UNSUPPORTED);
   // Checked again after the probe, which can take seconds: a pre-PM2 service that appeared meanwhile refuses here,
   // recorded as the supervisor's refusal, before anything stops.
   const legacy = (deps.legacyServices ?? legacyServiceFiles)();
@@ -1151,6 +811,16 @@ function describe(cause: unknown): string {
  */
 export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<UpdateRollbackOutcome> {
   const { plan, stateDir } = deps;
+  // Nothing was stopped or restored yet: a bun/npm global install would be reinstalled from npm, which Ravi no longer uses.
+  if (plan.method !== "github")
+    return {
+      ok: false,
+      step: "snapshot",
+      message: NPM_ROLLBACK_UNSUPPORTED,
+      commands: [],
+      restoredAt: null,
+      candidateDir: null,
+    };
   const pair = plan.distribution;
   // The return to a recorded legacy A reads only local facts: never the catalog (B6), and its
   // first-hop treatment is decided by the local legacy record, not by the catalog's contents (B13).
@@ -1193,12 +863,7 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
   const snapshotDir = manifest ? join(updateSnapshotsDir(stateDir), manifest.id) : null;
   const onState = manifest ? "the restored state" : "its untouched state";
   const stateIs = manifest ? "The state is restored" : "The state is untouched";
-  const install =
-    plan.method === "github"
-      ? "Check the retained local package against the trusted manifest before resuming."
-      : plan.method === "bun"
-        ? `bun install -g ravi.bot@${plan.previousRelease}`
-        : `npm install -g ravi.bot@${plan.previousRelease}`;
+  const install = "Check the retained local package against the trusted manifest before resuming.";
   const startCommands = [
     "ravi daemon start",
     ...(plan.channelsOnline ? ["ravi channels start"] : []),
@@ -1656,28 +1321,11 @@ export async function rollBackUpdate(deps: UpdateRollbackDependencies): Promise<
       check((deps.settleLeftovers ?? settleThreadFenceLeftovers)(stateDir) !== "running", "state adoption active");
     }
     step = "reinstall";
-    if (plan.method === "bun") {
-      try {
-        unlinkSync(join(dirname(dirname(plan.packageRoot)), "bun.lock"));
-      } catch {
-        // no-cause: The global lockfile may not exist; the update removes it the same way before installing.
-      }
-    }
     const local =
       store && plan.distribution
         ? rollbackPackage(store, plan.distribution, plan.previousRelease, manifest?.targetRelease)
         : null;
-    const reinstall =
-      plan.method === "github"
-        ? { success: Boolean(local), output: "Offline package unavailable" }
-        : await deps.run(
-            plan.method,
-            plan.method === "bun"
-              ? ["install", "-g", "--force", `ravi.bot@${plan.previousRelease}`]
-              : ["install", "-g", `ravi.bot@${plan.previousRelease}`],
-            // Not the supervisor's cwd: that is the package directory this install replaces.
-            { cwd: homedir(), env, stream: false },
-          );
+    const reinstall = { success: Boolean(local), output: "Offline package unavailable" };
     const target = local ?? (deps.resolveTarget ?? resolveManagedRuntimeTargetFromPackageRoot)(plan.packageRoot);
     if (!reinstall.success || !target || target.version !== plan.previousRelease) {
       return failed(

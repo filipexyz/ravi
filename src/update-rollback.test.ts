@@ -12,13 +12,12 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import { join, relative } from "node:path";
 import {
   acquireUpdateSupervisorLock,
   buildManagedRuntimeRebindSupervisorInvocation,
-  changedManagedProcesses,
   decodeManagedRuntimeRebindRequest,
   leaveReplaceableWorkingDirectory,
   MANAGED_RUNTIME_REBIND_ENV,
@@ -27,7 +26,6 @@ import {
   readSupervisorRefusal,
   rebindManagedRuntimeProcesses,
   runUpdateSupervisorEntry,
-  UpdateRuntimeChangedError,
   UPDATE_IN_PROGRESS,
   updateSupervisorRunning,
 } from "./managed-runtime-rebind.js";
@@ -38,23 +36,18 @@ import { ContractError, mapExecutionErrorToContractError } from "./cli/agent-con
 import { runUpdate } from "./cli/commands/update.js";
 import { redactDiagnosticText } from "./utils/error-diagnostic.js";
 import { requiredFenceAdoptionWaypoint, UPDATE_WAYPOINT_REQUIRED } from "./update-preflight.js";
-import { hopThroughWaypoint, type WaypointHopDependencies, waypointPreparedState } from "./update-waypoint.js";
+import { hopThroughWaypoint, waypointPreparedState } from "./update-waypoint.js";
 import {
   globalInstallMethodOf,
   previousReleaseCliEnv,
   legacyServiceFiles,
   readUpdateSupervisorResult,
   resolveUnreceiptedRollbackPlan,
-  UpdateLegacyServiceError,
   resolveUpdateRollbackPlan,
   planOperatorRollback,
+  NPM_ROLLBACK_UNSUPPORTED,
   rollBackUpdate,
   superviseOperatorRollback,
-  displayedRegistry,
-  installerRegistry,
-  releaseInRegistry,
-  UpdatePreviousReleaseUnavailableError,
-  UpdateRollbackUnavailableError,
   UPDATE_ROLLBACK_UNAVAILABLE,
   type UpdateRollbackDependencies,
   type UpdateRollbackPlan,
@@ -63,7 +56,6 @@ import {
   planUpdateSnapshot,
   takeUpdateSnapshot,
   UPDATE_SNAPSHOT_SPACE,
-  UpdateSnapshotRestoreError,
   updateSnapshotManualRestoreCommands,
   updateSnapshotsDir,
   type UpdateSnapshotManifest,
@@ -583,276 +575,48 @@ describe("pre-PM2 service detection", () => {
 });
 
 describe("update rollback", () => {
-  it("stops nothing when a copy of the snapshot is missing, not the size it was copied with, or unreadable", async () => {
-    // Root reads any file: the unreadable copy is only one where permissions hold.
-    const damages =
-      process.getuid?.() === 0
-        ? (["missing", "truncated"] as const)
-        : (["missing", "truncated", "unreadable"] as const);
-    for (const damage of damages) {
+  it("refuses a bun or npm global install before it stops, restores or installs anything", async () => {
+    for (const method of ["bun", "npm"] as const) {
       const { deps, calls, order } = rollbackFixture();
-      const copy = join(updateSnapshotsDir(deps.stateDir), deps.manifest!.id, "files", "0-ravi.db");
-      if (damage === "missing") rmSync(copy);
-      else if (damage === "truncated") writeFileSync(copy, Buffer.alloc(100));
-      else chmodSync(copy, 0o000);
-      const outcome = await rollBackUpdate(deps);
-      expect(outcome).toMatchObject({ ok: false, step: "snapshot", commands: ["ravi daemon status"] });
-      expect((outcome as { message: string }).message).toContain(
-        damage === "missing"
-          ? "is missing 0-ravi.db"
-          : damage === "truncated"
-            ? "has 100 bytes in 0-ravi.db, not the 8192"
-            : "has 0-ravi.db unreadable (EACCES)",
-      );
-      expect((outcome as { message: string }).message).toContain("stopped nothing");
-      // Not one `pm2 delete`, nothing installed, nothing locked or moved.
+      const outcome = await rollBackUpdate({ ...deps, plan: { ...deps.plan, method } });
+
+      expect(outcome).toMatchObject({ ok: false, step: "snapshot", commands: [], restoredAt: null });
+      expect((outcome as { message: string }).message).toBe(NPM_ROLLBACK_UNSUPPORTED);
+      expect((outcome as { message: string }).message).toContain("signed GitHub release");
+      // Not one `pm2 delete`, no `install -g ravi.bot@...`, nothing locked or restored.
       expect(calls).toEqual([]);
       expect(order).toEqual([]);
     }
   });
+});
 
-  it("stops the target, restores the state under the locks, reinstalls and starts the previous release", async () => {
-    const { deps, calls, order, install } = rollbackFixture();
-    const outcome = await rollBackUpdate(deps);
-
-    expect(outcome).toMatchObject({ ok: true, restoredAt: "2026-11-19T20:01:00.000Z" });
-    expect(order).toEqual(["lock", "restore", "unlock"]);
-    expect(calls.map((call) => [call.command, ...call.args].join(" "))).toEqual([
-      "pm2 delete 6",
-      "pm2 delete 5",
-      "bun install -g --force ravi.bot@3.1.0",
-      `/usr/local/bin/bun ${install.target.bundlePath} daemon start`,
-      `/usr/local/bin/bun ${install.target.bundlePath} channels start`,
-      "pm2 save --force",
-    ]);
-    // The previous CLI picks its own bundle and runs outside any runtime context.
-    expect(calls[3]!.env).toEqual({ PATH: "/bin" });
-  });
-
-  it("proves a release that writes no receipt by PM2's record of the daemon it launched from the install", async () => {
-    const { deps, calls } = rollbackFixture({ previousRelease: "3.261101.3", unreceipted: {} });
-    const outcome = await rollBackUpdate(deps);
-
-    expect(outcome).toMatchObject({ ok: true, restoredAt: "2026-11-19T20:01:00.000Z" });
-    expect(calls.map((call) => [call.command, ...call.args].join(" "))).toContain(
-      "bun install -g --force ravi.bot@3.261101.3",
-    );
-  });
-
-  it("does not count a restored daemon that PM2 records as another release or launches from outside", async () => {
-    // PID 0: PM2 kept an online registration after its launcher failed.
-    for (const unreceipted of [
-      { pm2Version: "3.261101.2" },
-      { launcher: true },
-      { pidZero: true },
-      { runnerOutside: true },
-    ]) {
-      const { deps } = rollbackFixture({ previousRelease: "3.261101.3", unreceipted });
-      expect(await rollBackUpdate(deps)).toMatchObject({ ok: false, step: "start" });
-    }
-  });
-
-  it("brings the release back on its untouched state without a snapshot, once the stopped processes exited", async () => {
-    const { deps, calls, order, install } = rollbackFixture({ untouched: true });
-    const outcome = await rollBackUpdate(deps);
-
-    expect(outcome).toMatchObject({ ok: true, restoredAt: null, candidateDir: null });
-    // Nothing to restore: no store lock, no restore.
-    expect(order).toEqual([]);
-    expect(calls.map((call) => [call.command, ...call.args].join(" "))).toEqual([
-      "bun install -g --force ravi.bot@3.1.0",
-      `/usr/local/bin/bun ${install.target.bundlePath} daemon start`,
-      `/usr/local/bin/bun ${install.target.bundlePath} channels start`,
-      "pm2 save --force",
-    ]);
-
-    // A stopped process that never exits: nothing starts beside it.
-    const stuck = rollbackFixture({ untouched: true, stuckPid: true });
-    const refused = await rollBackUpdate(stuck.deps);
-    expect(refused).toMatchObject({ ok: false, step: "stop", restoredAt: null });
-    if (refused.ok) throw new Error("unreachable");
-    expect(refused.message).toContain("The state is untouched");
-    expect(refused.message).toContain("`ps -p 300,301` lists none");
-    expect(refused.commands).toEqual([
-      "pm2 delete ravi-channels",
-      "pm2 delete ravi",
-      "bun install -g ravi.bot@3.1.0",
-      "ravi daemon start",
-      "ravi channels start",
-      "ravi daemon status",
-    ]);
-    expect(stuck.calls).toEqual([]);
-
-    // A process PM2 lists again is removed and waited for too, and named with the others; also when the removal throws.
-    for (const deleteThrows of [false, true]) {
-      const again = rollbackFixture({ untouched: true, reRegistered: true, deleteThrows });
-      const outcome = await rollBackUpdate(again.deps);
-      expect(outcome).toMatchObject({ ok: false, step: "stop" });
-      if (outcome.ok) throw new Error("unreachable");
-      expect(outcome.message).toContain("`ps -p 300,301,310` lists none");
-      // Remove first, then wait for the exit, on both paths (the guidance and the unexpected error).
-      const removeAt = outcome.message.indexOf("emove what PM2 still lists");
-      expect(removeAt).toBeGreaterThanOrEqual(0);
-      expect(removeAt).toBeLessThan(outcome.message.indexOf("`ps -p"));
-    }
-    // Every pid PM2 lists is named before the first removal: the runner's removal throws, the daemon is still named.
-    const both = rollbackFixture({ untouched: true, reRegistered: true, reRegisteredRunner: true, deleteThrows: true });
-    const cut = await rollBackUpdate(both.deps);
-    if (cut.ok) throw new Error("unreachable");
-    expect(cut.message).toContain("`ps -p 300,301,311,310` lists none");
-    // Remove first, then wait for the exit: a process PM2 still lists only exits once removed.
-    expect(cut.message.indexOf("remove what PM2 still lists")).toBeGreaterThanOrEqual(0);
-    expect(cut.message.indexOf("remove what PM2 still lists")).toBeLessThan(cut.message.indexOf("`ps -p"));
-  });
-
-  it("leaves the restored state and the exact commands when the previous release cannot be installed", async () => {
-    const { deps, calls } = rollbackFixture({ failInstall: true });
-    const outcome = await rollBackUpdate(deps);
-
-    expect(outcome).toMatchObject({ ok: false, step: "reinstall", restoredAt: "2026-11-19T20:01:00.000Z" });
-    if (outcome.ok) throw new Error("unreachable");
-    expect(outcome.commands).toEqual([
-      "bun install -g ravi.bot@3.1.0",
-      "ravi daemon start",
-      "ravi channels start",
-      "ravi daemon status",
-    ]);
-    expect(calls.some((call) => call.args.includes("start"))).toBe(false);
-  });
-
-  it("restores nothing while a stopped process is still alive, and gives the exact restore by hand", async () => {
-    const { deps, order } = rollbackFixture({ stuckPid: true });
-    const outcome = await rollBackUpdate(deps);
-
-    expect(outcome).toMatchObject({ ok: false, step: "stop", restoredAt: null });
-    expect(order).toEqual([]);
-    if (outcome.ok) throw new Error("unreachable");
-    const live = join(deps.stateDir, "ravi.db");
-    const snapshotDir = join(updateSnapshotsDir(deps.stateDir), deps.manifest!.id);
-    // The target's WAL and shared memory go aside with the database, before the snapshot file comes back.
-    const aside = outcome.commands.findIndex((command) => command.includes(`'${live}-wal'`));
-    const back = outcome.commands.indexOf(`mv -n '${join(snapshotDir, "files", "0-ravi.db")}' '${live}'`);
-    expect(outcome.commands.slice(0, 2)).toEqual(["pm2 delete ravi-channels", "pm2 delete ravi"]);
-    expect(outcome.commands[aside]).toBe(
-      `if test -e '${live}-wal'; then mkdir -p '${join(snapshotDir, "candidate")}' && mv -n '${live}-wal' '${join(snapshotDir, "candidate", "0-ravi.db-wal")}'; fi`,
-    );
-    expect(outcome.commands.some((command) => command.includes(`'${live}-shm'`))).toBe(true);
-    expect(back).toBeGreaterThan(aside);
-    expect(outcome.commands.slice(-4)).toEqual([
-      "bun install -g ravi.bot@3.1.0",
-      "ravi daemon start",
-      "ravi channels start",
-      "ravi daemon status",
-    ]);
-  });
-
-  it("does not count a restored daemon that never reaches ready, even with its boot receipt", async () => {
-    const { deps, calls } = rollbackFixture({ phase: "waiting", previousRelease: "3.261115.1" });
-    const outcome = await rollBackUpdate(deps);
-
-    expect(outcome).toMatchObject({ ok: false, step: "start", restoredAt: "2026-11-19T20:01:00.000Z" });
-    expect(calls.some((call) => call.args.includes("channels"))).toBe(false);
-    expect(calls.some((call) => call.args[0] === "save")).toBe(false);
-  });
-
-  it("draws the schema phase line at 3.261109.1, compared as versions", async () => {
-    // At the line the phase is required; just below it, and a later patch of an older day, it is not.
-    expect(await rollBackUpdate(rollbackFixture({ phase: null, previousRelease: "3.261109.1" }).deps)).toMatchObject({
-      ok: false,
-      step: "start",
-    });
-    for (const previousRelease of ["3.261107.7", "3.261104.10"])
-      expect(await rollBackUpdate(rollbackFixture({ phase: null, previousRelease }).deps)).toMatchObject({ ok: true });
-  });
-
-  it("proves a release older than the schema phase records by its receipt and the window", async () => {
-    // 3.1.0 writes no schema phase: an absent phase does not hold the rollback, a restart in the window still would.
-    const { deps } = rollbackFixture({ phase: null });
-    const outcome = await rollBackUpdate(deps);
-
-    expect(outcome).toMatchObject({ ok: true, restoredAt: "2026-11-19T20:01:00.000Z" });
-  });
-
-  it("fails the rollback when the restored daemon restarts inside the stability window", async () => {
-    const { deps } = rollbackFixture({ restartAfterSave: true });
-    const outcome = await rollBackUpdate(deps);
-
-    expect(outcome).toMatchObject({ ok: false, step: "verify", restoredAt: "2026-11-19T20:01:00.000Z" });
-    if (outcome.ok) throw new Error("unreachable");
-    expect(outcome.message).toContain("did not stay up for the stability window");
-  });
-
-  it("turns an error thrown inside a step into a failure of that step, with its commands", async () => {
-    const { deps } = rollbackFixture({ throwAfterRestore: true });
-    const outcome = await rollBackUpdate(deps);
-
-    expect(outcome).toMatchObject({ ok: false, step: "start", restoredAt: "2026-11-19T20:01:00.000Z" });
-    if (outcome.ok) throw new Error("unreachable");
-    expect(outcome.message).toContain("Unable to read the managed PM2 processes");
-    expect(outcome.message).toContain("The state is restored");
-    expect(outcome.commands).toEqual(["ravi daemon start", "ravi channels start", "ravi daemon status"]);
-  });
-
-  it("refuses with the typed refusal, removing nothing, when `ravi update --rollback` finds the service as its rollback begins", async () => {
-    const { deps, calls } = rollbackFixture();
-    const refusal = await rollBackUpdate({ ...deps, legacyServices: () => ["/etc/systemd/system/ravi.service"] }).then(
-      () => null,
-      (error: Error & { code?: string }) => error,
-    );
-    expect(refusal).toBeInstanceOf(UpdateLegacyServiceError);
-    expect(refusal?.code).toBe("UPDATE_LEGACY_SERVICE");
-    expect(refusal?.message).toContain("Nada foi parado");
-    expect(calls.filter((call) => call.command === "pm2" && call.args[0] === "delete")).toEqual([]);
-  });
-
-  it("says what the update removed, and that the new release may be online, when the service stops its automatic rollback", async () => {
-    // A late failure: the update removed its predecessors and started the target, whose processes PM2 still lists
-    // online when the check stops the automatic rollback.
-    const { deps, calls } = rollbackFixture();
-    const online = deps.getProcesses().filter((process) => process.status === "online");
-    expect(online.length).toBeGreaterThan(0);
-    const outcome = await rollBackUpdate({
-      ...deps,
-      legacyServices: () => ["/etc/systemd/system/ravi.service"],
-      updateStopped:
-        "O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (daemon e runner)",
-    });
-    expect(outcome).toMatchObject({ ok: false, step: "stop" });
-    if (outcome.ok) throw new Error("unreachable");
-    expect(outcome.message).toContain(
-      "O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (daemon e runner) antes desta checagem",
-    );
-    expect(outcome.message).toContain("os processos da nova versão podem estar online");
-    expect(outcome.message).not.toContain("está parado");
-    expect(outcome.message).not.toContain("Nada foi parado");
-    expect(outcome.commands).toEqual(["ravi daemon status", "pm2 jlist"]);
-    // Nothing was removed: what runs keeps running, as the message says it may.
-    expect(calls.filter((call) => call.command === "pm2" && call.args[0] === "delete")).toEqual([]);
-    expect(deps.getProcesses().filter((process) => process.status === "online")).toEqual(online);
-  });
-
-  it("hands over the commands that finish a restore that stopped, then the previous release", async () => {
-    const { deps } = rollbackFixture();
-    const pending = { from: "/state/human-bridge/bridge.db", to: "/snap/candidate/6-bridge.db", done: false };
-    const outcome = await rollBackUpdate({
-      ...deps,
-      restore: () => {
-        throw new UpdateSnapshotRestoreError("rename failed", [
-          { from: "/state/ravi.db", to: "/snap/candidate/0-ravi.db", done: true },
-          pending,
-        ]);
+describe("update waypoint", () => {
+  it("refuses before installing, stopping or starting anything: the waypoint came from npm", async () => {
+    const { install } = rollbackFixture();
+    const calls: string[] = [];
+    const outcome = await hopThroughWaypoint({
+      stateDir: tempDir("ravi-waypoint-state-"),
+      waypoint: "3.261113.3",
+      target: install.target,
+      method: "bun",
+      packageRoot: install.root,
+      bunPath: "/usr/local/bin/bun",
+      run: async (command, args) => {
+        calls.push([command, ...args].join(" "));
+        return { success: true, output: "" };
       },
+      getProcesses: () => [],
+      log: () => {},
     });
 
-    expect(outcome).toMatchObject({ ok: false, step: "restore", restoredAt: null });
-    if (outcome.ok) throw new Error("unreachable");
-    expect(outcome.commands).toEqual([
-      `mkdir -p '/snap/candidate' && mv -n '${pending.from}' '${pending.to}'`,
-      "bun install -g ravi.bot@3.1.0",
-      "ravi daemon start",
-      "ravi channels start",
-      "ravi daemon status",
-    ]);
+    expect(outcome).toEqual({ ok: false, step: "install", message: NPM_ROLLBACK_UNSUPPORTED });
+    expect(calls).toEqual([]);
+  });
+
+  it("counts the state prepared only with the markers and a boot record of both processes from the waypoint", () => {
+    const stateDir = tempDir("ravi-waypoint-state-");
+    expect(waypointPreparedState(stateDir, "3.261113.2", "3.261113.2")).toMatchObject({ prepared: false });
+    expect(waypointPreparedState(stateDir, "3.261113.2", "3.261104.2").prepared).toBe(false);
   });
 });
 
@@ -947,7 +711,6 @@ describe("update supervisor with a rollback plan", () => {
           stabilityWindowMs: 0,
           // The predecessor would coordinate if this update could not roll back.
           schemaPhase: (process) => (process.pid === 10 ? "ready" : input.targetNeverReady ? null : "ready"),
-          releaseAvailable: async () => ({ ok: true as const }),
           rollbackPlan: () => ({
             previousRelease: "3.1.0",
             method: "bun",
@@ -1076,19 +839,6 @@ describe("update supervisor with a rollback plan", () => {
     }
   });
 
-  it("checks the pre-PM2 service again after the registry probe, with nothing removed", async () => {
-    // Absent at the first check, present by the time the stop comes (it appeared during the registry probe).
-    const fixture = supervisorFixture({ targetNeverReady: false });
-    let checks = 0;
-    await expect(
-      fixture.rebind({
-        legacyServices: () => (++checks > 1 ? ["/etc/systemd/system/ravi.service"] : []),
-      }),
-    ).rejects.toThrow("UPDATE_LEGACY_SERVICE");
-    expect(checks).toBe(2);
-    expect(fixture.events).toEqual([]);
-  });
-
   it("refuses an update that can roll back, before any stop, while a pre-PM2 service is present", async () => {
     const fixture = supervisorFixture({ targetNeverReady: false });
     await expect(fixture.rebind({ legacyServices: () => ["/etc/systemd/system/ravi.service"] })).rejects.toThrow(
@@ -1205,86 +955,6 @@ describe("update supervisor with a rollback plan", () => {
     );
   });
 
-  it("refuses before the snapshot when PM2 starts the daemon again while the registry is asked", async () => {
-    const fixture = supervisorFixture({ targetNeverReady: false });
-    const mutations: string[][] = [];
-    let restarted = false;
-    const refusal = await fixture
-      .rebind({
-        // PM2 starts the daemon again during the probe: same name, new pid and start time, on the installed target.
-        releaseAvailable: async () => {
-          restarted = true;
-          return { ok: true as const };
-        },
-        getProcesses: () =>
-          fixture
-            .processes()
-            .map((process) =>
-              restarted && process.name === "ravi"
-                ? { ...process, pid: 99, startedAt: (process.startedAt ?? 0) + 5_000, createdAt: 2 }
-                : process,
-            ),
-        run: async (command, args) => {
-          mutations.push(args);
-          return fixture.run(command, args);
-        },
-      })
-      .then(
-        () => null,
-        (error: Error & { code?: string }) => error,
-      );
-    expect(restarted).toBe(true);
-    expect(refusal?.code).toBe("UPDATE_RUNTIME_CHANGED");
-    expect(refusal?.message).toContain("(ravi pid 10 -> 99)");
-    expect(refusal?.message).toContain("Nothing was stopped and no snapshot was taken.");
-    // Not one PM2 mutation, and no snapshot.
-    expect(mutations).toEqual([]);
-    expect(existsSync(updateSnapshotsDir(fixture.stateDir))).toBe(false);
-    // Unchanged processes: the update goes on past the probe as before.
-    const control = supervisorFixture({ targetNeverReady: false });
-    expect(await control.rebind()).toBe(true);
-    expect(control.events.slice(0, 2)).toEqual(["delete:ravi-channels", "delete:ravi"]);
-  });
-
-  it("tries a failed PM2 read after the probe once more before giving up", async () => {
-    for (const failures of [1, 2]) {
-      const fixture = supervisorFixture({ targetNeverReady: false });
-      const mutations: string[][] = [];
-      let probed = false;
-      let failed = 0;
-      const outcome = await fixture
-        .rebind({
-          releaseAvailable: async () => {
-            probed = true;
-            return { ok: true as const };
-          },
-          getProcesses: () => {
-            if (probed && failed < failures) {
-              failed += 1;
-              throw new Error("pm2 jlist: connect ECONNREFUSED");
-            }
-            return fixture.processes();
-          },
-          run: async (command, args) => {
-            mutations.push(args);
-            return fixture.run(command, args);
-          },
-        })
-        .then(
-          (converged) => ({ converged, error: null }),
-          (error: Error) => ({ converged: false, error }),
-        );
-      if (failures === 1) {
-        // One transient failure: the second read decides, and the update goes on.
-        expect(outcome).toEqual({ converged: true, error: null });
-        expect(mutations[0]?.[0]).toBe("delete");
-      } else {
-        expect(outcome.error?.message).toContain("ECONNREFUSED");
-        expect(mutations).toEqual([]);
-      }
-    }
-  });
-
   it("says when --running-release is not used because the daemon has a boot record", async () => {
     const fixture = supervisorFixture({ targetNeverReady: false });
     const lines: string[] = [];
@@ -1361,188 +1031,6 @@ describe("the waypoint rule", () => {
     );
     expect(requiredFenceAdoptionWaypoint({ readiness: "adopt-on-start", preparedRelease: "3.261113.2" })).toBeNull();
     expect(requiredFenceAdoptionWaypoint({ readiness: "adopt-on-start", preparedRelease: "3.261113.3" })).toBeNull();
-  });
-});
-
-function waypointFixture(
-  input: {
-    failInstall?: "waypoint" | "target";
-    neverUp?: boolean;
-    neverPrepared?: boolean;
-    phase?: "waiting" | "owned" | "ready" | null;
-    unreadableAfterInstall?: boolean;
-  } = {},
-) {
-  const stateDir = tempDir("ravi-waypoint-state-");
-  // The CLI installed the target; both processes of the release that wrote the state are stopped.
-  const install = globalInstall("3.2.0");
-  const bundle = install.target.bundlePath;
-  const epoch = Math.ceil(statSync(bundle).mtimeMs) + 1;
-  const processes: Pm2Process[] = [];
-  let installed = "3.2.0";
-  let prepared: string | null = null;
-  let nextPid = 500;
-  const calls: string[] = [];
-  const installCwds: Array<string | undefined> = [];
-  let installedOnce = false;
-  const deps: WaypointHopDependencies = {
-    stateDir,
-    waypoint: "3.261113.2",
-    target: install.target,
-    method: "bun",
-    packageRoot: install.root,
-    bunPath: "/usr/local/bin/bun",
-    env: { PATH: "/bin", RAVI_CONTEXT_KEY: "ctx" },
-    getProcesses: () => {
-      if (input.unreadableAfterInstall && installedOnce) throw new Error("Unable to read the managed PM2 processes");
-      return processes;
-    },
-    now: (() => {
-      let time = 0;
-      return () => (time += 100);
-    })(),
-    wait: async () => {},
-    log: () => {},
-    preparedRelease: () => prepared,
-    schemaPhase: () => (input.phase === undefined ? "ready" : input.phase),
-    startTimeoutMs: 2_000,
-    prepareTimeoutMs: 2_000,
-    stabilityWindowMs: 1_000,
-    run: async (command, args, options) => {
-      calls.push([command, ...args].join(" "));
-      if (options?.env?.RAVI_CONTEXT_KEY) throw new Error("a runtime context reached the waypoint's CLI");
-      if (command === "bun" && args[0] === "install") {
-        installCwds.push(options?.cwd);
-        installedOnce = true;
-        const release = args.at(-1)!.split("@")[1]!;
-        if (input.failInstall === "waypoint" && release === "3.261113.2")
-          return { success: false, output: "registry unreachable" };
-        if (input.failInstall === "target" && release === "3.2.0")
-          return { success: false, output: "registry unreachable" };
-        install.setVersion(release);
-        installed = release;
-      } else if (args[2] === "start" && !input.neverUp) {
-        const name = args[1] === "daemon" ? "ravi" : "ravi-channels";
-        const process = pm2Process(name, bundle, install.root, {
-          pm_id: nextPid,
-          pid: nextPid,
-          startedAt: epoch + nextPid,
-        });
-        nextPid += 1;
-        processes.push(process);
-        boot(stateDir, process, bundle, installed);
-        // The waypoint's daemon writes its readiness markers when it prepares the state.
-        if (name === "ravi" && !input.neverPrepared) prepared = "3.261113.2";
-      }
-      return { success: true, output: "" };
-    },
-  };
-  return { deps, calls, install, bundle, installCwds };
-}
-
-describe("update waypoint", () => {
-  it("installs the waypoint, starts both processes through its CLI, waits for the prepared state, reinstalls the target", async () => {
-    const { deps, calls, install, bundle } = waypointFixture();
-    const outcome = await hopThroughWaypoint(deps);
-
-    expect(outcome).toEqual({ ok: true });
-    expect(calls).toEqual([
-      "bun install -g --force ravi.bot@3.261113.2",
-      `/usr/local/bin/bun ${bundle} daemon start`,
-      `/usr/local/bin/bun ${bundle} channels start`,
-      "bun install -g --force ravi.bot@3.2.0",
-    ]);
-    expect(resolveManagedRuntimeTargetFromPackageRoot(install.root)?.version).toBe("3.2.0");
-  });
-
-  it("waits for the waypoint's daemon to be ready before the runner, and installs outside the package", async () => {
-    const waiting = waypointFixture({ phase: "waiting" });
-    expect(await hopThroughWaypoint(waiting.deps)).toMatchObject({ ok: false, step: "start" });
-    expect(waiting.calls.some((call) => call.endsWith("channels start"))).toBe(false);
-
-    const { deps, installCwds } = waypointFixture();
-    expect(await hopThroughWaypoint(deps)).toEqual({ ok: true });
-    expect(installCwds).toEqual([homedir(), homedir()]);
-  });
-
-  it("turns an error inside a step into a failure of that step", async () => {
-    const outcome = await hopThroughWaypoint(waypointFixture({ unreadableAfterInstall: true }).deps);
-    expect(outcome).toMatchObject({ ok: false, step: "start" });
-    expect(outcome.ok ? "" : outcome.message).toContain("Unable to read the managed PM2 processes");
-  });
-
-  it("counts the daemon in the read that passed the readiness check, not one PM2 put in its place", async () => {
-    const { deps, bundle } = waypointFixture();
-    const inner = deps.getProcesses;
-    let reads = 0;
-    deps.getProcesses = () => {
-      const list = inner();
-      const daemon = list.find((process) => process.name === "ravi");
-      if (daemon && daemon.pid < 900 && (reads += 1) === 2) {
-        // PM2 replaced the daemon right after the check passed; the new one has its own boot record.
-        const replacement = { ...daemon, pid: 900, startedAt: (daemon.startedAt ?? 0) + 1 };
-        boot(deps.stateDir, replacement, bundle, "3.261113.2");
-        list.splice(list.indexOf(daemon), 1, replacement);
-      }
-      return list;
-    };
-    // Caught before the runner starts beside it.
-    expect(await hopThroughWaypoint(deps)).toMatchObject({ ok: false, step: "start" });
-  });
-
-  it("checks both processes are up before a window of 0", async () => {
-    const { deps } = waypointFixture();
-    deps.stabilityWindowMs = 0;
-    const inner = deps.getProcesses;
-    let channelsSeen = 0;
-    deps.getProcesses = () => {
-      const list = inner();
-      // The daemon wrote its records, then exited, once the runner was up.
-      if (list.some((process) => process.name === "ravi-channels") && (channelsSeen += 1) > 1) {
-        const daemon = list.findIndex((process) => process.name === "ravi");
-        if (daemon >= 0) list.splice(daemon, 1);
-      }
-      return list;
-    };
-    expect(await hopThroughWaypoint(deps)).toMatchObject({
-      ok: false,
-      step: "prepare",
-      message: expect.stringContaining("not both up"),
-    });
-  });
-
-  it("stops at the step that failed", async () => {
-    expect(await hopThroughWaypoint(waypointFixture({ failInstall: "waypoint" }).deps)).toMatchObject({
-      ok: false,
-      step: "install",
-    });
-    expect(await hopThroughWaypoint(waypointFixture({ neverUp: true }).deps)).toMatchObject({
-      ok: false,
-      step: "start",
-    });
-    const unprepared = await hopThroughWaypoint(waypointFixture({ neverPrepared: true }).deps);
-    expect(unprepared).toMatchObject({ ok: false, step: "prepare" });
-    expect(unprepared.ok ? "" : unprepared.message).toContain("readiness markers of Ravi 3.261113.2");
-    expect(await hopThroughWaypoint(waypointFixture({ failInstall: "target" }).deps)).toMatchObject({
-      ok: false,
-      step: "reinstall-target",
-    });
-  });
-
-  it("counts the state prepared only with the markers and a boot record of both processes from the waypoint", () => {
-    const stateDir = tempDir("ravi-waypoint-prepared-");
-    expect(waypointPreparedState(stateDir, "3.261113.2", "3.261113.2")).toMatchObject({ prepared: false });
-    const install = globalInstall("3.261113.2");
-    const epoch = Math.ceil(statSync(install.target.bundlePath).mtimeMs) + 1;
-    for (const name of ["ravi", "ravi-channels"] as const)
-      boot(
-        stateDir,
-        pm2Process(name, install.target.bundlePath, install.root, { startedAt: epoch }),
-        install.target.bundlePath,
-        "3.261113.2",
-      );
-    expect(waypointPreparedState(stateDir, "3.261113.2", "3.261113.2")).toEqual({ prepared: true, missing: [] });
-    expect(waypointPreparedState(stateDir, "3.261113.2", "3.261104.2").prepared).toBe(false);
   });
 });
 
@@ -1790,7 +1278,6 @@ describe("ravi update --rollback", () => {
         legacyServices: () => [],
         stateDir,
         snapshotId,
-        releaseAvailable: async () => ({ ok: true }),
         getProcesses: () => processes,
         run: async () => ({ success: true, output: "" }),
         bunPath: "/usr/local/bin/bun",
@@ -1826,7 +1313,6 @@ describe("ravi update --rollback", () => {
         run: async () => ({ success: true, output: "" }),
         bunPath: "/usr/local/bin/bun",
         pidAlive: () => false,
-        releaseAvailable: async () => ({ ok: false, reason: "ravi.bot@3.1.0 is not in the npm registry" }),
         rollBack: async () => {
           throw new Error("must not roll back");
         },
@@ -1853,7 +1339,6 @@ describe("ravi update --rollback", () => {
         legacyServices: () => [],
         stateDir,
         snapshotId: manifest!.id,
-        releaseAvailable: async () => ({ ok: true }),
         getProcesses: () => processes,
         run: async () => ({ success: true, output: "" }),
         bunPath: "/usr/local/bin/bun",
@@ -2086,45 +1571,8 @@ describe("ravi update --rollback", () => {
     try {
       await expect(
         maybeRunManagedRuntimeRebindFromEnv(() => false, undefined, {
-          releaseAvailable: async () => ({ ok: true as const }),
           getProcesses: () => processes,
           legacyServices: () => ["/etc/systemd/system/ravi.service"],
-          rollBack: async (dependencies: UpdateRollbackDependencies) => {
-            rolledBack.push(dependencies.manifest!.id);
-            throw new Error("the rollback must not run");
-          },
-        }),
-      ).rejects.toThrow("UPDATE_LEGACY_SERVICE");
-    } finally {
-      delete process.env[env];
-    }
-    expect(rolledBack).toEqual([]);
-    expect(readSupervisorRefusal(since, stateDir)?.code).toBe("UPDATE_LEGACY_SERVICE");
-  });
-
-  it("records the refusal when the pre-PM2 service appears during the supervisor's registry probe", async () => {
-    const { stateDir, install, processes, manifest } = operatorRollbackFixture();
-    process.env.RAVI_STATE_DIR = stateDir;
-    const env = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
-    const invocation = buildManagedRuntimeRebindSupervisorInvocation(
-      install.target,
-      processes,
-      { PATH: "/usr/bin" },
-      { rollback: { snapshotId: manifest!.id } },
-    );
-    const since = Date.now() - 1_000;
-    let probed = false;
-    const rolledBack: string[] = [];
-    process.env[env] = invocation.env[env];
-    try {
-      await expect(
-        maybeRunManagedRuntimeRebindFromEnv(() => false, undefined, {
-          releaseAvailable: async () => {
-            probed = true;
-            return { ok: true as const };
-          },
-          getProcesses: () => processes,
-          legacyServices: () => (probed ? ["/etc/systemd/system/ravi.service"] : []),
           rollBack: async (dependencies: UpdateRollbackDependencies) => {
             rolledBack.push(dependencies.manifest!.id);
             throw new Error("the rollback must not run");
@@ -2157,7 +1605,6 @@ describe("ravi update --rollback", () => {
       },
       bunPath: "/usr/local/bin/bun",
       pidAlive: () => false,
-      releaseAvailable: async () => ({ ok: true as const }),
       recordResult: (_stateDir, result) => {
         recorded.push(result);
       },
@@ -2187,7 +1634,6 @@ describe("ravi update --rollback", () => {
     const rolledBack: string[] = [];
     const overrides = {
       legacyServices: () => [],
-      releaseAvailable: async () => ({ ok: true as const }),
       getProcesses: () => processes,
       rollBack: async (dependencies: UpdateRollbackDependencies) => {
         rolledBack.push(dependencies.manifest!.id);
@@ -2362,7 +1808,7 @@ describe("ravi update --rollback", () => {
       `import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { maybeRunManagedRuntimeRebindFromEnv } from ${JSON.stringify(join(repo, "src/managed-runtime-rebind.ts"))};
 const processes = JSON.parse(readFileSync(${JSON.stringify(processesFile)}, "utf8"));
-await maybeRunManagedRuntimeRebindFromEnv(() => false, undefined, { legacyServices: () => [], releaseAvailable: async () => ({ ok: true }), getProcesses: () => processes, rollBack: ${fakeRollBack} });
+await maybeRunManagedRuntimeRebindFromEnv(() => false, undefined, { legacyServices: () => [], getProcesses: () => processes, rollBack: ${fakeRollBack} });
 `,
     );
     const ravi = join(stateDir, "ravi.db");
@@ -2446,483 +1892,3 @@ function rolledBackOutcome(stateDir: string): ManagedRuntimeSupervisorOutcome {
     logPath: null,
   };
 }
-
-describe("the registry probe before any stop", () => {
-  const answering = (status: number | Error) => {
-    const urls: Array<{ url: string; authorization?: string }> = [];
-    const fetchRelease = (async (url: string, init?: RequestInit) => {
-      urls.push({ url, authorization: (init?.headers as Record<string, string> | undefined)?.authorization });
-      if (status instanceof Error) throw status;
-      return new Response("{}", { status });
-    }) as typeof fetch;
-    return { urls, fetchRelease };
-  };
-
-  it("refuses unless the registry has the release: 404, any other status, no answer", async () => {
-    const env = {};
-    const home = tempDir("ravi-registry-home-");
-    const ok = answering(200);
-    expect(await releaseInRegistry("3.1.0", "bun", { env, home, fetchRelease: ok.fetchRelease })).toEqual({ ok: true });
-    expect(ok.urls[0]!.url).toBe("https://registry.npmjs.org/ravi.bot/3.1.0");
-    for (const [status, reason] of [
-      [404, "ravi.bot@3.1.0 is not in the registry at https://registry.npmjs.org"],
-      [503, "the registry at https://registry.npmjs.org answered 503 for ravi.bot@3.1.0"],
-      [429, "answered 429"],
-      [new Error("getaddrinfo ENOTFOUND"), "did not answer for ravi.bot@3.1.0 (getaddrinfo ENOTFOUND)"],
-      [new DOMException("The operation timed out.", "TimeoutError"), "did not answer for ravi.bot@3.1.0"],
-    ] as const) {
-      const probe = answering(status);
-      const result = await releaseInRegistry("3.1.0", "bun", { env, home, fetchRelease: probe.fetchRelease });
-      expect(result.ok).toBe(false);
-      expect(result.ok ? "" : result.reason).toContain(reason);
-      // The error goes on cleaned: its name and message, never the raw error of the request.
-      if (status instanceof Error)
-        expect(result.ok ? undefined : result.cause).toMatchObject({ name: status.name, message: status.message });
-    }
-  });
-
-  it("asks the registry the installer uses: its environment, bun's config, .npmrc with its token", () => {
-    const home = tempDir("ravi-registry-home-");
-    expect(installerRegistry("npm", {}, home)).toEqual({ url: "https://registry.npmjs.org", headers: {} });
-    expect(installerRegistry("npm", { npm_config_registry: "https://mirror.example/npm/" }, home).url).toBe(
-      "https://mirror.example/npm",
-    );
-    expect(
-      installerRegistry(
-        "bun",
-        { BUN_CONFIG_REGISTRY: "https://bun.example", npm_config_registry: "https://npm.example" },
-        home,
-      ).url,
-    ).toBe("https://bun.example");
-    // npm does not read BUN_CONFIG_REGISTRY.
-    expect(installerRegistry("npm", { BUN_CONFIG_REGISTRY: "https://bun.example" }, home).url).toBe(
-      "https://registry.npmjs.org",
-    );
-    writeFileSync(join(home, ".bunfig.toml"), '[install]\nregistry = "https://bunfig.example/"\n');
-    expect(installerRegistry("bun", { XDG_CONFIG_HOME: join(home, "none") }, home).url).toBe("https://bunfig.example");
-    writeFileSync(
-      join(home, ".npmrc"),
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: `${NPM_TOKEN}` is .npmrc's own syntax, read as text.
-      "registry=https://private.example/npm/\n//private.example/npm/:_authToken=${NPM_TOKEN}\n",
-    );
-    expect(installerRegistry("npm", { NPM_TOKEN: "t0ken" }, home)).toEqual({
-      url: "https://private.example/npm",
-      headers: { authorization: "Bearer t0ken" },
-    });
-  });
-
-  it("follows the installers' order: bun reads .npmrc over bunfig, and the last registry= line wins", () => {
-    const home = tempDir("ravi-registry-home-");
-    const env = { XDG_CONFIG_HOME: join(home, "none") };
-    writeFileSync(join(home, ".bunfig.toml"), '[install]\nregistry = "https://bunfig.example/"\n');
-    expect(installerRegistry("bun", env, home).url).toBe("https://bunfig.example");
-    writeFileSync(join(home, ".npmrc"), "registry=https://first.example/\nregistry=https://last.example/\n");
-    expect(installerRegistry("bun", env, home).url).toBe("https://last.example");
-    expect(installerRegistry("npm", env, home).url).toBe("https://last.example");
-    // The environment still comes first.
-    expect(installerRegistry("bun", { ...env, BUN_CONFIG_REGISTRY: "https://bun.example" }, home).url).toBe(
-      "https://bun.example",
-    );
-  });
-
-  it("sends the .npmrc token only to its own host", async () => {
-    const home = tempDir("ravi-registry-home-");
-    writeFileSync(
-      join(home, ".npmrc"),
-      "registry=https://mirror.example/npm/\n//other.example/:_authToken=OTHER_HOST_TOKEN\n",
-    );
-    expect(installerRegistry("npm", {}, home)).toEqual({ url: "https://mirror.example/npm", headers: {} });
-    const probe = answering(200);
-    expect(await releaseInRegistry("3.1.0", "npm", { env: {}, home, fetchRelease: probe.fetchRelease })).toEqual({
-      ok: true,
-    });
-    expect(probe.urls).toEqual([{ url: "https://mirror.example/npm/ravi.bot/3.1.0", authorization: undefined }]);
-    writeFileSync(join(home, ".npmrc"), "registry=https://mirror.example/npm/\n//mirror.example/:_authToken=MINE\n");
-    expect(installerRegistry("npm", {}, home).headers).toEqual({ authorization: "Bearer MINE" });
-  });
-
-  it("never shows a credential of the registry address: messages, cause and the recorded refusal", async () => {
-    const home = tempDir("ravi-registry-home-");
-    const env = { npm_config_registry: "https://alice:S3CR3T%40pass@mirror.example/npm/?token=QSECRET#FRAGSECRET" };
-    const secrets = ["S3CR3T", "alice", "QSECRET", "FRAGSECRET", "S3CR3T@pass"];
-    const clean = (text: string) => {
-      for (const secret of secrets) expect(text).not.toContain(secret);
-    };
-    const refusals: Array<{ reason: string; cause?: unknown }> = [];
-    for (const status of [404, 503] as const) {
-      const result = await releaseInRegistry("3.1.0", "npm", {
-        env,
-        home,
-        fetchRelease: answering(status).fetchRelease,
-      });
-      expect(result.ok).toBe(false);
-      if (!result.ok) refusals.push(result);
-    }
-    expect(refusals[0]!.reason).toBe("ravi.bot@3.1.0 is not in the registry at https://mirror.example/npm");
-    // The raw error of `fetch` can carry the address it was given, password included.
-    const raw = Object.assign(
-      new Error(
-        "Unable to connect: https://alice:S3CR3T%40pass@mirror.example/npm/?token=QSECRET#FRAGSECRET/ravi.bot/3.1.0 " +
-          "(alice:S3CR3T@pass)",
-      ),
-      { code: "ConnectionRefused", path: "https://alice:S3CR3T%40pass@mirror.example/npm/" },
-    );
-    const unanswered = await releaseInRegistry("3.1.0", "npm", {
-      env,
-      home,
-      fetchRelease: answering(raw).fetchRelease,
-    });
-    expect(unanswered.ok).toBe(false);
-    if (!unanswered.ok) refusals.push(unanswered);
-    expect((unanswered as { cause: Error & { code?: string } }).cause).toMatchObject({ code: "ConnectionRefused" });
-    for (const refusal of refusals) {
-      clean(refusal.reason);
-      clean(JSON.stringify(refusal.cause ?? null));
-      clean(String((refusal.cause as Error | undefined)?.message ?? ""));
-      for (const error of [
-        new UpdatePreviousReleaseUnavailableError(
-          { reason: refusal.reason, previousRelease: "3.1.0", targetVersion: "3.2.0", declared: false },
-          { cause: refusal.cause },
-        ),
-        new UpdateRollbackUnavailableError(refusal.reason, { cause: refusal.cause }),
-      ])
-        clean(`${error.message} ${String((error.cause as Error | undefined)?.message ?? "")}`);
-    }
-    // What the supervisor records for the command.
-    const stateDir = tempDir("ravi-registry-state-");
-    const install = globalInstall("3.2.0");
-    process.env.RAVI_STATE_DIR = stateDir;
-    const variable = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
-    process.env[variable] = buildManagedRuntimeRebindSupervisorInvocation(install.target, [], { PATH: "/usr/bin" }).env[
-      variable
-    ];
-    try {
-      await expect(
-        maybeRunManagedRuntimeRebindFromEnv(
-          () => false,
-          async () => {
-            throw new UpdatePreviousReleaseUnavailableError(
-              { reason: refusals[2]!.reason, previousRelease: "3.1.0", targetVersion: "3.2.0", declared: false },
-              { cause: refusals[2]!.cause },
-            );
-          },
-        ),
-      ).rejects.toThrow("UPDATE_PREVIOUS_RELEASE_UNAVAILABLE");
-    } finally {
-      delete process.env[variable];
-    }
-    const recorded = readFileSync(join(stateDir, "updates", "supervisor-refused.json"), "utf8");
-    expect(recorded).toContain("https://mirror.example/npm");
-    clean(recorded);
-  });
-
-  it("shows and asks only an http or https registry: any other value is refused without being echoed", async () => {
-    const home = tempDir("ravi-registry-home-");
-    const placeholder = "the configured registry (not an http(s) URL)";
-    // `alice:SECRETPW@mirror.example/npm` parses as the scheme `alice:` with the password in its path.
-    for (const configured of [
-      "alice:SECRETPW@mirror.example/npm",
-      "ftp://bob:FTPSECRET@mirror.example/",
-      "file:///home/carol/FILESECRET",
-      "not a url SPACESECRET",
-    ]) {
-      const probe = answering(200);
-      const result = await releaseInRegistry("3.1.0", "npm", {
-        env: { npm_config_registry: configured },
-        home,
-        fetchRelease: probe.fetchRelease,
-      });
-      expect(probe.urls).toEqual([]);
-      expect(result).toEqual({ ok: false, reason: `${placeholder} cannot be asked for ravi.bot@3.1.0` });
-      expect(displayedRegistry(configured)).toBe(placeholder);
-    }
-    expect(displayedRegistry("https://dave:PW@mirror.example/npm/?token=Q#F")).toBe("https://mirror.example/npm");
-    expect(displayedRegistry("http://127.0.0.1:4873/")).toBe("http://127.0.0.1:4873");
-  });
-
-  it("sends the credential the installer would, to the registry's host only", async () => {
-    const home = tempDir("ravi-registry-home-");
-    const env = { XDG_CONFIG_HOME: join(home, "none"), BUN_TOKEN: "bun-T0KEN" };
-    const basic = (pair: string) => `Basic ${Buffer.from(pair).toString("base64")}`;
-    const asked = async (method: "bun" | "npm", environment: NodeJS.ProcessEnv) => {
-      const probe = answering(200);
-      expect(
-        await releaseInRegistry("3.1.0", method, { env: environment, home, fetchRelease: probe.fetchRelease }),
-      ).toEqual({ ok: true });
-      return probe.urls[0]!;
-    };
-    // bun's install registry with a token (`${VAR}` expanded), then with a user and password.
-    writeFileSync(
-      join(home, ".bunfig.toml"),
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: `${BUN_TOKEN}` is bunfig's own syntax, read as text.
-      '[install]\nregistry = { url = "https://bun.example/npm/", token = "${BUN_TOKEN}" }\n',
-    );
-    expect(await asked("bun", env)).toEqual({
-      url: "https://bun.example/npm/ravi.bot/3.1.0",
-      authorization: "Bearer bun-T0KEN",
-    });
-    writeFileSync(
-      join(home, ".bunfig.toml"),
-      '[install]\nregistry = { url = "https://bun.example/npm/", username = "ann", password = "pw" }\n',
-    );
-    expect((await asked("bun", env)).authorization).toBe(basic("ann:pw"));
-    // bun's documented `$NAME`, a TOML literal string, and a basic string with an escape.
-    for (const [token, sent] of [
-      ['"$BUN_TOKEN"', "bun-T0KEN"],
-      ["'LIT-T0KEN'", "LIT-T0KEN"],
-      ['"q\\"t0ken"', 'q"t0ken'],
-    ] as const) {
-      writeFileSync(
-        join(home, ".bunfig.toml"),
-        `[install]\nregistry = { url = 'https://bun.example/npm/', token = ${token} }\n`,
-      );
-      expect(await asked("bun", env)).toEqual({
-        url: "https://bun.example/npm/ravi.bot/3.1.0",
-        authorization: `Bearer ${sent}`,
-      });
-    }
-    rmSync(join(home, ".bunfig.toml"));
-    // A credential on a parent path of the registry is the installer's too.
-    writeFileSync(
-      join(home, ".npmrc"),
-      `registry=https://mirror.example/team/npm/\n//mirror.example/team/:_auth=${Buffer.from("finn:pw5").toString("base64")}\n`,
-    );
-    expect((await asked("npm", {})).authorization).toBe(basic("finn:pw5"));
-    rmSync(join(home, ".npmrc"));
-    // A user and password in the address go as Basic, never in the address asked.
-    expect(await asked("npm", { npm_config_registry: "https://bob:p%40ss@mirror.example/npm/" })).toEqual({
-      url: "https://mirror.example/npm/ravi.bot/3.1.0",
-      authorization: basic("bob:p@ss"),
-    });
-    // ~/.npmrc for that host: `_auth`, then `username` and `_password`.
-    writeFileSync(
-      join(home, ".npmrc"),
-      `registry=https://mirror.example/npm/\n//mirror.example/:_auth=${Buffer.from("carl:pw2").toString("base64")}\n`,
-    );
-    expect((await asked("npm", {})).authorization).toBe(basic("carl:pw2"));
-    writeFileSync(
-      join(home, ".npmrc"),
-      "registry=https://mirror.example/npm/\n//mirror.example/npm/:username=dora\n" +
-        `//mirror.example/npm/:_password=${Buffer.from("pw3").toString("base64")}\n`,
-    );
-    expect((await asked("npm", {})).authorization).toBe(basic("dora:pw3"));
-    // Another host's credential never goes along.
-    writeFileSync(
-      join(home, ".npmrc"),
-      `registry=https://mirror.example/npm/\n//other.example/:_auth=${Buffer.from("eve:pw4").toString("base64")}\n`,
-    );
-    expect((await asked("npm", {})).authorization).toBeUndefined();
-    // The same registry in both files: ~/.npmrc's credential wins, as bun applies it (a stale bunfig token must not
-    // refuse an update the installer can run), with or without its own registry= line.
-    for (const npmrc of [
-      "registry=https://mirror.example/npm/\n//mirror.example/npm/:_authToken=GOOD\n",
-      "//mirror.example/npm/:_authToken=GOOD\n",
-    ]) {
-      writeFileSync(join(home, ".npmrc"), npmrc);
-      writeFileSync(
-        join(home, ".bunfig.toml"),
-        '[install]\nregistry = { url = "https://mirror.example/npm/", token = "OLD" }\n',
-      );
-      expect(await asked("bun", env)).toEqual({
-        url: "https://mirror.example/npm/ravi.bot/3.1.0",
-        authorization: "Bearer GOOD",
-      });
-    }
-    writeFileSync(
-      join(home, ".npmrc"),
-      `registry=https://mirror.example/npm/\n//other.example/:_auth=${Buffer.from("eve:pw4").toString("base64")}\n`,
-    );
-    // bun's entry counts only when it is the registry used: here ~/.npmrc's registry wins, without that token.
-    writeFileSync(
-      join(home, ".bunfig.toml"),
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: `${BUN_TOKEN}` is bunfig's own syntax, read as text.
-      '[install]\nregistry = { url = "https://bun.example/npm/", token = "${BUN_TOKEN}" }\n',
-    );
-    expect(await asked("bun", env)).toEqual({
-      url: "https://mirror.example/npm/ravi.bot/3.1.0",
-      authorization: undefined,
-    });
-  });
-
-  it("says which credential went along when the registry answers 401 or 403, never the credential", async () => {
-    const home = tempDir("ravi-registry-home-");
-    writeFileSync(
-      join(home, ".npmrc"),
-      "registry=https://mirror.example/npm/\n//mirror.example/:_authToken=SECRET-T0KEN\n",
-    );
-    for (const status of [401, 403]) {
-      const result = await releaseInRegistry("3.1.0", "npm", {
-        env: {},
-        home,
-        fetchRelease: answering(status).fetchRelease,
-      });
-      const reason = result.ok ? "" : result.reason;
-      expect(reason).toContain(`answered ${status} for ravi.bot@3.1.0, asked with the _authToken of ~/.npmrc`);
-      expect(reason).not.toContain("SECRET-T0KEN");
-      // What the CLI prints goes through its redactor: nothing in the reason may come out redacted.
-      expect(redactDiagnosticText(reason)).toBe(reason);
-    }
-    const bare = await releaseInRegistry("3.1.0", "npm", {
-      env: { npm_config_registry: "https://plain.example/" },
-      home: tempDir("ravi-registry-home-"),
-      fetchRelease: answering(401).fetchRelease,
-    });
-    expect(bare.ok ? "" : bare.reason).toContain("asked with no credential");
-  });
-
-  it("reads a quoted ~/.npmrc value as the installers do", async () => {
-    const home = tempDir("ravi-registry-home-");
-    for (const [line, env, sent] of [
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: `${NPM_TOKEN}` is .npmrc's own syntax, read as text.
-      ['//mirror.example/:_authToken="${NPM_TOKEN}"', { NPM_TOKEN: "ci-T0KEN" }, "ci-T0KEN"],
-      ["//mirror.example/:_authToken='single-T0KEN'", {}, "single-T0KEN"],
-      ["//mirror.example/:_authToken=plain-T0KEN", {}, "plain-T0KEN"],
-    ] as const) {
-      writeFileSync(join(home, ".npmrc"), `registry=https://mirror.example/npm/\n${line}\n`);
-      expect(installerRegistry("npm", env, home).headers).toEqual({ authorization: `Bearer ${sent}` });
-    }
-  });
-
-  it("reads a pathological ~/.npmrc in linear time, and refuses a bunfig escape that is not a character", async () => {
-    const home = tempDir("ravi-registry-home-");
-    // A line of spaces made the old line pattern cubic: seconds per read, a dozen reads per check.
-    writeFileSync(
-      join(home, ".npmrc"),
-      `${" ".repeat(5_000)}\nregistry=https://mirror.example/a/b/\n//mirror.example/:_authToken=T0KEN\n${"=".repeat(5_000)}\n`,
-    );
-    const started = performance.now();
-    expect(installerRegistry("npm", {}, home)).toEqual({
-      url: "https://mirror.example/a/b",
-      headers: { authorization: "Bearer T0KEN" },
-    });
-    expect(performance.now() - started).toBeLessThan(2_000);
-    rmSync(join(home, ".npmrc"));
-    for (const escape of ["\\UFFFFFFFF", "\\uD800"]) {
-      writeFileSync(
-        join(home, ".bunfig.toml"),
-        `[install]\nregistry = { url = "https://bun.example/npm/", token = "x${escape}y" }\n`,
-      );
-      const probe = answering(200);
-      expect(await releaseInRegistry("3.1.0", "bun", { env: {}, home, fetchRelease: probe.fetchRelease })).toEqual({
-        ok: false,
-        reason:
-          "bun's install registry in bunfig.toml has an escape that is not a character, so ravi.bot@3.1.0 cannot be looked up",
-      });
-      expect(probe.urls).toEqual([]);
-    }
-  });
-
-  it("takes every credential value out of a request error that quotes it", async () => {
-    const home = tempDir("ravi-registry-home-");
-    const cases: Array<[NodeJS.ProcessEnv, string, string[]]> = [];
-    writeFileSync(
-      join(home, ".npmrc"),
-      "registry=https://mirror.example/npm/\n//mirror.example/:_authToken=SECRET-T0KEN\n",
-    );
-    cases.push([{}, "Bearer SECRET-T0KEN", ["SECRET-T0KEN"]]);
-    const encoded = Buffer.from("gina:pw-SECRET").toString("base64");
-    cases.push([
-      { npm_config_registry: "https://gina:pw-SECRET@other.example/npm/" },
-      `Basic ${encoded}`,
-      ["pw-SECRET", encoded, "gina"],
-    ]);
-    for (const [env, header, secrets] of cases) {
-      // fetch quotes a header value it refuses (a \r inside it, for one).
-      const refused = new TypeError(`Header 'authorization' has invalid value: '${header}'`);
-      const result = await releaseInRegistry("3.1.0", "npm", {
-        env,
-        home,
-        fetchRelease: answering(refused).fetchRelease,
-      });
-      const reason = result.ok ? "" : result.reason;
-      const cause = result.ok ? "" : String((result.cause as Error | undefined)?.message ?? "");
-      expect(reason).toContain("***");
-      for (const secret of secrets) {
-        expect(reason).not.toContain(secret);
-        expect(cause).not.toContain(secret);
-      }
-    }
-  });
-
-  it("records PM2 starting the daemon again during the probe as a refusal the command reports", async () => {
-    const stateDir = tempDir("ravi-registry-state-");
-    const install = globalInstall("3.2.0");
-    process.env.RAVI_STATE_DIR = stateDir;
-    const env = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
-    const invocation = buildManagedRuntimeRebindSupervisorInvocation(install.target, [], { PATH: "/usr/bin" });
-    const since = Date.now() - 1_000;
-    process.env[env] = invocation.env[env];
-    try {
-      await expect(
-        maybeRunManagedRuntimeRebindFromEnv(
-          () => false,
-          async () => {
-            throw new UpdateRuntimeChangedError("ravi pid 10 -> 99", "3.2.0", "3.1.0");
-          },
-        ),
-      ).rejects.toThrow("UPDATE_RUNTIME_CHANGED");
-    } finally {
-      delete process.env[env];
-    }
-    expect(readSupervisorRefusal(since, stateDir)).toMatchObject({ code: "UPDATE_RUNTIME_CHANGED" });
-    // What differs, named: another pid, the same pid started again, a name listed twice.
-    const previous = [{ name: "ravi" as const, status: "online", pid: 10, createdAt: 1 }];
-    const daemon = (pid: number, createdAt: number) =>
-      pm2Process("ravi", "/x/dist/bundle/index.js", "/x", { pid, createdAt });
-    expect(changedManagedProcesses(previous, [daemon(99, 2)])).toBe("ravi pid 10 -> 99");
-    expect(changedManagedProcesses(previous, [daemon(10, 2)])).toBe("ravi started again with the same pid 10");
-    expect(changedManagedProcesses(previous, [daemon(10, 1), daemon(11, 1)])).toBe("ravi is listed 2 times, not once");
-    expect(changedManagedProcesses(previous, [daemon(10, 1)])).toBeNull();
-  });
-
-  it("records a pre-PM2 service as a refusal the command reports with its code", async () => {
-    const stateDir = tempDir("ravi-legacy-state-");
-    const install = globalInstall("3.2.0");
-    process.env.RAVI_STATE_DIR = stateDir;
-    const env = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
-    const invocation = buildManagedRuntimeRebindSupervisorInvocation(install.target, [], { PATH: "/usr/bin" });
-    const since = Date.now() - 1_000;
-    process.env[env] = invocation.env[env];
-    try {
-      await expect(
-        maybeRunManagedRuntimeRebindFromEnv(
-          () => false,
-          async () => {
-            throw new UpdateLegacyServiceError(["/etc/systemd/system/ravi.service"]);
-          },
-        ),
-      ).rejects.toThrow("UPDATE_LEGACY_SERVICE");
-    } finally {
-      delete process.env[env];
-    }
-    expect(readSupervisorRefusal(since, stateDir)?.code).toBe("UPDATE_LEGACY_SERVICE");
-  });
-
-  it("records a missing release as a refusal the command reports with its code", async () => {
-    const stateDir = tempDir("ravi-registry-state-");
-    const install = globalInstall("3.2.0");
-    process.env.RAVI_STATE_DIR = stateDir;
-    const env = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
-    const invocation = buildManagedRuntimeRebindSupervisorInvocation(install.target, [], { PATH: "/usr/bin" });
-    const since = Date.now() - 1_000;
-    process.env[env] = invocation.env[env];
-    try {
-      await expect(
-        maybeRunManagedRuntimeRebindFromEnv(
-          () => false,
-          async () => {
-            throw new UpdatePreviousReleaseUnavailableError({
-              reason: "ravi.bot@3.1.0 is not in the registry at https://registry.npmjs.org",
-              previousRelease: "3.1.0",
-              targetVersion: "3.2.0",
-              declared: false,
-            });
-          },
-        ),
-      ).rejects.toThrow("UPDATE_PREVIOUS_RELEASE_UNAVAILABLE");
-    } finally {
-      delete process.env[env];
-    }
-    expect(readSupervisorRefusal(since, stateDir)).toMatchObject({ code: "UPDATE_PREVIOUS_RELEASE_UNAVAILABLE" });
-  });
-});

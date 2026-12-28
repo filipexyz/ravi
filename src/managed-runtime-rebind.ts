@@ -98,9 +98,7 @@ import {
   recordUpdateSupervisorResult,
   globalInstallMethodOf,
   isRaviRelease,
-  type GlobalInstallMethod,
-  type ReleaseAvailability,
-  releaseInRegistry,
+  NPM_ROLLBACK_UNSUPPORTED,
   resolveUnreceiptedRollbackPlan,
   UPDATE_PREVIOUS_RELEASE_UNAVAILABLE,
   UpdatePreviousReleaseUnavailableError,
@@ -248,8 +246,6 @@ type ManagedRuntimeRebindDependencies = {
   declaredRunningRelease?: string | null;
   /** `resolveUnreceiptedRollbackPlan` (tests). */
   unreceiptedRollbackPlan?: typeof resolveUnreceiptedRollbackPlan;
-  /** Whether the release a rollback would install again is in the registry (`releaseInRegistry`; tests). */
-  releaseAvailable?: (release: string, method: GlobalInstallMethod) => Promise<ReleaseAvailability>;
   storePaths?: (stateDir: string) => string[];
   /** Set on the update that follows a waypoint: what the first pass noted, recorded with this pass's result. */
   carriedWarnings?: string[];
@@ -604,23 +600,16 @@ export async function rebindManagedRuntimeProcesses(
     const legacy = (dependencies.legacyServices ?? legacyServiceFiles)();
     if (legacy.length > 0) throw new UpdateLegacyServiceError(legacy);
   }
-  // The release a rollback would install again must be in the registry before any stop: found out after it (a
-  // release that does not exist, a typo in --running-release), the host stays down. `ravi update --rollback` too.
+  // A rollback of a bun/npm global install would reinstall the previous release from npm, where Ravi is no longer
+  // published: refused before any stop, and `ravi update --rollback` the same.
   if (rollbackPlan) {
-    const available =
-      rollbackPlan.method === "github"
-        ? { ok: true as const } // planTransition verified both on-disk releases under update.lock
-        : await (dependencies.releaseAvailable ?? releaseInRegistry)(rollbackPlan.previousRelease, rollbackPlan.method);
-    if (!available.ok)
-      throw new UpdatePreviousReleaseUnavailableError(
-        {
-          reason: available.reason,
-          previousRelease: rollbackPlan.previousRelease,
-          targetVersion: target.version,
-          declared: rollbackPlan.evidence === "declared",
-        },
-        { cause: available.cause },
-      );
+    if (rollbackPlan.method !== "github")
+      throw new UpdatePreviousReleaseUnavailableError({
+        reason: NPM_ROLLBACK_UNSUPPORTED,
+        previousRelease: rollbackPlan.previousRelease,
+        targetVersion: target.version,
+      });
+    // planTransition verified both on-disk releases under update.lock.
     // The probe can wait 15 s. A daemon PM2 started again meanwhile runs the installed package, the target, and
     // writes the state, which the snapshot would then keep as the previous release's: the same check again. A PM2
     // read that fails once is tried once more before the update gives up (nothing has stopped).
