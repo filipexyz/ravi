@@ -75,10 +75,12 @@ served_serial() {
 SERVED=""
 wait_served() {
   local want _
-  want="$(serial "$TLS/server.crt")"
+  # A certificate that cannot be read, or a probe that reads nothing, is never "served": empty never equals empty.
+  want="$(serial "$TLS/server.crt" 2>/dev/null || true)"
+  [ -n "$want" ] || return 1
   for _ in $(seq 1 40); do
     SERVED="$(served_serial)"
-    [ "$SERVED" = "$want" ] && return 0
+    [ -n "$SERVED" ] && [ "$SERVED" = "$want" ] && return 0
     sleep 3
   done
   return 1

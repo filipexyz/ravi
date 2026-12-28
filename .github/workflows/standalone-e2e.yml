@@ -361,6 +361,16 @@ jobs:
           test "$(served -serial)" != "$before_serial"
           test "$(served -pubkey | openssl pkey -pubin -outform der | sha256sum)" = "$before_key"
           served -ext subjectAltName | grep -q "IP Address:$ADDRESS"
+          # The threshold a scheduled run uses: a fresh certificate (397 days) is renewed inside a 400-day window and left
+          # alone inside a 30-day one.
+          forced_serial="$(served -serial)"
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --within-days 400 | tee "$RUNNER_TEMP/renew-window.txt"
+          grep -q '^==> renewed' "$RUNNER_TEMP/renew-window.txt"
+          test "$(served -serial)" != "$forced_serial"
+          window_serial="$(served -serial)"
+          sudo "$MACHINE/deploy/standalone/renew-tls.sh" --root "$ROOT" --within-days 30 | tee "$RUNNER_TEMP/renew-window-noop.txt"
+          grep -q 'nothing to do' "$RUNNER_TEMP/renew-window-noop.txt"
+          test "$(served -serial)" = "$window_serial"
           # Clients that trust the CA keep working: the Console, and the owner's CLI reading the private page.
           code="$(curl -sS -o /dev/null -w '%{http_code}' --cacert "$ca" "https://$ADDRESS/login")"
           case "$code" in 200 | 302 | 303 | 307 | 308) ;; *) echo "console /login -> $code"; exit 1 ;; esac
@@ -417,6 +427,24 @@ jobs:
           grep -q 'did not finish' "$RUNNER_TEMP/renew-after-fail.txt"
           sudo test ! -e "$tls/server.crt.previous"
           refused 'does not serve the new certificate' sudo env PATH="$RUNNER_TEMP/fakebin-noop:$PATH" "$renew" --root "$ROOT" --force
+          # Nothing served and nothing readable is not "served": a restart that empties server.crt and stops the proxy must
+          # be refused (empty never equals empty), keep the marker, and be cured by the next run.
+          mkdir -p "$RUNNER_TEMP/fakebin-empty"
+          printf '#!/bin/sh\nfor a in "$@"; do if [ "$a" = restart ]; then : >%s; exec %s compose -p ravi-standalone -f %s stop proxy; fi; done\nexec %s "$@"\n' \
+            "$tls/server.crt" "$real_docker" "$ROOT/compose.json" "$real_docker" >"$RUNNER_TEMP/fakebin-empty/docker"
+          chmod +x "$RUNNER_TEMP/fakebin-empty/docker"
+          sha0="$(crt_sha)"
+          serial0="$(served -serial)"
+          if sudo env PATH="$RUNNER_TEMP/fakebin-empty:$PATH" "$renew" --root "$ROOT" --force >"$RUNNER_TEMP/renew-empty.txt" 2>&1; then
+            cat "$RUNNER_TEMP/renew-empty.txt"; echo "expected a failure with an empty certificate and a stopped proxy"; exit 1
+          fi
+          grep -q 'does not serve the new certificate' "$RUNNER_TEMP/renew-empty.txt"
+          sudo test -s "$tls/server.crt.previous"
+          sudo "$renew" --root "$ROOT" | tee "$RUNNER_TEMP/renew-after-empty.txt"
+          grep -q 'did not finish' "$RUNNER_TEMP/renew-after-empty.txt"
+          sudo test ! -e "$tls/server.crt.previous"
+          test "$(crt_sha)" = "$sha0"
+          test "$(served -serial)" = "$serial0"
           # A run killed after the swap leaves server.crt.previous: the next run puts it back and restarts the proxy.
           # The marker holds the certificate from before the forced run, so the proxy must change what it serves.
           sudo cp -p "$RUNNER_TEMP/server.crt.before-force" "$tls/server.crt.previous"
