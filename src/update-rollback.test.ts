@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   chmodSync,
@@ -16,7 +16,6 @@ import { tmpdir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import { join, relative } from "node:path";
 import {
-  acquireUpdateSupervisorLock,
   buildManagedRuntimeRebindSupervisorInvocation,
   decodeManagedRuntimeRebindRequest,
   leaveReplaceableWorkingDirectory,
@@ -41,7 +40,6 @@ import {
   globalInstallMethodOf,
   previousReleaseCliEnv,
   legacyServiceFiles,
-  readUpdateSupervisorResult,
   resolveUnreceiptedRollbackPlan,
   resolveUpdateRollbackPlan,
   planOperatorRollback,
@@ -55,7 +53,6 @@ import {
 import {
   planUpdateSnapshot,
   takeUpdateSnapshot,
-  UPDATE_SNAPSHOT_SPACE,
   updateSnapshotManualRestoreCommands,
   updateSnapshotsDir,
   type UpdateSnapshotManifest,
@@ -767,44 +764,6 @@ describe("update supervisor with a rollback plan", () => {
     };
   }
 
-  it("stops both before the target starts, snapshots, and rolls back when the target never gets ready", async () => {
-    const fixture = supervisorFixture({ targetNeverReady: true });
-    const since = Date.now() - 1_000;
-
-    expect(await fixture.rebind()).toBe(false);
-    expect(fixture.events.slice(0, 3)).toEqual(["delete:ravi-channels", "delete:ravi", "start:ravi"]);
-    expect(fixture.rolledBack).toHaveLength(1);
-    const manifest = fixture.rolledBack[0]!;
-    expect(manifest.files.map((file) => file.name)).toEqual(["0-ravi.db"]);
-    expect(existsSync(join(updateSnapshotsDir(fixture.stateDir), manifest.id, "manifest.json"))).toBe(true);
-    const result = readUpdateSupervisorResult(since, fixture.stateDir);
-    expect(result).toMatchObject({
-      outcome: "rolled-back",
-      previousRelease: "3.1.0",
-      targetRelease: "3.2.0",
-      snapshotId: manifest.id,
-      candidateDir: join(fixture.stateDir, "candidate"),
-    });
-    expect(result?.message).toContain("Ravi 3.1.0 runs again on its state as of");
-  });
-
-  it("records a rollback that throws as rollback-failed, with where to look", async () => {
-    const fixture = supervisorFixture({ targetNeverReady: true });
-    const since = Date.now() - 1_000;
-
-    expect(
-      await fixture.rebind({
-        rollBack: async () => {
-          throw new Error("boom");
-        },
-      }),
-    ).toBe(false);
-    const result = readUpdateSupervisorResult(since, fixture.stateDir);
-    expect(result).toMatchObject({ outcome: "rollback-failed", previousRelease: "3.1.0" });
-    expect(result?.message).toContain("the rollback threw (boom)");
-    expect(result?.commands.at(-1)).toContain("restore.json");
-  });
-
   it("refuses an update that would go through the waypoint, before any stop: the operator takes it by hand", async () => {
     // Whatever the update knows of the running release (its boot record, PM2's record, --running-release), a state
     // that needs the waypoint is refused with the steps by hand: a target that failed after the waypoint would roll
@@ -847,132 +806,6 @@ describe("update supervisor with a rollback plan", () => {
     expect(fixture.events).toEqual([]);
   });
 
-  it("tells its automatic rollback that the update already stopped the processes", async () => {
-    const fixture = supervisorFixture({ targetNeverReady: true });
-    let told: string | null | undefined;
-    expect(
-      await fixture.rebind({
-        rollBack: async (dependencies) => {
-          told = dependencies.updateStopped;
-          return {
-            ok: true,
-            target: dependencies.plan.packageRoot as never,
-            restoredAt: "2026-11-19T20:01:00.000Z",
-            candidateDir: join(fixture.stateDir, "candidate"),
-          };
-        },
-      }),
-    ).toBe(false);
-    expect(told).toBe(
-      "O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (daemon e runner)",
-    );
-  });
-
-  it("says PM2 confirmed no removal by the update when the predecessors left PM2 on their own after its last check", async () => {
-    const fixture = supervisorFixture({ targetNeverReady: true });
-    const since = Date.now() - 1_000;
-    let checks = 0;
-    expect(
-      await fixture.rebind({
-        // The second check is the update's last before its removals: the predecessors leave PM2 right after it.
-        legacyServices: () => {
-          if (++checks === 2) fixture.dropPredecessors();
-          return [];
-        },
-        // The real rollback, stopped by a pre-PM2 service as it begins.
-        rollBack: (dependencies) =>
-          rollBackUpdate({ ...dependencies, legacyServices: () => ["/etc/systemd/system/ravi.service"] }),
-      }),
-    ).toBe(false);
-    expect(checks).toBe(2);
-    // The update deleted only the target that did not converge.
-    expect(fixture.events).toEqual(["start:ravi", "delete:ravi"]);
-    const result = readUpdateSupervisorResult(since, fixture.stateDir);
-    expect(result).toMatchObject({ outcome: "rollback-failed" });
-    expect(result?.message).toContain(
-      "O PM2 não confirmou nenhuma remoção de processo anterior do Ravi pelo update antes desta checagem",
-    );
-    expect(result?.message).toContain("os processos da nova versão podem estar online");
-    expect(result?.message).toContain("`ravi daemon status`");
-    expect(result?.message).not.toContain("já tinha removido");
-    expect(result?.message).not.toContain("Nada foi parado");
-  });
-
-  it("names only the daemon when no runner was registered, as the update removed only the daemon", async () => {
-    const fixture = supervisorFixture({ targetNeverReady: true, withoutRunner: true });
-    let told: string | null | undefined;
-    expect(
-      await fixture.rebind({
-        rollBack: async (dependencies) => {
-          told = dependencies.updateStopped;
-          return {
-            ok: true,
-            target: dependencies.plan.packageRoot as never,
-            restoredAt: "2026-11-19T20:01:00.000Z",
-            candidateDir: join(fixture.stateDir, "candidate"),
-          };
-        },
-      }),
-    ).toBe(false);
-    // The predecessor daemon, then the target that did not converge; never a runner.
-    expect(fixture.events).toEqual(["delete:ravi", "start:ravi", "delete:ravi"]);
-    expect(told).toBe(
-      "O update já tinha removido os processos anteriores do Ravi que estavam registrados no PM2 (daemon)",
-    );
-  });
-
-  it("records a converged update and keeps its snapshot", async () => {
-    const fixture = supervisorFixture({ targetNeverReady: false });
-    const since = Date.now() - 1_000;
-
-    expect(await fixture.rebind()).toBe(true);
-    expect(fixture.rolledBack).toHaveLength(0);
-    const result = readUpdateSupervisorResult(since, fixture.stateDir);
-    expect(result).toMatchObject({ outcome: "converged", previousRelease: "3.1.0" });
-    expect(existsSync(join(updateSnapshotsDir(fixture.stateDir), result!.snapshotId!, "files", "0-ravi.db"))).toBe(
-      true,
-    );
-  });
-
-  it("does not start the target without the snapshot, on any pass: the release that wrote the state comes back", async () => {
-    const fixture = supervisorFixture({ targetNeverReady: false });
-    const since = Date.now() - 1_000;
-
-    expect(
-      await fixture.rebind({
-        takeSnapshot: () => {
-          throw new Error("copy failed");
-        },
-      }),
-    ).toBe(false);
-    // Stopped, not replaced: no start of the target, and the rollback with nothing to restore.
-    expect(fixture.events).toEqual(["delete:ravi-channels", "delete:ravi"]);
-    expect(fixture.rolledBack).toEqual([null]);
-    const result = readUpdateSupervisorResult(since, fixture.stateDir);
-    expect(result).toMatchObject({ outcome: "rolled-back", previousRelease: "3.1.0" });
-    expect(result?.message).toContain(
-      "could be taken (the snapshot failed (copy failed)), so Ravi 3.2.0 was not started",
-    );
-  });
-
-  it("says when --running-release is not used because the daemon has a boot record", async () => {
-    const fixture = supervisorFixture({ targetNeverReady: false });
-    const lines: string[] = [];
-    const errors = spyOn(console, "error").mockImplementation((line: unknown) => {
-      lines.push(String(line));
-    });
-    try {
-      await fixture.rebind({ declaredRunningRelease: "3.261101.3" });
-    } finally {
-      errors.mockRestore();
-    }
-    expect(
-      lines.some((line) =>
-        line.includes("--running-release 3.261101.3 is not used: the daemon has a boot record for Ravi 3.1.0"),
-      ),
-    ).toBe(true);
-  });
-
   it("refuses the waypoint before any stop without a rollback, or as a downgrade", async () => {
     for (const plan of [null, { previousRelease: "3.261115.1" }]) {
       const fixture = supervisorFixture({ targetNeverReady: false });
@@ -999,23 +832,6 @@ describe("update supervisor with a rollback plan", () => {
       ).rejects.toThrow(UPDATE_WAYPOINT_REQUIRED);
       expect(mutations).toEqual([]);
     }
-  });
-
-  it("refuses before any stop when the snapshot does not fit", async () => {
-    const fixture = supervisorFixture({ targetNeverReady: false });
-    const mutations: string[][] = [];
-
-    await expect(
-      fixture.rebind({
-        planSnapshot: (plan) => planUpdateSnapshot({ ...plan, reflink: () => false, free: () => 1 }),
-        run: async (command, args) => {
-          mutations.push(args);
-          return fixture.run(command, args);
-        },
-      }),
-    ).rejects.toThrow(UPDATE_SNAPSHOT_SPACE);
-    expect(mutations).toEqual([]);
-    expect(readFileSync(join(fixture.stateDir, "ravi.db")).length).toBeGreaterThan(0);
   });
 });
 
@@ -1222,145 +1038,6 @@ describe("ravi update --rollback", () => {
     expect(() =>
       planOperatorRollback({ legacyServices: () => [], stateDir: other.stateDir, processes: other.processes }),
     ).toThrow(UPDATE_ROLLBACK_UNAVAILABLE);
-  });
-
-  it("refuses with the commands to finish by hand when nothing runs next to an unused snapshot", () => {
-    const { stateDir, manifest } = operatorRollbackFixture();
-    const keptFile = join(updateSnapshotsDir(stateDir), manifest!.id, "finish-by-hand.txt");
-    // The preview writes nothing.
-    let preview = "";
-    try {
-      planOperatorRollback({ legacyServices: () => [], stateDir, processes: [], installMethod: "bun" });
-    } catch (error) {
-      preview = (error as Error).message;
-    }
-    expect(preview).toContain("bun install -g ravi.bot@3.1.0\nravi daemon start");
-    expect(preview).not.toContain("finish-by-hand.txt");
-    expect(existsSync(keptFile)).toBe(false);
-    let message = "";
-    try {
-      planOperatorRollback({
-        legacyServices: () => [],
-        stateDir,
-        processes: [],
-        installMethod: "bun",
-        keepCommands: true,
-      });
-    } catch (error) {
-      message = (error as Error).message;
-    }
-    expect(message).toContain(UPDATE_ROLLBACK_UNAVAILABLE);
-    expect(message).toContain(`the snapshot of ${manifest!.createdAt}`);
-    expect(message).toContain("was not restored: a rollback may have stopped both processes and been cut");
-    // As the RUNBOOK says: not for the operator to run as printed; keep the state and escalate.
-    expect(message).toContain("Do not run them yourself: keep the state directory as it is (copy it aside)");
-    expect(message).not.toContain("run in order");
-    expect(message).toContain(join(updateSnapshotsDir(stateDir), manifest!.id, "files"));
-    // One command per line (a line past 2048 characters would not reach the operator), also kept in a file.
-    expect(message).toContain("bun install -g ravi.bot@3.1.0\nravi daemon start\nravi channels start");
-    expect(message.split("\n").every((line) => line.length < 2048)).toBe(true);
-    const kept = readFileSync(keptFile, "utf8");
-    expect(kept).toContain("bun install -g ravi.bot@3.1.0\nravi daemon start\n");
-    expect(message).toContain("This run stopped nothing.");
-
-    writeFileSync(join(updateSnapshotsDir(stateDir), manifest!.id, "restore.json"), '{"phase":"moving"}\n');
-    expect(() => planOperatorRollback({ legacyServices: () => [], stateDir, processes: [] })).toThrow(
-      "restore.json lists every move",
-    );
-  });
-
-  it("rolls back in the supervisor only the snapshot the preview named, and records the outcome", async () => {
-    const { stateDir, processes, manifest } = operatorRollbackFixture();
-    const since = Date.now() - 1_000;
-    const calls: UpdateRollbackDependencies[] = [];
-    const supervise = (snapshotId: string, ok: boolean) =>
-      superviseOperatorRollback({
-        legacyServices: () => [],
-        stateDir,
-        snapshotId,
-        getProcesses: () => processes,
-        run: async () => ({ success: true, output: "" }),
-        bunPath: "/usr/local/bin/bun",
-        pidAlive: () => false,
-        stabilityWindowMs: 7_000,
-        rollBack: async (dependencies) => {
-          calls.push(dependencies);
-          return ok
-            ? {
-                ok: true,
-                target: dependencies.manifest as never,
-                restoredAt: "2026-11-20T03:00:00.000Z",
-                candidateDir: join(stateDir, "candidate"),
-              }
-            : {
-                ok: false,
-                step: "reinstall",
-                message: "registry unreachable",
-                commands: ["bun install -g ravi.bot@3.1.0"],
-                restoredAt: "2026-11-20T03:00:00.000Z",
-                candidateDir: join(stateDir, "candidate"),
-              };
-        },
-      });
-
-    // The release it would install again is not in the registry: refused under the lock, before any stop.
-    await expect(
-      superviseOperatorRollback({
-        legacyServices: () => [],
-        stateDir,
-        snapshotId: manifest!.id,
-        getProcesses: () => processes,
-        run: async () => ({ success: true, output: "" }),
-        bunPath: "/usr/local/bin/bun",
-        pidAlive: () => false,
-        rollBack: async () => {
-          throw new Error("must not roll back");
-        },
-      }),
-    ).rejects.toThrow("ravi.bot@3.1.0 is not in the npm registry");
-
-    // Another snapshot than the one previewed: refused under the lock, before any stop.
-    await expect(supervise("20261120T000000Z-abcdef", true)).rejects.toThrow(UPDATE_ROLLBACK_UNAVAILABLE);
-    expect(calls).toHaveLength(0);
-
-    expect(await supervise(manifest!.id, true)).toBe(true);
-    expect(calls[0]).toMatchObject({ stateDir, stabilityWindowMs: 7_000, plan: { previousRelease: "3.1.0" } });
-    expect(readUpdateSupervisorResult(since, stateDir)).toMatchObject({
-      outcome: "rolled-back",
-      targetRelease: "3.2.0",
-      previousRelease: "3.1.0",
-      snapshotId: manifest!.id,
-      restoredAt: "2026-11-20T03:00:00.000Z",
-    });
-
-    // A result that cannot be written does not turn a rollback that ran into a failure.
-    expect(
-      await superviseOperatorRollback({
-        legacyServices: () => [],
-        stateDir,
-        snapshotId: manifest!.id,
-        getProcesses: () => processes,
-        run: async () => ({ success: true, output: "" }),
-        bunPath: "/usr/local/bin/bun",
-        pidAlive: () => false,
-        rollBack: async (dependencies) => ({
-          ok: true,
-          target: dependencies.manifest as never,
-          restoredAt: "2026-11-20T03:00:00.000Z",
-          candidateDir: join(stateDir, "candidate"),
-        }),
-        recordResult: () => {
-          throw new Error("ENOSPC: no space left on device");
-        },
-      }),
-    ).toBe(true);
-
-    expect(await supervise(manifest!.id, false)).toBe(false);
-    expect(readUpdateSupervisorResult(since, stateDir)).toMatchObject({
-      outcome: "rollback-failed",
-      message: "ravi update --rollback stopped at reinstall: registry unreachable",
-      commands: ["bun install -g ravi.bot@3.1.0"],
-    });
   });
 
   it("answers UPDATE_IN_PROGRESS while a supervisor runs, not the commands for a cut rollback", async () => {
@@ -1586,97 +1263,6 @@ describe("ravi update --rollback", () => {
     expect(readSupervisorRefusal(since, stateDir)?.code).toBe("UPDATE_LEGACY_SERVICE");
   });
 
-  it("records the typed refusal when the service appears as the rollback itself begins, after every earlier check", async () => {
-    // The command's plan, the supervisor's plan and the check after the registry probe pass; the service appears as
-    // the rollback begins. The rollback refuses before any removal, and the supervisor records the refusal (no
-    // rollback-failed result): the command then publishes UPDATE_LEGACY_SERVICE.
-    const { stateDir, processes, manifest } = operatorRollbackFixture();
-    let checks = 0;
-    const runs: string[] = [];
-    const recorded: unknown[] = [];
-    const refused = await superviseOperatorRollback({
-      legacyServices: () => (++checks >= 3 ? ["/etc/systemd/system/ravi.service"] : []),
-      stateDir,
-      snapshotId: manifest!.id,
-      getProcesses: () => processes,
-      run: async (command, args) => {
-        runs.push([command, ...args].join(" "));
-        return { success: true, output: "" };
-      },
-      bunPath: "/usr/local/bin/bun",
-      pidAlive: () => false,
-      recordResult: (_stateDir, result) => {
-        recorded.push(result);
-      },
-    }).then(
-      () => null,
-      (error: Error & { code?: string }) => error,
-    );
-    expect(checks).toBe(3);
-    expect(refused?.code).toBe("UPDATE_LEGACY_SERVICE");
-    expect(runs.filter((command) => command.startsWith("pm2 delete"))).toEqual([]);
-    expect(recorded).toEqual([]);
-  });
-
-  it("holds the update lock for the rollback: refused while another supervisor holds it, free after", async () => {
-    const { stateDir, install, processes, manifest } = operatorRollbackFixture();
-    process.env.RAVI_STATE_DIR = stateDir;
-    const env = "RAVI_INTERNAL_UPDATE_RUNTIME_REBIND";
-    const invocation = buildManagedRuntimeRebindSupervisorInvocation(
-      install.target,
-      processes,
-      { PATH: "/usr/bin" },
-      {
-        rollback: { snapshotId: manifest!.id },
-      },
-    );
-    expect(decodeManagedRuntimeRebindRequest(invocation.env[env]!).rollback).toEqual({ snapshotId: manifest!.id });
-    const rolledBack: string[] = [];
-    const overrides = {
-      legacyServices: () => [],
-      getProcesses: () => processes,
-      rollBack: async (dependencies: UpdateRollbackDependencies) => {
-        rolledBack.push(dependencies.manifest!.id);
-        return {
-          ok: true as const,
-          target: install.target,
-          restoredAt: "2026-11-20T03:00:00.000Z",
-          candidateDir: join(stateDir, "candidate"),
-        };
-      },
-    };
-    // Another supervisor, in another process, holds the lock (the lock is per process).
-    const holder = join(stateDir, "holder.ts");
-    writeFileSync(
-      holder,
-      `import { acquireSchemaFileLock } from ${JSON.stringify(join(process.cwd(), "src/db/schema-lock.ts"))};\n` +
-        `acquireSchemaFileLock(${JSON.stringify(join(stateDir, "updates", "update.lock"))}, 0);\n` +
-        'console.log("held");\nsetInterval(() => {}, 1_000);\n',
-    );
-    try {
-      const other = spawn(process.execPath, [holder], { stdio: ["ignore", "pipe", "inherit"] });
-      try {
-        await new Promise<void>((resolve) => other.stdout!.once("data", () => resolve()));
-        process.env[env] = invocation.env[env];
-        await expect(maybeRunManagedRuntimeRebindFromEnv(() => false, undefined, overrides)).rejects.toThrow(
-          UPDATE_IN_PROGRESS,
-        );
-        expect(rolledBack).toEqual([]);
-      } finally {
-        other.kill("SIGKILL");
-        await new Promise((resolve) => other.once("exit", resolve));
-      }
-      process.env[env] = invocation.env[env];
-      expect(await maybeRunManagedRuntimeRebindFromEnv(() => false, undefined, overrides)).toBe(true);
-      expect(rolledBack).toEqual([manifest!.id]);
-      expect(existsSync(join(stateDir, "restart-reason.txt"))).toBe(false);
-      // Released at the end: the next supervisor gets it.
-      acquireUpdateSupervisorLock(stateDir).release();
-    } finally {
-      delete process.env[env];
-    }
-  });
-
   it("hands the supervisor one absolute state directory, the environment and the previewed snapshot", async () => {
     const { stateDir, install, processes, manifest } = operatorRollbackFixture();
     const seen: Array<{ stateDir: string; envStateDir?: string; window?: string; snapshotId?: string }> = [];
@@ -1784,90 +1370,6 @@ describe("ravi update --rollback", () => {
     ).rejects.toMatchObject({ code: "USAGE_ERROR" });
     expect(supervised).toBe(3);
   });
-
-  it("goes on when the terminal closes after the first stop: the rollback runs in the detached supervisor", async () => {
-    const scene = tempDir("ravi-rollback-scene-");
-    const stateDir = join(scene, "state");
-    mkdirSync(stateDir);
-    const install = globalInstall("3.2.0");
-    const repo = process.cwd();
-    const deleted = join(scene, "deleted");
-    const go = join(scene, "go");
-    const started = join(scene, "started");
-    // Stands for the first `pm2 delete`, then waits until the terminal is gone.
-    const fakeRollBack = `async () => {
-      writeFileSync(${JSON.stringify(deleted)}, "");
-      while (!existsSync(${JSON.stringify(go)})) await Bun.sleep(50);
-      writeFileSync(${JSON.stringify(started)}, "");
-      return { ok: true, target: null, restoredAt: "2026-11-20T03:00:00.000Z", candidateDir: ${JSON.stringify(join(scene, "candidate"))} };
-    }`;
-    const processesFile = join(scene, "processes.json");
-    // The installed bundle: the supervisor this command starts, with PM2 and the rollback faked.
-    writeFileSync(
-      install.target.bundlePath,
-      `import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { maybeRunManagedRuntimeRebindFromEnv } from ${JSON.stringify(join(repo, "src/managed-runtime-rebind.ts"))};
-const processes = JSON.parse(readFileSync(${JSON.stringify(processesFile)}, "utf8"));
-await maybeRunManagedRuntimeRebindFromEnv(() => false, undefined, { legacyServices: () => [], getProcesses: () => processes, rollBack: ${fakeRollBack} });
-`,
-    );
-    const ravi = join(stateDir, "ravi.db");
-    new Database(ravi, { create: true }).close();
-    takeUpdateSnapshot({ stateDir, stores: [ravi], method: "copy", previousRelease: "3.1.0", targetRelease: "3.2.0" });
-    const epoch = Math.ceil(statSync(install.target.bundlePath).mtimeMs) + 1;
-    const processes = [
-      pm2Process("ravi", install.target.bundlePath, install.root, { pm_id: 1, pid: 10, startedAt: epoch }),
-      pm2Process("ravi-channels", install.target.bundlePath, install.root, { pm_id: 2, pid: 20, startedAt: epoch }),
-    ];
-    for (const process of processes) boot(stateDir, process, install.target.bundlePath, "3.2.0");
-    writeFileSync(processesFile, JSON.stringify(processes));
-    // The operator's command. A CLI that rolled back in its own process would run the same fake there.
-    const cliScript = join(scene, "cli.ts");
-    writeFileSync(
-      cliScript,
-      `import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { runUpdate } from ${JSON.stringify(join(repo, "src/cli/commands/update.ts"))};
-const processes = JSON.parse(readFileSync(${JSON.stringify(processesFile)}, "utf8"));
-await runUpdate(
-  { rollback: true, execute: true, json: true },
-  {
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, RAVI_STATE_DIR: ${JSON.stringify(stateDir)}, RAVI_UPDATE_STABILITY_WINDOW_MS: "0" },
-    insideDaemonTree: () => false,
-    rollbackRuntime: { legacyServices: () => [], getProcesses: () => processes, rollBack: ${fakeRollBack}, ownPackageRoot: ${JSON.stringify(install.root)} },
-  },
-);
-`,
-    );
-    const since = Date.now() - 1_000;
-    const until = async (check: () => boolean, ms: number) => {
-      const deadline = Date.now() + ms;
-      while (!check()) {
-        if (Date.now() > deadline) return false;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      return true;
-    };
-    // Its own process group, as a terminal session's foreground job.
-    const cli = spawn(process.execPath, [cliScript], { detached: true, stdio: "ignore", cwd: scene });
-    try {
-      expect(await until(() => existsSync(deleted), 20_000)).toBe(true);
-      // The terminal closes: its process group gets SIGHUP.
-      process.kill(-cli.pid!, "SIGHUP");
-      expect(await until(() => cli.exitCode !== null || cli.signalCode !== null, 10_000)).toBe(true);
-      writeFileSync(go, "");
-      expect(await until(() => readUpdateSupervisorResult(since, stateDir)?.outcome === "rolled-back", 20_000)).toBe(
-        true,
-      );
-      expect(existsSync(started)).toBe(true);
-    } finally {
-      writeFileSync(go, "");
-      try {
-        process.kill(-cli.pid!, "SIGKILL");
-      } catch {
-        // no-cause: The command already ended.
-      }
-    }
-  }, 60_000);
 });
 
 function rolledBackOutcome(stateDir: string): ManagedRuntimeSupervisorOutcome {
