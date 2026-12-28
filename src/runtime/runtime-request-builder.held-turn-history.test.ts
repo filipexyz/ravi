@@ -26,6 +26,17 @@ import type { RuntimeCapabilities, RuntimeSessionHandle } from "./types.js";
 const AGENT_ID = "held-history-agent";
 const PROVIDER_ID = "trace-provider";
 const MODEL = "trace-model";
+const STORED_THREAD = "stored-provider-thread";
+/**
+ * A stored session the builder can really resume: a provider session id and a skill snapshot inside the agent's
+ * allowlist (every agent's allowlist carries the baseline skills). Without the snapshot the builder treats the stored
+ * session as not resumable and sends history on its own, so a test would pass without the fix.
+ */
+const RESUMABLE_SESSION_PARAMS = {
+  skillVisibility: {
+    skills: [{ id: "ravi-system-sessions", provider: PROVIDER_ID, state: "loaded", confidence: "observed" }],
+  },
+};
 
 function capabilities(resumesHeldTurns: boolean | undefined): RuntimeCapabilities {
   return {
@@ -107,12 +118,12 @@ function contactPrompt(contactId: string, chat: ChatRecord, text: string): Runti
 }
 
 /** Starts the session the way the host does, with the stored session resumable, and returns the launch turn's text. */
-async function turnInputs(input: {
+async function launchTurn(input: {
   sessionKey: string;
   sessionName: string;
   first: RuntimeLaunchPrompt;
   resumesHeldTurns: boolean | undefined;
-}): Promise<string[]> {
+}): Promise<{ text: string; resume: string | undefined }> {
   const session = resolveSession(input.sessionKey);
   if (!session) throw new Error("expected the session to exist");
   const resolvedSource = resolveRuntimePromptSource(input.first, session);
@@ -158,7 +169,8 @@ async function turnInputs(input: {
       sources: { model: "agent_default", effort: null, thinking: null },
       hasTaskRuntimeContext: false,
     },
-    storedRuntimeSessionParams: undefined,
+    storedProviderSessionId: STORED_THREAD,
+    storedRuntimeSessionParams: RESUMABLE_SESSION_PARAMS,
     // The stored session is resumable: before the fix this alone left the held turn with no history.
     canResumeStoredSession: true,
     resolvedSource,
@@ -175,7 +187,7 @@ async function turnInputs(input: {
   streaming.done = true;
   await runtimeRequest.prompt.return(undefined);
   if (first.done) throw new Error("expected a first turn");
-  return [String(first.value.message.content)];
+  return { text: String(first.value.message.content), resume: runtimeRequest.resume };
 }
 
 describe("a held contact turn on a provider that does not resume held turns", () => {
@@ -188,13 +200,15 @@ describe("a held contact turn on a provider that does not resume held turns", ()
     saveMessage(sessionName, "user", "preciso do relatório de vendas");
     saveMessage(sessionName, "assistant", "Claro. De qual período?");
 
-    const [first] = await turnInputs({
+    const { text: first, resume } = await launchTurn({
       sessionKey,
       sessionName,
       first: contactPrompt(stranger.id, chat, "do mês passado"),
       resumesHeldTurns: false,
     });
 
+    // The stored thread is still handed to the provider: only the held turn's own input gains the history.
+    expect(resume).toBe(STORED_THREAD);
     expect(first).toContain("preciso do relatório de vendas");
     expect(first).toContain("De qual período?");
     expect(first).toContain("do mês passado");
@@ -214,13 +228,14 @@ describe("a held contact turn on a provider that does not resume held turns", ()
     saveMessage(otherName, "user", "segredo de outra conversa");
     void other;
 
-    const [first] = await turnInputs({
+    const { text: first, resume } = await launchTurn({
       sessionKey,
       sessionName,
       first: contactPrompt(stranger.id, chat, "continua"),
       resumesHeldTurns: false,
     });
 
+    expect(resume).toBe(STORED_THREAD);
     expect(first).toContain("minha pergunta");
     expect(first).not.toContain("segredo de outra conversa");
   });
@@ -233,13 +248,14 @@ describe("a held contact turn on a provider that does not resume held turns", ()
     getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
     saveMessage(sessionName, "user", "pergunta antiga");
 
-    const [first] = await turnInputs({
+    const { text: first, resume } = await launchTurn({
       sessionKey,
       sessionName,
       first: contactPrompt(stranger.id, chat, "resposta"),
       resumesHeldTurns: undefined,
     });
 
+    expect(resume).toBe(STORED_THREAD);
     expect(first).not.toContain("pergunta antiga");
   });
 });
