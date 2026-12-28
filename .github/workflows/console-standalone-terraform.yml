@@ -1,9 +1,10 @@
 name: Console standalone Terraform
 
-# The AWS machine for the standalone proof (apps/console/deploy/aws/standalone). Runs only
-# when that directory changes: on a pull request and on a push to dev. It never
-# touches AWS: format, validate and an apply against an
-# in-memory AWS mock.
+# The AWS machine for the standalone proof (apps/console/deploy/aws/standalone). Runs when
+# that directory changes, except PROOF.md and proof/** (the proof tools workflow covers
+# those), on a pull request and on a push to dev. It never touches an AWS account: format,
+# validate and an apply against an in-memory AWS mock in loopback (with
+# detect_operator_ip it makes one plain HTTP call to checkip.amazonaws.com).
 
 on:
   pull_request:

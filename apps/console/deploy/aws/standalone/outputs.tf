@@ -28,7 +28,7 @@ output "region" {
 
 output "ami_id" {
   description = "AMI the machine was created from."
-  value       = local.ami_id
+  value       = aws_instance.this.ami
 }
 
 output "security_group_id" {

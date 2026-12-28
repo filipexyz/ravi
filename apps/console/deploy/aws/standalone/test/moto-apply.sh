@@ -237,7 +237,9 @@ pass "extra admin CIDR: 3 new rules, machine kept"
 plan_json "${APPLY[@]}" -var ami_id=ami-0aaaaaaaaaaaaaa01
 never_replaced "$WORK/plan.json" || fail "another image would replace the machine"
 only_moto_quirk "$WORK/plan.json" || fail "another image changes more than the known quirk"
-pass "other image: machine kept"
+[ "$(jq -r '.planned_values.outputs.ami_id.value' "$WORK/plan.json")" = "$EXPECTED_AMI" ] \
+  || fail "with another image the ami_id output would name $(jq -r '.planned_values.outputs.ami_id.value' "$WORK/plan.json"), not the image of the machine ($EXPECTED_AMI)"
+pass "other image: machine kept, ami_id output still names the image it runs"
 # The other thing that must leave a machine with data alone: cloud-init edited after it was created. The template of
 # the scratch copy gets one more comment line, and goes back to the original afterwards.
 printf '# edited after the machine was created\n' >>"$WORK/module/cloud-init.yaml.tftpl"

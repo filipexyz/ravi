@@ -164,19 +164,20 @@ it**: only IAM can, and there is no account yet. The tag conditions are written 
 resource types each action lists, and which of them take `aws:ResourceTag` or `aws:RequestTag`), and they have not run
 against IAM.
 
-If the first `terraform apply` answers `UnauthorizedOperation`, it names the action. Read what was refused with
-`aws sts decode-authorization-message --encoded-message <the long string>`, then allow that one action in the narrowest
-statement, in `iam-policy.json` and in `test/ec2-calls.txt`. If the account is dedicated to this proof and the time is
-short, `AmazonEC2FullAccess` unblocks it: say so in the record, and put the narrow policy back. An account whose
+If the first `terraform apply` answers `UnauthorizedOperation`, it names the action. The `ravi-standalone` user cannot
+decode the message (`sts:DecodeAuthorizationMessage` is not in its policy): the account owner decodes it with their own
+credentials (`aws sts decode-authorization-message --encoded-message <the long string>`). Then allow that one action in
+the narrowest statement, in `iam-policy.json` and in `test/ec2-calls.txt`, have the change reviewed, and apply again.
+Never replace the policy with a broader managed one, even for a short time. An account whose
 default EBS key is a customer key also needs KMS permissions on that key for the encrypted root volume, which this policy
 does not give (the AWS managed `aws/ebs` key needs none).
 
 ## Cost and cleanup
 
 The machine bills while it exists: instance, disk and the public IPv4 address.
-To pause the instance, run
-`aws ec2 stop-instances --profile ravi-standalone --instance-ids "$(terraform output -raw instance_id)"`;
-the disk and the address stay. `terraform destroy` removes everything, **including the data on the
+The `ravi-standalone` policy cannot stop or start the instance (`ec2:StopInstances` and `ec2:StartInstances` are not in
+it, because Terraform never calls them). To pause it, the account owner stops it from the EC2 console or with their own
+credentials; the disk and the address stay. `terraform destroy` removes everything, **including the data on the
 disk**. There is no backup.
 
 ## State
@@ -218,8 +219,19 @@ image filter against decoys, the security posture, that later changes never
 replace the machine, that what Terraform may change or remove carries the tag the IAM policy fences by, that a forced
 rotation of the key (`-replace=aws_key_pair.this`) changes the key in AWS and leaves the machine alone, that destroy
 leaves nothing behind, and which EC2 actions the provider called (the IAM policy has to match them:
-`test/iam-policy-check.sh`). CI runs it when this directory changes, and `test/mutants.sh` breaks one guarantee at a time
-to prove that the test fails when it should.
+`test/iam-policy-check.sh`). `test/mutants.sh` breaks one guarantee at a time to prove that the test fails when it
+should. The mock runs in loopback with fake credentials and touches no AWS account; with `detect_operator_ip = true` it
+still makes one plain HTTP call to `https://checkip.amazonaws.com`.
+
+What CI runs, by what changed (pull requests and pushes to `dev`; none of these workflows is part of the Quality Gate):
+
+| Change | Workflows |
+|---|---|
+| the module, this README, the lock file or `test/**` | Console standalone Terraform and Terraform mutants |
+| `PROOF.md` alone | none |
+| `proof/**` or `deploy/standalone/e2e/flows.mjs` | Console standalone proof tools |
+| `deploy/standalone/install.sh` or `deploy/standalone/e2e/bare-ubuntu-pm2.sh` | Console standalone bare Ubuntu |
+| one of the four workflow files | that workflow |
 
 ```sh
 python3 -m venv ~/.cache/moto && ~/.cache/moto/bin/pip install 'moto[server]==5.2.6'

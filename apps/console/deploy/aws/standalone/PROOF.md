@@ -7,9 +7,9 @@ The installer, on a plain Ubuntu 24.04 machine reached only by IP, gives five ch
 
 | Check | Evidence | Proven by `Standalone E2E` today |
 |---|---|---|
-| Console answers | `https://<ip>/` answers 200 or 302 | yes (`health`) |
+| Console answers | `https://<ip>/` answers 307 to `/login`, and `https://<ip>/login` answers 200 | `/login` yes (`health` accepts 200, 302, 303, 307 or 308 there); the 307 of `/`, no |
 | IdP answers | `https://<ip>:8443/realms/ravi/.well-known/openid-configuration` answers 200, and `https://<ip>:8443/admin/` answers 404 | the OpenID configuration and its issuer, yes (`health`); the 404 of `/admin/`, no |
-| Onboarding | the owner signs in with the temporary password, is made to change it, and sees the organization | yes (`onboarding-ui`) |
+| Onboarding | the owner signs in with the temporary password, is made to change it, and sees the organization | the forced change, the refusal of the old password and the return to the Console, yes (`onboarding-ui`); that the organization shows, no |
 | Ravi linked | `ravi login` is approved in the Console and `ravi bases list` exits 0 | the approval only, with the CLI of the checkout (`pages-publish`); not `ravi bases list` |
 | Agent turn | the `main` agent answers one turn, on the machine | no |
 
@@ -19,7 +19,7 @@ release. Here the machine is a real EC2, the address is its Elastic IP, and Ravi
 Not proven anywhere yet:
 
 - the installer starting the Ravi daemon (PM2, NATS) from a signed-release Ravi, and the daemon coming back after a
-  reboot: the standalone thread is adding that proof to CI;
+  reboot: a follow-up PR adds that proof to CI;
 - `ravi bases list` against a standalone Console;
 - an agent turn on the machine: it needs a model credential, so only this runbook does it.
 
@@ -32,12 +32,16 @@ Run from your computer unless a step says "on the machine".
 ## 0. Before
 
 - The AWS account is dedicated to the proof, or the conditions for a shared account are in place (README, "Before the
-  first apply", step 0).
-- `terraform plan` in this directory is clean (see the README), and `aws sts get-caller-identity --profile ravi-standalone` answers.
+  first apply", step 0); step 8 records which one as `ec2.accountMode`.
+- `aws sts get-caller-identity --profile ravi-standalone` answers, and `terraform plan` in this directory shows the nine
+  resources it will create (see the README) and nothing else. After step 1, the same `terraform plan` must show no
+  changes.
 - Pick the commit to prove, `SHA`: one with `Standalone E2E` green. Everything that travels to the machine comes from
   that commit, so `deploy/standalone/install.sh`, `deploy/standalone/bundle.sh`,
   `deploy/standalone/e2e/flows.mjs` and `deploy/aws/standalone/proof/browser-tools.sh` have to be in it.
 - A build machine with Docker for the Console image (linux/amd64, the machine's architecture).
+- The Ravi release to install (its version, for example `3.261222.4`), which is separate from `SHA`: the Console comes
+  from `SHA`, Ravi from a signed release.
 - A throwaway Claude Code OAuth token for step 7 (`sk-ant-oat01-...`).
 
 ## 1. The machine
@@ -76,20 +80,31 @@ right one (`gh run view <run-id> -R filipexyz/ravi --json headSha,event,headBran
 and compare the image digest before `sudo install.sh` loads it: a pull request run can upload an artifact with the same
 name. Until then, that path is not implemented and not part of this proof.
 
-## 3. Ravi, on the machine
+## 3. Ravi: check on your computer, install on the machine
 
 The installer never installs the Ravi CLI: without one for the user that runs `sudo`, it stops before it changes
-anything ("no Ravi CLI found"). As the `ubuntu` user, install Bun from [bun.sh](https://bun.sh), then follow the "Install
-the CLI" step of `docs/start/install` (download a signed release, check the trust anchor, `ravi-stage-from-dir.js`, then
-`ravi-bootstrap.js --next --fresh --execute`). Stop there: the standalone installer brings its own NATS and starts the
-daemon, so neither Omni nor `ravi setup` is needed. Then:
+anything ("no Ravi CLI found").
+
+On your computer (it has `gh`; the machine has no GitHub credential and no `gh`), do steps 1 to 4 of "Install the CLI" in
+`docs/start/install` for the release you picked: download its files for `linux-x64-gnu` into an empty directory, check
+the trust anchor, and verify both tools with `gh attestation verify`, their `tool-sha256` against the Prepare log and the
+approval of the run. Then send that directory, as checked, to the machine:
+`scp -i ~/.ssh/ravi_standalone_ed25519 -r <directory> ubuntu@<ip>:ravi-release`.
+
+On the machine, as the `ubuntu` user: install Bun from [bun.sh](https://bun.sh), install the anchor
+(`install -m 600 ~/ravi-release/ravi-trust-anchor.json ~/.ravi-release-trust-linux-x64-gnu.json`), then run step 5 of that
+page from `~/ravi-release`:
+`bun --no-install --no-env-file --config=/dev/null ravi-stage-from-dir.js ~/ravi-release --version <version>`, then
+`bun --no-install --no-env-file --config=/dev/null ravi-bootstrap.js --next --fresh --execute`.
+Stop there: the standalone installer brings its own NATS and starts the daemon, so neither Omni nor `ravi setup` is
+needed. Then:
 
 ```sh
 export PATH="$HOME/.ravi/distribution/current/bin:$HOME/.bun/bin:$PATH"
 ravi --version
 ```
 
-(`install.sh --skip-ravi` installs the Console without Ravi, as the CI does; then steps 6 and 7 cannot run.)
+(`install.sh --skip-ravi` installs the Console without Ravi, as the CI does; then the onboarding of step 6 still runs, but its Ravi link and step 7 cannot.)
 
 ## 4. Install, on the machine
 
@@ -111,7 +126,8 @@ step, and the same command can be run again.
 ## 5. Console and IdP answer
 
 ```sh
-curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>/
+curl -sk -o /dev/null -w '%{http_code} %{redirect_url}\n' https://<ip>/       # 307 https://<ip>/login
+curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>/login                     # 200
 curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>:8443/realms/ravi/.well-known/openid-configuration
 curl -sk -o /dev/null -w '%{http_code}\n' https://<ip>:8443/admin/                                      # 404: the Keycloak admin console is not served
 ```
@@ -201,15 +217,19 @@ jq '.ec2.onboarding = true
   STATE.json > STATE.json.tmp && mv STATE.json.tmp STATE.json
 ```
 
-Use `.ec2.raviLinked` for the link (`ravi bases list` exit code) and `.ec2.agentTurn` for the turn.
+Use `.ec2.raviLinked` for the link (`ravi bases list` exit code) and `.ec2.agentTurn` for the turn. Record the account
+choice of step 0 too: `jq '.ec2.accountMode = "dedicated"' STATE.json > STATE.json.tmp && mv STATE.json.tmp STATE.json`
+(or `"shared-with-conditions"`).
 
 ## 9. Clean up and stop paying
 
-On the machine, copy back what you want to keep (`scp -r ubuntu@<ip>:ravi-proof/evidence .`), then
-`rm -rf ~/ravi-proof`: it holds the browser tools, the screenshots and the signed-in session of the owner
-(`owner-session.json`), which should not stay on the disk.
+From your computer, copy back what you want to keep:
+`scp -i ~/.ssh/ravi_standalone_ed25519 -r ubuntu@<ip>:ravi-proof/evidence .`. Then, on the machine,
+`rm -rf ~/ravi-proof ~/ravi-release`: they hold the browser tools, the screenshots, the release files and the signed-in
+session of the owner (`owner-session.json`), which should not stay on the disk.
 
-`terraform destroy` removes the machine **and its data**. To keep it, stop the instance (see the README).
+Back on your computer, in the checkout that holds the Terraform state of step 1 (`deploy/aws/standalone`, not the proof
+worktree), `terraform destroy` removes the machine **and its data**. To keep it, stop the instance (see the README).
 
 ## If something fails
 
