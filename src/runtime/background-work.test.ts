@@ -132,6 +132,48 @@ describe("background work keeps a session from looking idle", () => {
     expect(holder.pendingBackgroundTasks?.size ?? 0).toBe(0);
   });
 
+  it("keeps start origins through 65 terminal patches and ignores notifications without a registration", () => {
+    const delivered: Array<[string, string | null | undefined]> = [];
+    let run: string | null = "run-a";
+    const watch = watchNativeTasks({
+      holder: {},
+      sessionName: "owner",
+      sessionKey: "owner-key",
+      origin: () => ({ sessionKey: "owner-key", ownerAgentId: "owner", automationRunId: run, capturedAt: "start" }),
+      active: () => false,
+      current: () => true,
+      parent: () => undefined,
+      record: () => {},
+      wake: (_, __, meta) => delivered.push([meta.taskIds[0]!, meta.originAutomationRunId]),
+    });
+    const adapter = new ClaudeBackgroundTasks(watch.observe);
+    const raw = (task_id: string, subtype: string) =>
+      adapter.observe(
+        {
+          type: "provider.raw",
+          rawEvent: {
+            type: "system",
+            task_id,
+            subtype,
+            status: "completed",
+            patch: { status: "completed" },
+          },
+        },
+        false,
+      );
+    const ids = Array.from({ length: 65 }, (_, i) => String(i));
+    for (const id of ids) {
+      raw(id, "task_started");
+      raw(id, "task_updated");
+    }
+    run = null;
+    for (const id of ids) raw(id, "task_notification");
+    raw("never-started", "task_notification");
+    adapter.flushPatches();
+    watch.close();
+    expect(delivered).toEqual(ids.map((id) => [id, "run-a"]));
+  });
+
   it("has an explicit background TTL, larger than the idle TTL", () => {
     expect(resolveRuntimeBackgroundTaskTtlMs("")).toBe(60 * 60_000);
     expect(resolveRuntimeBackgroundTaskTtlMs("1200000")).toBe(1_200_000);

@@ -6,7 +6,7 @@ export const RAVI_APP_BUILDER_SPEC = "apps/builder";
 export const RAVI_APP_BUILDER_REVIEW_CHECKLIST = [
   "Source contract: record the official API or CLI documentation, resource model, operation matrix, pagination, quotas, and error envelope.",
   "CLI boundary: choose one real implementation command; keep the public ravi <app-id> alias out of interfaces.cli.command to avoid router recursion.",
-  "Authentication: choose a Ravi credential-broker or managed connector boundary; never place tokens, refresh tokens, client secrets, or secret paths in manifests, argv, stdout, specs, or skills.",
+  "Authentication: choose a Ravi credential-broker or managed connector boundary, and declare the provider, its connection flag and each operation's provider actions in the manifest's credentials block; never place tokens, refresh tokens, client secrets, or secret paths in manifests, argv, stdout, specs, or skills.",
   "Permissions: classify read, sensitive read, write, and destructive operations; declare operation permissions and the smallest child-context ceiling in context.allow.",
   "Skill visibility: create the app operating skill, verify it is indexed for the target runtime, and grant it to restricted agents when their allowlist requires an explicit grant.",
   "Machine contract: define stable --json output, typed errors, exit status, pagination cursors, idempotency behavior, and bounded timeouts for every public operation.",

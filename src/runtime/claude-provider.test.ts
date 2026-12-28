@@ -597,7 +597,38 @@ describe("createClaudeRuntimeProvider", () => {
     }
   });
 
-  for (const variant of ["same run", "older run", "tool only", "newer run"] as const) {
+  it("N6 ignores an anonymous replay after a tool-only task ended in the same query", async () => {
+    const start = { type: "system", subtype: "task_started", task_id: "mon", task_type: "monitor" };
+    nextMessages = [
+      { type: "assistant", message: { content: [{ type: "text", text: "reply" }] } },
+      { ...start, tool_use_id: "tool" },
+      { ...start, tool_use_id: "tool", subtype: "task_notification", status: "completed" },
+      start,
+      { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage },
+    ];
+    const session = createClaudeRuntimeProvider().startSession(
+      makeStartRequest(
+        (async function* () {
+          yield {
+            type: "user" as const,
+            message: { role: "user" as const, content: "one" },
+            session_id: "",
+            parent_tool_use_id: null,
+          };
+        })(),
+      ),
+    );
+    const registrations: string[] = [];
+    session.observeBackgroundTasks!((signal) => registrations.push(signal.kind));
+    try {
+      await collectEvents(session.events);
+      expect(registrations).toEqual(["started", "finished"]);
+    } finally {
+      await session.close?.();
+    }
+  });
+
+  for (const variant of ["same run", "older run", "tool only", "missing prior run", "newer run"] as const) {
     it(`B4 keeps the owning reader across six queries — ${variant}`, async () => {
       const tails = Array.from({ length: 6 }, () => heldFrame());
       const start = {
@@ -606,14 +637,16 @@ describe("createClaudeRuntimeProvider", () => {
         task_id: "mon",
         task_type: "monitor",
         tool_use_id: "tool",
-        ...(variant === "tool only" ? {} : { run_id: "02" }),
+        ...(variant === "tool only" || variant === "missing prior run" ? {} : { run_id: "02" }),
       };
       const copy =
-        variant === "older run"
-          ? { ...start, run_id: "01" }
-          : variant === "newer run"
-            ? { ...start, run_id: "03", tool_use_id: "tool3" }
-            : start;
+        variant === "missing prior run"
+          ? { ...start, run_id: "02" }
+          : variant === "older run"
+            ? { ...start, run_id: "01" }
+            : variant === "newer run"
+              ? { ...start, run_id: "03", tool_use_id: "tool3" }
+              : start;
       const result = { type: "result", subtype: "success", session_id: "shared", usage: zeroUsage };
       const session = createClaudeRuntimeProvider().startSession(
         makeStartRequest(

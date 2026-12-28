@@ -91,10 +91,19 @@ done
 
 log() { printf '==> %s\n' "$*"; }
 fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
+# canonical_root <path>: one slash between the parts and none at the end ("/" stays "/"). The host record is compared
+# as text, so "/opt/ravi-standalone/", "/opt//ravi-standalone" and "/opt/ravi-standalone" must name the same directory.
+canonical_root() {
+  local path="$1"
+  while :; do case "$path" in *//*) path="${path%%//*}/${path#*//}" ;; *) break ;; esac; done
+  while [ "${#path}" -gt 1 ] && [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+  printf '%s' "$path"
+}
 
 [ "$(id -u)" -eq 0 ] || fail "run as root (sudo ./deploy/standalone/install.sh ...)"
 [ "$(uname -s)" = Linux ] || fail "Linux only"
 case "$ROOT" in /*) ;; *) fail "--root must be an absolute path" ;; esac
+ROOT="$(canonical_root "$ROOT")"
 if [ -e "$ROOT/installed.json" ]; then
   fail "$ROOT is already installed. Nothing was changed. Upgrades and removal are not automated yet."
 fi
@@ -102,7 +111,7 @@ fi
 # the host, not to --root: a second installation in another directory would take them over and stop the first one.
 # The record names the directory that owns them; only that directory may resume an unfinished installation.
 HOST_RECORD=/etc/ravi-standalone-root
-if [ -e "$HOST_RECORD" ] && [ "$(cat "$HOST_RECORD")" != "$ROOT" ]; then
+if [ -e "$HOST_RECORD" ] && [ "$(canonical_root "$(cat "$HOST_RECORD")")" != "$ROOT" ]; then
   fail "this host already has an installation at $(cat "$HOST_RECORD"); one per host. Nothing was changed. Only after that installation is gone, remove $HOST_RECORD."
 fi
 
@@ -331,6 +340,8 @@ ensure_node() {
   major="$(node_major)"
   if [ -n "$major" ] && [ "$major" -ge 18 ]; then return 0; fi
   command -v apt-get >/dev/null 2>&1 || { echo "Node.js 18 or newer is required by PM2, and there is no apt-get to install it" >&2; return 1; }
+  # The package lists may be empty or stale: ensure_packages runs apt-get update only when it installs something.
+  DEBIAN_FRONTEND=noninteractive apt-get update -qq || return 1
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs || return 1
   major="$(node_major)"
   if [ -z "$major" ] || [ "$major" -lt 18 ]; then

@@ -22,8 +22,11 @@ import {
   buildBackgroundTaskLostPrompt,
   decideIdleEviction,
   deliverBackgroundWake,
+  groupNativeTasksByOrigin,
   hasProcessBoundBackgroundWork,
+  nativeTaskWakeMeta,
   resolveRuntimeBackgroundTaskTtlMs,
+  type BackgroundWakeMeta,
   type BackgroundWakePublisher,
 } from "./background-work.js";
 import { ensureLocalInboxSchema } from "../inbox/local-db.js";
@@ -164,6 +167,7 @@ import { RuntimeCredentialWaiter } from "./credential-wait.js";
 import { getReviewEndEvent } from "../session-trace/session-trace-db.js";
 import {
   buildRestartLostBackgroundTasksPrompt,
+  groupByOrigin as groupRestartTasksByOrigin,
   returnRestartTaskReport,
   takeRestartTaskReport,
 } from "./restart-background-tasks.js";
@@ -1415,61 +1419,78 @@ export class RuntimeSessionDispatcher {
       return;
     }
     if (!tasks.length) return;
-    const taskIds = tasks.map((task) => task.taskId);
-    log.warn("Restart turn expired before starting; waking the session for its lost tasks", { sessionName, taskIds });
-    // A publication that may have reached the stream keeps the claim: its stable
-    // ID must not run twice. Only refusals proven before any send give the report
-    // back, so a redelivery or the next boot's native recovery wakes it (N2).
-    let uncertain = false;
-    const base = boundTaskPublisher(owner, sessionName, this.options.publishBackgroundWake);
-    const ownerAgent = owner.agentId;
-    return deliverBackgroundWake({
+    log.warn("Restart turn expired before starting; waking the session for its lost tasks", {
       sessionName,
-      prompt: buildRestartLostBackgroundTasksPrompt({ tasks, reason: "o pedido retomado venceu antes de rodar" }),
-      meta: {
-        kind: "native_task_lost",
-        taskIds,
-        originSessionKey: sessionKey,
-        originAgentId: ownerAgent,
-        originRestartEpoch: restart.restartEpoch,
-      },
-      // Every attempt rechecks that the name still belongs to the same key and agent (B29).
-      publish: async (name, payload, options) => {
-        try {
-          const current = getUnexpiredSession(sessionKey);
-          if (
-            !current ||
-            current.name !== name ||
-            current.agentId !== ownerAgent ||
-            current.createdAt !== owner.createdAt
-          )
-            throw new Error("Restart task report destination changed");
-        } catch (cause) {
-          throw backgroundWakePreparationError(cause);
-        }
-        await base(name, payload, options);
-      },
-      ...(this.options.backgroundWakeRetryDelaysMs ? { retryDelaysMs: this.options.backgroundWakeRetryDelaysMs } : {}),
-      onAttemptFailed: ({ error, attempt, willRetry }) => {
-        if ((error as { mayHaveRun?: unknown } | null)?.mayHaveRun !== false) uncertain = true;
-        log.error("Could not wake the session for tasks of an expired restart", {
-          sessionName,
-          taskIds,
-          attempt,
-          willRetry,
-          uncertain,
-          error,
-        });
-      },
-    }).then((delivery) => {
-      if (delivery.delivered || uncertain) return;
-      try {
-        if (!returnRestartTaskReport({ sessionKey, restartEpoch: restart.restartEpoch, taskIds }))
-          log.warn("No matching restart claim to give back", { sessionName, taskIds });
-      } catch (error) {
-        log.error("Could not give an undelivered restart task report back", { sessionName, taskIds, error });
-      }
+      taskIds: tasks.map((task) => task.taskId),
     });
+    const ownerAgent = owner.agentId;
+    // One wake per origin execution, each with the origin its start recorded, and each delivered or given back on
+    // its own release (B1 of 6cbe58f): never one wake, admitted on one origin, for tasks of two.
+    return Promise.all(
+      groupRestartTasksByOrigin(tasks).map((group) => {
+        const base = boundTaskPublisher(owner, sessionName, this.options.publishBackgroundWake);
+        const taskIds = group.map((task) => task.taskId);
+        const runId = group[0]!.automationRunId;
+        // A publication that may have reached the stream keeps the claim: its stable
+        // ID must not run twice. Only refusals proven before any send give the report
+        // back, so a redelivery or the next boot's native recovery wakes it (N2).
+        let uncertain = false;
+        return deliverBackgroundWake({
+          sessionName,
+          prompt: buildRestartLostBackgroundTasksPrompt({
+            tasks: group,
+            reason: "o pedido retomado venceu antes de rodar",
+          }),
+          meta: {
+            kind: "native_task_lost",
+            taskIds,
+            originSessionKey: sessionKey,
+            originAgentId: ownerAgent,
+            originRestartEpoch: restart.restartEpoch,
+            ...(runId !== undefined ? { originAutomationRunId: runId } : {}),
+            ...(group[0]!.originUnresolved ? { originUnresolved: true as const } : {}),
+          },
+          // Every attempt rechecks that the name still belongs to the same key and agent (B29).
+          publish: async (name, payload, options) => {
+            try {
+              const current = getUnexpiredSession(sessionKey);
+              if (
+                !current ||
+                current.name !== name ||
+                current.agentId !== ownerAgent ||
+                current.createdAt !== owner.createdAt
+              )
+                throw new Error("Restart task report destination changed");
+            } catch (cause) {
+              throw backgroundWakePreparationError(cause);
+            }
+            await base(name, payload, options);
+          },
+          ...(this.options.backgroundWakeRetryDelaysMs
+            ? { retryDelaysMs: this.options.backgroundWakeRetryDelaysMs }
+            : {}),
+          onAttemptFailed: ({ error, attempt, willRetry }) => {
+            if ((error as { mayHaveRun?: unknown } | null)?.mayHaveRun !== false) uncertain = true;
+            log.error("Could not wake the session for tasks of an expired restart", {
+              sessionName,
+              taskIds,
+              attempt,
+              willRetry,
+              uncertain,
+              error,
+            });
+          },
+        }).then((delivery) => {
+          if (delivery.delivered || uncertain) return;
+          try {
+            if (!returnRestartTaskReport({ sessionKey, restartEpoch: restart.restartEpoch, taskIds }))
+              log.warn("No matching restart claim to give back", { sessionName, taskIds });
+          } catch (error) {
+            log.error("Could not give an undelivered restart task report back", { sessionName, taskIds, error });
+          }
+        });
+      }),
+    ).then(() => undefined);
   }
 
   /** A restart turn whose last restored hold just expired in a wait gives its report back (B26). */
@@ -1488,8 +1509,26 @@ export class RuntimeSessionDispatcher {
   ): boolean {
     const wake = prompt._backgroundTask;
     if (!wake?.originSessionKey) return false;
+    // Only a receipt bound to the open thread may address the parent.
+    // The origin run is checked separately by acceptsRunInput.
+    if (parentWakeReceipt(prompt)) {
+      const guard = prompt[resolveNativeWake]!;
+      const { owner, recipient } = guard.proof!.binding;
+      return (
+        owner.sessionKey !== wake.originSessionKey ||
+        owner.agentId !== wake.originAgentId ||
+        guard() !== sessionName ||
+        Boolean(
+          runtime &&
+            (runtime.sessionKey !== recipient.sessionKey ||
+              (runtime.sessionAgentId ?? runtime.agentId) !== recipient.agentId),
+        )
+      );
+    }
     // The origin must still be the unexpired owner of this name: a rename, a reused name or an expiry since the
     // report was returned sends it back to the origin's native recovery (B29).
+    // A session without a name is refused: its launch resolves by name and would take the default agent as its
+    // owner (B2 of 6cbe58f). Nothing is launched and its agent is left as it is.
     const owner = getSessionByName(sessionName);
     const origin = getUnexpiredSession(wake.originSessionKey);
     if (
@@ -6009,17 +6048,14 @@ export class RuntimeSessionDispatcher {
         this.releaseRuntimeSessionSlot(sessionName);
         markRuntimeLiveIdle(sessionName, "idle evicted");
         idleEvicted.push(sessionName);
-        if (decision.lostNativeTasks.length > 0) {
+        // One wake per origin execution: each is admitted, or fenced, on its own origin (B2 of #1500).
+        for (const group of groupNativeTasksByOrigin(decision.lostNativeTasks))
           this.reportLostBackgroundTasks(
             session,
             sessionName,
-            buildBackgroundTaskLostPrompt({
-              tasks: decision.lostNativeTasks,
-              idleMs,
-            }),
-            decision.lostNativeTasks.map((task) => task.taskId),
+            buildBackgroundTaskLostPrompt({ tasks: group, idleMs }),
+            nativeTaskWakeMeta("native_task_lost", group),
           );
-        }
         continue;
       }
       if (servingWork && (session.turnActive || session.toolRunning || session.starting) && idleMs >= stuckAfterMs) {
@@ -6081,8 +6117,9 @@ export class RuntimeSessionDispatcher {
     session: RuntimeHostStreamingSession,
     sessionName: string,
     prompt: string,
-    taskIds: string[],
+    meta: BackgroundWakeMeta,
   ): void {
+    const taskIds = meta.taskIds;
     if (!session.backgroundTaskOwner) {
       log.error("Missing owner for expired native tasks", { sessionName, taskIds });
       return;
@@ -6090,7 +6127,7 @@ export class RuntimeSessionDispatcher {
     void deliverBackgroundWake({
       sessionName,
       prompt,
-      meta: { kind: "native_task_lost", taskIds },
+      meta,
       publish: boundTaskPublisher(session.backgroundTaskOwner, sessionName, this.options.publishBackgroundWake),
       onAttemptFailed: ({ error, attempt, willRetry }) => {
         log.error("Could not report lost background tasks; the session owes an answer", {
@@ -6217,7 +6254,7 @@ export class RuntimeSessionDispatcher {
     agentId: string,
   ): void {
     this.deferredBootstraps.set(sessionName, { ...prompt, _deferRuntimeStart: undefined });
-    if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding] && !parentWakeReceipt(prompt)) {
+    if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]) {
       saveMessage(
         sessionName,
         "user",
@@ -6310,7 +6347,7 @@ export class RuntimeSessionDispatcher {
       return;
     }
 
-    if (!prompt[bootstrapBinding] && !parentWakeReceipt(prompt))
+    if (!prompt[bootstrapBinding])
       saveMessage(
         sessionName,
         "user",

@@ -791,6 +791,12 @@ export interface RuntimeCapabilities {
   modelBroker?: RuntimeModelBrokerCapabilities;
   /** Omitted when the provider makes no liveness promise; see RuntimeTurnLivenessCapabilities. */
   turnLiveness?: RuntimeTurnLivenessCapabilities;
+  /**
+   * False when the provider never resumes the session's own conversation on a held turn (a turn that runs below the
+   * agent, such as a contact's turn). The host then sends the session's durable history with that turn, as it does on a
+   * cold start. Omitted means the provider resumes held turns like any other.
+   */
+  resumesHeldTurns?: boolean;
   supportsSessionResume: boolean;
   supportsSessionFork: boolean;
   supportsPartialText: boolean;

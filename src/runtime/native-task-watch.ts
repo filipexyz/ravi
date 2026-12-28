@@ -4,6 +4,8 @@ import { getSession, getSessionByName } from "../router/sessions.js";
 import { logger } from "../utils/logger.js";
 import {
   backgroundTaskDataLine,
+  nativeTaskWakeMeta,
+  type NativeTaskOrigin,
   buildNativeBackgroundTaskOutcomePrompt,
   type BackgroundWakeMeta,
   type BackgroundWorkHolder,
@@ -29,6 +31,7 @@ export function watchNativeTasks(input: {
   holder: BackgroundWorkHolder;
   sessionKey: string;
   sessionName: string;
+  origin?(): NativeTaskOrigin;
   current(): boolean;
   active(): boolean;
   parent(key: string): string | undefined;
@@ -57,7 +60,7 @@ export function watchNativeTasks(input: {
     const instanceId = createHash("sha256")
       .update(JSON.stringify([input.sessionKey, taskId, task.runId ?? task.toolUseId ?? task.startedAt]))
       .digest("hex");
-    const meta = { taskIds: [taskId], instanceId };
+    const meta = (kind: BackgroundWakeMeta["kind"]) => ({ ...nativeTaskWakeMeta(kind, [task]), instanceId });
     if (signal.kind === "started") {
       // A resumed query can repeat a start with a fresh JS object. Run
       // identifiers on this handle sort in registration order for a task.
@@ -66,6 +69,7 @@ export function watchNativeTasks(input: {
       confirmed.get(taskId)?.();
       lastRun.set(taskId, { instanceId, runId: task.runId });
       cancel(taskId);
+      if (input.origin) task.origin = input.origin();
       pending.set(taskId, task);
       input.record(signal);
       if (deadlineAt === undefined) return;
@@ -73,7 +77,7 @@ export function watchNativeTasks(input: {
         () => {
           if (closed || pending.get(taskId) !== task || !timers.delete(taskId) || !input.current()) return;
           input.record({ kind: "overdue", task });
-          const notice = { ...meta, kind: "native_task_overdue" as const };
+          const notice = meta("native_task_overdue");
           const data = backgroundTaskDataLine({ taskId });
           input.wake(
             input.sessionName,
@@ -110,7 +114,7 @@ export function watchNativeTasks(input: {
         input.sessionName,
         "[System] A sessão atingiu o limite de consultas em segundo plano e perdeu o acompanhamento de uma tarefa. Confira o estado antes de repetir qualquer ação.\n" +
           backgroundTaskDataLine({ taskId }),
-        { ...meta, kind: "native_task_lost" },
+        meta("native_task_lost"),
       );
       return;
     }
@@ -120,10 +124,7 @@ export function watchNativeTasks(input: {
       pending.delete(taskId);
       input.record(outcome);
       if (outcome.detached || !input.active()) {
-        input.wake(input.sessionName, buildNativeBackgroundTaskOutcomePrompt(outcome), {
-          ...meta,
-          kind: "native_task_finished",
-        });
+        input.wake(input.sessionName, buildNativeBackgroundTaskOutcomePrompt(outcome), meta("native_task_finished"));
       }
     };
     if (signal.kind === "settling") {

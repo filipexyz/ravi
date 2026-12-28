@@ -14487,7 +14487,7 @@ describe("recovery admission under contention", () => {
 
     const intake = liveIntake(dispatcher);
     const parent = getOrCreateSession(SESSION_KEY, "main", stateDir!, { name: "main" });
-    const publish = async (token: string, child = false, manual = false) => {
+    const publish = async (token: string, child = false, manual = false, withOrigin = false) => {
       const owner = child ? getOrCreateSession(token, "main", stateDir!, { name: token }) : parent;
       if (child) {
         runThreadMutation(
@@ -14517,6 +14517,9 @@ describe("recovery admission under contention", () => {
           kind: child ? "native_task_overdue" : "native_task_finished",
           taskIds: [token],
           instanceId: token,
+          ...(withOrigin
+            ? { originSessionKey: owner.sessionKey, originAgentId: owner.agentId, originAutomationRunId: null }
+            : {}),
         },
       });
       const id = String(send.mock.calls[0]![1]._nativeWakeId);
@@ -14542,7 +14545,26 @@ describe("recovery admission under contention", () => {
     return { intake, publish, close };
   }
 
-  for (const path of ["cold", "live"] as const) {
+  it("N6 keeps a parent receipt out of history while a start is pending", async () => {
+    const dispatcher = dispatcherForRecovery({ getConfigModel: () => "sonnet" });
+    const { publish, close } = await nativePublisher(dispatcher);
+    const token = "queued-parent-notice";
+    dispatcher.startingSessions.add("main");
+    try {
+      const receipt = await publish(token, true, false, true);
+      expect(
+        dispatcher.stashedMessages.get("main")?.some((m) => m.launchPrompt?._nativeWakeId === receipt._nativeWakeId),
+      ).toBeTrue();
+      close(token);
+      const rows = historyStore.getDb().query("SELECT content FROM messages WHERE instr(content, ?) > 0").all(token);
+      expect(rows).toHaveLength(0);
+    } finally {
+      dispatcher.startingSessions.delete("main");
+      dispatcher.shutdownAll();
+    }
+  });
+
+  for (const path of ["cold", "live", "during planning"] as const) {
     for (const outcome of ["refused", "valid"] as const) {
       it(`B1 parent receipt — ${path} — ${outcome}`, async () => {
         const token = "notice-to-parent";
@@ -14560,7 +14582,7 @@ describe("recovery admission under contention", () => {
         const { intake, publish, close } = await nativePublisher(dispatcher);
         const provider = providerRegistry.createRuntimeProvider("claude");
         spyOn(providerRegistry, "createRuntimeProvider").mockReturnValue(provider);
-        spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
+        const planner = spyOn(modelBrokerPlanning, "planRuntimeModelBrokerRoute").mockResolvedValue(undefined);
         const started = spyOn(provider, "startSession").mockImplementation(() => ({
           provider: "claude",
           events: (async function* () {})(),
@@ -14582,31 +14604,30 @@ describe("recovery admission under contention", () => {
           const session = dispatcher.streamingSessions.get("main")!;
           const attemptId = session.currentCrashRecoveryAttemptId;
           if (!attemptId) throw new Error("Expected a durable attempt for the delivered turn");
-          const completedAt = Date.now();
-          const terminal = recovery.terminalizeTurnAttempt({ attemptId, status: "complete", completedAt });
-          // Mirror the host loop's durable terminal before releasing the turn.
-          // The dispatcher must see this fence when the test shuts down.
-          session.currentCrashRecoveryTerminal = {
-            attemptId,
-            status: "complete",
-            completedAt,
-            startedTool: terminal.startedTool,
-            materializedOutput: terminal.materializedOutput,
-          };
-          session.currentCrashRecoveryAttemptId = undefined;
+          const terminal = hostLoop.terminalizeHostTurn(session, recovery, "complete");
+          expect(terminal?.attemptId).toBe(attemptId);
           session.turnActive = false;
           session.onTurnComplete?.();
         };
         try {
-          if (path === "live") {
+          if (path !== "cold") {
             await publish("preceding");
             expect((await input().next()).value.message.content).toContain("preceding");
             expect(dispatcher.streamingSessions.get("main")?.turnActive).toBeTrue();
           }
-          const receipt = await publish(token, true);
+          if (path === "during planning") {
+            // A sibling registers the live runtime while the broker is planning.
+            const live = dispatcher.streamingSessions.get("main")!;
+            dispatcher.streamingSessions.delete("main");
+            planner.mockImplementationOnce(async () => {
+              dispatcher.streamingSessions.set("main", live);
+              return undefined;
+            });
+          }
+          const receipt = await publish(token, true, false, true);
           expect(prepared).toBeTrue();
           expect(noticeRows()).toHaveLength(0);
-          if (path === "live") {
+          if (path !== "cold") {
             const queue = dispatcher.streamingSessions.get("main")!.pendingMessages;
             expect(queue.some((m) => m.launchPrompt?._nativeWakeId === receipt._nativeWakeId)).toBeTrue();
             if (outcome === "refused") close(token);

@@ -3,7 +3,7 @@ import { publishSessionPrompt } from "../omni/session-stream.js";
 import { findLocalInboxItemByDedupeKey, type LocalInboxItem } from "../inbox/local-db.js";
 import { manualRetainedReceipt, runtimeStartReceiptKey } from "./start-admission.js";
 import { getDb } from "../router/router-db.js";
-import { getSession, getSessionByName } from "../router/sessions.js";
+import { getSession, getSessionByName, getUnexpiredSession } from "../router/sessions.js";
 import { findOpenThreadIdentity } from "../router/thread-identity.js";
 import type { SessionEntry } from "../router/types.js";
 import type { BackgroundWakePublisher } from "./background-work.js";
@@ -74,6 +74,21 @@ export function boundTaskPublisher(
   const owner = identity(session);
   let frozen: { binding: Binding; target: string; id: string } | undefined;
   return async (target, payload, options) => {
+    const meta = payload._backgroundTask as RuntimeLaunchPrompt["_backgroundTask"];
+    if (meta?.originSessionKey && !meta.originRestartEpoch) {
+      const current = getUnexpiredSession(owner.sessionKey);
+      if (
+        meta.originSessionKey !== owner.sessionKey ||
+        meta.originAgentId !== owner.agentId ||
+        current?.name !== name ||
+        current?.agentId !== owner.agentId ||
+        current?.createdAt !== owner.createdAt
+      )
+        throw Object.assign(new Error("Native task outcome destination changed owner"), {
+          mayHaveRun: false,
+          retryable: false,
+        });
+    }
     let destination: string | undefined;
     try {
       if (!frozen) {
@@ -87,7 +102,7 @@ export function boundTaskPublisher(
       const now = Date.now();
       // Only observed runs have an instance id. Boot loss already has its own
       // retry owner (an open start), and must not create a second obligation.
-      const observed = (payload._backgroundTask as RuntimeLaunchPrompt["_backgroundTask"])?.instanceId;
+      const observed = meta?.instanceId;
       db.query(`INSERT INTO native_task_wakes(id, binding, expires_at, payload, message_id, retry_at)
         VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`).run(
         frozen.id,

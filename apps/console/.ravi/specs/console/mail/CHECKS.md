@@ -85,3 +85,9 @@
   raw addresses, and raw attachment bytes never enter logs or metadata.
 - `monitor`, `quarantine`, `reject`, `fail-open`, and `fail-closed` behavior is
   covered by focused tests before enabling production enforcement.
+- The Mail Worker sends `RAVI_MAIL_CONTROL_TOKEN` only to the origin of
+  `RAVI_CONSOLE_API_URL`: `RAVI_MAIL_ROUTE_RESOLVE_PATH` and
+  `RAVI_MAIL_INGEST_PATH` resolve through `consoleEndpoint`, and a value that
+  leaves that origin makes the config invalid (`/health` answers 503, `email()`
+  rejects with `mail_worker_misconfigured`, the queue retries) before any request.
+  Guard: `workers/mail/src/index.test.ts`.

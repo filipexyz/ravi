@@ -1,3 +1,5 @@
+import { ClaudeBackgroundTasks } from "./claude-background-tasks.js";
+import { readNativeWake } from "./background-task-target.js";
 import { beginQuotaEpisode, quotaEpisode, claimQuotaSwitch } from "./credential-episode.js";
 import { bootstrapBinding, CancelledBootstrapInput } from "./message-types.js";
 import { capabilitySetHash } from "../permissions/source/canonical.js";
@@ -212,6 +214,23 @@ function makeStreamingSession(overrides: Partial<RuntimeHostStreamingSession> = 
     traceRunId: "run-1",
     toolEffectFence: "host_write_ahead",
     ...overrides,
+  };
+}
+
+// The provider owns the raw frame parser. The host sees only registered task observations.
+function nativeTraceSession(events: RuntimeEvent[]): RuntimeSessionHandle {
+  let tasks!: ClaudeBackgroundTasks;
+  return {
+    ...makeRuntimeSession([]),
+    observeBackgroundTasks(listener) {
+      tasks = new ClaudeBackgroundTasks(listener);
+    },
+    events: (async function* () {
+      for (const event of events) {
+        tasks.observe(event, false);
+        yield event;
+      }
+    })(),
   };
 }
 
@@ -619,6 +638,106 @@ describe("runtime session trace instrumentation", () => {
     }
     await cleanupIsolatedRuntimeState(stateDir);
     stateDir = null;
+  });
+
+  it("fixes the owner and execution of a native task at its start and wakes that owner (B2 and B5 of #1500)", async () => {
+    // The owner is absent: the default executor runs in its place, under the owner's persisted session.
+    getDb().query("UPDATE sessions SET name=?, agent_id='owner-x' WHERE session_key=?").run(SESSION_NAME, SESSION_KEY);
+    const stream = await import("../omni/session-stream.js");
+    const published: Array<{ name: string; payload: Record<string, unknown> }> = [];
+    const publish = spyOn(stream, "publishSessionPrompt").mockImplementation(async (name, payload) => {
+      published.push({ name, payload: payload as Record<string, unknown> });
+    });
+    const streaming = makeStreamingSession({ sessionAgentId: "owner-x" });
+    seedAdapterTrace(streaming, "turn-native-origin");
+    const rawTerminal = { type: "result", subtype: "success" };
+    try {
+      await runTraceLoop(
+        streaming,
+        nativeTraceSession([
+          { type: "provider.raw", rawEvent: { type: "system", subtype: "task_started", task_id: "nt-1" } },
+          { type: "provider.raw", rawEvent: rawTerminal },
+          {
+            type: "turn.complete",
+            providerSessionId: "provider-after",
+            usage: { inputTokens: 1, outputTokens: 1 },
+            rawEvent: rawTerminal,
+          },
+          {
+            type: "provider.raw",
+            rawEvent: { type: "system", subtype: "task_updated", task_id: "nt-1", patch: { status: "completed" } },
+          },
+          {
+            type: "provider.raw",
+            rawEvent: { type: "system", subtype: "task_notification", task_id: "nt-1", status: "completed" },
+          },
+        ]),
+        { session: { ...makeSession(), createdAt: getSession(SESSION_KEY)!.createdAt } },
+      );
+      for (let i = 0; i < 50 && published.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      publish.mockRestore();
+    }
+    const started = listSessionEventsForTest(SESSION_KEY).find(
+      (event) => event.eventType === "background_task.started",
+    );
+    expect(started?.payloadJson).toMatchObject({ taskId: "nt-1", ownerAgentId: "owner-x", automationRunId: null });
+    expect(published).toHaveLength(1);
+    expect(published[0]!.name).toBe(SESSION_NAME);
+    expect(readNativeWake(published[0]!.payload._nativeWakeId)?.prompt._backgroundTask).toMatchObject({
+      kind: "native_task_finished",
+      taskIds: ["nt-1"],
+      originSessionKey: SESSION_KEY,
+      originAgentId: "owner-x",
+      originAutomationRunId: null,
+    });
+  });
+
+  it("records an unread start origin so a restart still refuses it (B2 of #1500)", async () => {
+    getDb().query("UPDATE sessions SET name=? WHERE session_key=?").run(SESSION_NAME, SESSION_KEY);
+    const stream = await import("../omni/session-stream.js");
+    const published: Array<Record<string, unknown>> = [];
+    const publish = spyOn(stream, "publishSessionPrompt").mockImplementation(async (_name, payload) => {
+      published.push(payload as Record<string, unknown>);
+    });
+    const streaming = makeStreamingSession();
+    seedAdapterTrace(streaming, "turn-native-unread");
+    const rawTerminal = { type: "result", subtype: "success" };
+    // The execution lookup fails while the task starts: its origin cannot be read.
+    getDb().run("ALTER TABLE automation_child_runs RENAME TO automation_child_runs_hidden");
+    try {
+      await runTraceLoop(
+        streaming,
+        nativeTraceSession([
+          { type: "provider.raw", rawEvent: { type: "system", subtype: "task_started", task_id: "nt-unread" } },
+          { type: "provider.raw", rawEvent: rawTerminal },
+          {
+            type: "turn.complete",
+            providerSessionId: "provider-after",
+            usage: { inputTokens: 1, outputTokens: 1 },
+            rawEvent: rawTerminal,
+          },
+          {
+            type: "provider.raw",
+            rawEvent: { type: "system", subtype: "task_notification", task_id: "nt-unread", status: "completed" },
+          },
+        ]),
+        { session: { ...makeSession(), createdAt: getSession(SESSION_KEY)!.createdAt } },
+      );
+      for (let i = 0; i < 50 && published.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      getDb().run("ALTER TABLE automation_child_runs_hidden RENAME TO automation_child_runs");
+      publish.mockRestore();
+    }
+    const started = listSessionEventsForTest(SESSION_KEY).find(
+      (event) => event.eventType === "background_task.started",
+    );
+    expect(started?.payloadJson).toMatchObject({ taskId: "nt-unread", automationRunId: null, originUnresolved: true });
+    expect(published).toHaveLength(1);
+    expect(readNativeWake(published[0]!._nativeWakeId)?.prompt._backgroundTask).toMatchObject({
+      taskIds: ["nt-unread"],
+      originUnresolved: true,
+    });
   });
 
   it("only records provider activity for the current runtime owner", async () => {

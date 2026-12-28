@@ -246,14 +246,16 @@ without spending retries on the queued reports. To turn it on, add `RAVI_BUG_TRI
 ```
 python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
 node --test deploy/standalone/scheduler.check.mjs
-shellcheck -x deploy/standalone/install.sh
+shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/renew-tls.sh
 ```
 
 `.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner. `ci.yml` calls it, and
 its Quality Gate requires it, when a change touches what the install depends on. It builds both images, installs at a
 TEST-NET address, proves the store and the capture browser are reachable only by the services that need them, cuts the
 containers off from the internet, signs in through the browser flows of `e2e/flows.mjs`, links the CLI of the checkout,
-publishes a private page, reads it back and takes a thumbnail capture of it. It installs with `--skip-ravi`, so the daemon
+publishes a private page, reads it back, takes a thumbnail capture of it, creates a base with a row and reads it back,
+runs the Bases job through the scheduler, and renews the server certificate, reading the page with the CLI before and
+after the proxy restarts. It installs with `--skip-ravi`, so the daemon
 bring-up is not part of that run.
 
 ## Limits
@@ -263,7 +265,14 @@ These are facts about today, not promises.
 - **One image serves any address.** The origin is not a build input: the installer writes `RAVI_CONSOLE_ORIGIN` (and
   `NEXT_PUBLIC_CONSOLE_URL`, still read) into the environment of the Console container, so the same image archive can be
   installed at any address. The image is the open one (`Dockerfile.selfhost` builds the open distribution by default).
-- **TLS** is a private CA: a 10-year CA and a 397-day server certificate. There is no renewal yet. The CA is
+- **TLS** is a private CA: a 10-year CA and a 397-day server certificate. `sudo ./deploy/standalone/renew-tls.sh` signs a
+  new server certificate (same key, same names) when fewer than 30 days are left (`--within-days`, `--force`) and restarts
+  the proxy. Nothing runs it on a schedule yet. To schedule it, first copy it to a path only root can change, then schedule
+  the copy, never the file in the unpacked bundle (its owner could edit what root runs):
+  `install -o root -g root -m 0755 deploy/standalone/renew-tls.sh /usr/local/sbin/ravi-standalone-renew-tls`, and in root's
+  crontab, for example daily, `/usr/local/sbin/ravi-standalone-renew-tls`. Copy it again after unpacking a newer bundle;
+  the copy does not update itself. `--root` may end with a slash, and the host record is compared the same way. The
+  CA itself is not renewed. The CA is
   constrained (a critical name constraint) to no DNS name that exists (with Pages: none outside the Pages domain), so a
   browser that trusts it, and this machine, would reject a certificate the CA key signed for any other site with a name.
   It is not constrained to the address:

@@ -24,6 +24,10 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
     // Require the intended assertion in the copied fixture, not another failure with the same matcher.
     const assertionSites: Record<string, string> = {
       "b1-cold-history": "expect(noticeRows()).toHaveLength(0)",
+      "n6-planning-history": "expect(noticeRows()).toHaveLength(0)",
+      "n6-starting-history": "expect(rows).toHaveLength(0);",
+      "n6-prior-run": "expect(readers).toEqual(newer ? [0, 1] : [0])",
+      "n6-anonymous-replay": "expect(registrations).toEqual(",
       "b1-live-history": "expect(noticeRows()).toHaveLength(0)",
       "b4-replayed-reader": "expect(readers).toEqual(newer ? [0, 1] : [0])",
       "agent-resume": "expect(signals.at(-1)).toMatchObject(",
@@ -84,7 +88,43 @@ if (process.env.GITHUB_ACTIONS === "true" && import.meta.path.endsWith("/recover
     const heldResume = "pins held decisions to the agent run — parent absent, late terminal false";
     const liveHistory =
       "const messageSource = prompt.source ?? existing.currentSource;\n    if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]";
+    const planningHistory =
+      "const messageSource = prompt.source ?? live.currentSource;\n          if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]";
+    const startingHistory =
+      "updateRuntimeSessionMetadata(sessionEntry.sessionKey, prompt);\n  }\n  if (!prompt._resumeStashedMessages && !prompt[bootstrapBinding]";
     const cases = [
+      [
+        "n6-planning-history",
+        "session-dispatcher",
+        planningHistory + " && !parentWakeReceipt(prompt)",
+        planningHistory,
+        "B1 parent receipt — during planning — refused",
+        "toHaveLength",
+      ],
+      [
+        "n6-starting-history",
+        "session-dispatcher",
+        startingHistory + " && !parentWakeReceipt(prompt)",
+        startingHistory,
+        "N6 keeps a parent receipt out of history while a start is pending",
+        "toHaveLength",
+      ],
+      [
+        "n6-prior-run",
+        "claude-background-tasks",
+        "!runId || !priorRun || runId <= priorRun",
+        "!runId || runId <= priorRun",
+        "B4 keeps the owning reader across six queries — missing prior run",
+        "toEqual",
+      ],
+      [
+        "n6-anonymous-replay",
+        "claude-background-tasks",
+        "if (last && !runId && !toolUseId) return;",
+        "",
+        "N6 ignores an anonymous replay after a tool-only task ended in the same query",
+        "toEqual",
+      ],
       [
         "b1-cold-history",
         "session-launcher",

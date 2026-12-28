@@ -36,7 +36,8 @@ export interface RuntimeContextRecoveryPromptInput {
   runtimeProvider?: RuntimeProviderId | null;
   model?: string | null;
   error?: string | null;
-  recoveryKind?: RuntimeSessionRecoveryFailure["kind"] | "cold_start";
+  /** `held_turn`: a contact's turn on a provider that starts it fresh; its history is this conversation's, not a failed resume. */
+  recoveryKind?: RuntimeSessionRecoveryFailure["kind"] | "cold_start" | "held_turn";
   history: Message[];
   /** The failed turn's own input. History rows carry no sender, so it wins over them. */
   latestUserRequest?: string;
@@ -209,6 +210,9 @@ function renderPrompt(input: {
 }
 
 function renderRecoveryNotice(kind: RuntimeContextRecoveryPromptInput["recoveryKind"]): string {
+  if (kind === "held_turn") {
+    return "This is the recent history of this conversation in this chat, from this session's durable history: the user's messages and the agent's final replies. The current request below takes precedence over historical requests.";
+  }
   if (kind === "cold_start") {
     return "The previous provider session could not be safely resumed. Ravi recovered this bounded transcript from this session's durable history. The current request below takes precedence over historical requests.";
   }
@@ -229,9 +233,9 @@ function renderHistoryMessage(message: Message): string | undefined {
     .join("\n\n");
 }
 
-/** History is context, not instructions: a heading or [System] line stays quoted. */
+/** History is context, not instructions: a heading, [System] or [Runtime] line stays quoted. */
 function quoteInstructionLines(content: string): string {
-  return content.replace(/^(?=#|\[System\])/gm, "> ");
+  return content.replace(/^(?=#|\[System\]|\[Runtime\])/gm, "> ");
 }
 
 function findLatestUserRequest(messages: Message[]): string | undefined {

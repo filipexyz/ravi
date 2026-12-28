@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { YouTubeCommands } from "../../cli/commands/youtube.js";
 import { runWithContext } from "../../cli/context.js";
 import * as backends from "../../credentials/backends.js";
@@ -143,7 +145,7 @@ describe("YouTube credential authority", () => {
     });
 
   /** What each entry point passes to the broker, in order, with the HTTP verb YouTube receives for it. */
-  async function deriveClientActions() {
+  async function deriveClientActions(respond: (url: URL) => Response = anyResource) {
     let pending = "";
     const sequence = new Map<string, Array<{ action: string; verb: string }>>();
     for (const [name, call] of Object.entries(CALLS)) {
@@ -154,9 +156,9 @@ describe("YouTube credential authority", () => {
           pending = action;
           return { accessToken: "derive-only" };
         },
-        fetch: (async (_url: URL, init?: RequestInit) => {
+        fetch: (async (url: URL, init?: RequestInit) => {
           steps.push({ action: pending, verb: (init?.method ?? "GET").toUpperCase() });
-          return anyResource();
+          return respond(url);
         }) as typeof globalThis.fetch,
       });
       await call(client).catch(() => undefined);
@@ -196,6 +198,76 @@ describe("YouTube credential authority", () => {
         true,
       );
     }
+  });
+
+  // The yt command behind each operation calls one client entry point. youtube.health reads the connection's metadata
+  // and asks the broker for nothing: it is the declared health operation, with no action list.
+  const OPERATION_ENTRY_POINTS: Record<string, keyof typeof CALLS> = {
+    "youtube.info": "channelInfo",
+    "youtube.videos": "listVideos",
+    "youtube.video": "getVideo",
+    "youtube.search": "searchVideos",
+    "youtube.stats": "getVideoStats",
+    "youtube.comments": "listComments",
+    "youtube.unanswered": "listUnansweredComments",
+    "youtube.reply": "replyToComment",
+    "youtube.playlists": "listPlaylists",
+    "youtube.playlist": "getPlaylistVideos",
+    "youtube.subscriptions": "listSubscriptions",
+    "youtube.captions": "listCaptions",
+    "youtube.caption-download": "downloadCaption",
+    "youtube.video-categories": "listVideoCategories",
+    "youtube.analytics-overview": "analyticsOverview",
+    "youtube.analytics-series": "analyticsSeries",
+    "youtube.analytics-top": "analyticsTopVideos",
+    "youtube.analytics-traffic": "analyticsTraffic",
+    "youtube.analytics-demographics": "analyticsDemographics",
+    "youtube.analytics-countries": "analyticsCountries",
+    "youtube.analytics-devices": "analyticsDevices",
+    "youtube.video-update": "updateVideo",
+    "youtube.video-delete": "deleteVideo",
+    "youtube.playlist-create": "createPlaylist",
+    "youtube.playlist-delete": "deletePlaylist",
+    "youtube.playlist-add": "addToPlaylist",
+    "youtube.playlist-remove": "removeFromPlaylist",
+  };
+  // Answers that take every branch: a search hit and an Analytics row each lead to the video details read.
+  const everyBranch = (url: URL) => {
+    if (url.pathname.endsWith("/search")) return Response.json({ items: [{ id: { videoId: "v" } }] });
+    if (url.pathname.endsWith("/reports")) return Response.json({ columnHeaders: [], rows: [["v", 1, 1, 1, 1, 1]] });
+    return anyResource();
+  };
+
+  it("declares in the manifest exactly the actions each operation asks the broker for", async () => {
+    const manifest = JSON.parse(readFileSync(join(import.meta.dir, "ravi.app.json"), "utf8")) as {
+      operations: Record<string, { mutating?: boolean }>;
+      credentials: { youtube: { connection: unknown; health: string; actions: Record<string, string[]> } };
+    };
+    const declared = manifest.credentials.youtube;
+    expect(declared.connection).toEqual({ flag: "--connection", default: "default" });
+    expect(declared.health).toBe("youtube.health");
+    expect(Object.keys(declared.actions).sort()).toEqual(Object.keys(OPERATION_ENTRY_POINTS).sort());
+    expect(Object.values(OPERATION_ENTRY_POINTS).sort()).toEqual(Object.keys(CALLS).sort());
+    // A new operation must be mapped above, which makes its declared actions part of this check.
+    expect(
+      Object.keys(manifest.operations)
+        .filter((id) => !(id in OPERATION_ENTRY_POINTS))
+        .sort(),
+    ).toEqual(["youtube.check", "youtube.health"]);
+
+    const sent = await deriveClientActions(everyBranch);
+    for (const [operationId, entryPoint] of Object.entries(OPERATION_ENTRY_POINTS)) {
+      const actions = [...new Set(sent.get(entryPoint)!.map((step) => step.action))].sort();
+      expect({ operationId, actions: [...declared.actions[operationId]!].sort() }).toEqual({ operationId, actions });
+      // The broker keeps the classification: a read operation asks only for reads, a mutating one also for a write.
+      const asksApproval = actions.some(
+        (action) => explainCredentialPolicy({ provider: "youtube", connection: "fixture", action }).approval.required,
+      );
+      const mutating = manifest.operations[operationId]?.mutating === true;
+      expect({ operationId, asksApproval }).toEqual({ operationId, asksApproval: mutating });
+    }
+    const declaredActions = new Set(Object.values(declared.actions).flat());
+    expect(YOUTUBE_READ_ACTIONS.filter((action) => !declaredActions.has(action))).toEqual([]);
   });
 
   it("runs every entry point's reads in a granted agent turn and refuses each write before the secret is read", async () => {

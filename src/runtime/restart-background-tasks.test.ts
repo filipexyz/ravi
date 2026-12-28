@@ -555,6 +555,107 @@ describe("giving a restart task report back needs the claim it undoes (security 
   });
 });
 
+// B1 of 6cbe58f: the restart turn's report holds only the task; its origin is read back from the start, one
+// release per origin group, and a start no longer on record proves no origin (refused, as an unread one).
+describe("a restart task report keeps the origin of each start (B1 of 6cbe58f)", () => {
+  it("reads each origin from its start, claims each group apart and marks a missing start unread", () => {
+    const count = (eventType: string) =>
+      (
+        getDb()
+          .query("SELECT COUNT(*) AS n FROM session_events WHERE session_key = ? AND event_type = ?")
+          .get(sessionKey, eventType) as { n: number }
+      ).n;
+    const started = (taskId: string, origin: Record<string, unknown>) =>
+      recordSessionEvent({
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        eventType: "background_task.started",
+        eventGroup: "session",
+        timestamp: bootStartedAt - 1000,
+        payloadJson: {
+          taskId,
+          sessionCreatedAt: getSession(sessionKey)!.createdAt,
+          runId: "provider-" + taskId,
+          ownerAgentId: "main",
+          ...origin,
+        },
+      });
+    started("run-a", { automationRunId: "run-a-id" });
+    started("free", { automationRunId: null });
+    started("legacy", {});
+    for (const taskId of ["run-a", "free", "legacy", "no-start"])
+      recordSessionEvent({
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        eventType: BACKGROUND_TASK_LOST_EVENT,
+        eventGroup: "session",
+        timestamp: bootStartedAt,
+        payloadJson: {
+          taskId,
+          sessionCreatedAt: getSession(sessionKey)!.createdAt,
+          runId: "provider-" + taskId,
+          restartEpoch: "origin_epoch",
+          reason: "reported_by_restart_turn",
+        },
+      });
+    started("run-a", { automationRunId: "replacement" });
+    const tasks = takeRestartTaskReport({
+      sessionKey,
+      sessionName,
+      agentId: "main",
+      restartEpoch: "origin_epoch",
+      at: bootStartedAt,
+    });
+    expect(tasks.map((t) => [t.taskId, t.automationRunId, t.originUnresolved === true])).toEqual([
+      ["run-a", "run-a-id", false],
+      ["free", null, false],
+      ["legacy", undefined, false],
+      ["no-start", null, true],
+    ]);
+    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(4);
+    // A second take of the same epoch claims nothing.
+    expect(
+      takeRestartTaskReport({
+        sessionKey,
+        sessionName,
+        agentId: "main",
+        restartEpoch: "origin_epoch",
+        at: bootStartedAt,
+      }),
+    ).toEqual([]);
+    // Each group is delivered or given back on its own: the others keep their claims.
+    expect(markRestartTaskReportDelivered({ sessionKey, restartEpoch: "origin_epoch", taskIds: ["run-a"] })).toBe(true);
+    expect(returnRestartTaskReport({ sessionKey, restartEpoch: "origin_epoch", taskIds: ["free"] })).toBe(true);
+    expect(returnRestartTaskReport({ sessionKey, restartEpoch: "origin_epoch", taskIds: ["run-a"] })).toBe(false);
+    expect(count(RESTART_TASK_REPORT_RELEASED_EVENT)).toBe(3);
+  });
+});
+
+describe("boot recovery and a session without a name (B2 of 6cbe58f)", () => {
+  it("skips a session without a name and leaves its task open", async () => {
+    const nameless = "agent:owner-o:chat:visible:nameless-boot";
+    getOrCreateSession(nameless, "owner-o", "/tmp/ravi");
+    recordSessionEvent({
+      sessionKey: nameless,
+      agentId: "owner-o",
+      eventType: "background_task.started",
+      eventGroup: "session",
+      timestamp: bootStartedAt - 1000,
+      payloadJson: { taskId: "nameless-task", ownerAgentId: "owner-o", automationRunId: null },
+    });
+    const outcome = await recover();
+    expect(publish).not.toHaveBeenCalled();
+    expect(outcome.skipped).toContainEqual({ sessionKey: nameless, reason: "session_missing" });
+    expect(
+      createStoreLostBackgroundTaskDeps(publish)
+        .listOpenTasks({ since: 0, before: bootStartedAt, sessionKey: nameless })
+        .map((task) => task.taskId),
+    ).toEqual(["nameless-task"]);
+  });
+});
+
 // B26.2: the boot classifies the session as woken by its restart (ordinary) or as acknowledged here (planned
 // update) after the restart turn already emptied before its receipt. Native recovery must still wake the task.
 describe("native recovery after a restart turn that emptied before its receipt (B26.2)", () => {
