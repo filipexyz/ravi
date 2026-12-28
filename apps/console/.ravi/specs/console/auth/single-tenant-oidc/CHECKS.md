@@ -24,6 +24,8 @@
   device logins in that organization, and adding them back (settings or invite)
   restores none of those, while a role change revokes nothing:
   `src/server/console/access/member-sessions.db.test.ts` (Console database tests).
+  Not covered: MCP OAuth tokens of the member are not revoked on removal or
+  re-admission (their use still requires an active membership).
 - Logout revokes the session row, clears cookie, follows IdP end-session and shows
   signed-out state; replaying the old cookie fails. Local revocation must still
   work when IdP discovery is unavailable.
