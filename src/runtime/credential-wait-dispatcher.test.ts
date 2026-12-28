@@ -14581,7 +14581,18 @@ describe("recovery admission under contention", () => {
         const endTurn = () => {
           const session = dispatcher.streamingSessions.get("main")!;
           const attemptId = session.currentCrashRecoveryAttemptId;
-          if (attemptId) recovery.terminalizeTurnAttempt({ attemptId, status: "complete" });
+          if (!attemptId) throw new Error("Expected a durable attempt for the delivered turn");
+          const completedAt = Date.now();
+          const terminal = recovery.terminalizeTurnAttempt({ attemptId, status: "complete", completedAt });
+          // Mirror the host loop's durable terminal before releasing the turn.
+          // The dispatcher must see this fence when the test shuts down.
+          session.currentCrashRecoveryTerminal = {
+            attemptId,
+            status: "complete",
+            completedAt,
+            startedTool: terminal.startedTool,
+            materializedOutput: terminal.materializedOutput,
+          };
           session.currentCrashRecoveryAttemptId = undefined;
           session.turnActive = false;
           session.onTurnComplete?.();
