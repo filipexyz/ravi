@@ -125,8 +125,9 @@ import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
   contactAuthorityWriteRefused,
+  contactsWriteShellReasons,
   permissionProfileCapabilities,
-  profileShellWriteReasons,
+  profileWriteShellReasons,
   isAdminProfileSlug,
   profileBreakGlassReasons,
   shellGrantReasons,
@@ -1342,10 +1343,18 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
   // (before or after) confers, such as one more executable (every contact holding the profile gets it; round 4).
   // The storage sinks refuse both; this gives the good error first.
   const shellAfter = shellGrantReasons(capabilities);
+  // Round 6: judged on each contact's effective authority (every profile it holds), before and after.
   const shellGrant = [
     ...new Set([
       ...(contacts.length > 0 ? shellAfter : []),
-      ...profileShellWriteReasons(permissionProfileCapabilities(existingTag), capabilities),
+      ...profileWriteShellReasons(tagSlug, permissionProfileCapabilities(existingTag), capabilities),
+      ...contactsWriteShellReasons(
+        contacts.map((contact) => ({
+          contactId: contact.id,
+          override: { slug: tagSlug, capabilities },
+          addedProfiles: [tagSlug],
+        })),
+      ),
     ]),
   ];
   if (input.apply && breakGlass.length === 0 && contactAuthorityWriteRefused(shellGrant)) {

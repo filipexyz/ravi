@@ -108,7 +108,13 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   (`contactAuthorityWriteRefused`, permissions/break-glass), the one that
   guards break-glass. A contact's capabilities come only from permission
   profile definitions, its global profile tags and its chat grants, and every
-  writer of those three goes through it: a new contact tag binding, a new
+  writer of those three goes through it, judged on the EFFECTIVE authority of
+  each contact the write reaches (the union of every profile, tag and grant it
+  holds, read without denies): when it reaches the shell before or after the
+  write, only the owner's own turn or the terminal writes it
+  (`contactsWriteShellReasons`). For a contact, a profile naming any
+  executable, or a deny on an executable or on the shell, counts as shell
+  power whichever profile carries Bash. The writers: a new contact tag binding, a new
   chat binding of a tag that scopes chat grants (it carries them to that chat),
   and any write that changes the capabilities of a profile that reaches the
   shell before or after the write, one more executable included

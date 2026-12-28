@@ -18,6 +18,7 @@ import { dbFindTagBindings, dbGetTagDefinition } from "./tags/tag-db.js";
 import {
   assertBreakGlassStoreWrite,
   breakGlassOnlyReasons,
+  contactsWriteShellReasons,
   grantProfileBreakGlassReasons,
   slugBreakGlassReasons,
   warnOperatorBreakGlass,
@@ -1287,10 +1288,22 @@ function assertContactPolicyTagsAllowed(database: Database, contactId: string | 
   if (tags.length === 0) return;
   const spelling = (tag: string) => normalizePermissionTag(tag) ?? tag.trim().toLowerCase();
   const current = new Set((contactId ? currentContactPolicyTags(database, contactId) : []).map(spelling));
-  assertBreakGlassStoreWrite(
-    `contact policy tags on ${contactId ? `contact:${contactId}` : "a new contact"}`,
-    tags.filter((tag) => !current.has(spelling(tag))).flatMap((tag) => slugBreakGlassReasons(tag, dbGetTagDefinition)),
-  );
+  assertBreakGlassStoreWrite(`contact policy tags on ${contactId ? `contact:${contactId}` : "a new contact"}`, [
+    ...tags
+      .filter((tag) => !current.has(spelling(tag)))
+      .flatMap((tag) => slugBreakGlassReasons(tag, dbGetTagDefinition)),
+    // Round 6 of the review of #1565: the contact's effective authority (every profile it holds) before and after.
+    ...contactPolicyShellReasons(
+      contactId,
+      tags.filter((tag) => !current.has(spelling(tag)) && isPermissionPolicyTag(tag)),
+    ),
+  ]);
+}
+
+/** The shell the effective authority of a contact reaches with these profiles added (a new contact holds only those). */
+function contactPolicyShellReasons(contactId: string | null, addedProfiles: readonly string[]): string[] {
+  if (addedProfiles.length === 0) return [];
+  return contactsWriteShellReasons([{ contactId: contactId ?? "", addedProfiles }]);
 }
 
 /** Break-glass a contact holds or would hold once active: its tags (both stores) and chat grants. */
@@ -1306,6 +1319,8 @@ function contactPolicyBreakGlassReasons(
       ...dbListContactChatGrants({ contactId }).flatMap((grant) =>
         grantProfileBreakGlassReasons(grant.profileSlug, dbGetTagDefinition),
       ),
+      // Round 6: activating a contact whose effective authority reaches the shell.
+      ...contactsWriteShellReasons([{ contactId, addedProfiles: extraTags.filter(isPermissionPolicyTag) }]),
     ]),
   ];
 }
@@ -1359,6 +1374,12 @@ export function listContactIdsWithPolicyTags(): string[] {
     )
     .all() as Array<{ id: string }>;
   return rows.map((row) => row.id);
+}
+
+/** A contact's policy tags in both stores (the effective-set check of the shell reads them; review of #1565). */
+export function contactPolicyTagSlugs(contactId: string): string[] {
+  if (!contactId) return [];
+  return currentContactPolicyTags(ensureDb(), contactId);
 }
 
 function currentContactPolicyTags(database: Database, contactId: string): string[] {

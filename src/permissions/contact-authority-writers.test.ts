@@ -11,7 +11,7 @@ import {
   dbUpsertTagBinding,
 } from "../tags/index.js";
 import { withConsoleInvocation } from "../sdk/gateway/console-context.js";
-import { dbEnsureContactChatGrant } from "./contact-chat-grants.js";
+import { dbEnsureContactChatGrant, dbListContactChatGrants } from "./contact-chat-grants.js";
 import { CHAT_GRANTS_AUTHORIZATION_MODE } from "./source/hold.js";
 import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
 import { contactAuthorityWriteRefused, runApprovedBreakGlassGrant, SHELL_GRANT_REASON } from "./break-glass.js";
@@ -186,6 +186,128 @@ describe("writers of a contact's authority", () => {
     runWithContext(ownerTurn("owner-4"), () => tagChat("media-rooms", "chat-y"));
     tagChat("media-rooms", "chat-z");
     expect(dbFindTagBindings({ assetType: "chat", assetId: "chat-z" }).map((b) => b.tagSlug)).toEqual(["media-rooms"]);
+  });
+
+  it("judges a write on the contact's effective authority: a second profile with an executable is refused (round 6, B1)", () => {
+    dbCreateTagDefinition({
+      slug: "permission-media",
+      label: "Media",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash", "execute:executable:ravi"] } },
+    });
+    // The owner gives the narrow shell (operator terminal).
+    dbEnsureContactChatGrant({
+      contactId: "contact-shell",
+      profileSlug: "permission-media",
+      scopeType: "chat",
+      scopeId: "chat-k",
+    });
+    // A profile that does not reach the shell, only an executable: creating it touches no contact, so it is written.
+    runWithContext(agentTurn, () =>
+      dbCreateTagDefinition({
+        slug: "permission-runner",
+        label: "Runner",
+        kind: "system",
+        source: "permissions",
+        metadata: { permissions: { capabilities: ["execute:executable:bun"] } },
+      }),
+    );
+    // Granting it to the contact that holds the shell, from an agent turn: refused, nothing written.
+    const grant = () =>
+      dbEnsureContactChatGrant({
+        contactId: "contact-shell",
+        profileSlug: "permission-runner",
+        scopeType: "chat",
+        scopeId: "chat-k",
+      });
+    const refused = refusal(() => runWithContext(agentTurn, grant));
+    expect(refused.code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    const profiles = () =>
+      dbListContactChatGrants({ contactId: "contact-shell" })
+        .map((row) => row.profileSlug)
+        .sort();
+    expect(profiles()).toEqual(["permission-media"]);
+    // Changing a profile the contact holds, even one without the shell, from an agent turn: refused.
+    dbEnsureContactChatGrant({
+      contactId: "contact-shell",
+      profileSlug: "permission-runner",
+      scopeType: "chat",
+      scopeId: "chat-k",
+    });
+    const widen = refusal(() =>
+      runWithContext(agentTurn, () =>
+        dbUpdateTagDefinition({
+          slug: "permission-runner",
+          metadata: { permissions: { capabilities: ["execute:executable:bun", "execute:executable:node"] } },
+        }),
+      ),
+    );
+    expect(widen.code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(JSON.stringify(dbGetTagDefinition("permission-runner")?.metadata)).not.toContain("node");
+    // An executable acts only with the shell: giving it to any contact is shell power, refused from an agent turn.
+    const plain = refusal(() =>
+      runWithContext(agentTurn, () =>
+        dbEnsureContactChatGrant({
+          contactId: "contact-plain",
+          profileSlug: "permission-runner",
+          scopeType: "chat",
+          scopeId: "chat-k",
+        }),
+      ),
+    );
+    expect(plain.code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(dbListContactChatGrants({ contactId: "contact-plain" })).toEqual([]);
+    // A contact holding no executable and no shell gets an ordinary profile from an agent turn.
+    dbCreateTagDefinition({
+      slug: "permission-reader",
+      label: "Reader",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:WebFetch"] } },
+    });
+    runWithContext(agentTurn, () =>
+      dbEnsureContactChatGrant({
+        contactId: "contact-plain",
+        profileSlug: "permission-reader",
+        scopeType: "chat",
+        scopeId: "chat-k",
+      }),
+    );
+    expect(dbListContactChatGrants({ contactId: "contact-plain" }).map((row) => row.profileSlug)).toEqual([
+      "permission-reader",
+    ]);
+    // The owner's own turn writes the second grant for the contact that holds the shell.
+    runWithContext(ownerTurn("owner-6"), () =>
+      dbEnsureContactChatGrant({
+        contactId: "contact-shell",
+        profileSlug: "permission-runner",
+        scopeType: "chat",
+        scopeId: "chat-l",
+      }),
+    );
+    expect(dbListContactChatGrants({ contactId: "contact-shell" }).length).toBe(3);
+  });
+
+  it("compares capabilities with the case the matcher uses (security lens N2, round 5)", () => {
+    dbCreateTagDefinition({
+      slug: "permission-cased",
+      label: "Cased",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash", "Execute:executable:bun"] } },
+    });
+    // The inert spelling becomes the active one: a change, refused from an agent turn.
+    const refused = refusal(() =>
+      runWithContext(agentTurn, () =>
+        dbUpdateTagDefinition({
+          slug: "permission-cased",
+          metadata: { permissions: { capabilities: ["use:tool:Bash", "execute:executable:bun"] } },
+        }),
+      ),
+    );
+    expect(refused.code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(JSON.stringify(dbGetTagDefinition("permission-cased")?.metadata)).toContain("Execute:executable:bun");
   });
 
   it("lets only the owner's own turn give the shell: same person, not held, not a Console invocation (correction N1)", () => {

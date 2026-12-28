@@ -1,5 +1,5 @@
 import type { TagDefinition } from "../../tags/types.js";
-import { grantProfileBreakGlassReasons } from "../break-glass.js";
+import { contactsWriteShellReasons, grantProfileBreakGlassReasons } from "../break-glass.js";
 import { dbListContactChatGrants } from "../contact-chat-grants.js";
 
 /**
@@ -9,5 +9,11 @@ import { dbListContactChatGrants } from "../contact-chat-grants.js";
  */
 export function chatTagScopeReasons(slug: string, lookup: (slug: string) => TagDefinition | null): string[] {
   const grants = dbListContactChatGrants({ scopeType: "chat_tag", scopeId: slug });
-  return [...new Set(grants.flatMap((grant) => grantProfileBreakGlassReasons(grant.profileSlug, lookup)))];
+  return [
+    ...new Set([
+      ...grants.flatMap((grant) => grantProfileBreakGlassReasons(grant.profileSlug, lookup)),
+      // Round 6: a contact whose effective authority (every profile it holds) reaches the shell.
+      ...contactsWriteShellReasons(grants.map((grant) => ({ contactId: grant.contactId }))),
+    ]),
+  ];
 }

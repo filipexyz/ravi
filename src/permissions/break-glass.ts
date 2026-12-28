@@ -199,13 +199,6 @@ function turnActsAsVerifiedOwner(): boolean {
   return Boolean(owner) && owner === personContactOfTurn(context?.metadata) && !confinedToSessionWorkspace(context);
 }
 
-/** The shell a permission profile definition reaches, the way the contact-policy provider reads the definition. */
-export function definitionShellReasons(definition: TagDefinition | null | undefined): string[] {
-  return isPermissionProfileDefinition(definition) && definition
-    ? shellGrantReasons(definitionCapabilities(definition))
-    : [];
-}
-
 /** A definition's capabilities when it is a permission profile; null when it is absent or not a profile. */
 function profileCapabilitiesOf(definition: TagDefinition | null | undefined): CapabilityLike[] | null {
   return definition && isPermissionProfileDefinition(definition) ? definitionCapabilities(definition) : null;
@@ -215,8 +208,8 @@ function capabilityKeys(capabilities: readonly CapabilityLike[]): string {
   return [
     ...new Set(
       capabilities.map(
-        (capability) =>
-          `${capability.permission.trim().toLowerCase()}:${capability.objectType.trim().toLowerCase()}:${capability.objectId.trim()}`,
+        // Same normalization as the provider and the matcher: trim only, case kept (security lens N2, round 5).
+        (capability) => `${capability.permission.trim()}:${capability.objectType.trim()}:${capability.objectId.trim()}`,
       ),
     ),
   ]
@@ -241,12 +234,86 @@ export function profileShellWriteReasons(
   return reach;
 }
 
-/** `profileShellWriteReasons` over two stored definitions (the storage sink of `tag_definitions`). */
+/** A stored profile's capabilities by slug (the definition under that exact slug), for the effective-set check. */
+function storedProfileCapabilities(slug: string): CapabilityLike[] | null {
+  const { dbGetTagDefinition } = require("../tags/tag-db.js") as typeof import("../tags/tag-db.js");
+  return profileCapabilitiesOf(dbGetTagDefinition(slug));
+}
+
+/**
+ * THE predicate on the contacts a write reaches (round 6 of the review of #1565): a contact's power is the union of
+ * every profile, tag and grant it holds, so the write is judged on that union, before and after. If any contact the
+ * write reaches has an effective authority that reaches the shell before OR after the write, the write asks
+ * `contactAuthorityWriteRefused` (the owner's own turn or the terminal). No "did it grow" analysis: any change to the
+ * authority of a contact that touches the shell needs the owner.
+ */
+export function contactsWriteShellReasons(
+  writes: readonly import("./source/contact-shell-reach.js").ContactShellReachInput[],
+): string[] {
+  if (writes.length === 0) return [];
+  const { contactReachesShell } =
+    require("./source/contact-shell-reach.js") as typeof import("./source/contact-shell-reach.js");
+  for (const write of writes) {
+    if (
+      contactReachesShell({ contactId: write.contactId }, storedProfileCapabilities) ||
+      contactReachesShell(write, storedProfileCapabilities)
+    ) {
+      return [SHELL_GRANT_REASON];
+    }
+  }
+  return [];
+}
+
+/** The shell the joined authority of several contacts reaches (a merge). */
+export function contactsUnionShellReasons(contactIds: readonly string[]): string[] {
+  const ids = [...new Set(contactIds.filter(Boolean))];
+  if (ids.length < 2) return [];
+  const { contactProfileSlugs } =
+    require("./source/contact-shell-reach.js") as typeof import("./source/contact-shell-reach.js");
+  const [first, ...rest] = ids;
+  return contactsWriteShellReasons([{ contactId: first!, addedProfiles: rest.flatMap(contactProfileSlugs) }]);
+}
+
+/** Contacts holding a profile in any scope (the ones a change of its definition reaches). */
+export function profileHolderContacts(slug: string): string[] {
+  const { profileHolders } =
+    require("./source/contact-shell-reach.js") as typeof import("./source/contact-shell-reach.js");
+  return profileHolders(slug);
+}
+
+/** Whether a profile write changes what the profile confers (its capabilities, or being a profile at all). */
+export function profileDefinitionChanges(
+  before: readonly CapabilityLike[] | null,
+  after: readonly CapabilityLike[] | null,
+): boolean {
+  if (before === null || after === null) return before !== after;
+  return capabilityKeys(before) !== capabilityKeys(after);
+}
+
+/**
+ * A write to a profile definition: the profile itself reaching the shell before or after, or, when what it confers
+ * changes, any contact holding it whose effective authority reaches the shell before or after.
+ */
+export function profileWriteShellReasons(
+  slug: string,
+  before: readonly CapabilityLike[] | null,
+  after: readonly CapabilityLike[] | null,
+): string[] {
+  const own = profileShellWriteReasons(before, after);
+  if (own.length > 0) return own;
+  if (!profileDefinitionChanges(before, after)) return [];
+  return contactsWriteShellReasons(
+    profileHolderContacts(slug).map((contactId) => ({ contactId, override: { slug, capabilities: after } })),
+  );
+}
+
+/** `profileWriteShellReasons` over two stored definitions (the storage sink of `tag_definitions`). */
 export function definitionWriteShellReasons(
+  slug: string,
   before: TagDefinition | null | undefined,
   after: TagDefinition | null | undefined,
 ): string[] {
-  return profileShellWriteReasons(profileCapabilitiesOf(before), profileCapabilitiesOf(after));
+  return profileWriteShellReasons(slug, profileCapabilitiesOf(before), profileCapabilitiesOf(after));
 }
 
 /** A profile's capabilities as the provider reads them, for the command guard. */

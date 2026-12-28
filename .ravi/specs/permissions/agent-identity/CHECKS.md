@@ -61,7 +61,14 @@
   (`contact-authority-writers.test.ts`, "refuses tagging a chat with a tag that
   scopes a shell chat grant"; `engine.test.ts`, "never adds to a chat a tag
   that scopes a shell chat grant"); every writer of the authority store MUST go
-  through the one decision (`contact-authority-writers.test.ts`). The held mark MUST travel
+  through the one decision (`contact-authority-writers.test.ts`).
+- A write MUST be judged on the effective authority of each contact it
+  reaches: a second profile with only an executable, granted to a contact
+  that already holds the shell, or a change to any profile such a contact
+  holds, MUST be refused from an agent turn and written from the owner's turn
+  (`contact-authority-writers.test.ts`, "judges a write on the contact's
+  effective authority"; `permissions.test.ts`, "refuses a second profile with
+  an executable"). The held mark MUST travel
   through a relay and MUST NOT revoke a turn on renewal, also when the person
   gains the shell mid-turn, and a turn that becomes held mid-turn MUST be
   revoked (`relay-caller.test.ts`, `runtime-request-context-lifetime.test.ts`).

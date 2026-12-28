@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { getDb, getRaviDbPath } from "../router/router-db.js";
 import { dbGetTagDefinition } from "../tags/tag-db.js";
-import { assertBreakGlassStoreWrite, grantProfileBreakGlassReasons } from "./break-glass.js";
+import { assertBreakGlassStoreWrite, contactsWriteShellReasons, grantProfileBreakGlassReasons } from "./break-glass.js";
 
 /**
  * Provider-owned storage for chat-scoped contact permission grants.
@@ -98,10 +98,11 @@ export function dbEnsureContactChatGrant(key: ContactChatGrantKey & { createdBy?
   if (existing) return { grant: existing, created: false };
   // Sink guard (spec permissions/break-glass): a new grant whose profile carries
   // break-glass is refused for an agent turn, whatever wrote it.
-  assertBreakGlassStoreWrite(
-    `chat grant ${key.profileSlug} for contact:${key.contactId}`,
-    grantProfileBreakGlassReasons(key.profileSlug, dbGetTagDefinition),
-  );
+  assertBreakGlassStoreWrite(`chat grant ${key.profileSlug} for contact:${key.contactId}`, [
+    ...grantProfileBreakGlassReasons(key.profileSlug, dbGetTagDefinition),
+    // Round 6: the contact's effective authority (every profile it holds) before and after this grant.
+    ...contactsWriteShellReasons([{ contactId: key.contactId, addedProfiles: [key.profileSlug] }]),
+  ]);
   const now = Date.now();
   const id = `pcg_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
   getDb()

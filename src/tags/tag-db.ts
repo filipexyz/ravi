@@ -5,9 +5,11 @@ import {
 } from "../permissions/command-access-kind-migration.js";
 import {
   assertBreakGlassStoreWrite,
+  contactsWriteShellReasons,
   definitionWriteShellReasons,
   slugBreakGlassReasons,
 } from "../permissions/break-glass.js";
+import { isPermissionPolicyTag } from "../permissions/permission-tags.js";
 import { getDb, getRaviDbPath } from "../router/router-db.js";
 import { logger } from "../utils/logger.js";
 import {
@@ -456,7 +458,7 @@ export function dbCreateTagDefinition(input: CreateTagDefinitionInput): TagDefin
   // Sink guard (review of #1565): a permission profile that reaches the shell gives it to whoever holds the profile.
   assertBreakGlassStoreWrite(
     `permission profile ${slug}`,
-    definitionWriteShellReasons(null, { kind, source, metadata: input.metadata } as TagDefinition),
+    definitionWriteShellReasons(slug, null, { kind, source, metadata: input.metadata } as TagDefinition),
   );
   db.prepare(
     `
@@ -510,7 +512,7 @@ export function dbUpdateTagDefinition(input: UpdateTagDefinitionInput): TagDefin
   // confers reaches every contact that holds it, whichever command or code path wrote it.
   assertBreakGlassStoreWrite(
     `permission profile ${slug}`,
-    definitionWriteShellReasons(previous, { ...previous, kind, source, metadata } as TagDefinition),
+    definitionWriteShellReasons(slug, previous, { ...previous, kind, source, metadata } as TagDefinition),
   );
 
   getDb()
@@ -659,7 +661,15 @@ export function dbUpsertTagBinding(input: UpsertTagBindingInput): TagBinding {
     // that chat, with that chat's agent (review of #1565, round 4, N2): same decision.
     assertBreakGlassStoreWrite(
       `tag binding ${slug} on ${assetType}:${assetId}`,
-      assetType === "contact" ? slugBreakGlassReasons(slug, dbGetTagDefinition) : chatTagScopeGrantReasons(slug),
+      assetType === "contact"
+        ? [
+            ...slugBreakGlassReasons(slug, dbGetTagDefinition),
+            // Round 6: the contact's effective authority (every profile it holds) before and after this binding.
+            ...(isPermissionPolicyTag(slug)
+              ? contactsWriteShellReasons([{ contactId: assetId, addedProfiles: [slug] }])
+              : []),
+          ]
+        : chatTagScopeGrantReasons(slug),
     );
   }
   const source = input.source === undefined && previous ? previous.source : normalizeTagSource(input.source);

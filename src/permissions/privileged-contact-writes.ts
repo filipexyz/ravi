@@ -18,6 +18,7 @@ import {
   BREAK_GLASS_REQUEST_COMMAND,
   breakGlassCapabilities,
   contactAuthorityWriteRefused,
+  contactsUnionShellReasons,
   isPermissionProfileDefinition,
   tagDefinitionBreakGlassReasons,
 } from "./break-glass.js";
@@ -252,7 +253,18 @@ const OPERATOR_TEXT = "the operator of this installation, at a terminal on the h
 export function assertNoBreakGlassContactChange(action: string, contactIds: readonly string[]): void {
   const origins = contactIds.flatMap(contactBreakGlassOrigins);
   const reasons = [...new Set(origins.flatMap((origin) => origin.reasons))];
-  if (!contactAuthorityWriteRefused(reasons)) return;
+  if (!contactAuthorityWriteRefused(reasons)) {
+    // Round 6 of the review of #1565: a merge joins the contacts' authorities; the union may reach the shell even
+    // when neither does alone (one profile with the shell, another with `execute:executable:bun`).
+    const union = contactsUnionShellReasons(contactIds);
+    if (!contactAuthorityWriteRefused(union)) return;
+    throw new CliExpectedError(
+      `${action}: together these contacts reach ${union.join(", ")}, which gives the agent's executables; only the owner changes them.`,
+      "FULL_ACCESS_APPROVAL_REQUIRED",
+      3,
+      "Nothing was written. The owner runs it from their own turn or from the operator terminal; no other agent turn can.",
+    );
+  }
   const revokeCommands = [...new Set(origins.map((origin) => origin.revokeCommand))];
   const widening = origins.filter((origin) => origin.widensChatAccess).map((origin) => origin.scope);
   const owners = ownerContactRefs();

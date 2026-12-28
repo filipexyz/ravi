@@ -556,6 +556,54 @@ describe("PermissionsCommands provider-runtime surface", () => {
     expect(JSON.stringify(dbGetTagDefinition("permission-media")?.metadata)).toContain("bun");
   });
 
+  it("refuses a second profile with an executable for a contact that holds the shell, from an agent turn (round 6, B1)", () => {
+    const contact = createContact({ phone: "+15550000091", name: "Second Profile" });
+    const chat = groupChat("second-profile-shell");
+    dbCreateAgent({ id: "second-executor", cwd: "/tmp" });
+    // The owner gives the narrow shell from the operator terminal.
+    new PermissionsCommands().allow(
+      "media",
+      `contact:${contact.id}`,
+      undefined,
+      "use:tool:Bash,execute:executable:ravi",
+      undefined,
+      undefined,
+      true,
+      true,
+      chat.id,
+    );
+    const second = () =>
+      new PermissionsCommands().allow(
+        "runner",
+        `contact:${contact.id}`,
+        undefined,
+        "execute:executable:bun",
+        undefined,
+        undefined,
+        true,
+        true,
+        chat.id,
+      );
+    const error = captureContractError(() => runWithContext({ agentId: "second-executor" }, second));
+    expect(error.code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+    expect(dbListContactChatGrants({ contactId: contact.id }).map((grant) => grant.profileSlug)).toEqual([
+      "permission-media",
+    ]);
+    const owner = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: "second-executor",
+      capabilities: [{ permission: "admin", objectType: "system", objectId: "*", source: "test" }],
+      metadata: { actorPrincipal: "contact:owner-z", ownerAuthority: "contact:owner-z" },
+      ttlMs: 60_000,
+    });
+    runWithContext({ agentId: "second-executor", context: owner }, second);
+    expect(
+      dbListContactChatGrants({ contactId: contact.id })
+        .map((grant) => grant.profileSlug)
+        .sort(),
+    ).toEqual(["permission-media", "permission-runner"]);
+  });
+
   it("writes the shell grant from the operator terminal (the owner grants it)", () => {
     const contact = createContact({ phone: "+15550000093", name: "Owner Shell Grant" });
     const chat = groupChat("owner-shell-grant");
