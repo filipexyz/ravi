@@ -21,7 +21,7 @@ normative: true
 
 # Console Modules
 
-> **CI job names.** The jobs this spec names ("Database tests", the Checks job, "Open distribution (cut modules removed)", `full-suite`) are the CI of the private repository the Console came from. In this repository the Console runs in the single `console` job of `.github/workflows/ci.yml` (typecheck, lint, `modules:check`, `test:console`, `scripts/test-console-cwd.ts` and `scripts/test-console-db.ts`); the cloud-root and pruned-distribution runs are not part of it.
+> **CI job names.** The jobs this spec names ("Database tests", the Checks job, "Open distribution (cut modules removed)", `full-suite`) are the CI of the private repository the Console came from. In this repository (`.github/workflows/ci.yml`) the Console runs in two jobs. `console` ("Console app") is the open distribution: `modules:generate --distribution oss --check` on the committed tree, then `modules:prune`, typecheck, lint, `test:console`, `scripts/test-console-cwd.ts` and `scripts/test-console-db.ts` (the open suites). `console-cloud` ("Console app (cloud distribution)") composes the cloud root on the full tree and runs typecheck, lint, `test:console`, `scripts/test-console-cwd.ts` and `scripts/test-console-db.ts --distribution cloud` (every suite but `operators.db.test.ts`, which asserts the open composition). `standalone-e2e` builds the open image, packs the bundle and runs the installer on a clean runner when a change touches what it depends on.
 
 ## Intent
 
@@ -327,15 +327,14 @@ is without them:
   is not installed and the open build drops `project.moved`. Nothing serves that setup today; if something ever does, the
   project move has to refuse, or move those rows, when it finds them.
 - **What stays in the open tree, declared.** The prune deletes every file a pruned module's globs claim, of any type
-  (`listPrunableFiles`: everything under `src`, `scripts` and `workers`, so `scripts/runtime-appliance/*.py|*.sh` and
-  `scripts/runtime-hostd-smoke.py` go with the TypeScript). What stays is outside those roots and is not copied into the
-  open image (`Dockerfile.selfhost` copies `.next`, `scripts`, `src`, `drizzle` and four config files): six
-  `package.json` scripts without a target (`event-plane:controller`, `event-plane:controller:test`, `runtime-hostd`,
-  `channels:worker:dev`, `channels:worker:deploy`, `channels:worker:dry-run`); the whole of `deploy/`
-  (`managed-runtime-control/` and `event-plane-controller/`); `vercel.json`; the cloud
-  manifests under `modules/`; and the written contracts of the cloud modules in `.ravi/specs/console/`. The standalone
-  bundle (`deploy/standalone/bundle.sh`) keeps only the manifests with `"distribution": "oss"`. None of them is read by
-  the open build.
+  (`listPrunableFiles`: every file under `src`, `scripts` and `workers`, hidden files included, so
+  `scripts/runtime-appliance/*.py|*.sh` and `scripts/runtime-hostd-smoke.py` go with the TypeScript; it does not walk
+  hidden directories or `node_modules`). What stays is outside those roots and is not copied into the open image
+  (`Dockerfile.selfhost` copies `.next`, `scripts`, `src`, `drizzle` and four config files): the cloud parts of
+  `deploy/` (`managed-runtime-control/` and `event-plane-controller/`); `vercel.json`; the cloud manifests under
+  `modules/`; and the written contracts of the cloud modules in `.ravi/specs/console/`. The standalone bundle
+  (`deploy/standalone/bundle.sh`) keeps only the manifests with `"distribution": "oss"`. The open build reads the cloud
+  manifests only to compose the open root and to know which files to prune; it ships none of the rest.
 
 ## The open image
 

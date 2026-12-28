@@ -276,7 +276,7 @@ export function listSourceFiles(root: string): string[] {
 }
 
 /**
- * Every file under the source roots, of any type: what the prune can delete. A cloud module's glob can claim a shell
+ * Every file under the source roots, of any type and hidden files included: what the prune can delete. A cloud module's glob can claim a shell
  * script or a Python file (`scripts/runtime-appliance/**`), and the open image copies `scripts` and `src` whole, so
  * the prune has to see them, not only the TypeScript the contract checks read.
  */
@@ -284,10 +284,12 @@ export function listPrunableFiles(root: string): string[] {
   const files: string[] = [];
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+      if (entry.name === "node_modules") continue;
       const path = join(dir, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else files.push(relative(root, path));
+      // Hidden directories are not walked; a hidden file a glob claims (a `.keep`) is pruned with the rest.
+      if (entry.isDirectory()) {
+        if (!entry.name.startsWith(".")) walk(path);
+      } else files.push(relative(root, path));
     }
   };
   for (const dir of SOURCE_ROOTS) if (existsSync(join(root, dir))) walk(join(root, dir));

@@ -49,8 +49,9 @@ and removal. See [Limits](#limits).
    docker save ravi-console:release | gzip > console.tar.gz
    ```
 
-2. Pack what the installer needs from this repository (from the commit `HEAD`, so commit first; also from `apps/console`)
-   and copy it, with the image archive, to the machine:
+2. Pack what the installer needs from this repository (from the commit `HEAD`, so commit first; also from `apps/console`;
+   the build machine needs `python3`, which keeps only the open modules' manifests) and copy it, with the image archive,
+   to the machine:
 
    ```
    deploy/standalone/bundle.sh                       # writes ravi-standalone-<commit>.tar.gz

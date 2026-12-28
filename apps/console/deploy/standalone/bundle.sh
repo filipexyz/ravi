@@ -35,6 +35,10 @@ rm -rf "$WORK/deploy/standalone/e2e"
 # The standalone install is the open distribution: only the manifests of open modules go in, so the archive holds the
 # same module set as the open image and no cloud module's description, jobs or crons. A manifest that does not read as
 # JSON, or has no "distribution", stops the bundle instead of being kept or dropped by guess.
+command -v python3 >/dev/null 2>&1 || {
+  echo "bundle.sh: python3 is required on the build machine to keep only the open modules' manifests" >&2
+  exit 1
+}
 for manifest in "$WORK"/modules/*/module.json; do
   distribution="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["distribution"])' "$manifest")" || {
     echo "bundle.sh: cannot read the distribution of $manifest" >&2

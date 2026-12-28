@@ -23,7 +23,7 @@ The open modules, each declared in `modules/<id>/module.json` with `"distributio
 
 ## Install (standalone)
 
-One installer sets up the Console, a local identity provider (Keycloak), Postgres, a scheduler, Caddy and the Ravi daemon on one Linux machine, reached by IP, with no DNS. The full procedure, requirements (Linux amd64 with systemd, 2 vCPU, 8 GiB of RAM, 20 GiB of disk, outbound internet during the install) and limits are in [`deploy/standalone/README.md`](deploy/standalone/README.md). The steps, from a checkout of this tree with the changes committed:
+One installer sets up the Console, a local identity provider (Keycloak), Postgres, a scheduler, Caddy and the Ravi daemon on one Linux machine, reached by IP, with no DNS. The full procedure, requirements (Linux amd64 with systemd, 2 vCPU, 8 GiB of RAM, 20 GiB of disk, outbound internet during the install) and limits are in [`deploy/standalone/README.md`](deploy/standalone/README.md). The steps, from a checkout of this tree with the changes committed (the build machine needs Docker, Git and `python3`):
 
 ```
 docker build -f Dockerfile.selfhost -t ravi-console:release .
