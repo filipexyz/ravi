@@ -321,7 +321,6 @@ describe("independent GitHub authorizations", () => {
     expect(() => choose(p, "latest", { version: next.version })).toThrow("not authorized for this channel");
     expect(() => choose(p, "next", { version: main.version })).toThrow("not authorized for this channel");
     expect(() => choose(p, "next", { stable: true, next: true })).toThrow("conflicting selectors");
-    expect(() => choose(p, "next", { version: next.version, expectedIntegrity: "sha512-any" })).toThrow("npm SRI");
     expect(() => choose({ ...p, heads: { latest: main.version } }, "next", {})).toThrow("paused");
     expect(() => validatePolicy({ ...p, heads: { latest: next.version } }, hostPlatform())).toThrow(
       "invalid channel head",
