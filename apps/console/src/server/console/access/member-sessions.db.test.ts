@@ -7,6 +7,7 @@ import type { ConsoleAuthState } from "@/lib/auth/session";
 import type { OidcVerifiedIdentity } from "@/lib/auth/oidc-client";
 import { getOidcConfig, oidcProvider } from "@/lib/auth/oidc-config";
 import { createOidcBrowserSession, readOidcBrowserSession } from "@/lib/auth/oidc-store";
+import { hashBrowserSessionToken } from "@/lib/auth/oidc-transaction";
 import { authenticateCliRequest, refreshCliAuth } from "@/server/cli/auth";
 import { DEFAULT_CLI_SCOPES } from "@/server/cli/config";
 import { CliApiError } from "@/server/cli/errors";
@@ -175,13 +176,6 @@ describeDb("removing a member revokes their browser and CLI sessions (db)", () =
     expect(await cliAccessRefusal(cli.accessToken)).toBeNull();
 
     await remove(member);
-    const [browserRow] = await db.select({ revokedAt: schema.consoleBrowserSessions.revokedAt }).from(schema.consoleBrowserSessions)
-      .where(eq(schema.consoleBrowserSessions.userId, member.id));
-    expect(browserRow?.revokedAt).toBeInstanceOf(Date);
-    const [cliRow] = await db.select({ status: schema.cliSessions.status, revokedAt: schema.cliSessions.revokedAt })
-      .from(schema.cliSessions).where(eq(schema.cliSessions.id, cli.sessionId));
-    expect(cliRow?.status).toBe("revoked");
-    expect(cliRow?.revokedAt).toBeInstanceOf(Date);
 
     await upsertConsoleOrganizationMember({
       body: { email: member.email, role: "developer" }, requestId: "req-member-readd", workspace: await ownerWorkspace(),
@@ -191,6 +185,14 @@ describeDb("removing a member revokes their browser and CLI sessions (db)", () =
     expect(await readOidcBrowserSession(browser, config())).toBeNull();
     expect(await cliAccessRefusal(cli.accessToken)).toBe("AUTH_EXPIRED");
     expect(await cliRefreshRefusal(cli.refreshToken)).toBe("AUTH_EXPIRED");
+    // The removal itself marked them revoked.
+    const [browserRow] = await db.select({ revokedAt: schema.consoleBrowserSessions.revokedAt }).from(schema.consoleBrowserSessions)
+      .where(and(eq(schema.consoleBrowserSessions.userId, member.id), eq(schema.consoleBrowserSessions.tokenHash, hashBrowserSessionToken(browser)!)));
+    expect(browserRow?.revokedAt).toBeInstanceOf(Date);
+    const [cliRow] = await db.select({ status: schema.cliSessions.status, revokedAt: schema.cliSessions.revokedAt })
+      .from(schema.cliSessions).where(eq(schema.cliSessions.id, cli.sessionId));
+    expect(cliRow?.status).toBe("revoked");
+    expect(cliRow?.revokedAt).toBeInstanceOf(Date);
     // Back in, they sign in again and get a new session.
     expect((await readOidcBrowserSession(await browserSession(member), config()))?.userId).toBe(member.id);
 
@@ -200,6 +202,11 @@ describeDb("removing a member revokes their browser and CLI sessions (db)", () =
   });
 
   test("adding a removed member back with an invite restores none of the sessions revoked by the removal", async () => {
+    if (await membershipStatus(member.id) !== "active") {
+      await upsertConsoleOrganizationMember({
+        body: { email: member.email, role: "developer" }, requestId: "req-member-ready", workspace: await ownerWorkspace(),
+      });
+    }
     const browser = await browserSession(member);
     const cli = await cliSession(member);
     await remove(member);
