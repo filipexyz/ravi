@@ -24,6 +24,13 @@
  *
  * `--write-expected` rewrites the list from a run that is green in every other respect.
  *
+ * Distributions: the suites of the cloud modules (the manifests in apps/console/modules with `"distribution": "cloud"`)
+ * need the cloud composition. `--distribution oss` (the default) runs every suite no cloud module owns, against the list
+ * in scripts/console-db-suites.json, as the open distribution has them after `modules:prune`; `--distribution cloud`
+ * runs every suite, the open ones included, against scripts/console-cloud-db-suites.json, and refuses to start unless
+ * the generated composition is the cloud one (`bun scripts/modules/generate.ts --distribution cloud` in apps/console).
+ * A suite belongs to a cloud module when its path matches one of that module's `sources` globs.
+ *
  * Stopping: on SIGTERM, SIGINT or SIGHUP the script stops the `bun test` it started (and only that process), waits for
  * it, drops every database it can prove it created (including one whose CREATE was in flight), and exits with 143. It
  * never looks for other processes or databases by name pattern.
@@ -38,10 +45,18 @@ import { junitProblems, parseJunit } from "./console-junit.js";
 
 const repo = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), ".."));
 const app = join(repo, "apps/console");
-const EXPECTED_FILE = join(repo, "scripts/console-db-suites.json");
+const distributionFlag = process.argv.indexOf("--distribution");
+const distribution = distributionFlag >= 0 ? process.argv[distributionFlag + 1] : "oss";
+if (distribution !== "oss" && distribution !== "cloud") {
+  console.error("test-console-db: --distribution must be oss or cloud");
+  process.exit(1);
+}
+const EXPECTED_FILE = join(repo, distribution === "cloud" ? "scripts/console-cloud-db-suites.json" : "scripts/console-db-suites.json");
 const PROBE = join(repo, "scripts/console-db-probe.ts");
 const OPERATOR_SUITE = "apps/console/src/server/console/operators.db.test.ts";
 const OPERATOR_MIN_PASSED = 5;
+// Suites that assert the open composition itself (no platform module installed); the cloud run installs it.
+const OSS_ONLY_SUITES = new Set([OPERATOR_SUITE]);
 const SUITE_PATTERN = /\.db\.test\.[cm]?[jt]sx?$/;
 const NOT_SOURCE = new Set(["node_modules", ".next", ".git", ".turbo", ".vercel", ".wrangler"]);
 // Every variable the Console reads a database URL from (src/server/db/url.ts); the run clears them all but DATABASE_URL.
@@ -77,19 +92,70 @@ function walk(dir: string, out: string[]): void {
     else if (SUITE_PATTERN.test(name)) out.push(relative(repo, path).split("\\").join("/"));
   }
 }
-const suites: string[] = [];
-walk(app, suites);
-suites.sort();
+/** Turns a manifest `sources` glob (`**` any path, `*` within one segment) into a regular expression. */
+function globToRegExp(glob: string): RegExp {
+  let source = "";
+  for (let index = 0; index < glob.length; index += 1) {
+    const char = glob[index]!;
+    if (char === "*" && glob[index + 1] === "*") {
+      source += ".*";
+      index += 1;
+    } else if (char === "*") source += "[^/]*";
+    else source += char.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${source}$`);
+}
 
-const expected = JSON.parse(readFileSync(EXPECTED_FILE, "utf8")) as Record<string, SuiteExpectation>;
+/** The `sources` globs of every module whose manifest says `"distribution": "cloud"`, relative to apps/console. */
+function cloudSourcePatterns(): RegExp[] {
+  const modulesDir = join(app, "modules");
+  const patterns: RegExp[] = [];
+  for (const name of readdirSync(modulesDir)) {
+    const manifestPath = join(modulesDir, name, "module.json");
+    if (!existsSync(manifestPath)) continue;
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { distribution?: string; sources?: unknown };
+    if (manifest.distribution !== "cloud") continue;
+    if (!Array.isArray(manifest.sources)) fail(`${relative(repo, manifestPath)} is a cloud module without a sources list`);
+    for (const glob of manifest.sources) {
+      if (typeof glob !== "string") fail(`${relative(repo, manifestPath)} has a source that is not a string`);
+      patterns.push(globToRegExp(glob));
+    }
+  }
+  return patterns;
+}
+
+const cloudPatterns = cloudSourcePatterns();
+const isCloudSuite = (suite: string) => {
+  const inApp = suite.slice("apps/console/".length);
+  return cloudPatterns.some((pattern) => pattern.test(inApp));
+};
+const found: string[] = [];
+walk(app, found);
+// The cloud composition is a superset: under it every suite runs, the open ones included (they are written for both
+// roots). The open distribution runs only the suites no cloud module owns, the way the pruned tree has them.
+const suites = (
+  distribution === "cloud"
+    ? found.filter((suite) => !OSS_ONLY_SUITES.has(suite))
+    : found.filter((suite) => !isCloudSuite(suite))
+).sort();
+
+if (distribution === "cloud") {
+  const check = Bun.spawnSync(["bun", "scripts/modules/generate.ts", "--distribution", "cloud", "--check"], { cwd: app, stdout: "pipe", stderr: "pipe" });
+  if (check.exitCode !== 0) {
+    fail("the generated composition is not the cloud one; run `bun scripts/modules/generate.ts --distribution cloud` in apps/console first");
+  }
+}
+
+const listName = relative(repo, EXPECTED_FILE);
+const expected = (writeExpected && !existsSync(EXPECTED_FILE) ? {} : JSON.parse(readFileSync(EXPECTED_FILE, "utf8"))) as Record<string, SuiteExpectation>;
 if (!writeExpected) {
   const listProblems = [
-    ...suites.filter((suite) => !(suite in expected)).map((suite) => `${suite} is a database suite missing from scripts/console-db-suites.json`),
-    ...Object.keys(expected).filter((suite) => !suites.includes(suite)).map((suite) => `${suite} is listed in scripts/console-db-suites.json but was not found`),
+    ...suites.filter((suite) => !(suite in expected)).map((suite) => `${suite} is a database suite missing from ${listName}`),
+    ...Object.keys(expected).filter((suite) => !suites.includes(suite)).map((suite) => `${suite} is listed in ${listName} but was not found`),
   ];
   if (listProblems.length > 0) fail(listProblems.join("; "));
 }
-if (!suites.includes(OPERATOR_SUITE)) fail(`${OPERATOR_SUITE} is missing`);
+if (distribution === "oss" && !suites.includes(OPERATOR_SUITE)) fail(`${OPERATOR_SUITE} is missing`);
 
 const gates = new Set<string>();
 for (const suite of suites) {
@@ -264,13 +330,13 @@ try {
       written[suite] = { cases: passed, casesWithoutQueries: [...withoutQueries].sort() };
     } else {
       const want = expected[suite]!;
-      if (passed !== want.cases) problems.push(`${suite}: ${passed} passed, scripts/console-db-suites.json expects ${want.cases}`);
+      if (passed !== want.cases) problems.push(`${suite}: ${passed} passed, ${listName} expects ${want.cases}`);
       if (counts && counts.length === cases.length && !sameList(withoutQueries, want.casesWithoutQueries)) {
         for (const name of withoutQueries.filter((entry) => !want.casesWithoutQueries.includes(entry))) {
           problems.push(`${suite}: "${name}" passed without sending a query to the database`);
         }
         for (const name of want.casesWithoutQueries.filter((entry) => !withoutQueries.includes(entry))) {
-          problems.push(`${suite}: "${name}" is listed as sending no query but now sends some (update scripts/console-db-suites.json)`);
+          problems.push(`${suite}: "${name}" is listed as sending no query but now sends some (update ${listName})`);
         }
       }
     }

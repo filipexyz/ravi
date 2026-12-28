@@ -434,6 +434,18 @@ jobs:
         working-directory: apps/console
         run: bun install --frozen-lockfile
 
+      # The open distribution: compose the oss root (the committed one) and delete the files of the six cloud modules
+      # (`modules:prune`: billing, channels, cloud-agents, managed-runtime, metrics, platform). Everything below then runs
+      # on the tree the open distribution ships, so open code that still imports cloud code fails to compile. The cloud
+      # modules themselves are typechecked and tested with the cloud root in `console-cloud`.
+      - name: Compose the open distribution
+        id: open
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        working-directory: apps/console
+        run: |
+          bun scripts/modules/generate.ts --distribution oss
+          bun scripts/modules/prune.ts
+
       - name: Typecheck the Console
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         working-directory: apps/console
@@ -471,6 +483,77 @@ jobs:
           DATABASE_URL: postgres://ravi_console@localhost:55432/ravi_console
         run: bun --no-env-file scripts/test-console-db.ts
 
+  # The six cloud modules (manifests with "distribution": "cloud") under the cloud composition root, on the full tree:
+  # typecheck, lint, every Console test and every database suite (open and cloud) against
+  # scripts/console-cloud-db-suites.json. The open distribution keeps running in `console`, pruned.
+  console-cloud:
+    name: Console app (cloud distribution)
+    needs: changes
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: ravi_console
+          POSTGRES_USER: ravi_console
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U ravi_console -d ravi_console"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Isolate Ravi state
+        run: echo "RAVI_STATE_DIR=$RUNNER_TEMP/ravi-ci-state" >> "$GITHUB_ENV"
+
+      - name: Install the Console dependencies
+        id: install
+        working-directory: apps/console
+        run: bun install --frozen-lockfile
+
+      - name: Compose the cloud distribution
+        id: cloud
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        working-directory: apps/console
+        run: bun scripts/modules/generate.ts --distribution cloud
+
+      - name: Typecheck the Console (cloud)
+        if: ${{ !cancelled() && steps.cloud.conclusion == 'success' }}
+        working-directory: apps/console
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: bun x tsc --noEmit
+
+      - name: Lint the Console (cloud)
+        if: ${{ !cancelled() && steps.cloud.conclusion == 'success' }}
+        working-directory: apps/console
+        run: bun x eslint .
+
+      - name: Console tests (cloud, no database)
+        if: ${{ !cancelled() && steps.cloud.conclusion == 'success' }}
+        run: bun run test:console
+
+      - name: Console tests that read from the app root (cloud)
+        if: ${{ !cancelled() && steps.cloud.conclusion == 'success' }}
+        run: bun --no-env-file scripts/test-console-cwd.ts
+
+      - name: Console database tests (cloud)
+        if: ${{ !cancelled() && steps.cloud.conclusion == 'success' }}
+        env:
+          DATABASE_URL: postgres://ravi_console@localhost:55432/ravi_console
+        run: bun --no-env-file scripts/test-console-db.ts --distribution cloud
+
   # The standalone install with Pages, end to end on a clean runner (.github/workflows/standalone-e2e.yml): only when a
   # change touches what it depends on (`standalone` above), and then the Quality Gate requires it.
   standalone-e2e:
@@ -484,7 +567,7 @@ jobs:
     # Always run: a skipped gate counts as passing for a required check, so the
     # gate must run and fail by itself when any dependency did not succeed.
     if: always()
-    needs: [changes, fast-checks, tests, swift, whatsapp-native-loop, console, docs-tests, standalone-e2e]
+    needs: [changes, fast-checks, tests, swift, whatsapp-native-loop, console, console-cloud, docs-tests, standalone-e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
@@ -494,15 +577,15 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         # `changes` and `fast-checks` always succeed. Then exactly one side: a documentation-only pull request
         # (`docs-only == "true"`, decided from the list of changed files) needs `docs-tests` and skips `tests`,
-        # `swift`, `whatsapp-native-loop` and `console`; every other run (and any doubt: `docs-only` empty or not
-        # "true") needs all four of those to succeed and skips `docs-tests`. A skipped job on the wrong side fails the gate.
+        # `swift`, `whatsapp-native-loop`, `console` and `console-cloud`; every other run (and any doubt: `docs-only`
+        # empty or not "true") needs all five of those to succeed and skips `docs-tests`. A skipped job on the wrong side fails the gate.
         # Apart from that, `standalone-e2e` must succeed when `standalone == "true"` and be skipped otherwise.
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "$NEEDS" | jq -e '
             (.changes.outputs["docs-only"] // "") as $docs
             | (.changes.outputs.standalone // "") as $standalone
-            | length == 8
+            | length == 9
             and .changes.result == "success"
             and .["fast-checks"].result == "success"
             and (if $docs == "true"
@@ -510,10 +593,12 @@ jobs:
                       and .tests.result == "skipped" and .swift.result == "skipped"
                       and .["whatsapp-native-loop"].result == "skipped"
                       and .console.result == "skipped"
+                      and .["console-cloud"].result == "skipped"
                  else .["docs-tests"].result == "skipped"
                       and .tests.result == "success" and .swift.result == "success"
                       and .["whatsapp-native-loop"].result == "success"
                       and .console.result == "success"
+                      and .["console-cloud"].result == "success"
                  end)
             and (if $standalone == "true"
                  then .["standalone-e2e"].result == "success"
