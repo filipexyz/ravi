@@ -11,6 +11,7 @@ import {
   PI_DYNAMIC_TOOL_UI_TITLE,
   formatPiDynamicToolUiResponse,
   piDynamicToolFailureReason,
+  piDynamicToolLogEntry,
   parsePiDynamicToolUiRequest,
   PI_RAVI_PERMISSION_EXTENSION_SOURCE,
   authorizePiToolCall,
@@ -951,22 +952,51 @@ describe("pi dynamic tool bridge", () => {
       ).toBeUndefined();
     });
 
-    it("shows the code and message of a canonical failure envelope, not the raw JSON", () => {
+    it("renders a canonical failure envelope with its code and message, not the raw JSON", () => {
       const envelope = JSON.stringify({
         success: false,
         op: "sessions inform",
         error: { code: "PERMISSION_DENIED", message: "Missing capability execute:group:sessions", retryable: false },
       });
-      expect(
-        piDynamicToolFailureReason({ success: false, contentItems: [{ type: "inputText", text: envelope }] }),
-      ).toBe("PERMISSION_DENIED: Missing capability execute:group:sessions");
+      const reason = piDynamicToolFailureReason({
+        success: false,
+        contentItems: [{ type: "inputText", text: envelope }],
+      });
+      expect(reason).toContain("ERRO PERMISSION_DENIED: Missing capability execute:group:sessions");
+      expect(reason).not.toContain("{");
       const decoded = decode(
         formatPiDynamicToolUiResponse(request, {
           success: false,
           contentItems: [{ type: "inputText", text: envelope }],
         }),
       );
-      expect(decoded.reason).toBe("PERMISSION_DENIED: Missing capability execute:group:sessions");
+      expect(decoded.reason).toBe(reason);
+    });
+
+    it("keeps 'may have run' and 'temporary failure' in what the model reads, so it does not repeat an effect", () => {
+      const reasonOf = (error: Record<string, unknown>) =>
+        piDynamicToolFailureReason({
+          success: false,
+          contentItems: [
+            {
+              type: "inputText",
+              text: JSON.stringify({ success: false, op: "sessions inform", error: { retryable: false, ...error } }),
+            },
+          ],
+        }) ?? "";
+      const mayHaveRun = reasonOf({
+        code: "GATEWAY_TIMEOUT",
+        message: "The gateway did not answer within 30 s",
+        mayHaveRun: true,
+        transient: true,
+      });
+      expect(mayHaveRun).toContain("pode ter rodado");
+      expect(mayHaveRun).toContain("falha temporária do Ravi");
+      const notRun = reasonOf({ code: "USAGE_ERROR", message: "bad argument", mayHaveRun: false, retryable: true });
+      expect(notRun).toContain("o pedido que falhou não rodou; pode repetir");
+      expect(notRun).not.toContain("pode ter rodado");
+      const unknown = reasonOf({ code: "GATEWAY_REQUIRED", message: "no gateway", transient: true });
+      expect(unknown).toContain("não se sabe se rodou");
     });
 
     it("keeps readable text for JSON that is not a failure envelope", () => {
@@ -977,6 +1007,39 @@ describe("pi dynamic tool bridge", () => {
       expect(
         piDynamicToolFailureReason({ success: false, contentItems: [{ type: "inputText", text: "{ not json" }] }),
       ).toBe("{ not json");
+    });
+
+    it("passes an explicit reason as it is and cuts plain text by code point", () => {
+      const long = `${"a".repeat(700)} end`;
+      expect(piDynamicToolFailureReason({ success: false, reason: long, contentItems: [] })).toBe(long);
+      const emoji = "😀".repeat(601);
+      const cut = piDynamicToolFailureReason({ success: false, contentItems: [{ type: "inputText", text: emoji }] });
+      expect(Array.from(cut ?? "").length).toBe(600);
+      expect(cut).toBe("😀".repeat(600));
+    });
+
+    it("builds the daemon log line: info on success, warn with a one-line reason on failure", () => {
+      expect(piDynamicToolLogEntry("tasks_show", { success: true, contentItems: [] })).toEqual({
+        level: "info",
+        message: "Answered Pi dynamic tool request",
+        data: { toolName: "tasks_show", success: true },
+      });
+      const envelope = JSON.stringify({
+        success: false,
+        op: "sessions inform",
+        error: { code: "GATEWAY_TIMEOUT", message: "no answer", retryable: false, mayHaveRun: true },
+      });
+      const failed = piDynamicToolLogEntry("sessions_inform", {
+        success: false,
+        contentItems: [{ type: "inputText", text: envelope }],
+      });
+      expect(failed.level).toBe("warn");
+      expect(failed.message).toBe("Pi dynamic tool request failed");
+      expect(failed.data.reason).toContain("ERRO GATEWAY_TIMEOUT: no answer | pode ter rodado");
+      expect(String(failed.data.reason)).not.toContain("\n");
+      expect(piDynamicToolLogEntry("x", { success: false, contentItems: [] }).data.reason).toBe(
+        "no reason or text in the failed result",
+      );
     });
 
     it("bounds a long failure text", () => {
