@@ -236,9 +236,11 @@ Not guaranteed:
 - A restore onto another host. It needs the same root, address and image ids, which only a host that was itself restored
   or cloned has; installing anew with the same arguments gives new secrets, and is not proven.
 - An image whose local id changed without its content changing (rebuilt locally) is refused, as if it were another image.
-- The epoch floor is the highest epoch the installation served just before the restore, when its database answers, and
-  never below the current Unix time in minutes. A host clock set back after a restore, together with a database that does
-  not answer, can give an epoch no higher than the one a daemon holds; that daemon then keeps refusing the document.
+- The epoch floor is the highest of: the epoch the installation served just before the restore (when its database
+  answers), the current Unix time in minutes, and the host mark `/var/lib/ravi-standalone/authority-epoch-high` that every
+  restore writes before a Console may serve its epoch. If that mark is deleted, a host clock set back, together with a
+  database that does not answer, can give an epoch no higher than the one a daemon holds; that daemon then keeps refusing
+  the document.
 - The archive is trusted as root's own file: `backup.json` is checked only against the files, and an archive crafted to
   match itself is not detected unless `<archive>.sha256` is kept elsewhere.
 - Disk space: the restore extracts a full copy next to the root before it swaps.
