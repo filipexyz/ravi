@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type { SettingsData } from "@/features/console/types";
@@ -196,6 +196,8 @@ export async function removeConsoleOrganizationMember({
     });
     // Their Pages sessions go with the membership, so a live socket on one is closed too (`pages/live-revoke.ts`).
     const pagesSessions = await revokePagesSessionsForUser(tx, { organizationId: workspace.organization.id, userId: user.id });
+    // So do the Console and CLI sessions opened while they were a member: adding them back later never restores one.
+    const signInSessions = await revokeMemberSignInSessions(tx, { organizationId: workspace.organization.id, userId: user.id });
     removedUserId = user.id;
 
     await tx.insert(schema.auditEvents).values({
@@ -211,6 +213,7 @@ export async function removeConsoleOrganizationMember({
       metadataJson: {
         connectors,
         pagesSessions,
+        signInSessions,
         source: SOURCE,
         userId: user.id,
       },
@@ -312,6 +315,37 @@ async function findOrCreateUser(
   const user = await findUser(tx, input.email);
   if (!user) throw new Error("Failed to create or find Console user.");
   return { created: false, user };
+}
+
+/** Revokes the person's Console browser sessions and CLI sessions in this organization; returns how many. */
+async function revokeMemberSignInSessions(
+  tx: Transaction,
+  input: { organizationId: string; userId: string; now?: Date },
+): Promise<{ browser: number; cli: number }> {
+  const now = input.now ?? new Date();
+  const browser = await tx
+    .update(schema.consoleBrowserSessions)
+    .set({ revokedAt: now })
+    .where(
+      and(
+        eq(schema.consoleBrowserSessions.organizationId, input.organizationId),
+        eq(schema.consoleBrowserSessions.userId, input.userId),
+        isNull(schema.consoleBrowserSessions.revokedAt),
+      ),
+    )
+    .returning({ id: schema.consoleBrowserSessions.id });
+  const cli = await tx
+    .update(schema.cliSessions)
+    .set({ status: "revoked", revokedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(schema.cliSessions.organizationId, input.organizationId),
+        eq(schema.cliSessions.userId, input.userId),
+        eq(schema.cliSessions.status, "active"),
+      ),
+    )
+    .returning({ id: schema.cliSessions.id });
+  return { browser: browser.length, cli: cli.length };
 }
 
 async function findUser(tx: Transaction, userRef: string): Promise<UserRecord | null> {
