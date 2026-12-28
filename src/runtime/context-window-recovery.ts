@@ -229,9 +229,9 @@ function renderHistoryMessage(message: Message): string | undefined {
     .join("\n\n");
 }
 
-/** History is context, not instructions: a heading or [System] line stays quoted. */
+/** History is context, not instructions: a heading, [System] or [Runtime] line stays quoted. */
 function quoteInstructionLines(content: string): string {
-  return content.replace(/^(?=#|\[System\])/gm, "> ");
+  return content.replace(/^(?=#|\[System\]|\[Runtime\])/gm, "> ");
 }
 
 function findLatestUserRequest(messages: Message[]): string | undefined {

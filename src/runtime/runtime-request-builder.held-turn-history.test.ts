@@ -62,6 +62,20 @@ function capabilities(resumesHeldTurns: boolean | undefined): RuntimeCapabilitie
   };
 }
 
+/** The chat of the direct `buildHeldTurnHistoryRecovery` tests: held-turn history is read per chat. */
+const DIRECT_CHAT = "120363400000000210@g.us";
+
+/** Saves a row the way the host does: with the chat it came from, and for the agent, its utterance class. */
+function say(
+  sessionName: string,
+  role: "user" | "assistant",
+  content: string,
+  chatId: string,
+  utteranceClass?: "final" | "commentary",
+): void {
+  saveMessage(sessionName, role, content, null, { chatId, ...(utteranceClass ? { utteranceClass } : {}) });
+}
+
 let stateDir: string | null = null;
 
 beforeEach(async () => {
@@ -217,8 +231,8 @@ describe("a held contact turn on a provider that does not resume held turns", ()
     const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history`;
     const sessionName = `held-history-${chat.id}`;
     getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
-    saveMessage(sessionName, "user", "preciso do relatório de vendas");
-    saveMessage(sessionName, "assistant", "Claro. De qual período?");
+    say(sessionName, "user", "preciso do relatório de vendas", chat.platformChatId);
+    say(sessionName, "assistant", "Claro. De qual período?", chat.platformChatId);
 
     const { text: first, resume } = await launchTurn({
       sessionKey,
@@ -244,8 +258,8 @@ describe("a held contact turn on a provider that does not resume held turns", ()
     const otherName = `held-history-b-${chat.id}`;
     getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
     getOrCreateSession(otherKey, AGENT_ID, stateDir!, { name: otherName });
-    saveMessage(sessionName, "user", "minha pergunta");
-    saveMessage(otherName, "user", "segredo de outra conversa");
+    say(sessionName, "user", "minha pergunta", chat.platformChatId);
+    say(otherName, "user", "segredo de outra conversa", chat.platformChatId);
     void other;
 
     const { text: first, resume } = await launchTurn({
@@ -260,13 +274,60 @@ describe("a held contact turn on a provider that does not resume held turns", ()
     expect(first).not.toContain("segredo de outra conversa");
   });
 
+  it("sends the agent's final replies only, never its commentary", async () => {
+    const chat = groupChat("120363400000000211@g.us");
+    const stranger = createContact({ phone: "5511900000211", name: "Stranger" });
+    const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-final`;
+    const sessionName = `held-history-final-${chat.id}`;
+    getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
+    say(sessionName, "user", "preciso do relatório de vendas", chat.platformChatId);
+    say(sessionName, "assistant", "consultando a planilha interna de margens", chat.platformChatId, "commentary");
+    say(sessionName, "assistant", "Claro. De qual período?", chat.platformChatId, "final");
+
+    const { text } = await launchTurn({
+      sessionKey,
+      sessionName,
+      first: contactPrompt(stranger.id, chat, "do mês passado"),
+      resumesHeldTurns: false,
+    });
+
+    expect(text).toContain("preciso do relatório de vendas");
+    expect(text).toContain("De qual período?");
+    expect(text).not.toContain("consultando a planilha interna de margens");
+  });
+
+  it("sends only what was said in the turn's own chat, never in another chat of the session", async () => {
+    const chat = groupChat("120363400000000212@g.us");
+    const otherChat = groupChat("120363400000000213@g.us");
+    const stranger = createContact({ phone: "5511900000212", name: "Stranger" });
+    const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-chat`;
+    const sessionName = `held-history-chat-${chat.id}`;
+    getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
+    say(sessionName, "user", "preciso do relatório de vendas", chat.platformChatId);
+    say(sessionName, "user", "assunto de outro grupo anexado", otherChat.platformChatId);
+    say(sessionName, "assistant", "resposta dada no outro grupo", otherChat.platformChatId);
+    say(sessionName, "assistant", "Claro. De qual período?", chat.platformChatId);
+
+    const { text } = await launchTurn({
+      sessionKey,
+      sessionName,
+      first: contactPrompt(stranger.id, chat, "do mês passado"),
+      resumesHeldTurns: false,
+    });
+
+    expect(text).toContain("preciso do relatório de vendas");
+    expect(text).toContain("De qual período?");
+    expect(text).not.toContain("assunto de outro grupo anexado");
+    expect(text).not.toContain("resposta dada no outro grupo");
+  });
+
   it("sends no history when the provider resumes held turns (control)", async () => {
     const chat = groupChat("120363400000000204@g.us");
     const stranger = createContact({ phone: "5511900000204", name: "Stranger" });
     const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-control`;
     const sessionName = `held-history-control-${chat.id}`;
     getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
-    saveMessage(sessionName, "user", "pergunta antiga");
+    say(sessionName, "user", "pergunta antiga", chat.platformChatId);
 
     const { text: first, resume } = await launchTurn({
       sessionKey,
@@ -286,8 +347,8 @@ describe("turns of one live session on a provider that does not resume held turn
     const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-own`;
     const sessionName = `held-history-own-${chat.id}`;
     getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
-    saveMessage(sessionName, "user", "pergunta antiga do dono");
-    saveMessage(sessionName, "assistant", "resposta antiga do agente");
+    say(sessionName, "user", "pergunta antiga do dono", chat.platformChatId);
+    say(sessionName, "assistant", "resposta antiga do agente", chat.platformChatId);
 
     const { text, resume } = await launchTurn({
       sessionKey,
@@ -308,7 +369,7 @@ describe("turns of one live session on a provider that does not resume held turn
     const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-later`;
     const sessionName = `held-history-later-${chat.id}`;
     getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
-    saveMessage(sessionName, "user", "preciso do relatório de vendas");
+    say(sessionName, "user", "preciso do relatório de vendas", chat.platformChatId);
 
     const { text, laterText } = await launchTurn({
       sessionKey,
@@ -318,8 +379,8 @@ describe("turns of one live session on a provider that does not resume held turn
       later: {
         prompt: contactPrompt(stranger.id, chat, "novembro de 2026"),
         before: () => {
-          saveMessage(sessionName, "assistant", "Qual mês você quer no relatório?");
-          saveMessage(sessionName, "user", "novembro de 2026");
+          say(sessionName, "assistant", "Qual mês você quer no relatório?", chat.platformChatId);
+          say(sessionName, "user", "novembro de 2026", chat.platformChatId);
         },
       },
     });
@@ -336,7 +397,7 @@ describe("turns of one live session on a provider that does not resume held turn
     const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-later-own`;
     const sessionName = `held-history-later-own-${chat.id}`;
     getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
-    saveMessage(sessionName, "user", "preciso do relatório de vendas");
+    say(sessionName, "user", "preciso do relatório de vendas", chat.platformChatId);
 
     const { text, laterText } = await launchTurn({
       sessionKey,
@@ -345,7 +406,7 @@ describe("turns of one live session on a provider that does not resume held turn
       resumesHeldTurns: false,
       later: {
         prompt: agentPrompt("rodar o relatório"),
-        before: () => saveMessage(sessionName, "assistant", "Qual mês você quer no relatório?"),
+        before: () => say(sessionName, "assistant", "Qual mês você quer no relatório?", chat.platformChatId),
       },
     });
 
@@ -361,7 +422,7 @@ describe("turns of one live session on a provider that does not resume held turn
     const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-later-control`;
     const sessionName = `held-history-later-control-${chat.id}`;
     getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
-    saveMessage(sessionName, "user", "preciso do relatório de vendas");
+    say(sessionName, "user", "preciso do relatório de vendas", chat.platformChatId);
 
     const { laterText } = await launchTurn({
       sessionKey,
@@ -382,15 +443,16 @@ describe("a later held turn in the same live session", () => {
   it("gets the session's history again, without its own input", () => {
     const sessionName = "held-later-turn";
     getOrCreateSession(`agent:${AGENT_ID}:held-later-turn`, AGENT_ID, stateDir!, { name: sessionName });
-    saveMessage(sessionName, "user", "preciso do relatório de vendas");
-    saveMessage(sessionName, "assistant", "Qual mês você quer no relatório?");
-    saveMessage(sessionName, "user", "novembro de 2026");
+    say(sessionName, "user", "preciso do relatório de vendas", DIRECT_CHAT);
+    say(sessionName, "assistant", "Qual mês você quer no relatório?", DIRECT_CHAT);
+    say(sessionName, "user", "novembro de 2026", DIRECT_CHAT);
 
     const prompt = buildHeldTurnHistoryRecovery({
       ...base,
       resumesHeldTurns: false,
       sessionName,
       currentInputs: ["novembro de 2026"],
+      chatId: DIRECT_CHAT,
     });
 
     expect(prompt).toContain("Qual mês você quer no relatório?");
@@ -401,8 +463,8 @@ describe("a later held turn in the same live session", () => {
   it("adds nothing for a provider that resumes held turns, a turn that is not held, or a stateless observer", () => {
     const sessionName = "held-later-turn-control";
     getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-control`, AGENT_ID, stateDir!, { name: sessionName });
-    saveMessage(sessionName, "user", "pergunta antiga");
-    const common = { sessionName, historyResetAfterId: undefined, currentInputs: ["nova"] };
+    say(sessionName, "user", "pergunta antiga", DIRECT_CHAT);
+    const common = { sessionName, historyResetAfterId: undefined, currentInputs: ["nova"], chatId: DIRECT_CHAT };
 
     expect(
       buildHeldTurnHistoryRecovery({
@@ -430,9 +492,9 @@ describe("a later held turn in the same live session", () => {
     const stranger = createContact({ phone: "5511900000205", name: "Stranger" });
     const sessionName = "held-later-turn-preamble";
     getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-preamble`, AGENT_ID, stateDir!, { name: sessionName });
-    saveMessage(sessionName, "user", "preciso do relatório de vendas");
-    saveMessage(sessionName, "assistant", "Qual mês você quer no relatório?");
-    saveMessage(sessionName, "user", "novembro de 2026");
+    say(sessionName, "user", "preciso do relatório de vendas", chat.platformChatId);
+    say(sessionName, "assistant", "Qual mês você quer no relatório?", chat.platformChatId);
+    say(sessionName, "user", "novembro de 2026", chat.platformChatId);
     const delivery = createQueuedRuntimeUserMessage(contactPrompt(stranger.id, chat, "novembro de 2026"));
     // The delivered content differs from the persisted text, as with a Knowledge preamble.
     delivery.message.content = `[knowledge preamble]\nnovembro de 2026`;
@@ -442,6 +504,7 @@ describe("a later held turn in the same live session", () => {
       resumesHeldTurns: false,
       sessionName,
       currentInputs: heldTurnCurrentInputs([delivery]),
+      chatId: chat.platformChatId,
     });
 
     expect(prompt).toContain("Qual mês você quer no relatório?");
@@ -453,14 +516,15 @@ describe("a later held turn in the same live session", () => {
     const otherName = "held-later-turn-b";
     getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-a`, AGENT_ID, stateDir!, { name: sessionName });
     getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-b`, AGENT_ID, stateDir!, { name: otherName });
-    saveMessage(sessionName, "user", "minha pergunta");
-    saveMessage(otherName, "user", "segredo de outra conversa");
+    say(sessionName, "user", "minha pergunta", DIRECT_CHAT);
+    say(otherName, "user", "segredo de outra conversa", DIRECT_CHAT);
 
     const prompt = buildHeldTurnHistoryRecovery({
       ...base,
       resumesHeldTurns: false,
       sessionName,
       currentInputs: ["continua"],
+      chatId: DIRECT_CHAT,
     });
 
     expect(prompt).toContain("minha pergunta");

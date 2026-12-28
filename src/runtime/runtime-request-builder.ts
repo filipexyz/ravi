@@ -5,7 +5,7 @@ import {
   summarizeTurnPermissionDecision,
   type TurnPermissionDecisionSummary,
 } from "../permissions/source/turn-decision-trace.js";
-import { getRecentHistory } from "../db.js";
+import { getRecentHistory, type Message } from "../db.js";
 import { captureRestartTurnAuthority, RESTART_TURN_AUTHORITY_METADATA_KEY } from "./daemon-restart-resume.js";
 import { RESTART_RESUME_ATTEMPT_METADATA_KEY } from "./restart-turn-recovery.js";
 import { reopenThreadsForDeliveredInstructions } from "../channels/slack/thread-instruction-delivery.js";
@@ -911,11 +911,13 @@ async function buildRuntimeStartRequestInternal(
         isSkillAuthorizedForAgent(agent.id, skillId, { capabilities: runtimeContext.capabilities }),
       ),
   });
+  // The held turn sees only what was said in its own chat, and of the agent's rows only the final replies.
+  const recoveryHistory = heldTurnStartsFresh ? heldTurnVisibleHistory(history, resolvedSource?.chatId) : history;
   const recovery =
-    (!resumeProviderSessionId || heldTurnStartsFresh) && history.length > 0
+    (!resumeProviderSessionId || heldTurnStartsFresh) && recoveryHistory.length > 0
       ? buildRuntimeContextRecoveryPrompt({
           sessionName,
-          history,
+          history: recoveryHistory,
           recoveryKind: "cold_start",
           latestUserRequest: "Use the current request after the recovered context below.",
         })
@@ -1684,6 +1686,7 @@ async function buildRuntimeStartRequestInternal(
       sessionName,
       historyResetAfterId: session.historyResetAfterId,
       currentInputs: heldTurnCurrentInputs(deliverableMessages),
+      chatId: streamingSession.currentSource?.chatId,
     });
   }
 
@@ -1919,11 +1922,19 @@ function assertModelBrokerAttemptBinding(binding: RuntimeCredentialAttemptBindin
 }
 
 /**
- * A held turn on a provider that never resumes the session's conversation for it (Codex opens a fresh, confined thread
- * for every such turn) gets this session's durable history again on every held turn, not only the first; the launch
- * turn is covered by the builder's own recovery. Only this session's own messages are read, and the turn's own input
- * is left out of the history: it is the current request.
+ * The history a held turn may see: only rows of its own chat (the platform chat id the rows were saved with), and of
+ * the agent's rows only the final replies, never commentary. A session can have several chats attached; a contact
+ * does not see what was said in another one. This is stricter than a resumed session on purpose. A turn with no chat,
+ * or a legacy row with no chat id, gets nothing.
  */
+export function heldTurnVisibleHistory(messages: readonly Message[], chatId: string | null | undefined): Message[] {
+  if (!chatId) return [];
+  return messages.filter(
+    (message) =>
+      message.chat_id === chatId && (message.role === "user" || (message.utterance_class ?? "final") === "final"),
+  );
+}
+
 /**
  * The texts a held turn's own inputs may have in the session history. History stores the persisted text of the
  * launch prompt, while the delivered content can carry a preamble (a Knowledge block, a surface hint), so both are
@@ -1938,6 +1949,12 @@ export function heldTurnCurrentInputs(
   ]);
 }
 
+/**
+ * A held turn on a provider that never resumes the session's conversation for it (Codex opens a fresh, confined thread
+ * for every such turn) gets this session's durable history again on every held turn, not only the first; the launch
+ * turn is covered by the builder's own recovery. Only this session's own messages of the turn's chat are read (see
+ * `heldTurnVisibleHistory`), and the turn's own input is left out of the history: it is the current request.
+ */
 export function buildHeldTurnHistoryRecovery(input: {
   resumesHeldTurns: boolean | undefined;
   heldTurn: boolean;
@@ -1945,11 +1962,13 @@ export function buildHeldTurnHistoryRecovery(input: {
   sessionName: string;
   historyResetAfterId: number | undefined;
   currentInputs: readonly string[];
+  chatId: string | null | undefined;
 }): string | undefined {
   if (input.resumesHeldTurns !== false || !input.heldTurn || input.statelessObservation) return undefined;
   const currentInput = new Set(input.currentInputs);
-  const turnHistory = getRecentHistory(input.sessionName, 48).filter(
-    (message) => message.id > (input.historyResetAfterId ?? 0),
+  const turnHistory = heldTurnVisibleHistory(
+    getRecentHistory(input.sessionName, 48).filter((message) => message.id > (input.historyResetAfterId ?? 0)),
+    input.chatId,
   );
   while (turnHistory.at(-1)?.role === "user" && currentInput.has(turnHistory.at(-1)!.content)) turnHistory.pop();
   if (turnHistory.length === 0) return undefined;

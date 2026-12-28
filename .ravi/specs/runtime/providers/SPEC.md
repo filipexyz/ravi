@@ -197,7 +197,7 @@ Structured capabilities every provider MUST expose:
 
 Optional structured capability:
 
-- `resumesHeldTurns`: `false` when the provider never resumes the session's own conversation on a held turn (a turn whose runtime env carries `RAVI_TURN_HELD_BELOW_AGENT=1`). The request builder then sends that held turn the session's durable history, bounded like a cold start, on the launch turn and on every later held turn of the same live session; a turn that is not held keeps resuming with no injected history. Omitted means the provider resumes held turns like any other turn. Only Codex sets it (`src/runtime/provider-contract.test.ts`).
+- `resumesHeldTurns`: `false` when the provider never resumes the session's own conversation on a held turn (a turn whose runtime env carries `RAVI_TURN_HELD_BELOW_AGENT=1`). The request builder then sends that held turn the session's durable history, bounded like a cold start, on the launch turn and on every later held turn of the same live session, keeping only the turn's own chat and, of the agent's rows, only the final replies; a turn that is not held keeps resuming with no injected history. Omitted means the provider resumes held turns like any other turn. Only Codex sets it (`src/runtime/provider-contract.test.ts`).
 
 The legacy fields remain until downstream call sites are migrated. New provider decisions MUST prefer structured fields.
 
