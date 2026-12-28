@@ -23,6 +23,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { CliExpectedError } from "../cli/expected-error.js";
 import { currentConsoleInvocation } from "../sdk/gateway/console-context.js";
 import type { TagDefinition } from "../tags/types.js";
+import { canWithCapabilities } from "./capability-snapshot.js";
 import { contactSandboxModeOfValue } from "./contact-sandbox-mode.js";
 import { normalizePermissionTag } from "./permission-tags.js";
 
@@ -146,6 +147,28 @@ export function isBreakGlassCapability(capability: CapabilityLike): boolean {
   return permission === "execute" && objectType === "executable" && objectId === "*";
 }
 
+/**
+ * A person's shell runs on the agent's operating-system user, with the executables the agent names (`bun`, `node`,
+ * `cat`...): granting a contact the shell tool reaches what break-glass reaches. So a grant to a contact that reaches
+ * `use:tool:Bash` (the exact tool, `use:tool:*`, a tool group holding it) counts as break-glass power at grant time:
+ * only the operator terminal or an owner-approved grant writes it (review of #1565, B1). Once granted, the person keeps
+ * the shell (rule of the operator, 28/12). An agent's own ceiling is not judged here.
+ */
+export function shellGrantReasons(capabilities: readonly CapabilityLike[]): string[] {
+  const asGranted = capabilities.map((capability) => ({
+    permission: capability.permission.trim().toLowerCase(),
+    objectType: capability.objectType.trim().toLowerCase(),
+    objectId: capability.objectId.trim(),
+    source: "grant",
+  }));
+  return canWithCapabilities(asGranted, "use", "tool", "Bash") ? ["use:tool:Bash (the shell)"] : [];
+}
+
+/** Whether a break-glass write is refused here: an agent turn or a Console invocation, outside an approved grant. */
+export function breakGlassWriteNeedsApproval(): boolean {
+  return !approvalOpen() && callerIsAgentOrRemote();
+}
+
 export function breakGlassCapabilities(capabilities: readonly CapabilityLike[]): string[] {
   return capabilities
     .filter(isBreakGlassCapability)
@@ -171,7 +194,9 @@ export function profileBreakGlassReasons(slug: string, capabilities: readonly Ca
 /** Break-glass power a stored permission tag confers (admin name or its capabilities). */
 export function tagDefinitionBreakGlassReasons(slug: string, definition: TagDefinition | null | undefined): string[] {
   const isPermissionDefinition = isPermissionProfileDefinition(definition);
-  return profileBreakGlassReasons(slug, isPermissionDefinition && definition ? definitionCapabilities(definition) : []);
+  const capabilities = isPermissionDefinition && definition ? definitionCapabilities(definition) : [];
+  // A tag binds a contact, so the shell counts here too.
+  return [...new Set([...profileBreakGlassReasons(slug, capabilities), ...shellGrantReasons(capabilities)])];
 }
 
 /** A permission profile definition, judged after the casing the tag store applies. */
@@ -235,7 +260,8 @@ export function agentConfigBreakGlassReasons(
       ? [{ permission: value.permission, objectType: value.objectType, objectId: value.objectId }]
       : [];
   });
-  return [...new Set([...reasons, ...breakGlassCapabilities(capabilities)])];
+  // A chat grant is a contact's, so the shell counts here too.
+  return [...new Set([...reasons, ...breakGlassCapabilities(capabilities), ...shellGrantReasons(capabilities)])];
 }
 
 /**

@@ -37,6 +37,16 @@
   (a trusted app call, one literal host Ravi CLI call) MUST keep working for
   that person (`restricted-turn.test.ts`), and the owner MUST keep the shell in
   the same chat (`runtime-request-context.test.ts`).
+- A grant to a contact that reaches the shell (`use:tool:Bash`, `use:tool:*`)
+  MUST be refused from an agent turn before any write and MUST be written from
+  the operator terminal; a held turn MUST NOT grant any permission, with the
+  admin shortcut or without (`permissions.test.ts`, "refuses use:tool:Bash to a
+  contact from an agent turn", "refuses any grant written from a person's turn
+  held below the agent", "writes the shell grant from the operator terminal";
+  `break-glass.test.ts`, "counts a contact grant that reaches the shell"). The
+  held mark MUST travel through a relay and MUST NOT revoke a turn on renewal,
+  also when the person gains the shell mid-turn (`relay-caller.test.ts`,
+  `runtime-request-context-lifetime.test.ts`).
 - Every provider's file tools, under each name the provider uses, MUST read
   only the session workspace and the session's own temp directory for such a
   person; a tool whose effect on files is not known MUST be refused for them;

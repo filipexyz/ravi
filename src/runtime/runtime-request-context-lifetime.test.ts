@@ -241,6 +241,38 @@ describe("active runtime context lifetime", () => {
     expect(isRuntimeContextLive(context)).toBe(true);
   });
 
+  it("does not revoke when a person gains the shell mid-turn in an agent with admin (the held mark is no reduction)", () => {
+    setCapabilities(["admin:system:*", "execute:executable:*", READ]);
+    dbCreateTagDefinition({
+      slug: "permission-lease-shell-later",
+      label: "Shell",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash"] } },
+    });
+    const person = createContact({ phone: "5511900000775", name: "Later shell", status: "allowed" });
+    const { runtimeContext: context } = start(
+      options({
+        prompt: "do something",
+        source: {
+          channel: "whatsapp",
+          accountId: "main",
+          chatId: "120363400000000775@g.us",
+          canonicalChatId: "chat_lease_group_shell_later",
+          actorType: "contact",
+          contactId: person.id,
+        },
+      } as RuntimeRequestContextOptions["prompt"]),
+    );
+    const issued = structuredClone(context);
+    updateContact(person.id, { tags: ["permission-lease-shell-later"] });
+    advance(30 * 60 * 1000);
+    const resolved = resolveRuntimeContext(issued.contextKey, { touch: false });
+    expect(resolved?.contextId).toBe(issued.contextId);
+    // Grants apply on the next turn: this one still has no shell.
+    expect(canWithCapabilities(resolved!.capabilities, "use", "tool", "Bash")).toBe(false);
+  });
+
   it("revokes a turn whose person lost break-glass mid-turn (new deny over issued power)", () => {
     setCapabilities(["admin:system:*", "execute:executable:*", READ]);
     const owner = createContact({

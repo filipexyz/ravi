@@ -13,6 +13,7 @@ import {
   isAdminProfileSlug,
   isBreakGlassCapability,
   profileBreakGlassReasons,
+  shellGrantReasons,
   tagDefinitionBreakGlassReasons,
 } from "./break-glass.js";
 
@@ -35,6 +36,25 @@ describe("break-glass power", () => {
     expect(isBreakGlassCapability(cap("execute:executable:curl"))).toBe(false);
     expect(isBreakGlassCapability(cap("admin:agent:*"))).toBe(false);
     expect(isBreakGlassCapability(cap("use:tool:*"))).toBe(false);
+  });
+
+  it("counts a contact grant that reaches the shell, and only one that does (review of #1565, B1)", () => {
+    for (const value of ["use:tool:Bash", "use:tool:*", "Use:Tool:Bash"]) {
+      expect(shellGrantReasons([cap(value)])).toEqual(["use:tool:Bash (the shell)"]);
+    }
+    for (const value of ["use:tool:Read", "execute:executable:bun", "read:skills:show"]) {
+      expect(shellGrantReasons([cap(value)])).toEqual([]);
+    }
+    const definition = {
+      slug: "permission-shell",
+      kind: "system",
+      source: "permissions",
+      metadata: { permissions: { capabilities: ["use:tool:Bash"] } },
+    } as never;
+    expect(tagDefinitionBreakGlassReasons("permission-shell", definition)).toContain("use:tool:Bash (the shell)");
+    expect(grantProfileBreakGlassReasons("permission-shell", () => definition)).toContain("use:tool:Bash (the shell)");
+    // The break-glass capability itself is unchanged: an agent's own ceiling may hold the shell.
+    expect(isBreakGlassCapability(cap("use:tool:Bash"))).toBe(false);
   });
 
   it("reads admin profile names in every spelling the contact provider reads", () => {

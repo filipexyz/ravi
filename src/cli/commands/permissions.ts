@@ -118,10 +118,13 @@ import { agentContactSandboxOf, agentRuntimeProfileOf } from "../../permissions/
 import { canWithCapabilities } from "../../permissions/capability-snapshot.js";
 import {
   BREAK_GLASS_REQUEST_COMMAND,
+  breakGlassWriteNeedsApproval,
   isAdminProfileSlug,
   profileBreakGlassReasons,
+  shellGrantReasons,
   tagDefinitionBreakGlassReasons,
 } from "../../permissions/break-glass.js";
+import { confinedToSessionWorkspace } from "../../permissions/source/hold.js";
 import { authorizePermission, materializeSubjectCapabilities } from "../../permissions/provider-runtime.js";
 
 function printJson(payload: unknown): void {
@@ -1266,6 +1269,21 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
   const force = input.force === true;
 
   ensureSupportedTargets(targets);
+  // A person's turn held below the agent (or narrowed to chat grants) never grants a permission, to itself or anyone:
+  // the agent's admin shortcut would otherwise let it write what the owner did not give (review of #1565, B1).
+  if (input.apply && confinedToSessionWorkspace(getContext()?.context)) {
+    const message =
+      "Permissão negada: um turno limitado abaixo do agente não concede permissões, nem a si mesmo nem a outra pessoa; quem concede é o dono.";
+    contractFail(op, "PERMISSION_DENIED", message, {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_POLICY,
+      diagnostic: errorDiagnostic(message, { operation: op }),
+      details: {
+        suggestedAction:
+          "Nothing was written. Ask the owner: from the operator terminal, run the same command; or approve the recorded denial's card.",
+      },
+    });
+  }
   // Every agent the plan touches exists before anything is planned or written, so neither a preview nor a partial
   // apply reaches an agent that is not there.
   for (const agentId of dedupeStrings([
@@ -1307,6 +1325,22 @@ function buildPermissionAllowPlan(input: PermissionAllowInput): PermissionAllowP
         suggestedAction:
           `Break-glass: ${breakGlass.join(", ")}. Preview without --apply. To get full access approved by the operator, run: ` +
           `${BREAK_GLASS_REQUEST_COMMAND} (from any turn).`,
+      },
+    });
+  }
+  // The shell of a person runs with the agent's executables (`bun`, `node`), so granting it to a contact needs the
+  // owner, like break-glass: the operator terminal or an owner-approved grant (review of #1565, B1).
+  const shellGrant = contacts.length > 0 ? shellGrantReasons(capabilities) : [];
+  if (input.apply && breakGlass.length === 0 && shellGrant.length > 0 && breakGlassWriteNeedsApproval()) {
+    const message =
+      "Not written: granting the shell (use:tool:Bash) to a contact gives the agent's executables, as break-glass does; only the owner grants it.";
+    contractFail(op, "FULL_ACCESS_APPROVAL_REQUIRED", message, {
+      asJson: input.asJson,
+      exitCode: CONTRACT_EXIT_POLICY,
+      diagnostic: errorDiagnostic(message, { operation: op }),
+      details: {
+        suggestedAction:
+          "Preview without --apply. The owner grants it from the operator terminal (the same command), or approves the card of the recorded shell denial.",
       },
     });
   }

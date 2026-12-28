@@ -103,7 +103,14 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   contact grants, only the executables of those grants. Commands are checked by
   executable, not by path: an executable that reads files (`cat`, `git`) reads
   outside the session workspace too; the file tools stay confined. That reach
-  is what the operator grants with the shell. Because of the shell's deny, a person's turn in
+  is what the operator grants with the shell, so the grant itself is guarded
+  like break-glass: a grant to a contact that reaches `use:tool:Bash` (the
+  tool, `use:tool:*`) is written only from the operator terminal or inside an
+  owner-approved grant (`shellGrantReasons`, in `permissions allow` and in the
+  tag-binding and chat-grant sinks); from an agent turn it is refused with
+  `FULL_ACCESS_APPROVAL_REQUIRED`. A held turn (or one narrowed to chat grants)
+  grants no permission at all, to itself or anyone (`permissions allow` and
+  `resolve` with `--apply` refuse with `PERMISSION_DENIED`). Because of the shell's deny, a person's turn in
   an agent without break-glass is held below the agent too; a person who keeps
   the shell without break-glass carries the held mark instead
   (`HELD_TURN_MARK`, `deny_use:turn:below-agent`, a deny of an object no check

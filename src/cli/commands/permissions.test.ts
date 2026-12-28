@@ -402,6 +402,93 @@ describe("PermissionsCommands provider-runtime surface", () => {
     });
   }
 
+  // Review of #1565 (B1): with the shell a person runs the agent's executables (`bun`, `node`), so granting the shell to
+  // a contact needs the owner, and a held turn grants nothing at all.
+  for (const capabilities of ["use:tool:Bash", "use:tool:*"]) {
+    it(`refuses ${capabilities} to a contact from an agent turn, before any write`, () => {
+      const contact = createContact({ phone: "+15550000091", name: "Shell Grant User" });
+      const chat = groupChat(`shell-grant-${capabilities}`);
+      dbCreateAgent({ id: "shell-executor", cwd: "/tmp" });
+      const error = captureContractError(() =>
+        runWithContext({ agentId: "shell-executor" }, () =>
+          new PermissionsCommands().allow(
+            "shell",
+            `contact:${contact.id}`,
+            undefined,
+            capabilities,
+            undefined,
+            undefined,
+            true,
+            true,
+            chat.id,
+          ),
+        ),
+      );
+      expect(error.code).toBe("FULL_ACCESS_APPROVAL_REQUIRED");
+      expect(error.exitCode).toBe(3);
+      expect(dbGetTagDefinition("permission-shell")).toBeNull();
+      expect(dbListContactChatGrants({ contactId: contact.id })).toEqual([]);
+    });
+  }
+
+  it("refuses any grant written from a person's turn held below the agent, even one with the admin shortcut", () => {
+    const contact = createContact({ phone: "+15550000092", name: "Held Self Grant" });
+    const chat = groupChat("held-self-grant");
+    dbCreateAgent({ id: "held-executor", cwd: "/tmp" });
+    const held = createRuntimeContext({
+      kind: "turn-runtime",
+      agentId: "held-executor",
+      capabilities: [
+        { permission: "admin", objectType: "system", objectId: "*", source: "test" },
+        { permission: "deny_admin", objectType: "system", objectId: "*", source: "actor-break-glass" },
+        { permission: "deny_execute", objectType: "executable", objectId: "*", source: "actor-break-glass" },
+        { permission: "deny_use", objectType: "tool", objectId: "Bash", source: "actor-break-glass" },
+      ],
+      metadata: { actorPrincipal: `contact:${contact.id}`, actorBreakGlassWithheld: ["use:tool:Bash"] },
+      ttlMs: 60_000,
+    });
+    for (const capabilities of ["use:tool:Bash", "read:skills:show"]) {
+      const error = captureContractError(() =>
+        runWithContext({ agentId: "held-executor", context: held }, () =>
+          new PermissionsCommands().allow(
+            "self-grant",
+            `contact:${contact.id}`,
+            undefined,
+            capabilities,
+            undefined,
+            undefined,
+            true,
+            true,
+            chat.id,
+          ),
+        ),
+      );
+      expect(error.code).toBe("PERMISSION_DENIED");
+      expect(error.message).toContain("não concede permissões");
+    }
+    expect(dbGetTagDefinition("permission-self-grant")).toBeNull();
+    expect(dbListContactChatGrants({ contactId: contact.id })).toEqual([]);
+  });
+
+  it("writes the shell grant from the operator terminal (the owner grants it)", () => {
+    const contact = createContact({ phone: "+15550000093", name: "Owner Shell Grant" });
+    const chat = groupChat("owner-shell-grant");
+    new PermissionsCommands().allow(
+      "owner-shell",
+      `contact:${contact.id}`,
+      undefined,
+      "use:tool:Bash",
+      undefined,
+      undefined,
+      true,
+      true,
+      chat.id,
+    );
+    expect(dbListContactChatGrants({ contactId: contact.id }).map((grant) => grant.profileSlug)).toEqual([
+      "permission-owner-shell",
+    ]);
+  });
+
   for (const profile of ["full-access", "permission-full-access", "FULL ACCESS"]) {
     it(`blocks ${profile} apply before profile, scoped grant or executor ceiling writes`, () => {
       const contact = createContact({ phone: "+15550000038", name: "Unapproved Grant User" });
