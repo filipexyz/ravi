@@ -246,8 +246,10 @@ export function publicationFailureHeadline(code: string, details: Record<string,
     case "GIT_FORMAT_UNSUPPORTED":
       return "The branch uses a git format pr publish does not support.";
     case "COMMIT_IDENTITY_INVALID": {
-      const role = details.identityRole === "author" || details.identityRole === "committer" ? details.identityRole : null;
-      const sha = typeof details.actualSha === "string" && SHA.test(details.actualSha) ? details.actualSha.slice(0, 12) : null;
+      const role =
+        details.identityRole === "author" || details.identityRole === "committer" ? details.identityRole : null;
+      const sha =
+        typeof details.actualSha === "string" && SHA.test(details.actualSha) ? details.actualSha.slice(0, 12) : null;
       return `${sha ? `Commit ${sha}` : "A commit to publish"} has ${role ? `a ${role}` : "an author or committer"} e-mail without a real domain (for example r@x), so pr publish did not start.`;
     }
     case "PR_CONFLICT":
