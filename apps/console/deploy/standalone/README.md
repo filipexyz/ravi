@@ -25,8 +25,8 @@ stays as it is.
 With `--pages-domain` it also runs **Pages** (see [Pages](#pages)): the Pages runtime, an S3-compatible store and a
 small resolver. Pages is the only piece that needs DNS: one name per site, under the domain you give.
 
-Not here yet: Ravi Messages, the Cloudflare Workers, Omni and the channels that need it (WhatsApp), backups, upgrades
-and removal. See [Limits](#limits).
+Not here yet: Ravi Messages, the Cloudflare Workers, Omni and the channels that need it (WhatsApp), upgrades and
+removal. Backups and restore are below ([Backup and restore](#backup-and-restore)). See [Limits](#limits).
 
 ## Requirements
 
@@ -191,6 +191,28 @@ The choice is made once: a run that resumes keeps the domain the files were gene
 Port 9443 joins 443 and 8443 as a port only the people who administer the machine should reach; the store answers only
 signed requests and the bucket is never public (the installer checks that an unsigned request for the bucket is refused).
 
+## Backup and restore
+
+```
+sudo ./deploy/standalone/backup.sh --out /root/ravi-standalone-backup.tar.gz
+sudo ./deploy/standalone/restore.sh --from /root/ravi-standalone-backup.tar.gz
+```
+
+`backup.sh` stops the services, writes one archive (mode 0600) with `installation.json`, `installed.json`, `compose.json`,
+`config/`, `secrets/` and `data/` (the `console`, `workflow` and `keycloak` databases, Keycloak, and with Pages the store and
+the Pages runtime state), and starts the services again, also when writing fails. The archive holds the secrets: keep it like
+`secrets/`. It does not hold `logs/` nor the Ravi daemon state of the invoking user (`~/.ravi`).
+
+`restore.sh` puts an archive back onto a host that already has an installation at the same address, from the same image and
+with the same Pages domain: the host of the backup, or a new host where `install.sh` ran first with the same `--address`
+and image (OIDC compares the issuer byte for byte). It refuses an archive that does not match, or that holds a name outside
+the installation layout, before it changes anything. The current installation is never deleted: it is moved to
+`<root>.pre-restore-<time>`, and when the restored services do not come up it is moved back. The private CA of the archive
+becomes the one the host trusts.
+
+The end-to-end workflow proves it: after publishing a private page it takes a backup, removes `data/`, restores, and reads the
+same page with the owner's same login.
+
 ## Why the address is made local
 
 The browser, the Console container and the Ravi CLI of the same machine must all use one URL, because OIDC
@@ -239,14 +261,15 @@ without spending retries on the queued reports. To turn it on, add `RAVI_BUG_TRI
 ```
 python3 -m unittest discover -s deploy/standalone -p 'test_*.py'
 node --test deploy/standalone/scheduler.check.mjs
-shellcheck -x deploy/standalone/install.sh
+shellcheck -x deploy/standalone/install.sh deploy/standalone/bundle.sh deploy/standalone/backup.sh deploy/standalone/restore.sh
 ```
 
 `.github/workflows/standalone-e2e.yml` runs them, and the installer with Pages on a clean runner. `ci.yml` calls it, and
 its Quality Gate requires it, when a change touches what the install depends on. It builds both images, installs at a
 TEST-NET address, proves the store and the capture browser are reachable only by the services that need them, cuts the
 containers off from the internet, signs in through the browser flows of `e2e/flows.mjs`, links the CLI of the checkout,
-publishes a private page, reads it back and takes a thumbnail capture of it. It installs with `--skip-ravi`, so the daemon
+publishes a private page, reads it back, takes a thumbnail capture of it, then takes a backup, removes `data/`, restores
+and reads the page again. It installs with `--skip-ravi`, so the daemon
 bring-up is not part of that run.
 
 ## Limits
@@ -263,8 +286,8 @@ These are facts about today, not promises.
   Bun, which runs the Ravi CLI, rejects any chain with an IP name constraint, so the CLI could not log in. What stays
   open is a certificate for an IP address, which matters only for an HTTPS service reached by a literal IP. The key
   stays in `secrets/tls/ca.key`, readable by root only.
-- **Backups, upgrades and rollback** are not proven. The data is in `data/` and in Postgres; stop the services or
-  use `pg_dump` before copying anything.
+- **Upgrades and rollback** are not proven. Backup and restore are (see [Backup and restore](#backup-and-restore)); the
+  service stops while the archive is written, and the daemon state in `~/.ravi` is not in it.
 - **Single tenant, and one installation per host.** One organization, one owner. The Compose project, ports 443 and 8443 (and 9443),
   the address unit and the Ravi processes belong to the host, so `/etc/ravi-standalone-root` names the one directory
   that owns them, and an installer started with another `--root` is refused before it changes anything. Inviting others
