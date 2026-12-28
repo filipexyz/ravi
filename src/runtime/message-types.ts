@@ -395,6 +395,10 @@ export interface PromptMessage {
     originSessionKey?: string;
     originAgentId?: string;
     originRestartEpoch?: string;
+    /** Automation execution of the tasks' origin, fixed at their start; `null` proves there was none. */
+    originAutomationRunId?: string | null;
+    /** The origin's execution could not be read at the task's start: the outcome is refused. */
+    originUnresolved?: true;
   };
   /**
    * The wake the jobs runner sends when a detached job of the session ended (`defaultNotifySession`). No person
