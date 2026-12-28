@@ -298,8 +298,8 @@ CLI that run installed.
     each one; a restore that stops MUST end the rollback as `rollback-failed`
     at the step it stopped at, with nothing started afterwards (no test makes
     the restore itself fail inside the executor and reads the absence of a
-    start; the closest ones are a refused PM2 removal and an interrupted
-    helper, `github-distribution.test.ts`);
+    start; the closest is "refuses to restore while the target's PM2 entry
+    cannot be removed, and starts nothing", `github-distribution.test.ts`);
   - settle thread fence leftovers;
   - put the previous exact release back from its retained signed release (a bun/npm install never gets here:
     it is refused before any stop, see below);

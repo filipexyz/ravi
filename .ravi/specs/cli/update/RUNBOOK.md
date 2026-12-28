@@ -158,8 +158,9 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 - `ravi update --rollback` shows the way back to the release before the last
   update: the release it leaves, the one it restores, the snapshot's time and
   where what was written since then is kept. Add `--execute` to do it, from a
-  terminal. It works only from the release that update installed (a recoverable signed GitHub transaction may go back from either of its two retained releases), and only
-  once per snapshot.
+  terminal. It works only from the release that update installed (a recoverable signed
+  GitHub transaction may go back from either of its two retained releases),
+  and only once per snapshot.
 - With `--execute` the rollback runs in the update supervisor, which goes on
   if the terminal closes: then read `<state>/updates/supervisor-result.json`
   (and `<state>/updates/supervisor.log`) before acting.

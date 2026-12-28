@@ -164,7 +164,8 @@
     version guard (`ravi --version` must print the release named there, and
     Ravi is no longer served from npm) before the first start: the previous
     release's with the copy intact and after a restore, the target's with no
-    copy, in the file as well as in the message ("refuses before any stop when
+    copy, the exact version in the file and, in the message, the guard's prefix and
+    position ("refuses before any stop when
     a copy of the snapshot is gone, in the preview and under the lock", "puts
     the version guard before the first start in the kept commands, with the
     copy intact and after a restore");
@@ -228,9 +229,11 @@
   (the markers-and-boot-record rule beyond that has no test); in the supervisor, an update
   that would go through the waypoint refused before any stop and before the
   hop, for a daemon with a boot record, without one, and with
-  `--running-release`, in Portuguese with the steps by hand ("refuses an
+  `--running-release`, with the Portuguese reason, the RUNBOOK reference, no
+  `ravi update --version` instruction and no hop or recorded event ("refuses an
   update that would go through the waypoint, before any stop: the operator
-  takes it by hand"); out of reach until the waypoint's redesign (backlog), and
+  takes it by hand"; the steps by hand are read only on the message builder,
+  `update-preflight.test.ts`); out of reach until the waypoint's redesign (backlog), and
   so not required of this release: the hop's supervisor path, its second pass,
   and the judgement of a daemon with no boot record from PM2's record or
   `--running-release` (whose only consumer is that path; the flag is accepted
