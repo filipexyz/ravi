@@ -114,7 +114,7 @@ customer_managed
   Domain or subdomain controlled by a customer organization and verified by Ravi.
 ```
 
-Ravi-managed shared domains such as `ravi.bot` or `ravi.page` MAY be used by
+Ravi-managed shared domains (the managed mail zone and the Pages hosting zone; the list is `PLATFORM_RESERVED_SUFFIXES` in `src/server/console/domains.ts`) MAY be used by
 many organizations through product-specific allocation rules. Customer-managed
 domains MUST be globally exclusive across organizations for all non-deleted
 claim states.
@@ -127,9 +127,9 @@ claim itself or a hostname under the claim when policy allows it.
 Examples:
 
 ```text
-claim: empresa.com
-  pages binding: www.empresa.com
-  pages binding: app.empresa.com
+claim: empresa.example
+  pages binding: www.empresa.example
+  pages binding: app.empresa.example
 ```
 
 Products MUST validate that a requested binding hostname is equal to or under
@@ -257,7 +257,7 @@ Binding creation input SHOULD include:
 ```json
 {
   "product": "pages",
-  "hostname": "www.empresa.com",
+  "hostname": "www.empresa.example",
   "target": {
     "siteId": "page_site_id"
   }
@@ -316,34 +316,34 @@ domain_claim + product request
 
 A product binding is the durable Console control-plane record that connects one
 hostname to one product target. For Pages, the binding MUST provision a
-Cloudflare for SaaS Custom Hostname on the `ravi.page` SaaS zone and keep the
+Cloudflare for SaaS Custom Hostname on the Pages hosting (SaaS) zone and keep the
 customer-facing DNS instruction stable:
 
 ```text
-customer hostname: www.empresa.com
-DNS record:        CNAME www.empresa.com -> cname.ravi.page
+customer hostname: www.empresa.example
+DNS record:        CNAME www.empresa.example -> cname.pages.example.test
 edge provider:     Cloudflare Custom Hostnames / SSL for SaaS
-edge worker route: */* on the ravi.page SaaS zone
+edge worker route: */* on the Pages hosting SaaS zone
 runtime lookup:    page_domain_bindings.hostname -> page_site
 ```
 
 Pages MUST support these binding modes:
 
 ```text
-www.empresa.com
+www.empresa.example
   serves the target Page site directly
 
-app.empresa.com
+app.empresa.example
   serves the target Page site directly
 
-*.empresa.com
+*.empresa.example
   serves any matching subdomain through the target Page site unless a more
   specific binding exists
 
-empresa.com
+empresa.example
   serves the target Page site directly (needs CNAME flattening or ALIAS at
   the customer's DNS). Bindings saved before apex serving keep their stored
-  `redirect` policy, which redirects to www.empresa.com preserving path and
+  `redirect` policy, which redirects to www.empresa.example preserving path and
   query string, until they are rebound.
 ```
 
@@ -371,12 +371,12 @@ remain visible as sanitized readiness reasons without exposing provider ids,
 account ids, API tokens, or raw Cloudflare payloads.
 
 The Pages Worker MUST be routed broadly enough for customer custom hostnames.
-The `*.ravi.page/*` route covers Ravi-owned subdomains, but Cloudflare for SaaS
+The `*.pages.example.test/*` route covers Ravi-owned subdomains, but Cloudflare for SaaS
 custom hostnames require traffic entering the SaaS zone to match a Worker route
 such as `*/*`.
 
 The Pages Worker MUST NOT reject customer custom hostnames with a
-`*.ravi.page`-only allowlist. The Worker should pass the request hostname and
+`*.pages.example.test`-only allowlist. The Worker should pass the request hostname and
 path to the Console resolver, which remains the authority for whether a Page,
 redirect, or not-found response exists for that hostname.
 

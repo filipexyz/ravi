@@ -41,7 +41,7 @@ catalog for ids, schemas and dispatch. Code: `src/server/console/operations/`.
 2. Nothing that changes an existing page's visibility, invites, sharing or
    passwords, or deletes, archives, restores or purges anything but a Bases
    row through a view, is in the registry (K13); the one publish is `ravi.pages.ship` (rule 11,
-   approved by Luís on 2026-10-20). The one archive is `ravi.bases.views.rows.archive`: a write
+   approved by the product owner on 2026-10-20). The one archive is `ravi.bases.views.rows.archive`: a write
    like the other Bases row writes, reversible by a manager's restore, needing
    the view's `archive` grant and `confirmed: true`; its confirmation card
    names the row and the action ("arquivar a linha"). It takes
@@ -62,8 +62,13 @@ catalog for ids, schemas and dispatch. Code: `src/server/console/operations/`.
 5. Bases writes get an idempotency key derived from the surface, user,
    operation and a seed (the tool call or confirmation token); agents never
    send one.
-6. On MCP, project-scoped operations take a required `project` (slug or id);
-   in a Page chat the site's project is used and the person must still read it.
+6. On MCP the project comes from one of two fields
+   (`src/server/console/operations/registry.ts`): an operation whose catalog
+   input names no project (`PROJECT_SCOPED_IDS`) gets a required `project`
+   (slug or id); an operation whose own schema already has an optional
+   `projectRef` (the Pages lists) gets `projectRef` required instead, because MCP
+   has no site to fall back to. In a Page chat neither is required: the site's
+   project is used and the person must still read it.
 7. Guests see and run only guest operations; `listOperationsForActor` can be
    narrowed to an allow-list (a Page's `uses`).
 8. Each actor may run 120 operations per minute per surface
@@ -98,7 +103,7 @@ catalog for ids, schemas and dispatch. Code: `src/server/console/operations/`.
     codes the MCP Worker turns into tool errors. Output: `url`, `route`, the
     route's effective `visibility`, `title`, `host`, `siteSlug`, `artifactId`,
     `releaseId`, `createdHost`, and `uses`/`warnings` when present.
-    Files mode (2026-10-23, approved by Luís): instead of `body`/`html`, the
+    Files mode (2026-10-23, approved by the product owner): instead of `body`/`html`, the
     input lists `files` (1 to 1000 of `{path, sha256, sizeBytes,
     contentType?}`, one of them the `entrypoint`, default `index.html`), and
     takes no `theme`: the files are published as uploaded, without the page
@@ -139,7 +144,7 @@ catalog for ids, schemas and dispatch. Code: `src/server/console/operations/`.
     `upload_required` targets, then a retry that consumes that token and
     finalizes, as a background task when the client declared tasks. These
     clients never get the upload link; every other client keeps it.
-12. Handler operations (2026-10-20, approved by Luís): areas outside the
+12. Handler operations (2026-10-20, approved by the product owner): areas outside the
     Pages connectors catalog live in their own module under
     `src/server/console/operations/` as `OperationHandler`s, listed in
     `handlers.ts`, each calling the existing Console service the CLI uses,

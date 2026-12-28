@@ -25,7 +25,7 @@ Console is not just a UI over Ravi primitives. It is the product intelligence la
 
 ## Console and core boundary
 
-The Console, business brain included, is MIT-licensed and lives in `apps/console` of the public `ravi` repository (Luís, 2026-12-28). The boundary that matters is between the Console and the core runtime (everything outside `apps/console`), not between closed and open code.
+The Console, business brain included, is MIT-licensed and lives in `apps/console` of the public `ravi` repository (product owner decision, 2026-12-28). The boundary that matters is between the Console and the core runtime (everything outside `apps/console`), not between closed and open code.
 
 The core runtime MAY expose generic primitives, but it MUST NOT own:
 

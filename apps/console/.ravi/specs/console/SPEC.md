@@ -57,7 +57,7 @@ Ravi Console is also the business brain for Ravi Cloud. It owns the commercial, 
 
 ## Boundaries
 
-- Console specs MUST live in `apps/console/.ravi/specs/console` of the `ravi` repository. The Console is MIT-licensed like the rest of the repository (Luís, 2026-12-28).
+- Console specs MUST live in `apps/console/.ravi/specs/console` of the `ravi` repository. The Console is MIT-licensed like the rest of the repository (product owner decision, 2026-12-28).
 - Business-brain logic MUST live in `apps/console`, not in the core runtime (everything outside `apps/console`).
 - The core runtime MAY contain generic foundations: artifacts, versions, assets, lineage, metadata, events.
 - The core runtime specs (`.ravi/specs` at the repository root) MUST NOT contain normative specs for Ravi Cloud product packaging, billing, hosted runtime, private asset auth, cloud sync, `ravi.page` operations, or commercial quotas; those live under `apps/console`.

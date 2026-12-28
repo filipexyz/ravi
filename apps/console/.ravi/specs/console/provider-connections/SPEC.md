@@ -143,6 +143,10 @@ provider_connection_checks
 
 Product tables MUST store `token_vault_ref`, never raw secrets.
 
+Proposed: the current `provider_connections` table (`src/server/db/schema.ts`)
+has no `token_vault_ref` column yet. This SPEC does not describe where today's
+provider tokens are kept; adding the column is part of the proposed model.
+
 ## Token Storage
 
 Provider access tokens, refresh tokens, app private keys, webhook secrets, API keys, and installation tokens MUST live in a secret store or token vault.

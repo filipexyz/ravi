@@ -85,6 +85,12 @@ Active entitlements override default catalog availability:
 - active entitlement with no explicit `enabled: false` enables the feature;
 - inactive, future, or expired entitlements are ignored.
 
+An installation setting comes before any entitlement: when the Page chat engine
+is off in this installation, `console.pages.chat` is unavailable
+(`entitlement_disabled`) even with an active entitlement that enables it
+(`src/server/console/feature-access.ts`). That setting changes availability
+only; authorization still comes from the role, and `enabled` needs both.
+
 Features marked entitlement-required MUST remain unavailable unless an active
 entitlement enables them. `console.internal_control` MUST be entitlement-required
 and MUST NOT be enabled merely because the actor is an owner/admin.

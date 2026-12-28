@@ -15,8 +15,8 @@ organization proves domain ownership once
   -> Mail binds hostnames/domains for MX and sending
 ```
 
-This lets a customer verify `empresa.com` once, serve `www.empresa.com` through
-Pages, and receive mail on `mail.empresa.com` without duplicating ownership
+This lets a customer verify `empresa.example` once, serve `www.empresa.example` through
+Pages, and receive mail on `mail.empresa.example` without duplicating ownership
 verification or creating cross-product conflicts.
 
 ## Why Bindings Are Separate

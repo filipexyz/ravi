@@ -26,15 +26,15 @@ for malformed input and is not a valid ownership/readiness state.
 Example combined setup:
 
 ```text
-claim: empresa.com
+claim: empresa.example
   verified by TXT
 
 pages binding:
-  hostname: www.empresa.com
+  hostname: www.empresa.example
   target: page_site_id
 
 mail binding:
-  hostname: mail.empresa.com
+  hostname: mail.empresa.example
   target: Ravi Mail Worker + mail routes
 ```
 
@@ -50,20 +50,23 @@ in another.
 4. List product bindings for the claim.
 5. For a Pages issue, inspect only the Pages binding: hostname, site id, edge
    readiness, TLS state, active release, and route state.
-   - The customer-facing DNS record should be `CNAME <hostname> -> cname.ravi.page`.
+   - The customer-facing DNS record should be `CNAME <hostname> -> cname.pages.example.test`.
+     The names in this runbook are examples: the real target is the default in
+     `src/server/console/domains.ts` and `src/features/pages/domains-model.ts`,
+     and the Pages hosting zone is the zone that serves Ravi-owned page hosts.
    - The Console edge check should create or refresh a Cloudflare for SaaS
-     Custom Hostname in the `ravi.page` zone.
+     Custom Hostname in the Pages hosting zone.
    - The binding should stay pending until both the custom hostname and managed
      SSL statuses are active.
-   - Apex hostnames such as `empresa.com` serve the site once the customer's
+   - Apex hostnames such as `empresa.example` serve the site once the customer's
      DNS flattens the CNAME at the root (Cloudflare does; others need ALIAS or
      ANAME). Older apex bindings may still be redirect bindings to
-     `www.empresa.com`; rebinding them switches them to serving.
-   - A customer who adds `*.empresa.com CNAME cname.ravi.page` once (the global
+     `www.empresa.example`; rebinding them switches them to serving.
+   - A customer who adds `*.empresa.example CNAME cname.pages.example.test` once (the global
      host) only needs `ravi pages domains <site> <hostname> --execute` for each
      new subdomain. A subdomain that was never bound answers Cloudflare 522,
      not a Pages 404, because it has no custom hostname in the SaaS zone.
-   - Wildcard hostnames such as `*.empresa.com` may require extra TXT/CNAME
+   - Wildcard hostnames such as `*.empresa.example` may require extra TXT/CNAME
      validation records returned by Cloudflare; those records should appear in
      the binding DNS checklist after Check.
    - Normal subdomain bindings using HTTP validation should show the
@@ -72,7 +75,7 @@ in another.
      CNAME/HTTP path is sufficient; keep that provider record as internal
      evidence or expose it only as fallback edge validation.
    - The Worker route set must include a SaaS-wide route such as `*/*`; a route
-     limited to `*.ravi.page/*` will not capture customer vanity hostnames.
+     limited to `*.pages.example.test/*` will not capture customer vanity hostnames.
    - A missing Page/release for an active custom hostname should return a
      Pages-level `404`, not Cloudflare `522`. A `522` means the request reached
      the fallback origin instead of the Pages Worker, so inspect the Worker
@@ -80,7 +83,7 @@ in another.
      debugging Page content.
    - HTTP requests should redirect to HTTPS before content is served. The Pages
      Worker contains a fallback redirect, but production should also enable the
-     Cloudflare zone setting `always_use_https=on` on the `ravi.page` SaaS zone
+     Cloudflare zone setting `always_use_https=on` on the Pages hosting (SaaS) zone
      when an operator token with Zone Settings Edit is available.
    - Once active, the Console resolve endpoint must find the Page site through
      `page_domain_bindings.hostname`.
@@ -95,21 +98,21 @@ in another.
 Production Pages custom hostname checks require:
 
 - `CLOUDFLARE_API_TOKEN` as a Cloudflare API Token, not Wrangler OAuth, scoped
-  to the `ravi.page` zone with `SSL and Certificates Write` (and Read is safe
+  to the Pages hosting zone with `SSL and Certificates Write` (and Read is safe
   to include for diagnostics).
-- `RAVI_PAGES_CUSTOM_HOSTNAME_ZONE_ID` set to the `ravi.page` zone id.
-- `RAVI_PAGES_CUSTOM_HOSTNAME_CNAME_TARGET=cname.ravi.page`.
-- A Cloudflare for SaaS fallback origin configured in the `ravi.page` zone.
+- `RAVI_PAGES_CUSTOM_HOSTNAME_ZONE_ID` set to the Pages hosting zone id.
+- `RAVI_PAGES_CUSTOM_HOSTNAME_CNAME_TARGET=cname.pages.example.test`.
+- A Cloudflare for SaaS fallback origin configured in the Pages hosting zone.
   `RAVI_PAGES_CUSTOM_HOSTNAME_CNAME_TARGET` is the customer-facing target and
   MUST NOT be sent as `custom_origin_server`.
 - `RAVI_PAGES_CUSTOM_HOSTNAME_ORIGIN_SERVER` should stay unset unless Ravi is
   intentionally using Cloudflare's custom origin feature for a specific
   hostname target. If set, it must be an explicit proxied A/AAAA/CNAME record
-  in the `ravi.page` zone; a wildcard record is not enough for this field.
+  in the Pages hosting zone; a wildcard record is not enough for this field.
 
 If the binding readiness reason is
 `cloudflare_custom_hostname_provider_unauthorized`, the token is missing the
-accepted Custom Hostnames API permission or is not scoped to the `ravi.page`
+accepted Custom Hostnames API permission or is not scoped to the Pages hosting
 zone. If the reason is `cloudflare_custom_hostname_zone_unavailable`, verify the
 zone id and token zone scope first.
 
@@ -120,20 +123,20 @@ stay narrowly scoped and MUST NOT be reused as a Wrangler deploy token.
 
 Current Pages-only custom-domain runtime:
 
-- Scope: zone `ravi.page`.
+- Scope: the Pages hosting zone.
 - Required: `SSL and Certificates Write`.
 - Safe diagnostics: `SSL and Certificates Read`.
 - Optional only when `RAVI_PAGES_CUSTOM_HOSTNAME_ZONE_ID` is missing: `Zone
   Read` for zone lookup.
 - Optional for operator automation, not binding readiness: `Zone Settings Read`
-  and `Zone Settings Edit` to enable `always_use_https` on the `ravi.page` zone.
+  and `Zone Settings Edit` to enable `always_use_https` on the Pages hosting zone.
 - Not required: `DNS Write`, `Workers Scripts Write`, `Workers Routes Write`,
   `Workers R2 Storage Write`, `Queues Edit`, Email Routing, or Email Sending.
 
 Current Ravi Mail routing runtime, when the Cloudflare Email Routing provider is
 enabled in this same deployment:
 
-- Scope: managed mail zone, currently `ravi.bot`.
+- Scope: managed mail zone (its default is in `src/server/console/mail/managed-domains.ts`).
 - Required for the existing `/email/routing/rules` calls: `Email Routing Rules
   Read` and `Email Routing Rules Edit`.
 - Optional only when `CLOUDFLARE_ZONE_ID_<DOMAIN>` is missing: `Zone Read` for

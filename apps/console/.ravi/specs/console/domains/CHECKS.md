@@ -31,9 +31,9 @@
   does not include Cloudflare custom hostname ids, account ids, API tokens, or
   raw provider payloads.
 - The Pages Worker route configuration captures Cloudflare for SaaS custom
-  hostname traffic, not only `*.ravi.page` traffic.
+  hostname traffic, not only `*.pages.example.test` traffic.
 - The Pages Worker passes customer custom hostnames to the Console resolver
-  instead of rejecting them with a `*.ravi.page`-only hostname guard.
+  instead of rejecting them with a `*.pages.example.test`-only hostname guard.
 - The Pages Worker redirects public HTTP requests to the same custom hostname,
   path, and query over HTTPS before route resolution.
 - The Pages resolve path maps active `page_domain_bindings.hostname` records to

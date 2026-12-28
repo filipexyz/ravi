@@ -41,6 +41,13 @@ diagnostics, matching, and audit.
 
 ## Identity
 
+Proposed: this tree has no general provider resource table yet. What exists
+today is a provider resource id stored as text on watches and on webhook
+deliveries (`provider_resource_id` in `console_watches` and
+`provider_webhook_deliveries`, `src/server/db/schema.ts`), set by the watch
+service from the integration's own resource lookup
+(`src/server/console/watches.ts`). The identity below is the target model.
+
 Every provider resource MUST have:
 
 - `id`: Ravi-owned stable id;
@@ -126,7 +133,7 @@ watch.
 
 ## Public API
 
-Console SHOULD expose provider-neutral resource endpoints for CLI/UI:
+Proposed, not implemented in this tree: Console SHOULD expose provider-neutral resource endpoints for CLI/UI:
 
 ```text
 GET  /api/cli/provider-resources
