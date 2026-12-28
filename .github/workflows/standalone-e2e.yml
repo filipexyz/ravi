@@ -135,6 +135,10 @@ jobs:
           compose ps --format '{{.Service}} {{.State}} {{.Health}}' | tee /dev/stderr | awk '
             { services++; if ($2 != "running" || $3 == "unhealthy") bad = 1 }
             END { exit (bad || services != 9) }'
+          # The Console that boots here, and that onboarding-ui signs in to, has no WorkOS variable at all (names only).
+          workos="$(compose exec -T console node -e "console.log(Object.keys(process.env).filter((k) => /WORKOS/i.test(k)).join(' '))")"
+          echo "console WorkOS variables: ${workos:-none}"
+          test -z "$workos"
 
       - name: pages-health
         run: |
