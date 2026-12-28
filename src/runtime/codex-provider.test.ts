@@ -5752,6 +5752,15 @@ describe("Codex Bash permission gate verification", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  it("refuses a command that changes after candidate selection", async () => {
+    const f = guardFixture();
+    const original = f.hook.command;
+    let reads = 0;
+    Object.defineProperty(f.hook, "command", { get: () => (reads++ === 0 ? original : "changed") });
+    await expect(ensureCodexHookGuard(f.send, f.dir, f.dir)).rejects.toMatchObject({ reason: "gate command mismatch" });
+    expect(f.edits).toHaveLength(0);
+  });
+
   it("refuses a missing, changed, disabled, async or untrusted gate", async () => {
     const missing = guardFixture();
     await expect(
@@ -5761,17 +5770,24 @@ describe("Codex Bash permission gate verification", () => {
         missing.dir,
       ),
     ).rejects.toThrow(CodexBashGateUnverifiedError);
-    for (const change of [
-      { command: "echo allowed" },
-      { enabled: false },
-      { async: true },
-      { matcher: "Bash" },
-      { matcher: ".*" },
-      { eventName: "postToolUse" },
-      { sourcePath: "/etc/hosts" },
-    ]) {
+    for (const [change, reason] of [
+      [{ handlerType: "other" }, "gate handler type mismatch"],
+      [{ command: "echo allowed" }, "no matching gate command"],
+      [{ enabled: false }, "gate disabled"],
+      [{ async: true }, "gate is async"],
+      [{ matcher: "Bash" }, "gate matcher mismatch"],
+      [{ matcher: ".*" }, "gate matcher mismatch"],
+      [{ eventName: "postToolUse" }, "gate event mismatch"],
+      [{ sourcePath: undefined }, "gate source missing"],
+      [{ sourcePath: "/etc/hosts" }, "gate source mismatch"],
+      [{ key: null }, "gate key missing"],
+      [{ currentHash: undefined }, "gate hash missing"],
+    ] as const) {
       const f = guardFixture(change);
-      await expect(ensureCodexHookGuard(f.send, f.dir, f.dir)).rejects.toThrow("Refusing to run an ungoverned Codex");
+      await expect(ensureCodexHookGuard(f.send, f.dir, f.dir)).rejects.toMatchObject({
+        reason,
+        message: new CodexBashGateUnverifiedError(reason).message,
+      });
       expect(f.edits).toHaveLength(0);
     }
     const unsupported = guardFixture();

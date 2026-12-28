@@ -27,7 +27,7 @@
  *   na hora, com cascata, como antes.
  */
 
-import { getDb, dbGetContext, dbListContexts, dbUpdateContextMetadata } from "../router/router-db.js";
+import { getDb, dbGetContext, dbUpdateContextMetadata } from "../router/router-db.js";
 import { revokeRuntimeContext } from "../runtime/context-registry.js";
 import {
   isJobContinuationContext,
@@ -136,10 +136,27 @@ export function releaseJobContinuationForJob(jobId: string): void {
  * ou cujo processo já não existe. Devolve quantas foram revogadas.
  */
 export function sweepJobContinuations(deps: HoldDeps = {}): number {
+  // Match dbListContexts' live snapshot and order, but sort only candidate IDs.
+  // A JSON key can contain Unicode escapes. Keep those rows too, including
+  // false positives: releaseJobContinuation re-reads and validates the record.
+  const now = Date.now();
+  const candidates = getDb()
+    .prepare(
+      String.raw`SELECT context_id FROM contexts
+        WHERE (revoked_at IS NULL OR revoked_at = 0 OR revoked_at > ?)
+          AND context_id IN (
+            SELECT context_id FROM contexts WHERE expires_at IS NULL
+            UNION ALL SELECT context_id FROM contexts WHERE expires_at = 0
+            UNION ALL SELECT context_id FROM contexts WHERE expires_at > ?
+          )
+          AND (instr(metadata_json, ?) > 0 OR instr(metadata_json, '\u') > 0)
+        ORDER BY created_at DESC`,
+    )
+    .all(now, now, JSON.stringify(JOB_CONTINUATION_METADATA_KEY)) as { context_id: string }[];
+
   let released = 0;
-  for (const context of dbListContexts({ includeInactive: false })) {
-    if (!isJobContinuationContext(context)) continue;
-    if (releaseJobContinuation(context.contextId, deps)) released += 1;
+  for (const { context_id } of candidates) {
+    if (releaseJobContinuation(context_id, deps)) released += 1;
   }
   return released;
 }

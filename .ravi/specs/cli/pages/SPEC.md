@@ -246,7 +246,21 @@ route.
 | Console without the page kit route | success + warning `KIT_UNAVAILABLE` | 0 |
 | domain setup saved but waiting for DNS/provider readiness | `DOMAIN_SETUP_REQUIRED` + exact safe DNS action | 1 |
 | Console HTTPS failed from a provider sandbox | `HOST_UNREACHABLE` + host CLI suggestedAction | 1 |
+| `ship`/`publish` mutation not answered inside the local wait, or cancelled by the caller | `CONSOLE_REQUEST_TIMEOUT` / `CONSOLE_REQUEST_CANCELLED`, `mayHaveRun: true`, `retryable: false`, suggestedAction to read `ravi pages published` before repeating | 1 |
+| `ship`/`publish` time budget already spent before the mutation | `CONSOLE_REQUEST_TIMEOUT`, `mayHaveRun: false`: the FINAL publish request was not sent (earlier steps, such as host, upload session and files, may have run; the page was not changed) | 1 |
 | other Console failures (auth, payload, rate limit) | stable CloudAuthError code | `2` for `PAYLOAD_INVALID`; otherwise `1` |
+
+## Publish wait (`ship`, `publish`)
+
+The publish mutation (`POST /api/cli/artifacts/publish`: finalize the upload, create and activate the release) MAY wait
+up to 120 s for the Console (`CONSOLE_PUBLISH_MUTATION_TIMEOUT_MS`); every other Console call of the command keeps the
+client's 30 s. The wait is capped by the caller's own budget (`externalBudgetMs`, the gateway wait of
+`PAGES_UPLOAD_REMOTE_TIMEOUT_MS`), counted from the start of the command (the Console calls that run before the publish count), minus the time already spent (the wait also covers reading the response body, not only the headers) and a 15 s margin, so the answer reaches the caller
+before the caller gives up; with under 5 s left the mutation is not sent. When the wait still elapses, the result is
+uncertain: the Console may have published (21/12/2026: 194 of 194 reported `SERVER_UNAVAILABLE` on `ship` had gone live).
+The command reports `CONSOLE_REQUEST_TIMEOUT` with `mayHaveRun: true`, does not retry, and tells the reader to check the
+state (`ravi pages published`) before shipping again. This is a Pages-side rule only: it does not say why the Console is
+slow, and it does not change the wait of reads, auth, uploads or `ravi artifacts publish`.
 
 ## Internal consumers
 

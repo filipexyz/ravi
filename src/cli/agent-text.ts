@@ -332,6 +332,9 @@ const renderPrPublish: Renderer = (p, input) => {
       ? `PR ${pr.reused === true ? "existente reutilizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado e conferido com o --expect-sha · pronta para revisão`
       : `PR ${pr.reused === true ? "existente reutilizada" : "aberta"}: ${one(url, 300)} · head ${localSha} publicado (remoto igual ao local), NÃO conferido contra um head esperado: a chamada não passou --expect-sha`,
     `CI: ${one(checks.state, 20)} (${typeof checks.count === "number" ? checks.count : "?"} checks) · follow do CI verificado em ${one(follow.replySession, 120)} (trigger ${one(follow.triggerId, 80)})`,
+    ...(pr.bodyHead === "stale"
+      ? ["o corpo da PR ainda cita um head anterior: o comando não edita PR existente, corrija à mão (gh api -X PATCH)"]
+      : []),
     `${one(p.repo, 120)}: ${one(p.head, 120)} → ${one(p.base, 120)} · publicação ${one(p.publicationId, 80)}`,
   ];
 };
@@ -545,8 +548,18 @@ export function renderAgentErrorText(
       lines.push(
         "pode ter rodado: antes de repetir um comando que muda estado, confira o estado (show, list, read); um comando de leitura pode repetir",
       );
-    else if (error.mayHaveRun === false || error.transient === true)
-      lines.push(error.retryable === true ? "não rodou; pode repetir" : "não rodou");
+    else if (error.mayHaveRun === false)
+      // Only the request that failed is said not to have run: steps before it (a host, an upload session) may have.
+      lines.push(
+        error.retryable === true ? "o pedido que falhou não rodou; pode repetir" : "o pedido que falhou não rodou",
+      );
+    else if (error.transient === true)
+      // The field is absent: nothing is known, and "did not run" is not said.
+      lines.push(
+        error.retryable === true
+          ? "não se sabe se rodou: confira o estado antes de repetir um comando que muda estado; um comando de leitura pode repetir"
+          : "não se sabe se rodou: confira o estado antes de repetir um comando que muda estado",
+      );
     else if (error.retryable === true) lines.push("pode repetir");
     // #1075: a transient failure must not be read as a rule about what the caller may do.
     if (error.transient === true)

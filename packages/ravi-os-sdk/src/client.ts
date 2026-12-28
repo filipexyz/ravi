@@ -9498,6 +9498,7 @@ export class RaviClient {
     /** Mark a thread's open handoff as handled by the parent (for actions that do not message the thread) */
     handoffAck: async (handoff: string, options?: {
       reason?: string;
+      redundantWith?: string;
     }): Promise<SessionsHandoffAckReturn> => {
       return this.transport.call({
         groupSegments: ["sessions"],

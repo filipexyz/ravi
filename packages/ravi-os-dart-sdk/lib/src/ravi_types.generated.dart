@@ -26828,13 +26828,17 @@ class SessionsGoalReturn {
 SessionsGoalReturn sessionsGoalReturnFromJson(Object? json) => SessionsGoalReturn.fromJsonValue(json);
 
 class SessionsHandoffAckOptions {
-  const SessionsHandoffAckOptions({this.reason});
+  const SessionsHandoffAckOptions({this.reason, this.redundantWith});
 
   final String? reason;
+  final String? redundantWith;
 
   void encodeBody(Map<String, RaviJson> into) {
     if (reason != null) {
       into["reason"] = RaviJson.from(reason);
+    }
+    if (redundantWith != null) {
+      into["redundantWith"] = RaviJson.from(redundantWith);
     }
   }
 }

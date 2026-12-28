@@ -12,7 +12,7 @@ import {
   getDb,
 } from "../router/router-db.js";
 import { attachChatToSession, getOrCreateSession, resolveSession } from "../router/sessions.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { cleanupIsolatedRuntimeState, createIsolatedRuntimeState } from "../test/runtime-state.js";
 import {
   acceptResolvedChannelIngress,
   channelOutputSinks,
@@ -45,7 +45,7 @@ let stateDir: string | null = null;
 const cleanups: Array<() => void> = [];
 
 beforeEach(async () => {
-  stateDir = await createIsolatedRaviState("slack-automatic-terminal-host-");
+  stateDir = await createIsolatedRuntimeState("slack-automatic-terminal-host-");
   dbCreateAgent({ id: "agent-a", name: "Agent A", cwd: stateDir });
   dbUpsertChannel({ name: "local", provider: "slack", credentialConnection: "installation-a" });
   configStore.refresh();
@@ -54,7 +54,7 @@ beforeEach(async () => {
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   setChannelBackendPromptPublisherForTests();
-  await cleanupIsolatedRaviState(stateDir);
+  await cleanupIsolatedRuntimeState(stateDir);
   stateDir = null;
 });
 
@@ -266,7 +266,7 @@ import {
   getSlackAutomaticOutputDecision,
   reserveSlackAutomaticOutput,
 } from "../channels/slack/automatic-output-circuit.js";
-import { decodeSlackBackendConversationId } from "../channels/slack/socket-mode.js";
+import { decodeSlackBackendConversationId } from "../channels/slack/backend-conversation-id.js";
 
 function final(text = "Recovered complete answer"): RuntimeEvent {
   return { type: "assistant.message", text, metadata: { item: { id: "final", phase: "final_answer" } } };

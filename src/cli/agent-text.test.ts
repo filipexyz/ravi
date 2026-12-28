@@ -147,6 +147,7 @@ const handoffs = sessionHandoffsReturnSchema.parse({
       status: "open",
       acknowledgedAt: null,
       ackReason: null,
+      decisionId: null,
     },
   ],
 });
@@ -356,6 +357,20 @@ describe("agent text per command", () => {
     expect(text).not.toContain("recibo:");
     expect(text).toContain("sem recibo de fila");
     expect(text).not.toContain("não entrega de novo");
+  });
+
+  it("pr publish: a stale PR description is said in the agent text, a current one adds nothing", () => {
+    const stale = { ...prPublish, pr: { ...prPublish.pr, reused: true, bodyHead: "stale" as const } };
+    const text = renderAgentSuccessText("pr publish", JSON.stringify(stale), { expectSha: sha })!;
+    expect(text).toContain("o corpo da PR ainda cita um head anterior");
+    for (const bodyHead of ["current", "unmarked", undefined] as const) {
+      const other = renderAgentSuccessText(
+        "pr publish",
+        JSON.stringify({ ...prPublish, pr: { ...prPublish.pr, bodyHead } }),
+        { expectSha: sha },
+      )!;
+      expect(other).not.toContain("o corpo da PR");
+    }
   });
 
   it("a partial pr publish answer confirms nothing and keeps the JSON (B5)", () => {
@@ -624,13 +639,25 @@ describe("agent text for errors", () => {
     expect(text).toContain("requestId: req_abc");
   });
 
-  it("a transient failure that did not run says it can be repeated", () => {
+  it("a transient failure that explicitly did not run names the failed request and says it can be repeated", () => {
+    const error = new ContractError("sessions handoffs", "SERVER_UNAVAILABLE", "busy", 1, {
+      ...errorDiagnostic("busy", { operation: "sessions handoffs" }),
+      retryable: true,
+      transient: true,
+      mayHaveRun: false,
+    });
+    expect(renderAgentErrorText(error.envelope()).split("\n")[1]).toBe("o pedido que falhou não rodou; pode repetir");
+  });
+
+  it("a transient failure that does not say whether it ran is not read as 'did not run'", () => {
     const error = new ContractError("sessions handoffs", "SERVER_UNAVAILABLE", "busy", 1, {
       ...errorDiagnostic("busy", { operation: "sessions handoffs" }),
       retryable: true,
       transient: true,
     });
-    expect(renderAgentErrorText(error.envelope()).split("\n")[1]).toBe("não rodou; pode repetir");
+    const line = renderAgentErrorText(error.envelope()).split("\n")[1];
+    expect(line).not.toContain("não rodou");
+    expect(line).toContain("não se sabe se rodou");
   });
 
   it("a transient failure keeps the #1075 notice: report the code, not a permission or read-only rule", () => {

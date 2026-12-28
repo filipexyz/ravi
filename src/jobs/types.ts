@@ -40,6 +40,7 @@ export type JobDeliveryState = "pending" | "inflight" | "notified";
 export interface JobRecord {
   id: string;
   sessionName: string | null;
+  childRunId?: string;
   agentId: string | null;
   command: string;
   cwd: string | null;

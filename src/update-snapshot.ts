@@ -9,7 +9,7 @@
  * so no daemon can write during the copy.
  */
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -19,6 +19,7 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  readSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -40,7 +41,24 @@ const RESTORE_FILE = "restore.json";
 const SNAPSHOT_SUFFIXES = ["", "-wal", "-journal"] as const;
 const LIVE_SUFFIXES = ["", "-wal", "-shm", "-journal"] as const;
 const MIN_FREE_MARGIN_BYTES = 256 * 1024 * 1024;
-const SNAPSHOT_ID_PATTERN = /^\d{8}T\d{6}Z-[0-9a-f]{6}$/;
+// "-legacy": the snapshot of a first hop from a legacy global install. The legacy updater prunes
+// every `updates/snapshots/<id>` matching its own pattern (the same without the suffix) whenever it
+// takes a snapshot; the suffix keeps the one an interrupted first hop still needs out of its reach.
+export const SNAPSHOT_ID_PATTERN = /^\d{8}T\d{6}Z-[0-9a-f]{6}(?:-legacy)?$/;
+const DISCARDED_PREFIX = ".ravi-discarded-";
+
+/**
+ * Where a restore moves what the target wrote. For a legacy first hop it is outside `updates/`
+ * (`<state>/distribution/discarded/<id>/`, or `.ravi-discarded-<id>` next to a store on another
+ * disk): the legacy updater deletes `updates/snapshots/*` and `.ravi-update-candidate-*`.
+ */
+export function updateSnapshotAside(stateDir: string, manifest: Pick<UpdateSnapshotManifest, "id">, parent?: string) {
+  const legacy = manifest.id.endsWith("-legacy");
+  if (parent !== undefined) return join(parent, (legacy ? DISCARDED_PREFIX : CANDIDATE_PREFIX) + manifest.id);
+  return legacy
+    ? join(stateDir, "distribution", "discarded", manifest.id)
+    : join(updateSnapshotsDir(stateDir), manifest.id, "candidate");
+}
 /** Next to a store on another disk: what the restore moves aside, and the snapshot copy it stages there. */
 const CANDIDATE_PREFIX = ".ravi-update-candidate-";
 const STAGED_PREFIX = ".ravi-update-restore-";
@@ -53,9 +71,11 @@ export type UpdateSnapshotFile = {
   /** File name under `<snapshot>/files/`. */
   name: string;
   bytes: number;
+  sha256?: string;
 };
 
 export type UpdateSnapshotManifest = {
+  distribution?: import("./distribution/releases.js").Transition;
   protocol: typeof SNAPSHOT_PROTOCOL;
   id: string;
   createdAt: string;
@@ -112,6 +132,62 @@ function spaceWithMargin(bytes: number): number {
   return bytes + Math.max(Math.ceil(bytes / 10), MIN_FREE_MARGIN_BYTES);
 }
 
+/**
+ * B11 (round 3): before a return removes anything, whether each DEVICE that receives staged copies has
+ * the room for all of them plus the margin. A distribution restore stages a copy next to EVERY store,
+ * on the same disk as the snapshot too (it never renames the snapshot's own files into place), so every
+ * file counts; files on one device add up. A staged copy that already exists with the snapshot's digest
+ * (a resumed restore) is not counted again. Never counts on pruning. Null when every device has room.
+ */
+export function restoreSpaceShortfall(
+  stateDir: string,
+  manifest: UpdateSnapshotManifest,
+  deviceOf: (path: string) => number = (path) => statSync(path).dev,
+  free: (directory: string) => number = freeBytes,
+  staged: (path: string, sha256: string) => boolean = (path, sha256) => entryExists(path) && hashFile(path) === sha256,
+  restorePhase: (stateDir: string, manifest: UpdateSnapshotManifest) => string | null = verifiedRestorePhase,
+): string | null {
+  // B23: a restore that already left staging (every copy staged, renames under way or done, restore.json
+  // `restored`, the journal's ack pending) needs NO more room to progress: renames take none. Only the copies still
+  // to be staged count, and only while staging.
+  const phase = restorePhase(stateDir, manifest);
+  if (phase && phase !== "staging") return null;
+  const snapshotDevice = deviceOf(join(updateSnapshotsDir(stateDir), manifest.id));
+  const need = new Map<number, { directory: string; bytes: number }>();
+  for (const file of manifest.files) {
+    const parent = dirname(file.source);
+    const device = deviceOf(parent);
+    // Without a distribution binding a same-disk store comes back by rename: no copy, no room needed.
+    if (!manifest.distribution && device === snapshotDevice) continue;
+    if (file.sha256 && staged(join(parent, `${STAGED_PREFIX}${manifest.id}-${file.name}`), file.sha256)) continue;
+    const entry = need.get(device) ?? { directory: parent, bytes: 0 };
+    entry.bytes += file.bytes;
+    need.set(device, entry);
+  }
+  for (const { directory, bytes } of need.values()) {
+    const required = spaceWithMargin(bytes);
+    const available = free(directory);
+    if (available < required)
+      return `${directory} has ${formatBytes(available)} free and the restore needs ${formatBytes(required)}`;
+  }
+  return null;
+}
+
+/**
+ * The phase of a restore already planned for this snapshot, from its validated plan (inspectRestore); null when no
+ * restore was planned, or when its plan does not validate (then the full room is required, conservatively).
+ */
+export function verifiedRestorePhase(stateDir: string, manifest: UpdateSnapshotManifest): string | null {
+  if (!manifest.distribution || !entryExists(join(updateSnapshotsDir(stateDir), manifest.id, RESTORE_FILE)))
+    return null;
+  try {
+    return inspectRestore(stateDir, manifest).phase;
+  } catch {
+    // no-cause: a plan that does not validate is not trusted to skip any room; the restore itself reports it.
+    return null;
+  }
+}
+
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
   return `${Math.ceil(bytes / 1024 ** 2)} MiB`;
@@ -145,6 +221,15 @@ export function listStoreFiles(
   stores: string[],
 ): Array<{ store: number; source: string; bytes: number; device: number }> {
   const files: Array<{ store: number; source: string; bytes: number; device: number }> = [];
+  // N19: every file of a store (shared memory included) is a single, regular file. A symlinked or
+  // hard-linked sidecar would be skipped by the copy, or restored over somebody else's file.
+  for (const store of stores) {
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+      const info = lstatSync(`${store}${suffix}`, { throwIfNoEntry: false });
+      if (info && (!info.isFile() || info.nlink !== 1))
+        throw new Error(`Unsafe store file ${store}${suffix}: not a single regular file; nothing was copied`);
+    }
+  }
   stores.forEach((store, index) => {
     for (const suffix of SNAPSHOT_SUFFIXES) {
       const source = `${store}${suffix}`;
@@ -201,6 +286,7 @@ export function freeBytes(directory: string): number {
  * hold it. Throws `UPDATE_SNAPSHOT_SPACE` when it cannot.
  */
 export function planUpdateSnapshot(input: {
+  retainPrevious?: boolean;
   stateDir: string;
   stores: string[];
   reflink?: (directory: string) => boolean;
@@ -231,7 +317,9 @@ export function planUpdateSnapshot(input: {
   }
   const freeOnState = free(directory);
   // Earlier snapshots are pruned before the copy, except the one kept.
-  const reclaimableBytes = directoryBytes(directory) - (input.keep ? directoryBytes(join(directory, input.keep)) : 0);
+  const reclaimableBytes = input.retainPrevious
+    ? 0
+    : directoryBytes(directory) - (input.keep ? directoryBytes(join(directory, input.keep)) : 0);
   const plan: UpdateSnapshotPlan = {
     method,
     bytes,
@@ -239,7 +327,7 @@ export function planUpdateSnapshot(input: {
     freeBytes: freeOnState,
     reclaimableBytes,
     availableBytes: method === "copy" ? freeOnState + reclaimableBytes : freeOnState,
-    requiredBytes: spaceWithMargin(copyBytes),
+    requiredBytes: spaceWithMargin(input.retainPrevious ? copyBytes + bytes : copyBytes),
     restoreSpace: [...elsewhere.values()].map((entry) => ({
       directory: entry.directory,
       requiredBytes: spaceWithMargin(entry.bytes),
@@ -280,12 +368,52 @@ export function acquireStateStoreOwnership(stateDir: string, stores: string[], t
   return { release };
 }
 
-export function createUpdateSnapshotId(now = new Date()): string {
+export function createUpdateSnapshotId(now = new Date(), legacyHop = false): string {
   const stamp = now
     .toISOString()
     .replace(/[-:]/g, "")
     .replace(/\.\d{3}Z$/, "Z");
-  return `${stamp}-${randomBytes(3).toString("hex")}`;
+  return `${stamp}-${randomBytes(3).toString("hex")}${legacyHop ? "-legacy" : ""}`;
+}
+
+/**
+ * The first difference between the live stores and what the snapshot copied (a file that
+ * appeared or vanished, or different bytes in a database, WAL or journal), or null when
+ * nothing was written since. Unchanged stores need no restore: the previous release comes
+ * back on the very bytes it left. Never decides anything about the SHM index.
+ */
+export function storesChangedSinceSnapshot(manifest: UpdateSnapshotManifest): string | null {
+  const copied = new Map(manifest.files.map((file) => [file.source, file]));
+  for (const store of manifest.stores) {
+    for (const suffix of SNAPSHOT_SUFFIXES) {
+      const path = store + suffix;
+      const info = lstatSync(path, { throwIfNoEntry: false });
+      const file = copied.get(path);
+      if (!file) {
+        if (info) return `${path} appeared`;
+        continue;
+      }
+      if (!info?.isFile()) return `${path} vanished`;
+      if (info.size !== file.bytes) return `${path} changed size`;
+      if (!file.sha256 || hashFile(path) !== file.sha256) return `${path} changed`;
+    }
+  }
+  return null;
+}
+
+function hashFile(path: string): string {
+  const hash = createHash("sha256");
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const bytes = Buffer.alloc(128 * 1024);
+  try {
+    for (;;) {
+      const count = readSync(fd, bytes, 0, bytes.length, null);
+      if (!count) return hash.digest("hex");
+      hash.update(bytes.subarray(0, count));
+    }
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function fsyncPath(path: string): void {
@@ -362,6 +490,7 @@ function pruneUpdateSnapshots(directory: string, keep: string | null = null): vo
  * manifest is written last: a snapshot without one is incomplete.
  */
 export function takeUpdateSnapshot(input: {
+  distribution?: UpdateSnapshotManifest["distribution"];
   stateDir: string;
   stores: string[];
   method: UpdateSnapshotMethod;
@@ -370,12 +499,16 @@ export function takeUpdateSnapshot(input: {
   /** A snapshot that survives this one (the one taken before a waypoint); every other earlier one goes. */
   keep?: string | null;
   now?: () => Date;
+  /** First hop from a legacy global install: the id carries "-legacy" (see SNAPSHOT_ID_PATTERN). */
+  legacyHop?: boolean;
 }): UpdateSnapshotManifest {
   const root = updateSnapshotsDir(input.stateDir);
   mkdirSync(root, { recursive: true, mode: 0o700 });
-  pruneUpdateSnapshots(root, input.keep ?? null);
-  pruneStoreSiblings(input.stores);
-  const id = createUpdateSnapshotId(input.now?.() ?? new Date());
+  if (!input.distribution) {
+    pruneUpdateSnapshots(root, input.keep ?? null);
+    pruneStoreSiblings(input.stores);
+  }
+  const id = createUpdateSnapshotId(input.now?.() ?? new Date(), input.legacyHop === true);
   const directory = join(root, id);
   const filesDirectory = join(directory, "files");
   mkdirSync(filesDirectory, { recursive: true, mode: 0o700 });
@@ -385,7 +518,9 @@ export function takeUpdateSnapshot(input: {
     const destination = join(filesDirectory, name);
     copyStoreFile(file.source, destination, input.method);
     fsyncPath(destination);
-    return { source: file.source, name, bytes: statSync(destination).size };
+    const sha256 = hashFile(destination);
+    if (input.distribution && sha256 !== hashFile(file.source)) throw new Error("Snapshot copy changed");
+    return { source: file.source, name, bytes: statSync(destination).size, sha256 };
   });
   fsyncPath(filesDirectory);
   const manifest: UpdateSnapshotManifest = {
@@ -393,12 +528,14 @@ export function takeUpdateSnapshot(input: {
     id,
     createdAt: (input.now?.() ?? new Date()).toISOString(),
     previousRelease: input.previousRelease,
+    ...(input.distribution && { distribution: input.distribution }),
     targetRelease: input.targetRelease,
     method: input.method,
     stores: [...input.stores],
     files,
   };
   writeJsonAtomic(join(directory, MANIFEST_FILE), manifest);
+  fsyncPath(root);
   return manifest;
 }
 
@@ -420,14 +557,21 @@ export function readUpdateSnapshot(stateDir: string, id: string): UpdateSnapshot
  */
 export function updateSnapshotUnusable(stateDir: string, manifest: UpdateSnapshotManifest): string | null {
   const filesDirectory = join(updateSnapshotsDir(stateDir), manifest.id, "files");
+  const seen = new Set<string>();
   for (const file of manifest.files) {
+    const index = manifest.stores.findIndex((store) => SNAPSHOT_SUFFIXES.some((s) => store + s === file.source));
+    if (index < 0 || file.name !== `${index}-${basename(file.source)}` || seen.has(file.source))
+      return "invalid snapshot path";
+    seen.add(file.source);
     const copy = join(filesDirectory, file.name);
-    const info = statSync(copy, { throwIfNoEntry: false });
+    const info = lstatSync(copy, { throwIfNoEntry: false });
     if (!info?.isFile()) return `is missing ${file.name}`;
     if (info.size !== file.bytes)
       return `has ${info.size} bytes in ${file.name}, not the ${file.bytes} it was copied with`;
     // A store on another disk gets its copy staged by reading it, after the stop.
     try {
+      if (manifest.distribution && !file.sha256) return "missing snapshot digest";
+      if (file.sha256 && hashFile(copy) !== file.sha256) return "snapshot digest mismatch " + file.name;
       closeSync(openSync(copy, "r"));
     } catch (cause) {
       // no-cause: The reason carries the error's code, and the caller refuses with it before anything stops.
@@ -460,7 +604,85 @@ function moveFile(source: string, destination: string): void {
   }
 }
 
-export type UpdateSnapshotMove = { from: string; to: string; done: boolean };
+export type UpdateSnapshotMove = { from: string; to: string; done: boolean; sha256?: string };
+
+// A restore can lose the acknowledgement of a rename. Under the store locks, distinguish
+// that case from a genuinely missing source. Never replay a path supplied only by the journal.
+export function inspectRestore(state: string, manifest: UpdateSnapshotManifest) {
+  const directory = join(updateSnapshotsDir(state), manifest.id);
+  const path = join(directory, RESTORE_FILE);
+  const info = lstatSync(path);
+  if (!manifest.distribution || !info.isFile() || info.size > 1024 * 1024) throw new Error("Unsafe restore journal");
+  const saved = JSON.parse(readFileSync(path, "utf8")) as {
+    phase: string;
+    moves: UpdateSnapshotMove[];
+    startedAt: string;
+    restoredAt?: string;
+  };
+  if (!Array.isArray(saved.moves) || !["staging", "moving", "restoring", "cut-short", "restored"].includes(saved.phase))
+    throw new Error("Invalid restore journal");
+  const permitted = new Map<string, string>();
+  const copies = new Map<string, string>();
+  manifest.stores.forEach((store, index) => {
+    const parent = dirname(store);
+    const aside =
+      statSync(parent).dev === statSync(directory).dev
+        ? updateSnapshotAside(state, manifest)
+        : updateSnapshotAside(state, manifest, parent);
+    for (const suffix of LIVE_SUFFIXES) {
+      const live = store + suffix;
+      permitted.set(live, join(aside, index + "-" + basename(live)));
+    }
+  });
+  for (const file of manifest.files) {
+    const staged = join(dirname(file.source), STAGED_PREFIX + manifest.id + "-" + file.name);
+    permitted.set(staged, file.source);
+    copies.set(staged, file.sha256!);
+  }
+  const incoming = new Set<string>();
+  let open = false;
+  for (const move of saved.moves) {
+    if (
+      permitted.get(move.from) !== move.to ||
+      typeof move.done !== "boolean" ||
+      !move.sha256 ||
+      !/^[a-f0-9]{64}$/.test(move.sha256) ||
+      (open && move.done)
+    )
+      throw new Error("Unexpected restore move");
+    permitted.delete(move.from);
+    const expected = copies.get(move.from);
+    if (expected) {
+      if (expected !== move.sha256) throw new Error("Unexpected restore digest");
+      incoming.add(move.to);
+      copies.delete(move.from);
+    } else if (incoming.has(move.from)) throw new Error("Unexpected restore order");
+    const source = entryExists(move.from);
+    const destination = entryExists(move.to);
+    if (!open && !move.done && saved.phase !== "staging" && !source && destination) move.done = true;
+    if (move.done) {
+      if (!destination || hashFile(move.to) !== move.sha256 || (expected && source))
+        throw new Error("Changed completed restore move");
+    } else {
+      open = true;
+      if ((!expected || saved.phase !== "staging") && !source) throw new Error("Missing restore source");
+      if (source && expected && saved.phase === "staging") {
+        const copy = lstatSync(move.from);
+        if (!copy.isFile() || copy.nlink !== 1 || copy.uid !== process.getuid?.())
+          throw new Error("Unexpected staged entry");
+      } else if (source && hashFile(move.from) !== move.sha256) throw new Error("Changed restore source");
+      if (destination && (!expected || !saved.moves.some((m) => m.from === move.to && !m.done)))
+        throw new Error("Restore destination conflict");
+    }
+  }
+  if (copies.size || (saved.phase === "restored" && (open || !saved.restoredAt)))
+    throw new Error("Incomplete restore plan");
+  for (const live of permitted.keys()) {
+    if (entryExists(live) && !saved.moves.some((m) => m.done && m.to === live))
+      throw new Error("Unexpected live file during restore");
+  }
+  return saved;
+}
 
 /** POSIX single quotes: exact for any path, `$`, backquotes and quotes included. */
 export function shellQuote(value: string): string {
@@ -495,7 +717,7 @@ export class UpdateSnapshotRestoreError extends Error {
  */
 export function updateSnapshotManualRestoreCommands(stateDir: string, manifest: UpdateSnapshotManifest): string[] {
   const directory = join(updateSnapshotsDir(stateDir), manifest.id);
-  const aside = join(directory, "candidate");
+  const aside = updateSnapshotAside(stateDir, manifest);
   const commands: string[] = [];
   manifest.stores.forEach((store, index) => {
     for (const suffix of LIVE_SUFFIXES) {
@@ -523,6 +745,18 @@ export function restoreUpdateSnapshot(input: {
   stateDir: string;
   manifest: UpdateSnapshotManifest;
   now?: () => Date;
+  resume?: boolean;
+  afterRename?: (move: UpdateSnapshotMove) => void;
+  copyStage?: typeof copyFileSync;
+  /** Observation seams for offline crash fixtures. Never substitute for a sync. */
+  stageEvent?: (
+    event:
+      | "stage-copied"
+      | "stage-file-synced"
+      | "stage-directory-synced"
+      | "reuse-file-synced"
+      | "reuse-directory-synced",
+  ) => void;
   /** Device of an existing path (test seam); the default is `stat().dev`. */
   device?: (path: string) => number;
 }): { candidateDir: string; restoredAt: string } {
@@ -530,7 +764,9 @@ export function restoreUpdateSnapshot(input: {
   const directory = join(updateSnapshotsDir(input.stateDir), manifest.id);
   const filesDirectory = join(directory, "files");
   const journal = join(directory, RESTORE_FILE);
-  if (entryExists(journal)) {
+  const resume =
+    input.resume && manifest.distribution && entryExists(journal) ? inspectRestore(input.stateDir, manifest) : null;
+  if (!resume && entryExists(journal)) {
     throw new Error(
       `Update snapshot ${manifest.id} was already restored, or a restore was cut short: see ${journal}. Nothing was moved.`,
     );
@@ -539,46 +775,86 @@ export function restoreUpdateSnapshot(input: {
   if (unusable) throw new Error(`Update snapshot ${manifest.id} ${unusable}; nothing was restored`);
   const deviceOf = input.device ?? ((path: string) => statSync(path).dev);
   const snapshotDevice = deviceOf(directory);
-  const candidateDir = join(directory, "candidate");
+  const candidateDir = updateSnapshotAside(input.stateDir, manifest);
   const moves: UpdateSnapshotMove[] = [];
   const staged: UpdateSnapshotMove[] = [];
-  manifest.stores.forEach((store, index) => {
-    const parent = dirname(store);
-    mkdirSync(parent, { recursive: true, mode: 0o700 });
-    const local = deviceOf(parent) === snapshotDevice;
-    const aside = local ? candidateDir : join(parent, `${CANDIDATE_PREFIX}${manifest.id}`);
-    for (const suffix of LIVE_SUFFIXES) {
-      const live = `${store}${suffix}`;
-      if (entryExists(live))
-        moves.push({ from: live, to: join(aside, `${index}-${basename(store)}${suffix}`), done: false });
-    }
-    for (const file of manifest.files.filter((entry) =>
-      SNAPSHOT_SUFFIXES.some((suffix) => entry.source === `${store}${suffix}`),
-    )) {
-      const copy = join(filesDirectory, file.name);
-      if (local) {
-        moves.push({ from: copy, to: file.source, done: false });
-        continue;
+  if (resume) {
+    if (resume.phase === "restored") return { restoredAt: resume.restoredAt!, candidateDir };
+    moves.push(...resume.moves);
+    if (resume.phase === "staging") {
+      for (const file of manifest.files) {
+        const to = join(dirname(file.source), STAGED_PREFIX + manifest.id + "-" + file.name);
+        if (entryExists(to) && hashFile(to) !== file.sha256) {
+          // A process died during the copy. Quarantine only the validated private staging entry.
+          const partial = to + ".partial-" + randomBytes(6).toString("hex");
+          moveFile(to, partial);
+          fsyncPath(dirname(to));
+        }
+        if (!entryExists(to)) {
+          staged.push({ from: join(filesDirectory, file.name), to, done: false });
+        } else {
+          // Matching cached bytes do not prove the previous owner completed either barrier.
+          // A failed barrier leaves the staging intent in place. No live rename is allowed.
+          fsyncPath(to);
+          input.stageEvent?.("reuse-file-synced");
+          fsyncPath(dirname(to));
+          input.stageEvent?.("reuse-directory-synced");
+          if (hashFile(to) !== file.sha256) throw new Error("Reused snapshot digest mismatch");
+        }
       }
-      const stagedPath = join(parent, `${STAGED_PREFIX}${manifest.id}-${file.name}`);
-      staged.push({ from: copy, to: stagedPath, done: false });
-      moves.push({ from: stagedPath, to: file.source, done: false });
     }
-  });
-  const startedAt = (input.now?.() ?? new Date()).toISOString();
+  } else
+    manifest.stores.forEach((store, index) => {
+      const parent = dirname(store);
+      mkdirSync(parent, { recursive: true, mode: 0o700 });
+      const local = deviceOf(parent) === snapshotDevice;
+      const aside = local ? candidateDir : updateSnapshotAside(input.stateDir, manifest, parent);
+      for (const suffix of LIVE_SUFFIXES) {
+        const live = `${store}${suffix}`;
+        if (entryExists(live))
+          moves.push({ from: live, to: join(aside, `${index}-${basename(store)}${suffix}`), done: false });
+      }
+      for (const file of manifest.files.filter((entry) =>
+        SNAPSHOT_SUFFIXES.some((suffix) => entry.source === `${store}${suffix}`),
+      )) {
+        const copy = join(filesDirectory, file.name);
+        if (local && !manifest.distribution) {
+          moves.push({ from: copy, to: file.source, done: false });
+          continue;
+        }
+        const stagedPath = join(parent, `${STAGED_PREFIX}${manifest.id}-${file.name}`);
+        staged.push({ from: copy, to: stagedPath, done: false });
+        moves.push({ from: stagedPath, to: file.source, done: false });
+      }
+    });
+  if (manifest.distribution && !resume) {
+    for (const move of moves) {
+      move.sha256 = manifest.files.find((f) => f.source === move.to)?.sha256 ?? hashFile(move.from);
+    }
+  }
+  const startedAt = resume?.startedAt ?? (input.now?.() ?? new Date()).toISOString();
   const writeJournal = (phase: string, extra: Record<string, unknown> = {}) =>
     writeJsonAtomic(journal, { phase, startedAt, candidateDir, moves, ...extra });
 
   // 1. Stage the snapshot copies of stores on another disk next to them. Nothing live has moved yet.
-  writeJournal("staging");
+  if (!resume) writeJournal("staging");
   try {
     for (const stage of staged) {
-      copyFileSync(stage.from, stage.to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+      (input.copyStage ?? copyFileSync)(stage.from, stage.to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+      input.stageEvent?.("stage-copied");
+      stage.done = true;
       fsyncPath(stage.to);
+      input.stageEvent?.("stage-file-synced");
+      fsyncPath(dirname(stage.to));
+      input.stageEvent?.("stage-directory-synced");
+      const source = manifest.files.find((f) => join(filesDirectory, f.name) === stage.from);
+      if (source?.sha256 && hashFile(stage.to) !== source.sha256) throw new Error("Staged snapshot digest mismatch");
     }
   } catch (cause) {
-    for (const stage of staged) rmSync(stage.to, { force: true });
-    rmSync(journal, { force: true });
+    for (const stage of staged) if (stage.done) rmSync(stage.to, { force: true });
+    // A failed exclusive copy may already have created a partial file. Keep the intent
+    // so the next verified resume can quarantine it before staging again.
+    if (!resume && !manifest.distribution) rmSync(journal, { force: true });
     const unstaged = moves.map((move) => ({
       ...move,
       from: staged.find((stage) => stage.to === move.from)?.from ?? move.from,
@@ -593,9 +869,17 @@ export function restoreUpdateSnapshot(input: {
 
   // 2. Swap, one rename at a time, each recorded before the next.
   for (const move of moves) {
+    if (move.done) continue;
     try {
       mkdirSync(dirname(move.to), { recursive: true, mode: 0o700 });
+      const file = manifest.files.find((f) => f.source === move.to);
+      if (file?.sha256 && hashFile(move.from) !== file.sha256) throw new Error("Restore digest mismatch");
+      writeJournal("moving", { intent: { from: move.from, to: move.to } });
+      if (move.sha256 && hashFile(move.from) !== move.sha256) throw new Error("Move source changed");
       moveFile(move.from, move.to);
+      input.afterRename?.(move);
+      fsyncPath(dirname(move.from));
+      fsyncPath(dirname(move.to));
       move.done = true;
       writeJournal("restoring");
     } catch (cause) {

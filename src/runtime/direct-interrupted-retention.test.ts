@@ -47,6 +47,7 @@ async function dependencies() {
     manifest: await import("../channels/slack/automatic-terminal-manifest.js"),
     driver: await import("../channels/slack/driver.js"),
     config: await import("../config-store.js"),
+    pricing: await import("../costs/pricing-catalog.js"),
     history: await import("../db.js"),
     bus: await import("../nats.js"),
     router: await import("../router/router-db.js"),
@@ -91,7 +92,7 @@ function final(text: string): RuntimeEvent {
 
 /**
  * Creates accepted synthetic ingress and a real message generator. Only external
- * NATS delivery and provider events are supplied by the fixture; replay safety,
+ * NATS delivery, pricing and provider events are supplied by the fixture. Replay safety,
  * queue selection, terminal transactions and Slack manifests remain real.
  */
 async function fixture(
@@ -332,6 +333,15 @@ async function fixture(
   });
   const brokerId = `retained-broker-${id}`;
 
+  // This runner retains every file. Keep pricing in memory and leave its network guard intact.
+  const prewarm = spyOn(d.pricing, "prewarmPricingCatalog").mockImplementation(() => {});
+  const cost = spyOn(d.pricing, "calculateCost").mockResolvedValue({
+    inputCost: 0,
+    outputCost: 0,
+    cacheCost: 0,
+    totalCost: 0,
+    pricingStatus: "unpriced",
+  });
   return {
     d,
     coordinator,
@@ -441,6 +451,8 @@ async function fixture(
     async release() {
       // In-memory registrations/timers only. Every file, DB anchor and snapshot
       // is retained; no teardown hook or physical deletion is installed.
+      cost.mockRestore();
+      prewarm.mockRestore();
       await input.return(undefined);
       emit.mockRestore();
       unbindRuntimeSink();

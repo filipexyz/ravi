@@ -1,0 +1,971 @@
+{
+  "generatedBy": "bun run modules:generate",
+  "modules": [
+    {
+      "id": "access",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "access/grants": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "meetings/bots": {
+          "version": "^1",
+          "optional": false
+        },
+        "pages/sites": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [],
+      "tables": {
+        "prefix": [
+          "access_"
+        ],
+        "names": []
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "agent-inbox",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "agent-inbox/inbox": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [
+          "inbox.item.recorded"
+        ],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [],
+      "tables": {
+        "prefix": [
+          "agent_inbox_"
+        ],
+        "names": [
+          "agent_requests"
+        ]
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "bases",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "bases/tables": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.bases"
+      ],
+      "tables": {
+        "prefix": [
+          "base_"
+        ],
+        "names": [
+          "bases"
+        ]
+      },
+      "jobs": [
+        {
+          "id": "tick",
+          "path": "/api/internal/admin/bases/tick",
+          "schedule": "17 * * * *"
+        }
+      ],
+      "connectors": [
+        "ravi.bases.charts.data",
+        "ravi.bases.views.describe",
+        "ravi.bases.views.query",
+        "ravi.bases.views.rows.archive",
+        "ravi.bases.views.rows.create",
+        "ravi.bases.views.rows.get",
+        "ravi.bases.views.rows.update",
+        "ravi.bases.views.version"
+      ]
+    },
+    {
+      "id": "bugs",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "bugs/reports": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.bugs",
+        "console.feedback"
+      ],
+      "tables": {
+        "prefix": [
+          "bug_"
+        ],
+        "names": []
+      },
+      "jobs": [
+        {
+          "id": "triage",
+          "path": "/api/internal/admin/bugs/triage-jobs/run",
+          "schedule": "* * * * *"
+        }
+      ],
+      "connectors": []
+    },
+    {
+      "id": "calendar",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "calendar/sync": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "connectors/connections": {
+          "version": "^1",
+          "optional": false
+        },
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "meetings/bots": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [],
+      "tables": {
+        "prefix": [
+          "calendar_"
+        ],
+        "names": []
+      },
+      "jobs": [
+        {
+          "id": "tick",
+          "path": "/api/internal/admin/calendar/tick",
+          "schedule": "*/5 * * * *"
+        }
+      ],
+      "connectors": []
+    },
+    {
+      "id": "connectors",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "connectors/connections": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.connectors"
+      ],
+      "tables": {
+        "prefix": [
+          "connector_",
+          "provider_"
+        ],
+        "names": [
+          "agent_connector_grants",
+          "console_watches"
+        ]
+      },
+      "jobs": [
+        {
+          "id": "worker-maintenance",
+          "worker": "wrangler.connectors.toml",
+          "schedule": "*/5 * * * *"
+        }
+      ],
+      "connectors": []
+    },
+    {
+      "id": "core",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "core/console-api": {
+          "version": "1.0.0",
+          "extensionPoint": false,
+          "contributionPoint": true
+        },
+        "core/entitlements": {
+          "version": "1.0.0",
+          "extensionPoint": true
+        },
+        "core/operations": {
+          "version": "1.0.0",
+          "extensionPoint": false,
+          "contributionPoint": true
+        },
+        "core/org-settings-panels": {
+          "version": "1.0.0",
+          "extensionPoint": false,
+          "contributionPoint": true
+        },
+        "core/platform-operators": {
+          "version": "1.0.0",
+          "extensionPoint": true
+        },
+        "core/tenancy": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [
+          "organization.created",
+          "project.moved",
+          "usage.recorded"
+        ],
+        "consumes": {}
+      },
+      "requires": {},
+      "features": [
+        "console.audit",
+        "console.github",
+        "console.projects",
+        "console.settings"
+      ],
+      "tables": {
+        "prefix": [],
+        "names": [
+          "api_keys",
+          "audit_events",
+          "organization_invites",
+          "organization_memberships",
+          "organization_policies",
+          "organization_roles",
+          "organization_team_members",
+          "organization_teams",
+          "organizations",
+          "project_memberships",
+          "project_teams",
+          "projects",
+          "users"
+        ]
+      },
+      "jobs": [],
+      "connectors": [
+        "ravi.projects.list"
+      ]
+    },
+    {
+      "id": "identity",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "identity/session": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [],
+      "tables": {
+        "prefix": [
+          "auth_"
+        ],
+        "names": [
+          "console_browser_sessions"
+        ]
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "knowledge",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "knowledge/search": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.knowledge"
+      ],
+      "tables": {
+        "prefix": [
+          "knowledge_"
+        ],
+        "names": []
+      },
+      "jobs": [
+        {
+          "id": "tick",
+          "path": "/api/internal/admin/knowledge/tick",
+          "schedule": "*/10 * * * *"
+        }
+      ],
+      "connectors": [
+        "ravi.knowledge.search"
+      ]
+    },
+    {
+      "id": "library-artifacts",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "library-artifacts/artifacts": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.artifacts",
+        "console.library"
+      ],
+      "tables": {
+        "prefix": [
+          "artifact",
+          "library_"
+        ],
+        "names": [
+          "assets",
+          "deployments",
+          "environments"
+        ]
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "mail",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "mail/mailboxes": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "pages/sites": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.mail"
+      ],
+      "tables": {
+        "prefix": [
+          "mail_"
+        ],
+        "names": [
+          "mailboxes"
+        ]
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "mcp",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "mcp/agent-bridges": {
+          "version": "1.0.0",
+          "extensionPoint": false,
+          "contributionPoint": true
+        },
+        "mcp/bridges": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {
+        "core/org-settings-panels": [
+          "src/features/mcp/skills-setting-panel.tsx#OrgSettingsMcpSkillsPanel"
+        ]
+      },
+      "events": {
+        "emits": [],
+        "consumes": {
+          "project.moved": "src/server/mcp/module.ts#moveProjectMcpRows"
+        }
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [],
+      "tables": {
+        "prefix": [
+          "mcp_"
+        ],
+        "names": []
+      },
+      "jobs": [
+        {
+          "id": "worker-usage-rollup",
+          "worker": "wrangler.mcp.toml",
+          "schedule": "0 3 * * *"
+        }
+      ],
+      "connectors": []
+    },
+    {
+      "id": "meetings",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "meetings/bots": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        },
+        "usage/ledger": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.meetings"
+      ],
+      "tables": {
+        "prefix": [
+          "meeting_"
+        ],
+        "names": []
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "page-chat",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "page-chat/chat": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "pages/sites": {
+          "version": "^1",
+          "optional": false
+        },
+        "usage/ledger": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.pages.chat"
+      ],
+      "tables": {
+        "prefix": [
+          "page_chat_"
+        ],
+        "names": []
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "pages",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "pages/sites": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [
+          "page.site.moved"
+        ],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "library-artifacts/artifacts": {
+          "version": "^1",
+          "optional": false
+        },
+        "salas/profiles": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.domains",
+        "console.pages",
+        "console.pages.custom_domains"
+      ],
+      "tables": {
+        "prefix": [
+          "domain_",
+          "pages_"
+        ],
+        "names": [
+          "domains",
+          "page_capture_images",
+          "page_capture_sets",
+          "page_comment_read_receipts",
+          "page_comments",
+          "page_domain_bindings",
+          "page_password_policies",
+          "page_password_sessions",
+          "page_publishes",
+          "page_release_routes",
+          "page_routes",
+          "page_site_releases",
+          "page_sites",
+          "page_upload_sessions",
+          "page_viewer_assertion_audiences"
+        ]
+      },
+      "jobs": [],
+      "connectors": [
+        "ravi.identity.assertion",
+        "ravi.pages.published.list",
+        "ravi.pages.sites.list",
+        "ravi.pages.theme.get"
+      ]
+    },
+    {
+      "id": "ravi-link",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "ravi-link/installations": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [],
+      "tables": {
+        "prefix": [
+          "cli_",
+          "cloud_sync_",
+          "installation_"
+        ],
+        "names": [
+          "authority_documents",
+          "credential_intakes",
+          "local_installations",
+          "ravi_actor_bindings",
+          "ravi_link_requests"
+        ]
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "salas",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "salas/profiles": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.salas"
+      ],
+      "tables": {
+        "prefix": [
+          "salas_"
+        ],
+        "names": []
+      },
+      "jobs": [],
+      "connectors": [
+        "ravi.salas.agents.create",
+        "ravi.salas.agents.list",
+        "ravi.salas.agents.update",
+        "ravi.salas.rooms.request",
+        "ravi.salas.rooms.requests.get"
+      ]
+    },
+    {
+      "id": "traces",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "traces/runs": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "managed-runtime/fleet": {
+          "version": "^1",
+          "optional": true
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.runtime_runs"
+      ],
+      "tables": {
+        "prefix": [
+          "runtime_trace_"
+        ],
+        "names": []
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "usage",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "usage/ledger": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {
+          "usage.recorded": "src/server/console/usage/ledger.ts#writeUsageRecords"
+        }
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "library-artifacts/artifacts": {
+          "version": "^1",
+          "optional": false
+        },
+        "pages/sites": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [],
+      "tables": {
+        "prefix": [],
+        "names": [
+          "usage_events"
+        ]
+      },
+      "jobs": [],
+      "connectors": []
+    },
+    {
+      "id": "vault",
+      "version": "1.0.0",
+      "distribution": "oss",
+      "provides": {
+        "vault/inventory": {
+          "version": "1.0.0",
+          "extensionPoint": false
+        }
+      },
+      "implements": {},
+      "contributes": {},
+      "events": {
+        "emits": [],
+        "consumes": {}
+      },
+      "requires": {
+        "core/tenancy": {
+          "version": "^1",
+          "optional": false
+        },
+        "ravi-link/installations": {
+          "version": "^1",
+          "optional": false
+        }
+      },
+      "features": [
+        "console.vault"
+      ],
+      "tables": {
+        "prefix": [],
+        "names": []
+      },
+      "jobs": [],
+      "connectors": []
+    }
+  ],
+  "distributions": {
+    "oss": [
+      "access",
+      "agent-inbox",
+      "bases",
+      "bugs",
+      "calendar",
+      "connectors",
+      "core",
+      "identity",
+      "knowledge",
+      "library-artifacts",
+      "mail",
+      "mcp",
+      "meetings",
+      "page-chat",
+      "pages",
+      "ravi-link",
+      "salas",
+      "traces",
+      "usage",
+      "vault"
+    ],
+    "cloud": [
+      "access",
+      "agent-inbox",
+      "bases",
+      "bugs",
+      "calendar",
+      "connectors",
+      "core",
+      "identity",
+      "knowledge",
+      "library-artifacts",
+      "mail",
+      "mcp",
+      "meetings",
+      "page-chat",
+      "pages",
+      "ravi-link",
+      "salas",
+      "traces",
+      "usage",
+      "vault"
+    ]
+  }
+}

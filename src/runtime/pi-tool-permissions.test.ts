@@ -10,6 +10,8 @@ import {
   PI_PERMISSION_UI_TITLE,
   PI_DYNAMIC_TOOL_UI_TITLE,
   formatPiDynamicToolUiResponse,
+  piDynamicToolFailureReason,
+  piDynamicToolLogEntry,
   parsePiDynamicToolUiRequest,
   PI_RAVI_PERMISSION_EXTENSION_SOURCE,
   authorizePiToolCall,
@@ -909,6 +911,175 @@ describe("pi dynamic tool bridge", () => {
       type: "extension_ui_response",
       id: "evt-1",
       value: JSON.stringify({ success: true, contentItems: [{ type: "inputText", text: "ok" }] }),
+    });
+  });
+
+  describe("failed host tool calls reach the model with their cause", () => {
+    const request = { id: "evt-2", toolName: "sessions_inform", arguments: {} };
+    const decode = (response: Record<string, unknown>) => JSON.parse(String(response.value));
+
+    it("takes the reason from the result text when the handler failed through isError", () => {
+      const decoded = decode(
+        formatPiDynamicToolUiResponse(request, {
+          success: false,
+          contentItems: [{ type: "inputText", text: "  Session not found: main-x  " }],
+        }),
+      );
+      expect(decoded.success).toBe(false);
+      expect(decoded.reason).toBe("Session not found: main-x");
+    });
+
+    it("keeps an explicit reason over the result text", () => {
+      const decoded = decode(
+        formatPiDynamicToolUiResponse(request, {
+          success: false,
+          reason: "Permission denied: sessions:inform",
+          contentItems: [{ type: "inputText", text: "something else" }],
+        }),
+      );
+      expect(decoded.reason).toBe("Permission denied: sessions:inform");
+    });
+
+    it("never adds a reason to a success, and none when a failure carries no text", () => {
+      expect(
+        decode(
+          formatPiDynamicToolUiResponse(request, { success: true, contentItems: [{ type: "inputText", text: "ok" }] }),
+        ).reason,
+      ).toBeUndefined();
+      expect(piDynamicToolFailureReason({ success: false, contentItems: [] })).toBeUndefined();
+      expect(
+        piDynamicToolFailureReason({ success: false, contentItems: [{ type: "inputImage" } as never] }),
+      ).toBeUndefined();
+    });
+
+    it("renders a canonical failure envelope with its code and message, not the raw JSON", () => {
+      const envelope = JSON.stringify({
+        success: false,
+        op: "sessions inform",
+        error: { code: "PERMISSION_DENIED", message: "Missing capability execute:group:sessions", retryable: false },
+      });
+      const reason = piDynamicToolFailureReason({
+        success: false,
+        contentItems: [{ type: "inputText", text: envelope }],
+      });
+      expect(reason).toContain("ERRO PERMISSION_DENIED: Missing capability execute:group:sessions");
+      expect(reason).not.toContain("{");
+      const decoded = decode(
+        formatPiDynamicToolUiResponse(request, {
+          success: false,
+          contentItems: [{ type: "inputText", text: envelope }],
+        }),
+      );
+      expect(decoded.reason).toBe(reason);
+    });
+
+    it("keeps 'may have run' and 'temporary failure' in what the model reads, so it does not repeat an effect", () => {
+      const reasonOf = (error: Record<string, unknown>) =>
+        piDynamicToolFailureReason({
+          success: false,
+          contentItems: [
+            {
+              type: "inputText",
+              text: JSON.stringify({ success: false, op: "sessions inform", error: { retryable: false, ...error } }),
+            },
+          ],
+        }) ?? "";
+      const mayHaveRun = reasonOf({
+        code: "GATEWAY_TIMEOUT",
+        message: "The gateway did not answer within 30 s",
+        mayHaveRun: true,
+        transient: true,
+      });
+      expect(mayHaveRun).toContain("pode ter rodado");
+      expect(mayHaveRun).toContain("falha temporária do Ravi");
+      const notRun = reasonOf({ code: "USAGE_ERROR", message: "bad argument", mayHaveRun: false, retryable: true });
+      expect(notRun).toContain("o pedido que falhou não rodou; pode repetir");
+      expect(notRun).not.toContain("pode ter rodado");
+      const unknown = reasonOf({ code: "GATEWAY_REQUIRED", message: "no gateway", transient: true });
+      expect(unknown).toContain("não se sabe se rodou");
+    });
+
+    it("keeps readable text for JSON that is not a failure envelope", () => {
+      const notAnEnvelope = '{"success":true,"error":{"code":"X","message":"y"}}';
+      expect(
+        piDynamicToolFailureReason({ success: false, contentItems: [{ type: "inputText", text: notAnEnvelope }] }),
+      ).toBe(notAnEnvelope);
+      expect(
+        piDynamicToolFailureReason({ success: false, contentItems: [{ type: "inputText", text: "{ not json" }] }),
+      ).toBe("{ not json");
+    });
+
+    it("passes an explicit reason as it is and cuts plain text by code point", () => {
+      const long = `${"a".repeat(700)} end`;
+      expect(piDynamicToolFailureReason({ success: false, reason: long, contentItems: [] })).toBe(long);
+      const emoji = "😀".repeat(601);
+      const cut = piDynamicToolFailureReason({ success: false, contentItems: [{ type: "inputText", text: emoji }] });
+      expect(Array.from(cut ?? "").length).toBe(600);
+      expect(cut).toBe("😀".repeat(600));
+    });
+
+    it("builds the daemon log line: info on success, warn with a one-line reason on failure", () => {
+      expect(piDynamicToolLogEntry("tasks_show", { success: true, contentItems: [] })).toEqual({
+        level: "info",
+        message: "Answered Pi dynamic tool request",
+        data: { toolName: "tasks_show", success: true },
+      });
+      const envelope = JSON.stringify({
+        success: false,
+        op: "sessions inform",
+        error: { code: "GATEWAY_TIMEOUT", message: "no answer", retryable: false, mayHaveRun: true },
+      });
+      const failed = piDynamicToolLogEntry("sessions_inform", {
+        success: false,
+        contentItems: [{ type: "inputText", text: envelope }],
+      });
+      expect(failed.level).toBe("warn");
+      expect(failed.message).toBe("Pi dynamic tool request failed");
+      expect(failed.data.reason).toContain("ERRO GATEWAY_TIMEOUT: no answer | pode ter rodado");
+      expect(String(failed.data.reason)).not.toContain("\n");
+      expect(piDynamicToolLogEntry("x", { success: false, contentItems: [] }).data.reason).toBe(
+        "no reason or text in the failed result",
+      );
+    });
+
+    it("bounds a long failure text", () => {
+      const reason = piDynamicToolFailureReason({
+        success: false,
+        contentItems: [{ type: "inputText", text: "x".repeat(5000) }],
+      });
+      expect(reason?.length).toBe(600);
+    });
+
+    it("the live bridge shows the cause even when an older host sent no reason", async () => {
+      process.env.RAVI_PI_DYNAMIC_TOOLS = JSON.stringify([{ name: "sessions_inform", description: "d" }]);
+      try {
+        const tools: Array<{ name: string; execute: (...args: unknown[]) => Promise<unknown> }> = [];
+        const factory = new Function(
+          `${PI_RAVI_PERMISSION_EXTENSION_SOURCE.replace("export default ", "return ")}`,
+        ) as () => (pi: { on: () => void; registerTool: (tool: (typeof tools)[number]) => void }) => void;
+        factory()({ on() {}, registerTool: (tool) => tools.push(tool) });
+        const tool = tools.find((candidate) => candidate.name === "sessions_inform");
+        expect(tool).toBeDefined();
+        const answer = (value: Record<string, unknown>) => ({ ui: { input: async () => JSON.stringify(value) } });
+
+        await expect(
+          tool!.execute(
+            "call-1",
+            {},
+            undefined,
+            undefined,
+            answer({
+              success: false,
+              contentItems: [{ type: "inputText", text: "Session not found: main-x" }],
+            }),
+          ),
+        ).rejects.toThrow("Session not found: main-x");
+        await expect(
+          tool!.execute("call-2", {}, undefined, undefined, answer({ success: false, contentItems: [] })),
+        ).rejects.toThrow("Ravi host tool failed");
+      } finally {
+        delete process.env.RAVI_PI_DYNAMIC_TOOLS;
+      }
     });
   });
 });

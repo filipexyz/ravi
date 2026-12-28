@@ -1843,3 +1843,120 @@ describe("fatia 2: CodeRabbit and correctness review of 8f5dee6", () => {
     expect(pathAt).toContain("fonte https://example.com/@org/repo");
   });
 });
+
+describe("sessions threads: a wait whose thread's latest turn failed", () => {
+  const base = threads.threads[0]!;
+  const failedHealth = { turnId: "turn_f", state: "attention", reason: "failed", since: NOW - 4 * 60_000 };
+  const idleQueue = { activity: "idle", state: "idle", requests: {} };
+  const thread = (overrides: Record<string, unknown>) => ({
+    ...threads,
+    threads: [
+      {
+        ...base,
+        turnHealth: failedHealth,
+        wait: {
+          kind: "ci",
+          ref: "filipexyz/ravi#1500",
+          since: NOW - 10 * 60_000,
+          deadlineAt: NOW,
+          parentInformed: true,
+        },
+        ...overrides,
+      },
+    ],
+  });
+
+  it('says the wait is BLOCKED only when nothing runs, is queued or retained, so "pai avisado" is not read as alive', () => {
+    const text = render("sessions threads", thread({ queue: idleQueue }));
+    expect(text).toContain("turno attention (failed)");
+    expect(text).toContain(
+      "(pai avisado) · BLOQUEADA: o último turno da thread falhou e nada está rodando, na fila nem retido",
+    );
+  });
+
+  it("never says BLOCKED when the queue holds a request: retained for a credential, waiting for a slot, behind the turn, or a turn running", () => {
+    const since = NOW - 60_000;
+    for (const queue of [
+      { activity: "idle", state: "idle", requests: { noCredential: { since } } },
+      { activity: "idle", state: "idle", requests: { pendingStart: { since } } },
+      { activity: "idle", state: "idle", requests: { saved: { eligible: 1, eligibleSince: since } } },
+      { activity: "idle", state: "idle", requests: { behindOwnTurn: { count: 1, since } } },
+      { activity: "running", state: "running", requests: {} },
+    ]) {
+      const text = render("sessions threads", thread({ queue }));
+      expect(text).not.toContain("BLOQUEADA");
+      expect(text).toContain("há turno rodando ou trabalho na fila ou retido (veja [fila])");
+      expect(text).toContain("ravi sessions trace main-t-11 --explain antes de reenviar");
+    }
+  });
+
+  it("an unknown queue activity is its own message: it claims neither queued work nor an empty queue (CodeRabbit)", () => {
+    const text = render(
+      "sessions threads",
+      thread({ queue: { activity: "unknown", state: "unknown", activityUnknownReason: "x", requests: {} } }),
+    );
+    expect(text).not.toContain("BLOQUEADA");
+    expect(text).not.toContain("trabalho na fila ou retido");
+    expect(text).toContain("a atividade da fila é desconhecida");
+    expect(text).toContain("ravi sessions trace main-t-11 --explain antes de reenviar");
+  });
+
+  it("a saved request that is only going to be closed is not work: BLOQUEADA stays, as in the reminder rule (review N3)", () => {
+    const since = NOW - 60_000;
+    const closingOnly = render(
+      "sessions threads",
+      thread({
+        queue: {
+          activity: "idle",
+          state: "idle",
+          requests: { saved: { eligible: 0, claimed: 0, closing: 1, eligibleSince: since } },
+        },
+      }),
+    );
+    expect(closingOnly).toContain("BLOQUEADA");
+    for (const saved of [
+      { eligible: 1, claimed: 0, closing: 0 },
+      { eligible: 0, claimed: 1, closing: 1 },
+    ]) {
+      const text = render(
+        "sessions threads",
+        thread({ queue: { activity: "idle", state: "idle", requests: { saved } } }),
+      );
+      expect(text).not.toContain("BLOQUEADA");
+      expect(text).toContain("trabalho na fila ou retido");
+    }
+  });
+
+  it("the suggested trace command quotes a thread name that is not a plain word, in single quotes (review N7)", () => {
+    const odd = { ...thread({ queue: { activity: "unknown", state: "unknown", requests: {} } }) };
+    odd.threads[0]!.childSessionName = 'x$(touch /tmp/p)`id`"y';
+    const text = render("sessions threads", odd);
+    expect(text).toContain("ravi sessions trace 'x$(touch /tmp/p)`id`\"y' --explain antes de reenviar");
+    expect(text).not.toContain('trace "x$(');
+    const plain = render(
+      "sessions threads",
+      thread({ queue: { activity: "unknown", state: "unknown", requests: {} } }),
+    );
+    expect(plain).toContain("ravi sessions trace main-t-11 --explain");
+  });
+
+  it("states only the fact when the queue record is missing", () => {
+    const text = render("sessions threads", thread({ queue: undefined }));
+    expect(text).not.toContain("BLOQUEADA");
+    expect(text).toContain("o último turno da thread falhou (fila não informada)");
+  });
+
+  it("says nothing about a wait whose latest turn did not fail, nor about a failed turn with no wait", () => {
+    for (const turnHealth of [
+      { turnId: "t", state: "running", reason: null, since: NOW },
+      { turnId: "t", state: "attention", reason: "no_signal", since: NOW },
+      { turnId: "t", state: "interrupted", reason: null, since: NOW },
+    ]) {
+      const text = render("sessions threads", thread({ turnHealth, queue: idleQueue }));
+      expect(text).not.toContain("BLOQUEADA");
+      expect(text).not.toContain("último turno da thread falhou");
+    }
+    const noWait = render("sessions threads", thread({ wait: null, queue: idleQueue }));
+    expect(noWait).not.toContain("BLOQUEADA");
+  });
+});

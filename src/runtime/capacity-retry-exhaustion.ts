@@ -169,6 +169,7 @@ export function createCapacityRetryExhaustionHandler(
         !retryPrompt ||
         retryPrompt._channelBackend ||
         retryPrompt._cliDestination ||
+        retryPrompt._cronReplyMissing ||
         retryPrompt._observation ||
         isObserverRuntimeSessionName(sessionName) ||
         agent.mode === "sentinel"

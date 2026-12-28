@@ -5,6 +5,7 @@ import { getOrCreateSession, getSessionByName, setSessionEphemeral } from "../ro
 import { getDb } from "../router/router-db.js";
 import { dbBlockTask, dbCreateTask, dbDispatchTask } from "../tasks/task-db.js";
 import { PRUNE_BOOT_DELAY_MS, runEphemeralCleanupTick, startEphemeralRunner, stopEphemeralRunner } from "./runner.js";
+import { DEFAULT_CRASH_RECOVERY_LEASE_MS } from "../runtime/crash-recovery.js";
 
 function insertStaleSessionEvents(count: number): void {
   // Recent enough that startup rollup does not walk from 1970, old enough to
@@ -112,7 +113,7 @@ describe("ephemeral TTL prune boot scheduling", () => {
 
     const emitSpy = spyOn(nats, "emit").mockImplementation(async () => {});
     try {
-      expect(PRUNE_BOOT_DELAY_MS).toBeGreaterThan(30_000);
+      expect(PRUNE_BOOT_DELAY_MS).toBeGreaterThan(DEFAULT_CRASH_RECOVERY_LEASE_MS);
       await startEphemeralRunner({ pruneBootDelayMs: 80 });
       expect(countSessionEvents()).toBe(5);
       expect(sessionEventDeletes).toEqual([]);

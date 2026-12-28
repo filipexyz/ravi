@@ -897,7 +897,41 @@ describe("update command helpers", () => {
     }
   });
 
-  it("deletes, recreates, verifies, and persists the managed runtime", async () => {
+  it("deletes, recreates, verifies, and persists the managed runtime", () => exerciseRebind(false));
+  it("pairs a fresh update checkpoint after a failed daemon stop", () => exerciseRebind(true));
+
+  it.each(["name", "pm_id", "pid", "status"] as const)(
+    "preserves the checkpoint after an uncertain stop (%s)",
+    (field) => exerciseRebind(true, field),
+  );
+  it("does not checkpoint an ordinary rebind", () => exerciseRebind(false, undefined, false));
+
+  const cutChallenges = [
+    "checkpoint",
+    "replacement",
+    "failed-delete",
+    "startedAt",
+    "createdAt",
+    "ambiguous",
+    "final-stopped",
+    "final-pid",
+    "final-pm-id",
+    "final-bundle",
+    "final-duplicate",
+    "save-error",
+    "adopt-restored",
+    "lookup-error",
+    "daemon-during-start",
+  ] as const;
+  it.each([...cutChallenges])("refuses stop-first cutover on %s before deleting the daemon", (mode) =>
+    exerciseRebind(false, undefined, true, mode),
+  );
+  async function exerciseRebind(
+    retry: boolean,
+    changed?: "name" | "pm_id" | "pid" | "status",
+    plannedUpdate = true,
+    challenge?: (typeof cutChallenges)[number],
+  ) {
     const previousStateDir = process.env.RAVI_STATE_DIR;
     const stateDir = mkdtempSync(join(tmpdir(), "ravi-update-rebind-state-"));
     process.env.RAVI_STATE_DIR = stateDir;
@@ -906,33 +940,98 @@ describe("update command helpers", () => {
       try {
         const old = createRuntimePackage("3.260730.3");
         try {
+          const bootTime = Math.ceil(statSync(old.bundlePath).mtimeMs) + 1;
           let processes: Pm2Process[] = [
-            pm2Process("ravi", old.bundlePath, old.root, { pid: 10, createdAt: 1 }),
+            pm2Process("ravi", old.bundlePath, old.root, { pid: 10, createdAt: 1, startedAt: bootTime }),
             pm2Process("ravi-channels", old.bundlePath, old.root, { pid: 20, createdAt: 1 }),
           ];
           const calls: string[] = [];
-          const ok = await rebindManagedRuntimeProcesses(
-            processes.map(({ name, status, pid, createdAt }) => ({ name, status, pid, createdAt: createdAt ?? null })),
-            runtime.target,
-            {
+          // Isolate a rejected daemon stop from the separate lifecycle of the runner.
+          if (retry) processes = processes.filter((process) => process.name === "ravi");
+          const refusedDelete =
+            challenge === "failed-delete" || (challenge && cutChallenges.slice(6).includes(challenge));
+          let failStop = retry || refusedDelete;
+          let runnerReads = 0;
+          const original = processes.map(({ name, status, pid, createdAt }) => ({
+            name,
+            status,
+            pid,
+            createdAt: createdAt ?? null,
+          }));
+          const attempt = () =>
+            rebindManagedRuntimeProcesses(original, runtime.target, {
               bunPath: process.execPath,
-              assertPrepared: () => "ready" as const,
+              assertPrepared: () => (challenge === "adopt-restored" ? "adopt-on-start" : "ready"),
+              preparedStateRelease: () => "3.261113.2",
+              plannedUpdate,
               // Real clock here; the window has its own tests (src/update-preflight.test.ts).
               stabilityWindowMs: 0,
               runnerEnv: () => ({ RAVI_CHANNELS_CONSUME_OUTBOUND: "1" }),
               pidAlive: () => true,
               schemaPhase: (process) => (process.pid === 11 ? "ready" : null),
-              getProcesses: () => processes,
+              getProcesses: () => {
+                if (challenge === "lookup-error" && calls.at(-1) === "delete 1") throw new Error("PM2 lookup failed");
+                if (challenge?.startsWith("final-") && processes.some((p) => p.pid === 21) && ++runnerReads === 2) {
+                  const runner = processes.find((p) => p.pid === 21)!;
+                  if (challenge === "final-duplicate") processes.push({ ...runner, pm_id: 33 });
+                  if (challenge === "final-stopped") runner.status = "stopped";
+                  if (challenge === "final-pid") runner.pid = 77;
+                  if (challenge === "final-pm-id") runner.pm_id = 77;
+                  if (challenge === "final-bundle") runner.args = [runtime.bundlePath, "channels", "run"];
+                }
+                return processes;
+              },
               run: async (_command, args, options) => {
                 calls.push(args.join(" "));
+                if (args[0] === "save" && challenge === "save-error")
+                  return { success: false, output: "cannot persist" };
+                if (args[0] === "start" && challenge === "daemon-during-start")
+                  processes = processes.map((p) => ({ ...p, createdAt: 22 }));
                 if (args[0] === "delete") {
+                  if (failStop && args[1] === "1") {
+                    failStop = false;
+                    if (changed) {
+                      const next = { name: "other", pm_id: 99, pid: 12, status: "stopped" };
+                      processes = processes.map((entry) => ({ ...entry, [changed]: next[changed] }));
+                    }
+                    return { success: false, output: "predecessor still serving" };
+                  }
+                  if (args[1] === "2" && (challenge === "startedAt" || challenge === "createdAt"))
+                    processes = processes.map((entry) =>
+                      entry.name === "ravi" ? { ...entry, [challenge]: bootTime + 1 } : entry,
+                    );
+                  if (args[1] === "2" && challenge === "ambiguous")
+                    processes.push(pm2Process("ravi", old.bundlePath, old.root, { pid: 44, pm_id: 4 }));
+                  if (challenge === "replacement" && args[1] === "2")
+                    processes = processes.map((entry) => (entry.name === "ravi" ? { ...entry, pid: 44 } : entry));
+                  if (challenge && args[1] === "2") {
+                    const active = processes.find((p) => p.name === "ravi")!;
+                    writeRuntimeBootReceipt({
+                      ...observeRuntimeBoot({
+                        bundlePath: old.bundlePath,
+                        runningVersion: old.target.version,
+                        envFile: join(stateDir, ".env"),
+                        now: active.startedAt!,
+                      }),
+                      schemaVersion: 1,
+                      name: "ravi",
+                      pid: active.pid,
+                      startedAt: active.startedAt!,
+                    });
+                  }
                   processes = processes.filter((process) => String(process.pm_id) !== args[1]);
                 } else if (args[0] === "start") {
                   const name = args[args.indexOf("--name") + 1] as "ravi" | "ravi-channels";
-                  const startedAt = Math.ceil(statSync(runtime.bundlePath).mtimeMs) + 1;
+                  const launched = challenge ? old : runtime;
+                  if (challenge) {
+                    expect(name).toBe("ravi-channels");
+                    expect(args).toContain(old.bundlePath);
+                    expect(options?.cwd).toBe(old.root);
+                  }
+                  const startedAt = Math.ceil(statSync(launched.bundlePath).mtimeMs) + 1;
                   const pid = name === "ravi" ? 11 : 21;
                   processes.push(
-                    pm2Process(name, runtime.bundlePath, runtime.root, {
+                    pm2Process(name, launched.bundlePath, launched.root, {
                       pid,
                       createdAt: 2,
                       startedAt,
@@ -940,8 +1039,8 @@ describe("update command helpers", () => {
                   );
                   writeRuntimeBootReceipt({
                     ...observeRuntimeBoot({
-                      bundlePath: runtime.bundlePath,
-                      runningVersion: runtime.target.version,
+                      bundlePath: launched.bundlePath,
+                      runningVersion: launched.target.version,
                       envFile: join(getRaviStateDir(), ".env"),
                       now: startedAt,
                     }),
@@ -950,25 +1049,78 @@ describe("update command helpers", () => {
                     pid,
                     startedAt,
                   });
+                  if (name === "ravi" && !plannedUpdate) {
+                    expect(existsSync(join(stateDir, "restart-reason.txt"))).toBe(false);
+                    expect(options?.env?.RAVI_UPDATE_RESTART_EPOCH).toBe("");
+                  } else if (name === "ravi") {
+                    const checkpoint = JSON.parse(readFileSync(join(stateDir, "restart-reason.txt"), "utf8"));
+                    expect(checkpoint.predecessorPid).toBe(10);
+                    expect(options?.env?.RAVI_UPDATE_RESTART_EPOCH).toBe(checkpoint.restartEpoch);
+                  }
                   if (name === "ravi-channels") {
+                    expect(options?.env?.RAVI_UPDATE_RESTART_EPOCH).toBe("");
                     expect(options?.env?.RAVI_CHANNELS_CONSUME_OUTBOUND).toBe("1");
                   }
                   expect(options?.env?.RAVI_PM2_EXECUTABLE).toBe(process.execPath);
                 }
                 return { success: true, output: "" };
               },
-            },
-          );
+            });
 
-          expect(ok).toBe(true);
+          if (challenge) {
+            if (challenge === "checkpoint") mkdirSync(join(stateDir, "restart-reason.txt"));
+            expect(await attempt()).toBe(false);
+            expect(processes.find((entry) => entry.name === "ravi")?.pid).toBe(challenge === "replacement" ? 44 : 10);
+            expect(calls.filter((call) => call.startsWith("delete"))).toEqual(
+              challenge === "checkpoint" ? [] : refusedDelete ? ["delete 2", "delete 1"] : ["delete 2"],
+            );
+            if (
+              challenge.startsWith("final-") ||
+              challenge === "save-error" ||
+              challenge === "lookup-error" ||
+              challenge === "daemon-during-start"
+            ) {
+              if (challenge.startsWith("final-")) expect(runnerReads).toBeGreaterThanOrEqual(2);
+              expect(calls.includes("save --force")).toBe(challenge === "save-error");
+              expect(readChannelsStoppedForUpgrade(stateDir)?.by).toBe("update-refused");
+            } else if (challenge === "ambiguous") {
+              expect(calls).toEqual(["delete 2"]);
+              expect(readChannelsStoppedForUpgrade(stateDir)).toBeTruthy();
+            } else {
+              const runners = processes.filter((entry) => entry.name === "ravi-channels");
+              expect(runners).toHaveLength(1);
+              expect(runners[0]).toMatchObject({
+                status: "online",
+                pid: challenge === "checkpoint" ? 20 : 21,
+                args: [old.bundlePath, "channels", "run"],
+              });
+              if (challenge !== "checkpoint") expect(calls.at(-1)).toBe("save --force");
+              if (challenge === "adopt-restored") expect(readChannelsStoppedForUpgrade(stateDir)).toBeNull();
+            }
+            return;
+          }
+          if (retry) {
+            expect(await attempt()).toBe(false);
+            if (changed) {
+              expect(JSON.parse(readFileSync(join(stateDir, "restart-reason.txt"), "utf8")).predecessorPid).toBe(10);
+              return;
+            }
+            expect(existsSync(join(stateDir, "restart-reason.txt"))).toBe(false);
+          }
+          expect(await attempt()).toBe(true);
           expect(calls.map((call) => call.split(" ").slice(0, 2).join(" "))).toEqual([
-            "delete 2",
+            ...(retry ? [] : ["delete 2"]),
+            ...(retry ? ["delete 1"] : []),
             "delete 1",
             buildDaemonPm2StartArgs({ bundlePath: runtime.bundlePath }).slice(0, 2).join(" "),
             "save --force",
-            buildChannelsPm2StartArgs({ bundlePath: runtime.bundlePath, bunPath: process.execPath })
-              .slice(0, 2)
-              .join(" "),
+            ...(retry
+              ? []
+              : [
+                  buildChannelsPm2StartArgs({ bundlePath: runtime.bundlePath, bunPath: process.execPath })
+                    .slice(0, 2)
+                    .join(" "),
+                ]),
             "save --force",
           ]);
         } finally {
@@ -984,7 +1136,7 @@ describe("update command helpers", () => {
     }
     expect(process.env.RAVI_STATE_DIR).toBe(previousStateDir);
     expect(existsSync(stateDir)).toBe(false);
-  });
+  }
 });
 
 describe("native channel runner update warning", () => {
@@ -1016,6 +1168,12 @@ async function exerciseRebind(input: {
   unverifiedStandby?: boolean;
   neverReady?: boolean;
   failIntakeStop?: boolean;
+  failPredecessorStop?: boolean;
+  replaceRunnerAfterRestoreSave?: boolean;
+  /** PM2 reads that throw right after the runner's delete took effect (B30). */
+  failReadsAfterIntakeDelete?: number;
+  /** The runner's delete takes effect but PM2 reports a failure (B30, N5). */
+  refuseAfterIntakeDelete?: boolean;
   wrongVersion?: boolean;
   stoppedDaemon?: boolean;
   stoppedChannels?: boolean;
@@ -1034,11 +1192,17 @@ async function exerciseRebind(input: {
   // Filesystem timestamps and Date.now() need not have the same precision.
   // Simulated boot must follow the bundle write, then use the fixture clock.
   const bootEpoch = Math.ceil(statSync(target.bundlePath).mtimeMs) + 1;
+  // A live predecessor started after its own bundle was written (otherwise it reads as stale code).
+  const verifiedPredecessor =
+    input.replaceRunnerAfterRestoreSave ||
+    input.failReadsAfterIntakeDelete !== undefined ||
+    input.refuseAfterIntakeDelete === true;
+  const predecessorStartedAt = verifiedPredecessor ? bootEpoch : 1;
   let processes = [
     pm2Process("ravi", old.bundlePath, old.root, {
       pid: 10,
       createdAt: 1,
-      startedAt: 1,
+      startedAt: predecessorStartedAt,
       status: input.stoppedDaemon ? "stopped" : "online",
     }),
     pm2Process("ravi-channels", old.bundlePath, old.root, {
@@ -1048,11 +1212,25 @@ async function exerciseRebind(input: {
       status: input.stoppedChannels ? "stopped" : "online",
     }),
   ];
+  if (verifiedPredecessor)
+    writeRuntimeBootReceipt({
+      ...observeRuntimeBoot({
+        bundlePath: old.bundlePath,
+        runningVersion: old.target.version,
+        envFile: join(stateDir, ".env"),
+        now: predecessorStartedAt,
+      }),
+      schemaVersion: 1,
+      name: "ravi",
+      pid: 10,
+      startedAt: predecessorStartedAt,
+    });
   const events: string[] = [];
   let time = 0;
   let deletedAt: number | undefined;
   let nextPmId = 3;
   let pendingReplacement = false;
+  let failReads = 0;
   let replaced = false;
   const replaceDaemon = () => {
     const current = processes.find((process) => process.name === "ravi")!;
@@ -1077,6 +1255,7 @@ async function exerciseRebind(input: {
     events.push("replace:ravi");
   };
   try {
+    let threw: unknown;
     const ok = await rebindManagedRuntimeProcesses(
       processes.map(({ name, status, pid, createdAt }) => ({ name, status, pid, createdAt: createdAt ?? null })),
       target.target,
@@ -1084,6 +1263,10 @@ async function exerciseRebind(input: {
         assertPrepared: () => "ready" as const,
         runnerEnv: () => ({}),
         getProcesses: () => {
+          if (failReads > 0) {
+            failReads--;
+            throw new Error("PM2 lookup failed after delete");
+          }
           if (pendingReplacement) replaceDaemon();
           return processes;
         },
@@ -1114,8 +1297,13 @@ async function exerciseRebind(input: {
             events.push(`delete:${current?.name}:${current?.pid}`);
             if (current?.name === "ravi-channels" && input.failIntakeStop)
               return { success: false, output: "stop failed" };
+            if (current?.pid === 10 && input.failPredecessorStop) return { success: false, output: "stop failed" };
             processes = processes.filter((process) => String(process.pm_id) !== args[1]);
             if (current?.pid === 10) deletedAt = time;
+            if (current?.name === "ravi-channels" && input.failReadsAfterIntakeDelete)
+              failReads = input.failReadsAfterIntakeDelete;
+            if (current?.name === "ravi-channels" && input.refuseAfterIntakeDelete)
+              return { success: false, output: "delete reported failure after removing" };
           } else if (args[0] === "start") {
             const name = args[args.indexOf("--name") + 1] as "ravi" | "ravi-channels";
             events.push(`start:${name}`);
@@ -1124,21 +1312,29 @@ async function exerciseRebind(input: {
               expect(args.indexOf("--force")).toBeLessThan(args.indexOf("--"));
             }
             if (name === "ravi" && input.failStart) return { success: false, output: "start failed" };
-            if (name === "ravi-channels") {
+            // Intake restored under the preserved predecessor runs the predecessor's release.
+            const restoring = name === "ravi-channels" && args.some((arg) => arg.includes(old.bundlePath));
+            if (name === "ravi-channels" && !restoring) {
               expect(events).toContain("ready");
               expect(processes.some((process) => process.pid === 10)).toBe(false);
               if (input.replaceDaemon === "afterChannels") pendingReplacement = true;
             }
+            const launched = restoring ? old : target;
             const pmId = nextPmId++;
             const pid = 100 + pmId;
             const startedAt = bootEpoch + time;
             processes.push(
-              pm2Process(name, target.bundlePath, target.root, { pm_id: pmId, pid, startedAt, createdAt: startedAt }),
+              pm2Process(name, launched.bundlePath, launched.root, {
+                pm_id: pmId,
+                pid,
+                startedAt,
+                createdAt: startedAt,
+              }),
             );
             writeRuntimeBootReceipt({
               ...observeRuntimeBoot({
-                bundlePath: target.bundlePath,
-                runningVersion: input.wrongVersion ? "3.1.0" : "3.2.0",
+                bundlePath: launched.bundlePath,
+                runningVersion: restoring ? old.target.version : input.wrongVersion ? "3.1.0" : "3.2.0",
                 envFile: join(stateDir, ".env"),
                 now: startedAt,
               }),
@@ -1149,14 +1345,23 @@ async function exerciseRebind(input: {
             });
           } else if (args[0] === "save") {
             events.push("save");
+            const restoredRunner = processes.find((p) => p.name === "ravi-channels" && p.pid !== 20);
+            if (input.replaceRunnerAfterRestoreSave && restoredRunner && processes.some((p) => p.pid === 10)) {
+              // The restored runner is gone by the time save returns: a new registration took the name.
+              processes = processes.map((p) => (p === restoredRunner ? { ...p, pid: p.pid + 500 } : p));
+              events.push("replace:ravi-channels");
+            }
             if (input.replaceDaemon === "duringFinalSave" && events.filter((event) => event === "save").length === 3)
               replaceDaemon();
           } else throw new Error(`Unexpected PM2 operation: ${args[0]}`);
           return { success: true, output: "" };
         },
       },
-    );
-    return { ok, events, processes };
+    ).catch((error: unknown) => {
+      threw = error;
+      return false;
+    });
+    return { ok, threw, events, processes, intake: readChannelsStoppedForUpgrade(stateDir) };
   } finally {
     old.cleanup();
     target.cleanup();
@@ -1211,6 +1416,74 @@ describe("managed update cutover readiness", () => {
     expect(result.ok).toBe(false);
     expect(result.processes.map((process) => process.pid)).toEqual([10, 20]);
     expect(result.events.at(-1)).toBe("save");
+  });
+
+  // B30: PM2 removed the runner, then the read that confirms the delete threw. The removal was never confirmed,
+  // so it is not in the removed list, yet intake must come back (or keep its recovery intent).
+  it("stop-first: restores intake under the predecessor when the read confirming the runner's delete throws once (B30)", async () => {
+    const result = await exerciseRebind({ legacy: true, failReadsAfterIntakeDelete: 1 });
+    expect(result.ok).toBe(false);
+    expect(result.events).toContain("delete:ravi-channels:20");
+    expect(result.events).not.toContain("delete:ravi:10");
+    expect(result.events).toContain("start:ravi-channels");
+    expect(result.processes.filter((p) => p.name === "ravi").map((p) => p.pid)).toEqual([10]);
+    expect(result.processes.filter((p) => p.name === "ravi-channels")).toHaveLength(1);
+    expect(result.intake).toBeNull();
+  });
+
+  it("stop-first: keeps the intake recovery intent when PM2 reads keep failing after the runner's delete (B30)", async () => {
+    const result = await exerciseRebind({ legacy: true, failReadsAfterIntakeDelete: 2 });
+    expect(result.ok).toBe(false);
+    expect(result.events).toContain("delete:ravi-channels:20");
+    expect(result.events).not.toContain("start:ravi-channels");
+    expect(result.processes.filter((p) => p.name === "ravi-channels")).toHaveLength(0);
+    expect(result.intake).toMatchObject({ by: "update-refused" });
+  });
+
+  // N5: the stop-first intake stop returns a failure although PM2 removed the runner.
+  it("stop-first: restores intake when the runner's delete reports a failure after removing it (B30)", async () => {
+    const result = await exerciseRebind({ legacy: true, refuseAfterIntakeDelete: true });
+    expect(result.ok).toBe(false);
+    expect(result.threw).toBeUndefined();
+    expect(result.events).toContain("delete:ravi-channels:20");
+    expect(result.events).not.toContain("delete:ravi:10");
+    expect(result.events).toContain("start:ravi-channels");
+    expect(result.processes.filter((p) => p.name === "ravi-channels")).toHaveLength(1);
+  });
+
+  // The coordinated cutover has already started the successor when its intake stop throws: two daemons, so
+  // no owner is verified and intake is not restarted, but its recovery intent is kept.
+  it("coordinated: keeps the intake recovery intent when the read confirming the runner's delete throws (B30)", async () => {
+    const result = await exerciseRebind({ failReadsAfterIntakeDelete: 1 });
+    expect(result.ok).toBe(false);
+    // Both events happened (an absent one has index −1, which would also be "less than").
+    expect(result.events).toContain("start:ravi");
+    expect(result.events).toContain("delete:ravi-channels:20");
+    expect(result.events.indexOf("start:ravi")).toBeLessThan(result.events.indexOf("delete:ravi-channels:20"));
+    expect(result.events).not.toContain("start:ravi-channels");
+    expect(result.intake).toMatchObject({ by: "update-refused" });
+  });
+
+  it("keeps the intake recovery intent when a coordinated cutover cannot stop the predecessor and two daemons remain", async () => {
+    const result = await exerciseRebind({ failPredecessorStop: true });
+    expect(result.ok).toBe(false);
+    // Ownership is ambiguous: intake is not restarted, and its removal is recorded instead of lost.
+    expect(result.processes.filter((p) => p.name === "ravi").map((p) => p.pid)).toEqual([10, 103]);
+    expect(result.events).toContain("delete:ravi-channels:20");
+    expect(result.events).not.toContain("start:ravi-channels");
+    expect(result.intake).toMatchObject({ by: "update-refused" });
+  });
+
+  it("keeps the intake recovery intent when the restored runner changes after the final save", async () => {
+    const result = await exerciseRebind({
+      legacy: true,
+      failPredecessorStop: true,
+      replaceRunnerAfterRestoreSave: true,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.events).toContain("start:ravi-channels");
+    expect(result.events).toContain("replace:ravi-channels");
+    expect(result.intake).toMatchObject({ by: "update-refused" });
   });
 
   it("does not start channels when ownership never becomes ready", async () => {

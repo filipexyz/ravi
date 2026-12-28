@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Pm2Process } from "./pm2.js";
 import {
+  managedReleaseBundle,
   observeRuntimeBoot,
   readRuntimeBootReceipt,
   runtimeBootBundlePath,
@@ -183,5 +184,17 @@ console.log(JSON.stringify({ recorded, pm2Calls: managed.mock.calls, warnings: w
     } finally {
       rmSync(f.stateDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("N6: the runner keeps its readiness fresh only from a managed release", () => {
+  it("a bundle under <state>/distribution/releases/ is managed; a global install or a source checkout is not", () => {
+    expect(
+      managedReleaseBundle("/home/u/.ravi/distribution/releases/" + "a".repeat(64) + "/package/dist/bundle/index.js"),
+    ).toBe(true);
+    expect(managedReleaseBundle("/home/u/.bun/install/global/node_modules/ravi.bot/dist/bundle/index.js")).toBe(false);
+    expect(managedReleaseBundle("/home/u/dev/ravi/dist/bundle/index.js")).toBe(false);
+    expect(managedReleaseBundle(null)).toBe(false);
+    expect(managedReleaseBundle(undefined)).toBe(false);
   });
 });

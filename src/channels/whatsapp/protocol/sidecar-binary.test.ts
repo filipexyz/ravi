@@ -82,18 +82,15 @@ describe("sidecar packaging stays wired to the release", () => {
     }
   });
 
-  it("builds and verifies the sidecar before the release publishes the package", () => {
-    const release = readRepoFile(".github/workflows/version.yml");
+  it("builds the sidecar before the bundle and packs both into the signed release", () => {
+    // The CLI release is .github/workflows/release-signed.yml (version.yml, the npm route, was retired).
+    const release = readRepoFile(".github/workflows/release-signed.yml");
     const build = release.indexOf("scripts/build-whatsapp-sidecar.sh");
     const bundle = release.indexOf("bun run build");
-    const verify = release.indexOf("scripts/verify-whatsapp-sidecar-package.sh");
-    const publish = release.indexOf("npm publish");
+    const pack = release.indexOf("scripts/pack-github-release.ts");
     expect(build).toBeGreaterThan(-1);
     expect(build).toBeLessThan(bundle);
-    expect(verify).toBeGreaterThan(bundle);
-    expect(verify).toBeLessThan(publish);
-    // A change that only touches the sidecar must still publish a release.
-    expect(release).toContain("sidecars/|package");
+    expect(pack).toBeGreaterThan(bundle);
   });
 
   it("resolves every packaged target without touching the disk, so a missing binary stays inert", () => {

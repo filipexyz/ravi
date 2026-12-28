@@ -1,0 +1,41 @@
+{
+  "id": "bugs",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Bug reports from installations, comments, triage and feedback.",
+  "provides": {
+    "bugs/reports": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1",
+    "ravi-link/installations": "^1"
+  },
+  "features": [
+    "console.bugs",
+    "console.feedback"
+  ],
+  "tables": {
+    "prefix": [
+      "bug_"
+    ]
+  },
+  "fkTargets": [
+    "core",
+    "ravi-link"
+  ],
+  "jobs": [
+    {
+      "id": "triage",
+      "path": "/api/internal/admin/bugs/triage-jobs/run",
+      "schedule": "* * * * *"
+    }
+  ],
+  "connectors": [],
+  "sources": [
+    "src/server/console/bug-*.ts",
+    "src/server/console/feedback.ts",
+    "src/features/feedback/**"
+  ]
+}

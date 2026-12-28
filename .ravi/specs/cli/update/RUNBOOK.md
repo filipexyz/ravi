@@ -194,3 +194,7 @@ no restart) or restart it from a login shell (`bash -lc 'ravi daemon restart -m 
 - `UPDATE_IN_PROGRESS`: another update supervisor runs on this state; nothing
   was stopped. Wait for its outcome in `supervisor-result.json`, then run the
   update again if it is still needed.
+
+## Partial stop
+
+On `ravi update: intake recovery unverified`, pause retries. Compare `ravi daemon status --json` and `ravi channels status --json` with the last PM2 process list and boot receipts. Require one online daemon and one online runner using its bundle, working directory and version. Check PM2 registration, PID, start and creation times against the verified sample. Preserve the recovery intent and supervisor logs if any identity or save result is uncertain. Escalate conflicting ownership before restarting anything. A restored runner keeps intake available but the update still failed.

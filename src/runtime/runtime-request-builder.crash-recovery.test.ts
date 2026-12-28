@@ -1,7 +1,9 @@
 import { bootstrapBinding, CancelledBootstrapInput } from "./message-types.js";
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import { RESTART_TURN_AUTHORITY_METADATA_KEY } from "./daemon-restart-resume.js";
-import { RESTART_RESUME_ATTEMPT_METADATA_KEY } from "./restart-turn-recovery.js";
+import { createRuntimeBootEpoch, createRuntimeTurnAttempt, getRuntimeTurnAttempt } from "./crash-recovery-store.js";
+import type { RuntimeCrashRecoveryStartTurnAttemptInput } from "./crash-recovery.js";
+import { judgeRestartInterruptedAttempt, RESTART_RESUME_ATTEMPT_METADATA_KEY } from "./restart-turn-recovery.js";
 import { getOrCreateSession, type AgentConfig, type SessionEntry } from "../router/index.js";
 import { dbUpdateAgent } from "../router/router-db.js";
 import { getSessionTurn } from "../session-trace/session-trace-db.js";
@@ -896,16 +898,27 @@ describe("runtime request durable attempt preparation", () => {
   });
 
   it.each([
-    { label: "a restart resume", restartResume: true },
-    { label: "an ordinary prompt", restartResume: false },
-  ])("marks the durable attempt of $label so restart recovery cannot loop on it", async ({ restartResume }) => {
+    { label: "an update reconciliation", restartResume: true, update: true },
+    { label: "a notice despite a continuation marker", restartResume: true, update: true, notice: true },
+    { label: "a restart resume", restartResume: true, update: false },
+    { label: "an ordinary prompt", restartResume: false, update: false },
+  ])("marks the durable attempt of $label for loop recovery", async ({ restartResume, update, notice }) => {
     const sessionCwd = stateDir!;
     const streamingSession = traceStreamingSession();
     streamingSession.pendingMessages = [
       createQueuedRuntimeUserMessage({
         prompt: "persist me",
         source: traceSource,
-        ...(restartResume ? { _daemonRestartResume: { restartEpoch: "epoch-1", sessionKey: TRACE_SESSION_KEY } } : {}),
+        ...(restartResume
+          ? {
+              _daemonRestartResume: {
+                restartEpoch: "epoch-1",
+                sessionKey: TRACE_SESSION_KEY,
+                ...(notice ? { noticeOnly: true as const } : {}),
+                ...(update ? { updateContinuation: true as const } : {}),
+              },
+            }
+          : {}),
         _turnOrigin: {
           protocol: "ravi.runtime.turn-origin",
           schemaVersion: 1,
@@ -916,11 +929,13 @@ describe("runtime request durable attempt preparation", () => {
         },
       }),
     ];
-    let attemptInput: { metadata?: Record<string, unknown> } | undefined;
+    const leaseExpiresAt = Date.now() + 120000;
+    const { bootEpoch } = createRuntimeBootEpoch({ instanceId: "builder", pid: 4242, leaseExpiresAt });
+    let attemptInput: RuntimeCrashRecoveryStartTurnAttemptInput | undefined;
     const crashRecovery = {
-      startTurnAttempt: (input: { metadata?: Record<string, unknown> }) => {
+      startTurnAttempt: (input: RuntimeCrashRecoveryStartTurnAttemptInput) => {
         attemptInput = input;
-        return { attemptId: "attempt-restart-marker" };
+        return createRuntimeTurnAttempt({ ...input, bootEpoch, leaseExpiresAt, attemptId: "attempt-restart-marker" });
       },
       markTurnAttemptSafety: () => undefined,
     } as unknown as RuntimeCrashRecoveryCoordinator;
@@ -962,6 +977,18 @@ describe("runtime request durable attempt preparation", () => {
       v: 1,
       _turnOrigin: { producer: "session-relay", callerContextId: "ctx_caller" },
     });
+    expect(attemptInput?.metadata?.updateContinuation).toBe(update && !notice ? true : undefined);
+    if (restartResume) {
+      const persisted = getRuntimeTurnAttempt("attempt-restart-marker");
+      const reader = { hasLaterAttempt: () => false };
+      expect(judgeRestartInterruptedAttempt(persisted, reader, true).kind).toBe(
+        update && !notice ? "resume" : "notice",
+      );
+      expect(judgeRestartInterruptedAttempt(persisted, reader)).toMatchObject({
+        kind: "notice",
+        fenceReason: "resume_loop",
+      });
+    }
     if (restartResume) {
       expect(attemptInput?.metadata?.[RESTART_RESUME_ATTEMPT_METADATA_KEY]).toBe(true);
     } else {

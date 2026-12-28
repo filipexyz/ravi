@@ -19,6 +19,13 @@ import {
   type TestSigner,
 } from "./authority-test-helpers.js";
 import { readAuthorityStatus } from "./authority-status.js";
+import {
+  forgetProcessMemoryForTests,
+  forgetUnstoredRenewal,
+  isRefreshUncertain,
+  unstoredRenewalOf,
+} from "./refresh-uncertain.js";
+import { readCloudCredentialsForUser, writeCloudCredentials } from "./storage.js";
 import type { CloudCredentials } from "./types.js";
 
 const START = Date.parse("2026-11-28T15:00:00Z");
@@ -128,8 +135,16 @@ function sign(input: { version: number; epoch?: number; with?: TestSigner; conte
   });
 }
 
+let previousStateDir: string | undefined;
+let processStateDir = "";
+
 beforeEach(() => {
   stateDir = mkdtempSync(join(tmpdir(), "ravi-authority-reader-"));
+  // What this process remembers about a renewal that was not stored (the mark of its consumed token, the renewal itself) goes to a
+  // state directory of its own, apart from the one the tests give the reader: the process default stays empty, as it was.
+  processStateDir = mkdtempSync(join(tmpdir(), "ravi-authority-process-"));
+  previousStateDir = process.env.RAVI_STATE_DIR;
+  process.env.RAVI_STATE_DIR = processStateDir;
   clock = START;
   fakeConsole = new FakeConsole();
   fakeConsole.keys = [{ keys: [signer.jwk] }];
@@ -138,6 +153,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetProcessMemoryForTests();
+  if (previousStateDir === undefined) delete process.env.RAVI_STATE_DIR;
+  else process.env.RAVI_STATE_DIR = previousStateDir;
+  rmSync(processStateDir, { recursive: true, force: true });
   rmSync(stateDir, { recursive: true, force: true });
 });
 
@@ -314,6 +333,113 @@ describe("AuthorityDocumentReader", () => {
     await reader().tick();
     expect(fakeConsole.refreshes).toBe(1);
     expect(written).toEqual([]);
+  });
+
+  test("the active-login look is made again inside the store lock, through the check the writer is handed (N16, the daemon's writer)", async () => {
+    fakeConsole.expireToken = "token-1";
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    let validateRan = false;
+    // The writer stands for the store's: it runs the check it is handed inside its lock, before storing. A logout lands right
+    // before that check (after the look that precedes the write).
+    const writeCredentials = (next: CloudCredentials, _env: NodeJS.ProcessEnv, options?: { validate?: () => void }) => {
+      credentials = null;
+      validateRan = options?.validate !== undefined;
+      options?.validate?.();
+      written.push(next);
+    };
+    await reader({ writeCredentials }).tick();
+    expect(validateRan).toBe(true);
+    expect(fakeConsole.refreshes).toBe(1);
+    // Logged out stays logged out: the renewal was dropped, nothing stored, and the tick did not fail on it.
+    expect(written).toEqual([]);
+  });
+
+  test("N24: a renewal that was not written because the login is no longer the active one is kept, and the consumed token is held back", async () => {
+    fakeConsole.expireToken = "token-1";
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    const consumed = credentials?.refreshToken ?? "";
+    expect(consumed).not.toBe("");
+    try {
+      // Another account became the active one before the writer looked (the look before the write already fails).
+      const writeCredentials = (next: CloudCredentials) => {
+        written.push(next);
+      };
+      const other = { ...credentialsFor(TEST_INSTALLATION), refreshToken: "refresh-of-another-account" };
+      const first = credentials;
+      await reader({
+        writeCredentials,
+        readCredentials: () => (fakeConsole.refreshes >= 1 ? other : first),
+      }).tick();
+      expect(written).toEqual([]);
+      // The renewal is kept for the day that login is the saved one, and the consumed token is not sent again.
+      expect(unstoredRenewalOf<CloudCredentials>(consumed)?.accessToken).toBe("token-2");
+      expect(isRefreshUncertain(consumed)).toBe(true);
+    } finally {
+      forgetUnstoredRenewal(consumed);
+    }
+  });
+
+  test("SEC-N2: a writer that answers that it stored nothing (the slot holds another login) keeps the renewal and holds the consumed token back: never a renewal taken for stored", async () => {
+    fakeConsole.expireToken = "token-1";
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    const consumed = credentials?.refreshToken ?? "";
+    try {
+      // The store's writer judged the renewal under its lock and stored nothing: it answers the marker (as the real one does).
+      const writeCredentials = () => "renewal-not-written" as unknown as void;
+      await reader({ writeCredentials }).tick();
+      expect(written).toEqual([]);
+      expect(unstoredRenewalOf<CloudCredentials>(consumed)?.accessToken).toBe("token-2");
+      expect(isRefreshUncertain(consumed)).toBe(true);
+    } finally {
+      forgetUnstoredRenewal(consumed);
+    }
+  });
+
+  test("the daemon's writer stores a legitimate renewal through the check it is handed", async () => {
+    fakeConsole.expireToken = "token-1";
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    let validateRan = false;
+    const writeCredentials = (next: CloudCredentials, _env: NodeJS.ProcessEnv, options?: { validate?: () => void }) => {
+      validateRan = options?.validate !== undefined;
+      options?.validate?.();
+      written.push(next);
+    };
+    await reader({ writeCredentials }).tick();
+    expect(validateRan).toBe(true);
+    expect(written.map((next) => next.accessToken)).toEqual(["token-2"]);
+  });
+
+  test("B10: a refused renewal removes the refused login through the store's own conditional removal: another account saved during the refresh is never the one removed", async () => {
+    fakeConsole.expireToken = "token-1";
+    await fakeConsole.serve(await sign({ version: 1 }), '"1.a"');
+    const env = { RAVI_STATE_DIR: stateDir, RAVI_CLOUD_AUTH_BACKEND: "file" };
+    const account = (id: string, refreshToken: string): CloudCredentials => ({
+      ...credentialsFor(TEST_INSTALLATION),
+      refreshToken,
+      user: { id, email: `${id}@example.test` },
+    });
+    const held = account("user-a", "refresh-a");
+    writeCloudCredentials(held, env);
+    credentials = held;
+    const serve = fakeConsole.fetch;
+    fakeConsole.fetch = async (url, init) => {
+      if (new URL(url).pathname === "/api/cli/auth/refresh") {
+        // `ravi login` of another account lands while the renewal is out, then the Console refuses the renewal of A.
+        writeCloudCredentials(account("user-b", "refresh-b"), env);
+        return Response.json({ error: { code: "AUTH_EXPIRED", message: "revoked" } }, { status: 401 });
+      }
+      return serve(url, init);
+    };
+    // No stand-in for the store's removal: the reader uses the real one, so the check is inside the store's lock.
+    await new AuthorityDocumentReader({
+      env,
+      now: () => clock,
+      fetch: fakeConsole.fetch,
+      readCredentials: () => credentials,
+      writeCredentials: undefined,
+    }).tick();
+    expect(readCloudCredentialsForUser("user-a", env)).toBeNull();
+    expect(readCloudCredentialsForUser("user-b", env)?.refreshToken).toBe("refresh-b");
   });
 
   test("a rotated key is fetched again once", async () => {

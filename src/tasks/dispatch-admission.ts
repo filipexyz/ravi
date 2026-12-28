@@ -1,7 +1,7 @@
 import { getDb } from "../router/router-db.js";
 import { resolveSession } from "../router/sessions.js";
 import type { RuntimeLaunchPrompt } from "../runtime/message-types.js";
-import { RuntimeStartCapacityError } from "../runtime/start-admission.js";
+import { isRetryableStartRefusal } from "../runtime/start-admission.js";
 import { prepareThreadHandoff, markThreadHandoffDelivered } from "../threads/service.js";
 import { dbGetActiveAssignment, dbGetTask } from "./task-db.js";
 import { publishTaskSessionPrompt } from "./session-publisher.js";
@@ -172,7 +172,7 @@ export async function admitTaskDispatch(
   } catch (error) {
     getDb()
       .query("UPDATE task_assignments SET execution_status=? WHERE id=? AND execution_status='accepting'")
-      .run(error instanceof RuntimeStartCapacityError ? "refused" : "uncertain", id);
+      .run(isRetryableStartRefusal(error) ? "refused" : "uncertain", id);
     throw error;
   }
   return true;

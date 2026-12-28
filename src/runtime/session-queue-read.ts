@@ -331,3 +331,23 @@ export function deriveQueueStatesForSessions(
 function unavailableSource(cause: unknown): { status: "unavailable"; error: string } {
   return { status: "unavailable", error: cause instanceof Error ? cause.message : String(cause) };
 }
+
+/**
+ * Retained start requests that could not be read, or not read whole, are unknown, never "none": a thread whose failed
+ * turn may still be resumed by one of them must not read as idle. Marks every state whose activity is `idle` as
+ * unknown with its reason; a running activity is known, and an activity already unknown keeps its own reason.
+ */
+export function markQueueUnknownWhenRetainedIncomplete(
+  states: Map<string, SessionQueueState>,
+  retained: RetainedStartsForQueue,
+): void {
+  if (retained.coverage.status === "ok" && !retained.truncated) return;
+  for (const [name, state] of states) {
+    if (state.activity !== "idle") continue;
+    states.set(name, {
+      ...state,
+      activity: "unknown",
+      activityUnknownReason: "os pedidos retidos não puderam ser lidos por inteiro",
+    });
+  }
+}

@@ -25,6 +25,9 @@ import {
   upsertSessionTurn,
 } from "./session-trace-db.js";
 import { listSessionEventsForTest } from "../test/session-trace-events.js";
+import { ConsoleRequestInterruptedError } from "../cloud-auth/errors.js";
+import { inspectSyncRecord, enqueueSyncEvent } from "../sync/db.js";
+import { pushTraceExportBatch } from "./cloud-trace-export.js";
 
 let stateDir: string | null = null;
 
@@ -899,5 +902,55 @@ describe("runtime capability summary", () => {
       operations: ["thread.read", "turn.interrupt"],
       disabledOperations: ["turn.steer", "turn.follow_up"],
     });
+  });
+});
+
+describe("trace export upload that stopped waiting", () => {
+  beforeEach(async () => {
+    stateDir = await createIsolatedRaviState("ravi-trace-export-timeout-test-");
+  });
+
+  afterEach(async () => {
+    await cleanupIsolatedRaviState(stateDir);
+    stateDir = null;
+  });
+
+  function queueBatch(key: string) {
+    return enqueueSyncEvent({
+      domain: "runtime_trace",
+      eventType: "runtime.trace.export",
+      entityType: "trace_batch",
+      entityId: key,
+      idempotencyKey: key,
+      payload: { eventId: key, events: [{ n: 1 }] },
+    })!;
+  }
+
+  function bridgeFailingWith(error: unknown) {
+    return {
+      isLinked: () => true,
+      uploadRuntimeTraceEvents: async () => {
+        throw error;
+      },
+    } as never;
+  }
+
+  it("keeps the batch failed, with its id, when the upload was declared repeatable", async () => {
+    const row = queueBatch("batch-repeatable");
+    const timeout = new ConsoleRequestInterruptedError("timeout", { method: "POST", timeoutMs: 100, repeatable: true });
+
+    const result = await pushTraceExportBatch({ bridge: bridgeFailingWith(timeout), limit: 1 });
+
+    expect(result).toMatchObject({ status: "failed", attempted: 1, failed: 1 });
+    expect(inspectSyncRecord(row.id)?.record.status).toBe("failed");
+  });
+
+  it("sends the batch to the dead letters when the interrupted request was not repeatable", async () => {
+    const row = queueBatch("batch-plain");
+    const timeout = new ConsoleRequestInterruptedError("timeout", { method: "POST", timeoutMs: 100 });
+
+    await pushTraceExportBatch({ bridge: bridgeFailingWith(timeout), limit: 1 });
+
+    expect(inspectSyncRecord(row.id)?.record.status).toBe("dead");
   });
 });

@@ -498,6 +498,12 @@ export function getOrCreateSession(
 /**
  * Get session by key
  */
+/** A row may outlive its ephemeral session until the next cleanup pass. */
+export function getUnexpiredSession(sessionKey: string, now = Date.now()): SessionEntry | null {
+  const session = getSession(sessionKey);
+  return session?.ephemeral && session.expiresAt != null && session.expiresAt <= now ? null : session;
+}
+
 export function getSession(sessionKey: string): SessionEntry | null {
   const s = getStatements();
   const row = s.getByKey.get(sessionKey) as SessionRow | undefined;
@@ -1372,9 +1378,15 @@ export function makeSessionPermanent(nameOrKey: string): boolean {
   return true;
 }
 
-/**
- * Get ephemeral sessions expiring within the next `withinMs` milliseconds.
- */
+/** The orphan sweep needs no provider state or permanent sessions. */
+export function listEphemeralSessionIdentities(): Array<{ sessionKey: string; name: string | null }> {
+  return getDb().query("SELECT session_key AS sessionKey, name FROM sessions WHERE ephemeral = 1").all() as Array<{
+    sessionKey: string;
+    name: string | null;
+  }>;
+}
+
+/** Get ephemeral sessions expiring within the next `withinMs` milliseconds. */
 export function getExpiringSessions(withinMs: number): SessionEntry[] {
   const db = getDb();
   const now = Date.now();

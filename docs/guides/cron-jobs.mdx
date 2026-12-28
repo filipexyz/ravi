@@ -36,7 +36,7 @@ Jobs run inside the daemon, so `ravi daemon start` must be running.
     ravi cron run <id>            # dry-run: exit 3, shows the plan, fires nothing
     ravi cron run <id> --execute  # runs the real job now
     ```
-    A manual run counts as a run: an `--every` job's next run moves one interval later, and a one-shot (`--at` or `--delete-after`) job is deleted afterwards, as after a scheduled run.
+    A manual run advances a recurring `--every` job by one interval. Running a one-shot agent job manually consumes its scheduled run, even if the turn or delivery fails.
   </Step>
   <Step title="Read the result">
     ```bash
@@ -66,7 +66,7 @@ A job runs with the authority of its current owner (its creator, or whoever last
 
 Only you can own a shell job. A shell command runs with this machine's access and your credentials, so nothing can hold it to someone else's permissions. From anyone else's turn, `ravi cron add --shell` (and a `cron set` that would leave a shell job with someone else as owner) is refused with `CRON_SHELL_NOT_OPERATOR`, and the runner never runs a shell job someone else owns.
 
-The run still records `lastStatus: ok` when the agent turn completes, even if a command inside it was refused. So prove a job that needs these calls: for a recurring job, one `ravi cron run <id> --execute` produced the result you expected. A job that needs your connectors or Knowledge must run as you (`runsAsOperator: true` in `ravi cron show <id> --json`; a contact linked to you also acts as you). Don't run a one-shot job (`--at` or `--delete-after`) early to test it, because the manual run uses it up; check its settings and confirm after the scheduled run. An agent should report a refused job to you instead of disabling it.
+An agent can finish its turn and deliver a reply even if a command inside the turn was refused. For a recurring job, run `ravi cron run <id> --execute` once and verify the result of the command itself. A job that needs your connectors or Knowledge must run as you (`runsAsOperator: true` in `ravi cron show <id> --json`; a contact linked to you also acts as you). Don't run a one-shot job (`--at` or `--delete-after`) early to test it, because the manual run uses it up; check its settings and confirm after the scheduled run. An agent should report a refused job to you instead of disabling it.
 
 ## Schedules
 
@@ -106,6 +106,8 @@ Ravi posts an agent's answer only to a chat that is attached to the session runn
 |---|---|---|
 | By the agent, during a chat | That chat's session. The answer goes back to that chat. | A dedicated session, `agent:<agent>:cron:<jobId>`. It has no chat of its own. |
 | From your terminal | The agent's main session. The answer goes to the main session's chat, if it has one. | Same dedicated session, no chat. |
+
+If a requested reply session disappears and Ravi cannot derive its chat from the session key, Ravi keeps the answer out of the main session’s default chat. A reply or generated attachment then records `dropped` with reason `missing_target`.
 
 When there is no chat to post to, the answer stays in the session and the daemon logs `Response target unresolved — dropping emit`. Read the answer with:
 
@@ -160,15 +162,18 @@ ravi cron add "ETL batch" \
 
 ## Run status
 
-`ravi cron show <id>` and `ravi cron list --json` show `nextRunAt`, `lastRunAt`, `lastStatus` (`ok` or `error`), `lastDurationMs`, `lastError` and, for shell jobs, `lastExitCode`.
+Use `ravi cron show <id>` to check the last run and the next scheduled time. In JSON, look for `lastRunAt`, `nextRunAt`, `lastDurationMs`, `lastStatus` and `lastError`. Shell jobs also report `lastExitCode`.
 
-For agent jobs, the status comes from the agent turn, not from sending the prompt:
+For agent jobs, read **Turn** and **Delivery** separately.
 
-- When the prompt is sent, `lastRunAt` and `nextRunAt` move forward and the outcome fields are cleared. A run in progress shows no status.
-- When the turn completes, the status becomes `ok`. When it fails or is interrupted, it becomes `error` with the runtime error in `lastError`.
-- If the prompt cannot be sent at all, the job is marked `error` right away.
+- When Ravi accepts a run, it clears the previous outcome. A dispatch failure records an error immediately.
+- **Turn** (`lastTurnStatus`) shows whether the agent completed its work. A failed or interrupted turn records `error` immediately. Later delivery updates preserve that error.
+- **Delivery** (`lastDeliveryStatus` and `lastDeliveryReason`) tracks replies and attachments. An intentional silence such as `@@SILENT@@` needs no delivery. A completed turn with a dropped, failed or unconfirmed response ends in `error`.
+- **Last status** becomes `ok` after the turn succeeds and all required deliveries succeed. While confirmation is outstanding, the CLI can show `pending` and JSON leaves `lastStatus` unset. A queued send can take another reconciliation pass (normally up to five minutes) to appear as delivered. If evidence is still missing two hours after the turn ends, the next pass marks delivery `unknown`. Check for side effects before retrying.
 
-One-shot agent jobs (`--at` or `--delete-after`) are deleted as soon as their prompt is sent, so they never show an outcome. Use the daemon log or `ravi sessions read` to see how they went.
+**One-shot agent jobs** consume their schedule when Ravi accepts the run, including an early manual run. This applies to `--at`, `--every … --delete-after` and `--cron … --delete-after`. A failed run stays available for inspection without an automatic retry. Ravi removes the job once its latest run succeeds, all earlier runs have settled and no new schedule has been set.
+
+If you set a new one-shot time while the previous thread is open, Ravi checks again after one minute and keeps deferring until the thread closes. A new run starts only once for that schedule.
 
 ## Manage jobs
 
@@ -210,13 +215,13 @@ Scripts and other agents that create jobs on retries should pass `--idempotency-
     1. `ravi cron show <id>`: check `Enabled: yes` and `Next run`.
     2. `ravi daemon status`: the daemon must be running.
     3. `ravi daemon logs -f`: look for `cron:runner` entries.
-    4. `ravi cron run <id> --execute` runs it once to separate a schedule problem from a job problem.
+    4. For a recurring job, use `ravi cron run <id> --execute` to separate a schedule problem from a job problem. A manual one-shot consumes the scheduled run.
   </Accordion>
   <Accordion title="It runs at the wrong time">
     Check the timezone in the `Schedule` line of `ravi cron show <id>`. For `--cron` without `--tz`, the job uses `defaultTimezone` (`ravi settings get defaultTimezone`); with neither, the first run is computed in the timezone of the process that ran `cron add`, so pass `--tz` when the CLI and the daemon may differ. For `--at`, pass `--tz` or add an explicit offset; the `Schedule` line shows the one-shot time in the executor's local time and in UTC.
   </Accordion>
   <Accordion title="It ran but nothing showed up in the chat">
-    1. `ravi cron show <id>`: read `Session`, `Reply session` and `Routing`.
+    1. Run `ravi cron show <id>` and check `Turn` and `Delivery`, then `Session`, `Reply session` and `Routing`. Wait for confirmation if delivery is still pending or queued.
     2. `ravi sessions read <session-name>`: the answer may be in the session.
     3. `ravi daemon logs -f`: `Response target unresolved — dropping emit` means the session that ran the turn has no chat to post to. See [Where the answer goes](#where-the-answer-goes).
     4. If the agent answered `@@SILENT@@`, nothing is posted by design.

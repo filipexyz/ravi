@@ -8,19 +8,37 @@ import { sleepSync } from "bun";
 import { join } from "node:path";
 import { getRaviStateDir } from "../utils/paths.js";
 import { applyRaviEnvFile } from "./env-file.js";
+import { bootTestCut } from "../update-test-cut.js";
 
-import { captureRuntimeBootObservation } from "../runtime-process-identity.js";
+import { getPm2Process } from "../pm2.js";
+import { guardEntryStates } from "./entry-guard.js";
+import { captureRuntimeBootObservation, getRuntimeBootObservation } from "../runtime-process-identity.js";
 import { acquireDaemonSchemaOwnership } from "../db/daemon-schema-owner.js";
 
 captureRuntimeBootObservation();
 
-const envFile = join(getRaviStateDir(), ".env");
+// Read before the .env is applied: the directory the process was launched with.
+const launcherState = getRaviStateDir();
+const envFile = join(launcherState, ".env");
 const isChannelRunner = process.argv[2] === "channels" && process.argv[3] === "run";
 const isDaemon = process.argv[2] === "daemon" && process.argv[3] === "run";
 /** Same pause as a refused upgrade at the daemon entry (fence-adoption-live). */
 const DAEMON_REFUSAL_PAUSE_MS = 30_000;
 
 applyRaviEnvFile(process.env, envFile, isChannelRunner || isDaemon);
+
+// The state directory the runtime will actually use: the managed .env may select another one than the launcher's.
+// The guard checks both when they differ (src/cli/entry-guard.ts) and proves this one did not move between its two
+// runs (before and after the schema ownership is taken).
+const effectiveState = getRaviStateDir();
+
+// Lab rehearsal only: a candidate that never boots (src/update-test-cut.ts).
+if (isDaemon) {
+  bootTestCut(effectiveState, (code) => {
+    if (process.env.pm_id !== undefined) sleepSync(2_000);
+    process.exit(code);
+  });
+}
 
 // Before command authorization/config reads can lazily initialize a database.
 // A replacement stays PM2-supervised here without opening SQLite or NATS.
@@ -30,8 +48,21 @@ if (isChannelRunner) assertRuntimeMaintenanceInactive();
 // (synchronous: PM2 require()s this bundle, so no top-level await).
 let daemonAdmission: "normal" | "successor" = "normal";
 try {
+  const guard = () =>
+    guardEntryStates({
+      launcherState,
+      effectiveState,
+      currentState: getRaviStateDir,
+      boot: getRuntimeBootObservation()!,
+      pid: process.pid,
+      registration: () => getPm2Process(isDaemon ? "ravi" : "ravi-channels"),
+    });
+  if (isDaemon || isChannelRunner) guard();
   daemonAdmission = isDaemon ? admitDaemonEntry() : "normal";
-  if (isDaemon) acquireDaemonSchemaOwnership();
+  if (isDaemon) {
+    acquireDaemonSchemaOwnership();
+    guard();
+  }
   // The successor installs the fence before the command graph can open a store,
   // then releases the interlock; startDaemon's own guard sees ordinary state.
   if (daemonAdmission === "successor") {

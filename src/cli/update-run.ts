@@ -18,7 +18,8 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, renameSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { releaseId } from "../distribution/releases.js";
 import { resolveHandoffStateDir } from "../runtime/restart-reason.js";
 import { getRaviStateDir } from "../utils/paths.js";
 
@@ -135,6 +136,40 @@ export type DetachedSpawn = (
   options: { cwd: string; env: Record<string, string>; stdio: ["ignore", number, number]; detached: true },
 ) => DetachedChild;
 
+type DetachedUpdateInput = {
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  cwd: string;
+  logPath: string;
+};
+
+// Both hops start Bun again. Its flags are absent from the child's process.argv, and the CLI reloads state settings.
+async function detachedUpdateLaunch(input: DetachedUpdateInput) {
+  const [script, ...request] = input.args;
+  if (!script) return input;
+  const bundlePath = resolve(input.cwd, script);
+  const root = resolve(dirname(bundlePath), "../..");
+  const state = getRaviStateDir(input.env);
+  if (!releaseId(state, root)) return input;
+
+  const runId = input.env[UPDATE_RUN_ID_ENV];
+  if (
+    !isAbsolute(state) ||
+    bundlePath !== join(root, "dist/bundle/index.js") ||
+    input.env[UPDATE_HANDOFF_ENV] !== "1" ||
+    !UPDATE_RUN_ID_PATTERN.test(runId)
+  ) {
+    throw new Error("Invalid GitHub release handoff");
+  }
+  const { launchEnv } = await import("../distribution/lifecycle.js");
+  const releaseEnv = launchEnv({ cwd: root, bundlePath }, state, input.command, input.env);
+  // Filter again after launchEnv so neither service routing nor reloaded turn context reaches the worker.
+  const env = buildDetachedUpdateEnv(releaseEnv, runId, state);
+  if (input.env[UPDATE_HANDOFF_WORKER_ENV] === "1") env[UPDATE_HANDOFF_WORKER_ENV] = "1";
+  return { args: ["--no-install", "--no-env-file", "--config=/dev/null", bundlePath, ...request], env };
+}
+
 /**
  * Starts a detached process with stdout/stderr appended to the run log and
  * resolves with its pid once it is running. A launch that fails (missing
@@ -143,14 +178,15 @@ export type DetachedSpawn = (
  * instead of crashing on an unhandled event after reporting.
  */
 export async function spawnDetachedUpdateProcess(
-  input: { command: string; args: string[]; env: Record<string, string>; cwd: string; logPath: string },
+  input: DetachedUpdateInput,
   spawnImpl: DetachedSpawn = spawn as unknown as DetachedSpawn,
 ): Promise<number> {
+  const { args, env } = await detachedUpdateLaunch(input);
   const fd = openSync(input.logPath, "a", 0o600);
   try {
-    const child = spawnImpl(input.command, input.args, {
+    const child = spawnImpl(input.command, args, {
       cwd: input.cwd,
-      env: input.env,
+      env,
       stdio: ["ignore", fd, fd],
       detached: true,
     });

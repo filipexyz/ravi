@@ -22,7 +22,7 @@ on:
   pull_request: {}
   # The macOS jobs stay off pushes (see `managed-runtime-launcher`); this runs them on demand. A manual
   # run shares the `ci-<ref>` group below with pushes, where only one run waits: a pending push and a
-  # pending manual run replace each other. It never publishes: `version.yml` needs `event == 'push'`.
+  # pending manual run replace each other. It never publishes: no workflow publishes from a CI run.
   workflow_dispatch: {}
 
 # Every job only checks out and uploads artifacts, so the token needs read access to contents and nothing else.
@@ -49,6 +49,7 @@ jobs:
       launcher: ${{ steps.paths.outputs.launcher }}
       preload: ${{ steps.paths.outputs.preload }}
       docs-only: ${{ steps.paths.outputs.docs-only }}
+      standalone: ${{ steps.paths.outputs.standalone }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -59,7 +60,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          all() { { echo "sdk-node18=true"; echo "launcher=true"; echo "preload=true"; echo "docs-only=false"; } >> "$GITHUB_OUTPUT"; }
+          all() { { echo "sdk-node18=true"; echo "launcher=true"; echo "preload=true"; echo "docs-only=false"; echo "standalone=true"; } >> "$GITHUB_OUTPUT"; }
           if [ "$EVENT" != "pull_request" ]; then all; exit 0; fi
           # The merge commit of a pull request has the base as first parent: the diff is the pull request's own.
           # `--no-renames`: a file moved INTO a documentation path is a deletion of code plus an addition, and both paths count.
@@ -67,7 +68,13 @@ jobs:
           echo "$files"
           common='^(\.github/workflows/ci\.yml|package\.json|bun\.lock|tsconfig[^/]*\.json)$'
           match() { if echo "$files" | grep -Eq "$1|$common"; then echo true; else echo false; fi; }
-          launcher='^(src/daemon-stdin|src/cli/(operator-runtime|env-file)|src/utils/(account-home|paths)|src/managed-runtime|src/pm2|src/runtime-process-identity|src/db/state-boundary|src/threads/schema-fence|src/test/retained-|scripts/test-(retained-preload|direct-interrupted-retention))'
+          launcher='^(src/daemon-stdin|src/cli/(operator-runtime|env-file)|src/utils/(account-home|paths)|src/managed-runtime|src/pm2|src/runtime-process-identity|src/db/state-boundary|src/threads/schema-fence|src/test/(retained-|isolated-pm2)|scripts/(supervise-tests|check-test-supervisor)\.py|scripts/test-(retained-preload|direct-interrupted-retention))'
+          # What the standalone install with Pages depends on: the installer, the Pages runtime, the Console image (its
+          # Dockerfile, package.json, bun.lock, migrations) and its bootstrap, the Console's Pages server code and CLI
+          # routes (publish, read, capture) and CLI sign-in routes, and the CLI path the end-to-end run drives (login,
+          # pages ship and read, the Console client). src/ci/quality-gate-shards.test.ts pins it with files it must and
+          # must not match.
+          standalone='^(apps/console/deploy/standalone/|apps/console/workers/pages/|apps/console/Dockerfile\.selfhost$|apps/console/(package\.json|bun\.lock)$|apps/console/drizzle/|apps/console/scripts/bootstrap-single-tenant\.ts$|apps/console/src/server/console/pages(/|\.ts$)|apps/console/src/app/api/cli/projects/\[projectRef\]/pages/|apps/console/src/app/api/cli/auth/|src/cli/commands/(pages|cloud-auth|projects)\.ts$|src/cloud-projects/|src/pages/|src/cloud-auth/|src/artifacts/publish-client\.ts$|\.github/workflows/standalone-e2e\.yml$)'
           preload='^(src/daemon-stdin|src/cli/(operator-runtime|env-file)|src/utils/(account-home|paths)|src/managed-runtime|src/pm2|src/runtime-process-identity|src/db/state-boundary|src/threads/schema-fence|src/test/|scripts/test-(retained-preload|direct-interrupted-retention))'
           # Documentation only: EVERY changed file is a markdown file in one of these places, and nothing else. A single
           # file outside the list (code, JSON, a workflow, the lockfile, a script, a fixture) runs every job as before.
@@ -87,6 +94,7 @@ jobs:
             echo "launcher=$(match "$launcher")"
             echo "preload=$(match "$preload")"
             echo "docs-only=$docs_only"
+            echo "standalone=$(match "$standalone")"
           } >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
@@ -131,7 +139,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: |
           bun node_modules/typescript/bin/tsc --noEmit --skipLibCheck --target ES2022 --module ESNext --moduleResolution bundler --types bun-types scripts/error-cause-scan.ts scripts/error-cause-scan.test.ts
-          bun test scripts/error-cause-scan.test.ts
+          python3 scripts/supervise-tests.py bun test scripts/error-cause-scan.test.ts
           bun scripts/error-cause-scan.ts
         env:
           GITHUB_BASE_REF: ${{ github.base_ref }}
@@ -177,10 +185,11 @@ jobs:
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: bun run lint
 
+
       - name: Test shutdown failure propagation
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
         run: >-
-          bun --no-env-file test --preload ./src/test/isolated-runtime-preload.ts
+          python3 scripts/supervise-tests.py bun --no-env-file test --preload ./src/test/isolated-runtime-preload.ts
           src/runtime/shutdown.test.ts src/db/close-all.test.ts src/knowledge/runners.test.ts
           src/gateway-drain.test.ts src/adapters/session-adapter-bus.test.ts
           src/leader/shutdown.test.ts src/cli/host-cli-gateway.test.ts
@@ -189,7 +198,7 @@ jobs:
 
       - name: Test state ownership
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
-        run: bun test src/router/state-boundary.test.ts src/db/schema-owner.test.ts src/db/schema-lock.test.ts src/db/journal-mode-retry.test.ts src/cli/commands/daemon-schema-cutover.test.ts src/test/ravi-state.test.ts
+        run: python3 scripts/supervise-tests.py bun test src/router/state-boundary.test.ts src/db/schema-owner.test.ts src/db/schema-lock.test.ts src/db/journal-mode-retry.test.ts src/cli/commands/daemon-schema-cutover.test.ts src/test/ravi-state.test.ts
 
       - name: Test direct interruption with retained memory state
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
@@ -270,6 +279,15 @@ jobs:
           echo "${NATS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
           echo "NATS_SERVER_BIN=$RUNNER_TEMP/nats-server-v${NATS_VERSION}-linux-amd64/nats-server" >> "$GITHUB_ENV"
+
+      # The secret-store tests prove the protocol with stand-ins; this runs the few that need the REAL Linux `secret-tool`
+      # against a disposable keyring in a throwaway session bus (synthetic data, nothing of anyone's). One shard is enough.
+      - name: Real Secret Service evidence
+        if: matrix.shard == 1
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libsecret-tools gnome-keyring dbus-x11
+          dbus-run-session -- bash scripts/verify-real-secret-service.sh
 
       - name: Test
         run: bun run test:shard-${{ matrix.shard }}
@@ -368,12 +386,105 @@ jobs:
       - name: Full loop
         run: bun run test:whatsapp-native-loop
 
+  # The Console app in apps/console: its own package.json, bun.lock, tsconfig and Bun version (1.4.5), no workspace
+  # link with the root package, and nothing of it in the published `ravi` package. Install, typecheck, lint and the
+  # module contract run inside the app, in steps that run no test. Its tests run from the repository root with explicit
+  # `./apps/console/` paths (`test:console`), so src/ci/test-discovery.ts reads them like every other command and a
+  # root shard filter can never pick a Console file by substring. Database suites skip in `test:console` and run separately
+  # against disposable Postgres in scripts/test-console-db.ts. See src/ci/test-discovery-exclusions.ts for
+  # files CI cannot run from the root and the reasons.
+  console:
+    name: Console app
+    needs: changes
+    if: ${{ needs.changes.outputs.docs-only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # A disposable Postgres for the Console's database suites, created and thrown away with the job: trust auth, no
+    # password, reachable only from the runner. Same major version and user as the Console's own CI.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: ravi_console
+          POSTGRES_USER: ravi_console
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U ravi_console -d ravi_console"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          # The Bun the Console's own test job runs (1.4.5). On 1.3.3 Bun.build returns no metafile, so the Pages
+          # runtime build cannot list its inputs, and the happy-dom window of the theme-live and runtime boot tests has
+          # no eval.
+          bun-version: "1.4.5"
+
+      - name: Isolate Ravi state
+        run: echo "RAVI_STATE_DIR=$RUNNER_TEMP/ravi-ci-state" >> "$GITHUB_ENV"
+
+      - name: Install the Console dependencies
+        id: install
+        working-directory: apps/console
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck the Console
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        working-directory: apps/console
+        # tsc runs out of the default Node heap on this app (OOM at ~2 GB on the runner).
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: bun x tsc --noEmit
+
+      - name: Lint the Console
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        working-directory: apps/console
+        run: bun x eslint .
+
+      - name: Console module contract
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        working-directory: apps/console
+        run: bun scripts/modules/generate.ts --distribution oss --check
+
+      - name: Console tests (no database)
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: bun run test:console
+
+      # Three Console tests read files through process.cwd(): this script runs them from apps/console and fails
+      # unless all three ran with no failure (src/ci/test-discovery.ts lists them under the script).
+      - name: Console tests that read from the app root
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        run: bun --no-env-file scripts/test-console-cwd.ts
+
+      # Every Console database suite, from the app root. The script creates its own database on this server, migrates
+      # it, points every gate at it and drops it; it fails unless the suites and their case counts are exactly the ones
+      # in scripts/console-db-suites.json, with nothing failed, skipped or todo.
+      - name: Console database tests
+        if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
+        env:
+          DATABASE_URL: postgres://ravi_console@localhost:55432/ravi_console
+        run: bun --no-env-file scripts/test-console-db.ts
+
+  # The standalone install with Pages, end to end on a clean runner (.github/workflows/standalone-e2e.yml): only when a
+  # change touches what it depends on (`standalone` above), and then the Quality Gate requires it.
+  standalone-e2e:
+    name: Standalone E2E
+    needs: changes
+    if: needs.changes.outputs.standalone == 'true'
+    uses: ./.github/workflows/standalone-e2e.yml
+
   quality-gate:
     name: Quality Gate
     # Always run: a skipped gate counts as passing for a required check, so the
     # gate must run and fail by itself when any dependency did not succeed.
     if: always()
-    needs: [changes, fast-checks, tests, swift, whatsapp-native-loop, docs-tests]
+    needs: [changes, fast-checks, tests, swift, whatsapp-native-loop, console, docs-tests, standalone-e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
@@ -383,22 +494,30 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         # `changes` and `fast-checks` always succeed. Then exactly one side: a documentation-only pull request
         # (`docs-only == "true"`, decided from the list of changed files) needs `docs-tests` and skips `tests`,
-        # `swift` and `whatsapp-native-loop`; every other run (and any doubt: `docs-only` empty or not "true") needs
-        # all three of those to succeed and skips `docs-tests`. A skipped job on the wrong side fails the gate.
+        # `swift`, `whatsapp-native-loop` and `console`; every other run (and any doubt: `docs-only` empty or not
+        # "true") needs all four of those to succeed and skips `docs-tests`. A skipped job on the wrong side fails the gate.
+        # Apart from that, `standalone-e2e` must succeed when `standalone == "true"` and be skipped otherwise.
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           echo "$NEEDS" | jq -e '
             (.changes.outputs["docs-only"] // "") as $docs
-            | length == 6
+            | (.changes.outputs.standalone // "") as $standalone
+            | length == 8
             and .changes.result == "success"
             and .["fast-checks"].result == "success"
             and (if $docs == "true"
                  then .["docs-tests"].result == "success"
                       and .tests.result == "skipped" and .swift.result == "skipped"
                       and .["whatsapp-native-loop"].result == "skipped"
+                      and .console.result == "skipped"
                  else .["docs-tests"].result == "skipped"
                       and .tests.result == "success" and .swift.result == "success"
                       and .["whatsapp-native-loop"].result == "success"
+                      and .console.result == "success"
+                 end)
+            and (if $standalone == "true"
+                 then .["standalone-e2e"].result == "success"
+                 else .["standalone-e2e"].result == "skipped"
                  end)' > /dev/null
 
   managed-runtime-launcher:
@@ -415,8 +534,8 @@ jobs:
         # red (7 macOS jobs in 6 push runs on 18-19/11/2026, runs 44306357454 to 44579877250; the
         # same jobs take 14-40 s when a runner exists). Pushes to dev/main therefore stay on Linux;
         # pull requests and manual runs keep macOS. Neither macOS job is part of `Quality Gate`, and
-        # `version.yml` publishes `@next` from a push run that succeeded, so after this change no macOS
-        # job stands between a push and the release: see the merge rule in quality/ci-gates.
+        # the CLI release (`release-signed.yml`) is a manual dispatch that runs no macOS test job:
+        # see the merge rule in quality/ci-gates.
         os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
     steps:
       - uses: actions/checkout@v5
@@ -427,6 +546,9 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun add -g pm2@6.0.14
+      - name: Check test supervisor fallback on macOS
+        if: runner.os == 'macOS'
+        run: python3 scripts/check-test-supervisor.py -v
       - name: Verify package replacement and restart with real isolated PM2
         env:
           RAVI_REQUIRE_PM2_TEST: "1"
@@ -434,8 +556,8 @@ jobs:
         run: |
           command -v pm2
           command -v openssl
-          bun test --timeout 30000 src/daemon-stdin.test.ts src/cli/operator-runtime.test.ts src/utils/account-home.test.ts
-          bun test --timeout 30000 src/pm2-env-allowlist.test.ts
+          python3 scripts/supervise-tests.py bun test --timeout 30000 src/daemon-stdin.test.ts src/cli/operator-runtime.test.ts src/utils/account-home.test.ts
+          python3 scripts/supervise-tests.py bun test --timeout 30000 src/pm2-env-allowlist.test.ts
 
   retained-preload:
     name: Retained preload guard contracts

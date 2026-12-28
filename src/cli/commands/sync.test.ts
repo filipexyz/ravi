@@ -15,7 +15,7 @@ mock.module("../context.js", () => ({
   },
 }));
 
-const { SyncCommands } = await import("./sync.js");
+const { SyncCommands, printPullResult, printPushResult, printTraceResult } = await import("./sync.js");
 const { ContractError } = await import("../agent-contract.js");
 const { enqueueSyncEvent } = await import("../../sync/index.js");
 const { closeRouterDb } = await import("../../router/router-db.js");
@@ -159,6 +159,56 @@ describe("sync contract", () => {
 
     expect(error.details.suggestedAction).toContain("ravi sync status --json");
     expect(readdirSync(stateDir)).toEqual([]);
+  });
+});
+
+function printed(run: () => void): string {
+  const lines: string[] = [];
+  const original = console.log;
+  console.log = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    run();
+  } finally {
+    console.log = original;
+  }
+  return lines.join("\n");
+}
+
+describe("what the sync commands say while the saved login waits for a new one", () => {
+  const nextStep = "the saved login is not renewed again: the owner approves a new login (`ravi login` in a terminal)";
+
+  it("prints the next step for a push, a pull and a trace export, and nothing of the kind for a plain failure", () => {
+    const push = {
+      linked: true,
+      status: "failed",
+      attempted: 1,
+      sent: 0,
+      acked: 0,
+      failed: 1,
+      errorCode: "X",
+    } as const;
+    expect(printed(() => printPushResult({ ...push, awaitingLogin: true, nextStep }))).toContain(`Next: ${nextStep}.`);
+    expect(printed(() => printPushResult(push))).not.toContain("Next:");
+    const pull = {
+      linked: true,
+      status: "failed",
+      downloaded: 0,
+      enqueued: 0,
+      applied: 0,
+      skipped: 0,
+      failed: 0,
+      cursor: null,
+      errorCode: "X",
+    } as const;
+    expect(printed(() => printPullResult({ ...pull, awaitingLogin: true, nextStep }))).toContain(`Next: ${nextStep}.`);
+    expect(printed(() => printPullResult(pull))).not.toContain("Next:");
+    // The trace result is printed even when the sync batch is empty (the failure used to be only in the JSON).
+    const trace = { linked: true, status: "failed", attempted: 1, acked: 0, failed: 1, errorCode: "X" } as const;
+    const text = printed(() => printTraceResult({ ...trace, awaitingLogin: true, nextStep }));
+    expect(text).toContain("Trace export: failed");
+    expect(text).toContain(`Next: ${nextStep}.`);
   });
 });
 

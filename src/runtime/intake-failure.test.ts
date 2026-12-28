@@ -169,7 +169,12 @@ describe("runtime prompt intake failure", () => {
       _taskSessionKey: SESSION_KEY,
       _agentId: "main",
     };
-    await dispatcher.handlePrompt("main", prompt);
+    dispatcher.streamingSessions.set("main", {} as never);
+    const defer = mock((): never => {
+      throw new Error("task entered debounce");
+    });
+    await dispatcher.handlePrompt("main", prompt, undefined, defer);
+    expect(defer).not.toHaveBeenCalled();
     expect(immediate).toHaveBeenCalledWith("main", prompt);
     expect(debounce).not.toHaveBeenCalled();
   });

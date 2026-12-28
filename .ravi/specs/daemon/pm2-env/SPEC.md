@@ -94,6 +94,7 @@ role credentials live in files under the state directory (`src/nats-auth.ts`).
 - `RAVI_HOME` — Ravi's home directory.
 - `RAVI_PM2_EXECUTABLE` — the Bun the PM2 launcher runs.
 - `RAVI_BUNDLE` — the bundle the process runs.
+- `RAVI_UPDATE_RESTART_EPOCH` — opaque forward-update launch identifier. A value persisted by PM2 alone MUST NOT identify a planned update. The daemon takes it before loading the state environment and removes it from its inherited environment.
 - `RAVI_DAEMON_CWD` — the daemon's working directory.
 - `RAVI_REPO` — the source checkout, when the bundle runs from one.
 - `RAVI_CHANNELS_CONSUME_OUTBOUND` — channel runner behavior kept across recreations.

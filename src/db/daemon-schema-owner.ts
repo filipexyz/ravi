@@ -10,6 +10,11 @@ type Receipt = { protocol: 1; pid: number; phase: DaemonSchemaPhase; observedAt:
 let ownerRoot: string | undefined;
 let ownerPaths: string[] | undefined;
 
+/** Exact canonical paths for which this process acquired lifetime locks. */
+export function ownedDaemonStores(): readonly string[] | undefined {
+  return ownerPaths?.slice();
+}
+
 function receiptPath(stateDir: string, pid: number): string {
   return join(stateDir, "runtime-processes", `schema-owner-${pid}.json`);
 }

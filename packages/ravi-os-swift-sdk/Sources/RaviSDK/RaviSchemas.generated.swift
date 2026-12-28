@@ -107512,6 +107512,14 @@ public enum RaviSchemas {
       "pr": {
         "additionalProperties": false,
         "properties": {
+          "bodyHead": {
+            "enum": [
+              "current",
+              "stale",
+              "unmarked"
+            ],
+            "type": "string"
+          },
           "number": {
             "exclusiveMinimum": 0,
             "maximum": 9007199254740991,
@@ -118809,6 +118817,10 @@ public enum RaviSchemas {
       "reason": {
         "description": "What the parent did (for example: review dispatched)",
         "type": "string"
+      },
+      "redundantWith": {
+        "description": "Close a decision wait whose question another decision of the same thread already carries (open or answered). Nothing is answered and nothing reaches the thread; the reason recorded is fixed, so --reason is refused with it",
+        "type": "string"
       }
     },
     "required": [
@@ -118992,6 +119004,16 @@ public enum RaviSchemas {
             "ageMin": {
               "type": "number"
             },
+            "decisionId": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -119102,7 +119124,8 @@ public enum RaviSchemas {
             "ownerEscalatedAt",
             "status",
             "acknowledgedAt",
-            "ackReason"
+            "ackReason",
+            "decisionId"
           ],
           "type": "object"
         },

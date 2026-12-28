@@ -836,3 +836,43 @@ describe("runtime credential store and pool", () => {
     });
   });
 });
+describe("credential window scope", () => {
+  it("keeps non-profile authentication failure handling unchanged", async () => {
+    const isolated = await createIsolatedRaviState("ravi-window-scope-");
+    try {
+      const { id } = createRuntimeCredential(credentialInput("rcred_window_scope", "window", 10));
+      const now = Date.now();
+      const window = () =>
+        getDb().query("SELECT until_ms FROM runtime_credential_windows WHERE credential_id=?").get(id);
+      recordRuntimeCredentialFailure(
+        id,
+        {
+          kind: "quota_exhausted",
+          runtimeProvider: "codex",
+          confidence: "high",
+          source: "http",
+          scope: "account",
+          retryableByCredential: true,
+          resetAt: now + 90000,
+        },
+        now,
+      );
+      expect(window()).toEqual({ until_ms: now + 90000 });
+      recordRuntimeCredentialFailure(
+        id,
+        {
+          kind: "auth_invalid",
+          runtimeProvider: "codex",
+          confidence: "high",
+          source: "http",
+          scope: "credential",
+          httpStatus: 401,
+        },
+        now + 1,
+      );
+      expect(window()).toBeNull();
+    } finally {
+      await cleanupIsolatedRaviState(isolated);
+    }
+  });
+});

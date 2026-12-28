@@ -47,9 +47,12 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      # No cache: this job has contents and id-token write, and a cache entry of the
+      # main scope could have been written by untrusted build code (cache poisoning).
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.3.11"
+          no-cache: true
 
       - uses: actions/setup-node@v6
         with:

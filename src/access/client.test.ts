@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
 import { ConsoleApiClient } from "../cloud-auth/client.js";
+import { FetchTimeoutError } from "../utils/paths.js";
 import { CloudAuthError } from "../cloud-auth/errors.js";
 import type { CloudCredentials } from "../cloud-auth/types.js";
 import type { AccessActorDecision } from "./actor.js";
@@ -386,3 +387,43 @@ function makeCredentials(): CloudCredentials {
     updatedAt: "2026-05-09T00:00:00.000Z",
   };
 }
+
+describe("a wait that ended on an access request", () => {
+  function slowConsole(): ConsoleApiClient {
+    return new ConsoleApiClient({
+      consoleUrl: "https://console.example",
+      fetch: (async (input: string | URL | Request) => {
+        if (new URL(String(input)).pathname === "/api/cli/me") {
+          return Response.json({ user: { id: "user_1", email: "alice@example.com" }, organization: { id: "org_1" } });
+        }
+        throw new FetchTimeoutError(30_000);
+      }) as typeof globalThis.fetch,
+    });
+  }
+
+  it("says nothing ran for listing who has access (a query sent as POST) and is repeatable", async () => {
+    const error = await listPageAccess({ url: "https://acme.ravi.page/report" }, deps(slowConsole())).then(
+      () => null,
+      (e: unknown) => e,
+    );
+
+    expect(error).toMatchObject({
+      code: "CONSOLE_REQUEST_TIMEOUT",
+      method: "POST",
+      mayHaveRun: false,
+      retryable: true,
+    });
+  });
+
+  it("keeps a write (revoking a grant) uncertain", async () => {
+    const error = await unsharePageAccess(
+      { url: "https://acme.ravi.page/report", email: "ana@example.com" },
+      deps(slowConsole()),
+    ).then(
+      () => null,
+      (e: unknown) => e,
+    );
+
+    expect(error).toMatchObject({ code: "CONSOLE_REQUEST_TIMEOUT", mayHaveRun: true, retryable: false });
+  });
+});

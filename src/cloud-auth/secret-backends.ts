@@ -32,7 +32,7 @@ export interface CloudAuthBackendDeps {
   env?: NodeJS.ProcessEnv;
   usersDir: string;
   commandExists?: (command: string) => boolean;
-  runCommand?: (command: string, args: string[], options?: { input?: string }) => CommandResult;
+  runCommand?: (command: string, args: string[], options?: { input?: string; track?: boolean }) => CommandResult;
 }
 
 export interface CommandResult {
@@ -156,7 +156,7 @@ function createLibsecretBackend(deps: CloudAuthBackendDeps): CloudAuthSecretBack
       const result = runCommand(
         "secret-tool",
         ["store", "--label", `Ravi Cloud ${userId}`, "service", LIBSECRET_SERVICE, "account", userId],
-        { input: payload },
+        { input: payload, track: true },
       );
       if (result.status !== 0) {
         throw new CloudAuthError(
@@ -188,16 +188,11 @@ function createKeychainBackend(deps: CloudAuthBackendDeps): CloudAuthSecretBacke
       return payload || null;
     },
     write(userId, payload) {
-      const result = runCommand("security", [
-        "add-generic-password",
-        "-a",
-        userId,
-        "-s",
-        KEYCHAIN_SERVICE,
-        "-w",
-        payload,
-        "-U",
-      ]);
+      const result = runCommand(
+        "security",
+        ["add-generic-password", "-a", userId, "-s", KEYCHAIN_SERVICE, "-w", payload, "-U"],
+        { track: true },
+      );
       if (result.status !== 0) {
         throw new CloudAuthError(
           "CREDENTIALS_INVALID",
@@ -214,20 +209,48 @@ function createKeychainBackend(deps: CloudAuthBackendDeps): CloudAuthSecretBacke
 
 function defaultCommandExists(command: string): boolean {
   const lookup = process.platform === "win32" ? "where" : "which";
-  const result = spawnSync(lookup, [command], { encoding: "utf8" });
+  // The environment is passed on as it is NOW (a PATH changed after this process started counts).
+  const result = spawnSync(lookup, [command], { encoding: "utf8", env: process.env });
   return result.status === 0;
 }
 
-function defaultRunCommand(command: string, args: string[], options: { input?: string } = {}): CommandResult {
+/**
+ * The descriptor of the kernel lock a secret-store helper runs under. While it is set, a helper that writes a secret is
+ * started with it as its descriptor 3: the lock is held by the open file description, so it stays held for as long as the
+ * helper lives, through any prompt, even if this process is gone, and the kernel frees it the moment the helper ends. Nobody
+ * is ever signalled, and nothing about pids, names, times or a list of processes enters into it.
+ */
+let helperLockFd: number | null = null;
+
+export function withBackendHelperLock<T>(fd: number | null, run: () => T): T {
+  const previous = helperLockFd;
+  helperLockFd = fd;
+  try {
+    return run();
+  } finally {
+    helperLockFd = previous;
+  }
+}
+
+function defaultRunCommand(
+  command: string,
+  args: string[],
+  options: { input?: string; track?: boolean } = {},
+): CommandResult {
+  const fd = options.track ? helperLockFd : null;
   const result = spawnSync(command, args, {
     encoding: "utf8",
     input: options.input,
+    env: process.env,
+    // The lock goes to the helper as its descriptor 3 (and stays open in this process until the lock is released).
+    ...(fd === null ? {} : { stdio: ["pipe", "pipe", "pipe", fd] }),
   });
-  return {
-    status: result.status,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-  };
+  return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+/** Tests only: runs a helper the way a secret-store write does, under the given lock descriptor. */
+export function runSecretHelperForTests(fd: number, command: string, args: string[]): CommandResult {
+  return withBackendHelperLock(fd, () => defaultRunCommand(command, args, { track: true }));
 }
 
 function redactSecurityError(value: string): string {

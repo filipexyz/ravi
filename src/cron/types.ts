@@ -10,6 +10,7 @@
 export type ScheduleType = "at" | "every" | "cron";
 /** `isolated` is deprecated (one session reused by every run); `thread` opens a child session per run. */
 export type SessionTarget = "main" | "isolated" | "thread";
+export type CronDeliveryStatus = "pending" | "delivered" | "queued" | "skipped" | "dropped" | "failed" | "unknown";
 export type JobStatus = "ok" | "error";
 export type CronExecutionType = "agent" | "shell";
 
@@ -77,6 +78,9 @@ export interface CronJob {
   nextRunAt?: number;
   lastRunAt?: number;
   lastStatus?: JobStatus;
+  lastTurnStatus?: JobStatus;
+  lastDeliveryStatus?: CronDeliveryStatus;
+  lastDeliveryReason?: string;
   lastError?: string;
   lastDurationMs?: number;
   lastExitCode?: number;
@@ -137,6 +141,7 @@ export interface JobStateUpdate {
  * run in flight is never reported with the previous run's result.
  */
 export interface JobDispatchUpdate {
+  runId?: string;
   lastRunAt: number;
   nextRunAt?: number;
 }

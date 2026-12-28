@@ -106386,6 +106386,14 @@ export const PrPublishReturnSchema = {
     "pr": {
       "additionalProperties": false,
       "properties": {
+        "bodyHead": {
+          "enum": [
+            "current",
+            "stale",
+            "unmarked"
+          ],
+          "type": "string"
+        },
         "number": {
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
@@ -117450,6 +117458,10 @@ export const SessionsHandoffAckInputSchema = {
     "reason": {
       "description": "What the parent did (for example: review dispatched)",
       "type": "string"
+    },
+    "redundantWith": {
+      "description": "Close a decision wait whose question another decision of the same thread already carries (open or answered). Nothing is answered and nothing reaches the thread; the reason recorded is fixed, so --reason is refused with it",
+      "type": "string"
     }
   },
   "required": [
@@ -117630,6 +117642,16 @@ export const SessionsHandoffsReturnSchema = {
           "ageMin": {
             "type": "number"
           },
+          "decisionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -117740,7 +117762,8 @@ export const SessionsHandoffsReturnSchema = {
           "ownerEscalatedAt",
           "status",
           "acknowledgedAt",
-          "ackReason"
+          "ackReason",
+          "decisionId"
         ],
         "type": "object"
       },

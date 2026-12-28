@@ -184,6 +184,10 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Waiting thread rule: the wait is visible, has a deadline per kind and is rechecked; 3 rechecks without progress tell the parent.
     "src/channels/slack/thread-stall.test.ts",
     "src/channels/slack/thread-wait.test.ts",
+    // A wait whose thread's latest turn failed: the parent is reminded on a bounded, persisted schedule; nothing is woken.
+    "src/channels/slack/thread-wait-blocked.test.ts",
+    // The Slack adapter records the reminder's emission before it publishes it (the core rule and receipt live in src/threads).
+    "src/threads/wait-blocked-admission.test.ts",
     // Automation runs shown as Slack threads: the run's own launch at materialization, never the bootstrap.
     "src/channels/slack/automation-surface.test.ts",
     // Parent-owned thread runtime options: lifecycle authorization, validation and atomic configuration.
@@ -258,6 +262,19 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Instance gating: disabled, ignored, unregistered, and accounts owned by their native channel.
     "src/omni/consumer-unregistered.test.ts",
   ],
+  // GitHub Releases install/update and the first hop from a legacy install: the safety suites must keep running.
+  "src/distribution/": [
+    "src/distribution/legacy-record.test.ts",
+    "src/distribution/legacy-proof.test.ts",
+    "src/distribution/legacy-path.test.ts",
+    "src/distribution/first-hop-eligibility.test.ts",
+    "src/distribution/legacy-references.test.ts",
+    "src/cli/commands/github-distribution.test.ts",
+    "scripts/bootstrap-env.test.ts",
+  ],
+  // The release guard of the daemon and runner entry, over the launcher and the effective state directory.
+  "src/cli/entry-guard.ts": ["src/cli/entry-guard.test.ts", "src/db/schema-lock.test.ts"],
+  "src/cli/env.ts": ["src/cli/entry-guard.test.ts", "src/db/schema-lock.test.ts"],
   "src/db.ts": ["src/db.test.ts", "src/db/journal-mode-retry.test.ts"],
   "src/db/schema-owner.ts": ["src/db/schema-owner.test.ts", "src/db/schema-lock.test.ts"],
   "src/db/schema-lock.ts": ["src/db/schema-lock.test.ts"],
@@ -328,6 +345,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/router/router-db.contexts.test.ts",
     // Every router statement adds to the query-time window the daemon lag report reads; expensive ones keep their call site.
     "src/router/router-db.query-time.test.ts",
+    // The blocked-wait episode table: created empty on open, rows kept across a reopen, negative count refused.
+    "src/router/router-db.wait-blocked.test.ts",
     // Channel compaction notices stay off unless announceCompaction is true.
     "src/router/router-db.announce-compaction.test.ts",
     // Daemon restart ledger records resume vs notice, only for published events.
@@ -356,6 +375,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
   ],
   "src/session-inbox/": ["src/session-inbox/session-inbox.test.ts"],
   "src/runtime/": [
+    // The parent's durable receipt of a blocked-wait reminder, in the shared admission chain of the prompt consumer.
+    "src/threads/wait-blocked-admission.test.ts",
     // The host loop fires the tool-after app hook after tool.end, never awaited (real loop, deterministic agent).
     "src/whatsapp-native-loop/app-tool-after.test.ts",
     // A live runtime counts its compactions so an app's prompt-hook block goes whole again after one.
@@ -387,6 +408,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     "src/runtime/codex-control-env.test.ts",
     // Shutdown failure propagation and scoped drain evidence.
     "src/runtime/shutdown.test.ts",
+    // Disk guard classification of heavy commands, including the supervised test command.
+    "src/runtime/disk-guard.test.ts",
     // Restart-reason path follows the state dir; a first boot sends no restart notice.
     "src/runtime/restart-reason.test.ts",
     // Reset refusal must still settle its captured logical request under ownership fences.
@@ -423,6 +446,8 @@ export const RUNTIME_PATH_MAP: Record<string, string[]> = {
     // Context keys stored only as hashes: issuance, lookup, hash-as-key refusal, migration.
     "src/runtime/context-key-hash.test.ts",
     "src/runtime/crash-recovery-store.test.ts",
+    // Crash recovery coordinator: default lease length, heartbeat renewal and fail-closed expiry.
+    "src/runtime/crash-recovery.test.ts",
     "src/runtime/observation-plane.test.ts",
     "src/runtime/runtime-request-context.test.ts",
     // Golden of the authority a direct human turn is issued, byte for byte.

@@ -34,7 +34,7 @@ ravi daemon logs --tail 200
 
 - **No resume event, session idle**: expected.
 - **No resume event, last activity older than 1h**: expected.
-- **No resume event, active inside 1h**: bug in eligibility, snapshot, or boot fan-out.
+- **No resume event, active inside 1h** is expected for `skipped_closed_run` without an eligible contact. For an eligible contact or an open execution inspect eligibility, snapshot and boot fan-out.
 - **Duplicate resume event for same restart epoch**: idempotency bug.
 - **Restart notice instead of resume, session active inside 1h**: expected when the snapshot was unsafe to replay; the agent reports the restart and waits for instruction.
 - **No event at all and a delivery row exists**: bug; a row must only follow a published event.
@@ -43,3 +43,12 @@ ravi daemon logs --tail 200
 - **Resume opened Claude after Codex was last-used**: provider selection ignored `session.runtimeProvider` or the restart snapshot. Check `resumeDecision.requestedRuntimeProvider` and `_daemonRestartResume.runtimeProvider`.
 - **`Not logged in · Please run /login` on `main`**: login stub was treated as assistant transcript. It MUST be `turn.failed` / auth error and MUST NOT persist.
 
+## Paused restart transfers
+
+A publication receipt can exclude a snapshot from boot selection before pause ownership commits. Check `pending-restart-transfers`, `scoped-restart-transfers` and `execution-restart-transfers` against the snapshot by epoch and session key. The third directory preserves every required execution ID, including when a live row matched before a write failed. Compare it with the snapshot’s recorded execution, destination and generation. A missing ID on an older snapshot or a different ID keeps the delivery pending. A live row or a claim from another execution cannot supply that proof. Keep this reader until all three directories have been drained or reconciled. A row in `work_pause_snapshots` means the snapshot was claimed. A `restart-refusal:` receipt in `work_pause_inputs` with state `recorded` preserves the reason and the original scoped pointer for inspection. It grants no permission to replay the request. Run pruning can leave the snapshot intact.
+
+If verification is incomplete, preserve the pointer, snapshot and binding. Restore storage availability and let the compatible runtime retry. Before downgrading, stop intake and reconcile all pending scoped transfers and paused contacts, including claimed rows, on that runtime. Do not delete a pointer or strip its destination or exclusions to force progress.
+
+A closed headless session refuses further prompts, including sends and asks. A publication receipt alone gives no evidence that a turn started. For a contradictory restart destination, inspect the original snapshot and its agent binding. A refusal leaves the original inputs available to the correct publication.
+
+Before rollback, inspect waiting and claimed rows with a saved restart contact. Compare its epoch, session key and pending ID with the snapshot's contact handoff receipts. A claim alone cannot establish provider handoff. Keep the compatible reader and reconcile the outstanding input when evidence is incomplete. If an intermediate build wrote scoped records in the two-field directory, preserve their full identity and reconcile them with that reader before switching versions.

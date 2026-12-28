@@ -50,3 +50,14 @@ export async function publishHandoffEvent(type: HandoffEventType, handoff: Hando
     });
   }
 }
+
+/** The events of a wait `openHandoff` recorded, published after its commit. */
+export async function publishOpenedHandoff(
+  { handoff, superseded }: { handoff: Handoff; superseded: Handoff[] },
+  now: number,
+): Promise<Handoff> {
+  for (const old of superseded) await publishHandoffEvent("acknowledged", { ...old, ackReason: "superseded" }, now);
+  // A wait recorded already closed never was pending: one event, not a pending that vanishes.
+  await publishHandoffEvent(handoff.status === "open" ? "pending" : "acknowledged", handoff, now);
+  return handoff;
+}

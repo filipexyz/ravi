@@ -393,7 +393,15 @@ export async function listPageAccess(
   const body = { url: normalizeAccessUrl(options.url), ...accessActorBody(actor) };
   const context = await createAuthenticatedPagesContext(options, deps);
   const payload = record(
-    await context.client.requestJson<unknown>("POST", ACCESS_PATHS.access, body, context.accessToken),
+    await context.client.requestJson<unknown>(
+      "POST",
+      ACCESS_PATHS.access,
+      body,
+      context.accessToken,
+      {},
+      // Listing the grants of a page changes nothing (the URL travels in the body): a wait that ended may be repeated.
+      { readOnly: true },
+    ),
   );
   const site = record(payload.site);
   const grants = array(payload.grants).map(normalizeGrant);

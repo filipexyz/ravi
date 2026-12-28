@@ -14,7 +14,7 @@ import {
   getDb,
 } from "../router/router-db.js";
 import { resolveSession } from "../router/sessions.js";
-import { cleanupIsolatedRaviState, createIsolatedRaviState } from "../test/ravi-state.js";
+import { cleanupIsolatedRuntimeState, createIsolatedRuntimeState } from "../test/runtime-state.js";
 import type { RuntimeHostStreamingSession } from "../runtime/host-session.js";
 import { runRuntimeEventLoop } from "../runtime/host-event-loop.js";
 import { RuntimeSessionDispatcher } from "../runtime/session-dispatcher.js";
@@ -74,7 +74,7 @@ let unregisterOutput: (() => void) | undefined;
 let unregisterRuntimeEvents: (() => void) | undefined;
 
 beforeEach(async () => {
-  stateDir = await createIsolatedRaviState("ravi-channel-runtime-events-");
+  stateDir = await createIsolatedRuntimeState("ravi-channel-runtime-events-");
   setChannelRuntimeGenerationIdForTests("runtime-generation-a");
   dbCreateAgent({
     id: "agent-a",
@@ -93,7 +93,7 @@ afterEach(async () => {
   setChannelBackendEgressRequesterForRuntime();
   setChannelRuntimeAbortPublisherForTests();
   setChannelRuntimeGenerationIdForTests();
-  await cleanupIsolatedRaviState(stateDir);
+  await cleanupIsolatedRuntimeState(stateDir);
   stateDir = null;
 });
 

@@ -13,6 +13,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
+import { collectScriptInvocations, listRepoFiles } from "./test-discovery.js";
 import { isDocsFastPathDiff } from "./docs-fast-path.js";
 import { resolve } from "node:path";
 
@@ -62,6 +64,24 @@ it("`bun run test` is exactly the union of the CI shards", () => {
   expect(new Set(segments).size).toBe(segments.length);
 });
 
+it("keeps the recovery controls on their own shard and runs every host command once", () => {
+  const files = listRepoFiles(root);
+  const commands = (name: string) => collectScriptInvocations(name, pkg.scripts, files);
+  const host = commands("test:runtime-host");
+  const recovery = commands("test:shard-2");
+  // Use the parsed filters. The command description is truncated for diagnostics.
+  expect(recovery).toHaveLength(2);
+  expect(recovery[0]!.filters).toContain("src/runtime/disk-guard.test.ts");
+  expect(recovery[1]!.filters).toContain("src/runtime/credential-wait-dispatcher.test.ts");
+  expect(recovery.map((test) => test.filters)).toEqual(host.slice(0, 2).map((test) => test.filters));
+  const all = shardScripts.flatMap(commands);
+  for (const test of host) {
+    const matches = all.filter((candidate) => isDeepStrictEqual(candidate.filters, test.filters));
+    expect(matches, test.origin).toHaveLength(1);
+    expect(matches[0]!.supervised).toBe(true);
+  }
+});
+
 it("CI runs every shard exactly once", () => {
   const tests = workflow.jobs.tests!;
   expect(tests.strategy?.matrix?.shard).toEqual(shardScripts.map((_, i) => i + 1));
@@ -69,6 +89,7 @@ it("CI runs every shard exactly once", () => {
   const checkout = tests.steps!.find((step) => step.uses?.startsWith("actions/checkout@"));
   expect(checkout?.with?.["fetch-depth"]).toBe(0);
   const runs = tests.steps!.filter((step) => step.run?.includes("bun run test:shard"));
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression the workflow must contain, not a template
   expect(runs.map((step) => step.run!.trim())).toEqual(["bun run test:shard-${{ matrix.shard }}"]);
   // The sharded job must not also run the unsharded chain.
   for (const [id, job] of Object.entries(workflow.jobs)) {
@@ -106,7 +127,9 @@ it("Quality Gate fails unless every gated job succeeded", () => {
   expect(gated).toContain("tests");
   expect(gated).toContain("changes");
   expect(gated).toContain("docs-tests");
+  expect(gated).toContain("console");
 
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression the workflow must contain, not a template
   const verdict = gate.steps!.find((step) => step.env?.NEEDS === "${{ toJSON(needs) }}");
   expect(verdict).toBeDefined();
   // The count is pinned so a dropped dependency cannot pass silently, and the program is a jq -e that must exit 0.
@@ -118,6 +141,7 @@ it("Quality Gate fails unless every gated job succeeded", () => {
 // of `docs-tests` vs `tests`/`swift`/`whatsapp-native-loop` must have run and which must have been skipped. The code
 // side (not documentation only) keeps the old rule: every gated test job must have succeeded.
 const gateVerdict = (needs: Record<string, { result: string; outputs?: object }>) => {
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression the workflow must contain, not a template
   const verdict = workflow.jobs["quality-gate"]!.steps!.find((step) => step.env?.NEEDS === "${{ toJSON(needs) }}")!;
   const program = verdict.run!.match(/jq -e '([\s\S]*?)' > \/dev\/null/)![1]!;
   // A change to the shape of the step must not turn the extraction into a program that passes by accident.
@@ -125,16 +149,21 @@ const gateVerdict = (needs: Record<string, { result: string; outputs?: object }>
   const run = spawnSync("jq", ["-e", program], { input: JSON.stringify(needs) });
   return run.status === 0;
 };
-const codeNeeds = (docs: string | undefined, over: Record<string, string> = {}) => {
+const codeNeeds = (docs: string | undefined, over: Record<string, string> = {}, standalone = "false") => {
   const result = (id: string, base: string) => ({ result: over[id] ?? base });
   const docsSide = docs === "true";
   return {
-    changes: { result: over.changes ?? "success", outputs: docs === undefined ? {} : { "docs-only": docs } },
+    changes: {
+      result: over.changes ?? "success",
+      outputs: docs === undefined ? { standalone } : { "docs-only": docs, standalone },
+    },
     "fast-checks": result("fast-checks", "success"),
     tests: result("tests", docsSide ? "skipped" : "success"),
     swift: result("swift", docsSide ? "skipped" : "success"),
     "whatsapp-native-loop": result("whatsapp-native-loop", docsSide ? "skipped" : "success"),
+    console: result("console", docsSide ? "skipped" : "success"),
     "docs-tests": result("docs-tests", docsSide ? "success" : "skipped"),
+    "standalone-e2e": result("standalone-e2e", standalone === "true" ? "success" : "skipped"),
   };
 };
 
@@ -142,7 +171,7 @@ it("Quality Gate verdict: a code pull request needs every test job; a documentat
   expect(gateVerdict(codeNeeds("false"))).toBe(true);
   expect(gateVerdict(codeNeeds("true"))).toBe(true);
   // The old protection stays: skipping a test job on a code run, or failing one, is not a pass.
-  for (const id of ["tests", "swift", "whatsapp-native-loop", "fast-checks"]) {
+  for (const id of ["tests", "swift", "whatsapp-native-loop", "console", "fast-checks"]) {
     expect(gateVerdict(codeNeeds("false", { [id]: "skipped" })), `${id} skipped`).toBe(false);
     expect(gateVerdict(codeNeeds("false", { [id]: "failure" })), `${id} failure`).toBe(false);
     expect(gateVerdict(codeNeeds("false", { [id]: "cancelled" })), `${id} cancelled`).toBe(false);
@@ -158,8 +187,67 @@ it("Quality Gate verdict: a code pull request needs every test job; a documentat
   expect(gateVerdict(codeNeeds("true", { "docs-tests": "skipped" }))).toBe(false);
   expect(gateVerdict(codeNeeds("true", { "docs-tests": "failure" }))).toBe(false);
   expect(gateVerdict(codeNeeds("true", { tests: "success" }))).toBe(false);
+  expect(gateVerdict(codeNeeds("true", { console: "success" }))).toBe(false);
   // The code side never passes with `docs-tests` as the only job that ran.
   expect(gateVerdict(codeNeeds("false", { "docs-tests": "success" }))).toBe(false);
+});
+
+it("the standalone path rule matches what the end-to-end run depends on, and nothing else", () => {
+  const changes = workflow.jobs.changes!.steps!.find((step) => step.run?.includes("standalone="))!.run!;
+  const source = changes.match(/standalone='([^']+)'/)![1]!;
+  const rule = new RegExp(source);
+  for (const file of [
+    "apps/console/deploy/standalone/install.sh",
+    "apps/console/deploy/standalone/prepare.py",
+    "apps/console/workers/pages/selfhost/capture-server.ts",
+    "apps/console/workers/pages/Dockerfile",
+    "apps/console/Dockerfile.selfhost",
+    "apps/console/package.json",
+    "apps/console/bun.lock",
+    "apps/console/drizzle/0080_example.sql",
+    "apps/console/scripts/bootstrap-single-tenant.ts",
+    "apps/console/src/server/console/pages/captures.ts",
+    "apps/console/src/app/api/cli/projects/[projectRef]/pages/captures/route.ts",
+    "apps/console/src/app/api/cli/auth/device/route.ts",
+    "src/cli/commands/pages.ts",
+    "src/cli/commands/cloud-auth.ts",
+    "src/cli/commands/projects.ts",
+    "src/cloud-projects/client.ts",
+    "apps/console/src/server/console/pages.ts",
+    "src/pages/client.ts",
+    "src/cloud-auth/client.ts",
+    "src/artifacts/publish-client.ts",
+    ".github/workflows/standalone-e2e.yml",
+  ]) {
+    expect(rule.test(file), file).toBe(true);
+  }
+  for (const file of [
+    "apps/console/README.md.bak/x",
+    "apps/console/src/server/console/bases/rows.ts",
+    "apps/console/src/app/api/cli/projects/[projectRef]/bases/route.ts",
+    "apps/console/Dockerfile.selfhost.old",
+    "apps/console/package.json.orig",
+    "apps/console/scripts/other.ts",
+    "src/cli/commands/pages-extra.ts",
+    "src/cli/commands/sessions.ts",
+    "apps/console/src/server/console/pages-extra.ts",
+    "src/artifacts/store.ts",
+    "packages/ravi-os-sdk/index.ts",
+    "docs/standalone.md",
+  ]) {
+    expect(rule.test(file), file).toBe(false);
+  }
+});
+
+it("Quality Gate verdict: the standalone end-to-end run is required exactly when the change touches what it depends on", () => {
+  expect(gateVerdict(codeNeeds("false", {}, "true"))).toBe(true);
+  expect(gateVerdict(codeNeeds("false", {}, "false"))).toBe(true);
+  for (const outcome of ["skipped", "failure", "cancelled"]) {
+    expect(gateVerdict(codeNeeds("false", { "standalone-e2e": outcome }, "true")), outcome).toBe(false);
+  }
+  // Only "true" asks for it (a run with any doubt writes "true"); otherwise it must have been skipped, not passed.
+  expect(gateVerdict(codeNeeds("false", { "standalone-e2e": "success" }, "false"))).toBe(false);
+  expect(gateVerdict(codeNeeds("false", { "standalone-e2e": "skipped" }, "maybe"))).toBe(true);
 });
 
 // The fast path of a documentation-only pull request skips the test shards, so every test that READS one of the
@@ -171,6 +259,8 @@ it("Quality Gate verdict: a code pull request needs every test job; a documentat
 const NOT_DOC_READERS: Record<string, string> = {
   "src/ci/quality-gate-shards.test.ts": "reads ci.yml and package.json, and names the allowed paths only as test data",
   "src/runtime/session-trace.test.ts": "writes its own AGENTS.md fixtures into a temporary directory",
+  "src/cli/commands/github-release-matrix.test.ts":
+    "builds release fixtures in a temporary directory (a README.md it writes itself) and reads bin/ravi; no repository documentation",
   "src/sdk/client-codegen/committed-artifacts-merge.test.ts": "reads the generated SDK and openapi files, not markdown",
 };
 const docsScriptSelects = (file: string) => {
@@ -348,6 +438,19 @@ it("a pull request that changes the workflow itself, or has no diff, is never do
 it("protected order suites are reached by a required CI shard with state isolation", () => {
   expect(pkg.scripts["test:shard-1"]!.split(" && ")).toContain("bun run test:omie-orders");
   expect(pkg.scripts["test:omie-orders"]).toBe(
-    "bun test --preload ./src/test/isolated-runtime-preload.ts src/apps/omie-orders/",
+    "python3 scripts/supervise-tests.py bun test --preload ./src/test/isolated-runtime-preload.ts src/apps/omie-orders/",
+  );
+});
+
+it("the migration safety suites are reached by a required CI shard with state isolation", () => {
+  // They never ran in CI before: no script selected `src/distribution/`, so a regression in the first migration, the
+  // cutover journal or the fixture isolation could merge unnoticed.
+  expect(pkg.scripts["test:shard-5"]!.split(" && ")).toContain("bun run test:distribution");
+  expect(pkg.scripts["test:distribution"]).toBe(
+    "python3 scripts/supervise-tests.py bun test --preload ./src/distribution/isolated-fixtures-preload.ts src/distribution/ src/cli/entry-guard.test.ts scripts/bootstrap-env.test.ts",
+  );
+  // The fixtures refuse a process that is not isolated; the preload is what isolates it, so it must stay in the command.
+  expect(readFileSync(resolve(root, "src/distribution/isolated-fixtures-preload.ts"), "utf8")).toContain(
+    "ravi-dist-fixtures.",
   );
 });

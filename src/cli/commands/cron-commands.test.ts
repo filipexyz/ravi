@@ -750,6 +750,65 @@ describe("CronCommands JSON list target resolution", () => {
     cronJob = cronJobs[0];
   });
 
+  it("shows a delivery drop separately from enablement and target resolution", async () => {
+    const outcome = {
+      lastStatus: "error",
+      lastTurnStatus: "ok",
+      lastDeliveryStatus: "dropped",
+      lastDeliveryReason: "missing_instance",
+    };
+    Object.assign(cronJobs[0], outcome);
+    const payload = await captureJson(async () => new CronCommands().list(true));
+    for (const rows of [payload.items, payload.jobs]) expect(rows).toContainEqual(expect.objectContaining(outcome));
+    const shown = await captureJson(async () => new CronCommands().show("cron-agent", true));
+    expect(shown.job).toMatchObject(outcome);
+    const lines: string[] = [];
+    const original = console.log;
+    try {
+      console.log = (...args: unknown[]) => {
+        lines.push(args.join(" "));
+      };
+      new CronCommands().list(false);
+    } finally {
+      console.log = original;
+    }
+    expect(lines.join("\n")).toMatch(/Agent Job.*\n +Turn ok · Delivery dropped \(missing_instance\)/);
+  });
+
+  it.each(["queued", "delivered", "silent", "double failure"] as const)(
+    "prints each known outcome in list and show (%s)",
+    (mode) => {
+      const failed = mode === "double failure";
+      const turn = failed ? "error" : "ok";
+      const delivery = failed ? "dropped (missing_instance)" : mode === "silent" ? undefined : mode;
+      Object.assign(cronJobs[0], {
+        lastRunAt: 10,
+        lastTurnStatus: turn,
+        lastStatus: failed ? "error" : mode === "queued" ? undefined : "ok",
+        lastDeliveryStatus: failed ? "dropped" : delivery,
+        ...(failed ? { lastDeliveryReason: "missing_instance", lastError: "turn failed" } : {}),
+      });
+      const lines: string[] = [];
+      const original = console.log;
+      console.log = (...args: unknown[]) => lines.push(args.join(" "));
+      try {
+        new CronCommands().list(false);
+        const row = lines.findIndex((line) => line.includes("Agent Job"));
+        expect(lines[row + 1]?.trim()).toBe(`Turn ${turn}${delivery ? ` · Delivery ${delivery}` : ""}`);
+        lines.length = 0;
+        new CronCommands().show("cron-agent", false);
+        expect(lines.find((line) => line.trimStart().startsWith("Turn:"))).toContain(turn);
+        const shown = lines.find((line) => line.trimStart().startsWith("Delivery:"));
+        if (delivery) expect(shown).toContain(delivery);
+        else expect(shown).toBeUndefined();
+        if (failed) expect(lines.join("\n")).toMatch(/Last error:\s+turn failed/);
+        if (mode === "queued") expect(lines.join("\n")).toMatch(/Last status:\s+pending/);
+      } finally {
+        console.log = original;
+      }
+    },
+  );
+
   it("includes targetResolution on every item in JSON list", async () => {
     const payload = await captureJson(async () => new CronCommands().list(true));
 

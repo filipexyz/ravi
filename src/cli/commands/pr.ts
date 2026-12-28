@@ -63,7 +63,10 @@ ON ERROR
   STATE_SCHEMA_NOT_READY from a terminal: the installed daemon prepares state; run ravi daemon restart -m "prepare state".
   WORKTREE_DIRTY: commit changes. GIT_OBJECT_MISMATCH: inspect the object; never accept a substitute SHA.
   NON_FAST_FORWARD / REMOTE_REF_CHANGED: integrate remote changes or choose a new branch.
-  PR_PUBLICATION_INCOMPLETE: inspect partial.phase and rerun with the same --expect-sha.
+  PR_PUBLICATION_INCOMPLETE: inspect partial.phase and rerun with the same --expect-sha, EXCEPT when partial.draftRefused
+  is true: a person put the PR back to draft, ask them first, a rerun finds a draft and promotes it. Naming head.sha (phase pr or
+  verify), the PR head trailed the branch after a few short re-reads: the wait uploaded and edited nothing, and in verify the
+  follow and any promotion of a draft are already done; rerun the same command.
   PUBLICATION_TIMEOUT: timeout reports the phase and the objects/bytes already uploaded; rerun with the same
   --expect-sha, objects GitHub already holds are skipped.
   PUBLICATION_REQUEST_TIMEOUT: one git/GitHub request passed its own limit, not the publication budget; rerun with
@@ -71,6 +74,8 @@ ON ERROR
   FOLLOW_RUNTIME_UNAVAILABLE: update/start Ravi's runtime; no success without its active CI producer.
 OUTPUT
   --json returns publication/attempt IDs, repo/head/base, SHAs, PR URL, watch/trigger IDs and CI snapshot.
+  pr.bodyHead says whether the PR description names the published head (current, stale, unmarked); a reused PR's
+  description is never edited, so stale is for you to correct.
   Exits: 0 complete; 1 failed/incomplete; 2 invalid usage; 3 preview/write brake (no mutations).
 FONTES
   src/pr; CLI and watch specifications; GitHub REST Git database and pull-request APIs.
@@ -243,7 +248,11 @@ export class PrCommands {
       console.log(
         asJson
           ? JSON.stringify(result, null, 2)
-          : `${result.pr.url}\nPublished ${result.localSha}; ready for review. CI follow verified in ${result.follow.replySession}. Checks: ${result.checks.state}.`,
+          : `${result.pr.url}\nPublished ${result.localSha}; ready for review. CI follow verified in ${result.follow.replySession}. Checks: ${result.checks.state}.${
+              result.pr.bodyHead === "stale"
+                ? "\nThe PR description still names an earlier head; this command does not edit an existing PR, correct it by hand."
+                : ""
+            }`,
       );
       return result;
     } catch (error) {

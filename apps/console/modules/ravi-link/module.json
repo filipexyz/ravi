@@ -1,0 +1,40 @@
+{
+  "id": "ravi-link",
+  "version": "1.0.0",
+  "distribution": "oss",
+  "description": "Local Ravi installations, CLI login and device flow, actor bindings, their signed authority document and cloud sync.",
+  "provides": {
+    "ravi-link/installations": {
+      "version": "1.0.0"
+    }
+  },
+  "requires": {
+    "core/tenancy": "^1"
+  },
+  "features": [],
+  "tables": {
+    "prefix": [
+      "installation_",
+      "cloud_sync_",
+      "cli_"
+    ],
+    "names": [
+      "local_installations",
+      "ravi_actor_bindings",
+      "ravi_link_requests",
+      "authority_documents",
+      "credential_intakes"
+    ]
+  },
+  "fkTargets": [
+    "core"
+  ],
+  "jobs": [],
+  "connectors": [],
+  "sources": [
+    "src/server/console/ravi-link*.ts",
+    "src/server/console/authority/**",
+    "src/server/cli/**",
+    "src/server/credentials/**"
+  ]
+}

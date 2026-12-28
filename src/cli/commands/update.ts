@@ -1,4 +1,11 @@
+import { migratedPredecessor, pending, recoverable, requireIdle } from "../../distribution/journal.js";
+import { recoveryId, recoveryPlan } from "../../distribution/recovery.js";
 import { errorDiagnostic } from "../../utils/error-diagnostic.js";
+import { channelName, check } from "../../distribution/artifact.js";
+import { choose, currentId, releaseId, ReleaseStore } from "../../distribution/releases.js";
+import { legacyHopRollbackRefusal, UPDATE_INTERRUPTED } from "../../distribution/legacy-transaction.js";
+import { getRuntimeBootObservation } from "../../runtime-process-identity.js";
+import { BOOTSTRAP, activateFresh, planTransition, predecessor, verifiedCli } from "../../distribution/lifecycle.js";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,6 +22,8 @@ import {
   type ManagedRuntimeTarget,
 } from "../../managed-runtime.js";
 import {
+  acquireUpdateSupervisorLock,
+  changedManagedProcesses,
   managedRuntimeSnapshot,
   runManagedRuntimeRebindSupervisor,
   UPDATE_IN_PROGRESS,
@@ -100,6 +109,7 @@ export interface UpdatedPathCli extends PathCliSnapshot {
 
 export type UpdatedTarget =
   | { kind: "source"; sourceRoot: string; branch: string }
+  | { kind: "github"; commit: string; platform: string; manifest: string }
   | { kind: "global"; methods: GlobalInstallMethod[] };
 
 /** Where the PM2-managed daemon and channel runner are bound after the update. */
@@ -118,7 +128,7 @@ export interface RaviUpdateResult {
   channel: UpdateChannel | null;
   previousVersion: string | null;
   currentVersion: string | null;
-  installMethod: Exclude<InstallationType, "unknown">;
+  installMethod: Exclude<InstallationType, "unknown"> | "github";
   restarted: boolean;
   integrityVerified: boolean;
   updated: UpdatedTarget;
@@ -171,7 +181,7 @@ export interface RaviUpdateRollbackResult {
   package: string;
   from: string;
   to: string;
-  snapshotAt: string;
+  snapshotAt: string | null;
   restoredAt: string | null;
   candidateDir: string | null;
   message: string;
@@ -261,11 +271,14 @@ function updateConfigPath(stateDir: string = getRaviStateDir()): string {
 }
 
 function readUpdateConfig(stateDir: string = getRaviStateDir()): RaviUpdateConfig {
+  if (currentId(stateDir)) return { updateChannel: new ReleaseStore(stateDir).current()!.channel };
   try {
-    const raw = readFileSync(updateConfigPath(stateDir), "utf8");
-    return JSON.parse(raw) as RaviUpdateConfig;
-  } catch {
-    return {};
+    const config = JSON.parse(readFileSync(updateConfigPath(stateDir), "utf8")) as RaviUpdateConfig;
+    check(config.updateChannel === undefined || channelName(config.updateChannel), "invalid saved channel");
+    return config;
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new UpdateFailure("Could not verify saved update settings.", "UPDATE_FAILED", 1, { cause });
   }
 }
 
@@ -696,6 +709,22 @@ async function reconcileManagedRuntime(
   // A successfully exited bundle may not implement this supervisor protocol.
   // Independently verify the live successors before claiming convergence.
   const currentProcesses = readManagedProcesses();
+  // The supervisor exited before touching PM2 (a refusal it could not record, a crash at its
+  // entry): say so, and that the running installation is untouched, instead of claiming an update.
+  if (
+    !supervisor.converged &&
+    !result &&
+    !changedManagedProcesses(managedRuntimeSnapshot(previousProcesses), currentProcesses)
+  ) {
+    const reason = supervisorExitReason(supervisor.logPath);
+    fail(
+      "Update refused before any process was stopped" +
+        (reason ? ": " + reason : "") +
+        ". The running Ravi is untouched (same PM2 processes as before); nothing was installed in PM2." +
+        (supervisor.logPath ? ` Supervisor log: ${supervisor.logPath}.` : ""),
+      "UPDATE_REFUSED",
+    );
+  }
   if (
     !supervisor.converged ||
     !managedRuntimeMatchesTarget(managedRuntimeSnapshot(previousProcesses), currentProcesses, target)
@@ -714,6 +743,17 @@ async function reconcileManagedRuntime(
     restarted: managedRuntimeSnapshot(previousProcesses).some((process) => process.status === "online"),
     runtime: { managed: true, rebound: true, bundlePath: target.bundlePath, cwd: target.cwd, version: target.version },
   };
+}
+
+// Last refusal line the supervisor wrote, if any. Evidence for the message, never for a decision.
+export function supervisorExitReason(logPath: string | null): string | null {
+  if (!logPath || !existsSync(logPath)) return null;
+  const lines = readFileSync(logPath, "utf8")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const line = [...lines].reverse().find((entry) => /refused|failed/i.test(entry) && !entry.startsWith("Cause:"));
+  return line ? line.replace(/^cli bootstrap failed:\s*/, "").slice(0, 300) : null;
 }
 
 function reportManagedRuntimeWarnings(target: ManagedRuntimeTarget, reporter: UpdateReporter): string[] {
@@ -1064,8 +1104,119 @@ async function reparentUpdate(deps: UpdateExecutionDeps): Promise<never> {
   return exit(0);
 }
 
+async function updateGitHub(
+  options: RaviUpdateOptions,
+  reporter: UpdateReporter,
+  stateDir: string,
+  callerId: string | null,
+): Promise<RaviUpdateResult> {
+  const store = new ReleaseStore(stateDir);
+  const active = store.current();
+  const pin = choose(store.policy, active?.channel, options);
+  const bootstrap =
+    process.argv[2] === BOOTSTRAP &&
+    callerId === process.argv[3] &&
+    callerId === pin.sha256 &&
+    (options.next || options.stable);
+  check(
+    callerId &&
+      (active?.sha256 === callerId || (bootstrap && (!active || migratedPredecessor(stateDir, active.sha256)))),
+    "use the active release or the authenticated bootstrap",
+  );
+  verifiedCli(store, callerId, process.argv[1], getRuntimeBootObservation());
+  const processes = readManagedProcesses();
+  const managed = managedRuntimeSnapshot(processes).length > 0;
+  const previous = managed ? predecessor(store, processes) : null;
+  const target = await store.stage(pin.sha256);
+  reporter.log(`GitHub Releases · ${pin.channel} · Ravi ${pin.version}`);
+  let restarted = false;
+  let runtime: ManagedRuntimeState = { managed, rebound: false, bundlePath: null, cwd: null, version: null };
+  if (!managed) {
+    check(active, "use --fresh for an empty CLI-only installation");
+    const lock = acquireUpdateSupervisorLock(stateDir);
+    try {
+      activateFresh(
+        store,
+        pin.sha256,
+        readManagedProcesses,
+        (bundle) => {
+          const probe = runCommandSilent(
+            process.execPath,
+            ["--no-install", "--no-env-file", "--config=/dev/null", bundle, "--ravi-github-probe-v1", pin.sha256],
+            target.cwd,
+            30_000,
+          );
+          return probe.success && probe.output.trim() === pin.sha256;
+        },
+        active.sha256,
+      );
+    } finally {
+      lock.release();
+    }
+  } else if (active?.sha256 === pin.sha256) {
+    check(previous?.id === pin.sha256 && previous.root === target.cwd, "running release differs from pointer");
+    runtime = { managed, rebound: false, bundlePath: target.bundlePath, cwd: target.cwd, version: pin.version };
+  } else {
+    check(previous, "missing verified predecessor");
+    // A legacy predecessor is the user's global install, never a cached release.
+    if (!previous.legacy) await store.stage(previous.id);
+    planTransition(store, pin.sha256, processes);
+    // Only send the supervisor its bounded descriptor, never the full file index.
+    ({ restarted, runtime } = await reconcileManagedRuntime(
+      processes,
+      { bundlePath: target.bundlePath, version: pin.version, cwd: target.cwd },
+      reporter,
+    ));
+  }
+  requireIdle(stateDir);
+  check(currentId(stateDir) === pin.sha256, "supervisor did not confirm activation");
+  const path = describePathCli(whichRavi());
+  const cliUpdated = path?.packageRoot === target.cwd;
+  const warnings = cliUpdated ? [] : [`Use ${join(store.base, "current/bin/ravi")}. PATH points elsewhere.`];
+  if (managed) {
+    const runnerWarning = await readNativeChannelRunnerUpdateWarning(processes);
+    if (runnerWarning) warnings.push(runnerWarning);
+  }
+  for (const message of warnings) reporter.warn(message);
+  reporter.ok(`Active release: ${pin.channel} · Ravi ${pin.version}`);
+  return {
+    success: true,
+    package: PACKAGE_NAME,
+    requested: options.version ?? pin.channel,
+    channel: pin.channel,
+    previousVersion: previous?.version ?? null,
+    currentVersion: pin.version,
+    installMethod: "github",
+    restarted,
+    integrityVerified: true,
+    updated: { kind: "github", commit: pin.commit, platform: pin.platform, manifest: pin.sha256 },
+    cliUpdated,
+    pathCli: path ? { ...path, updated: cliUpdated } : null,
+    staleInstalls: [],
+    runtime,
+    warnings,
+  };
+}
+
 async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporter): Promise<RaviUpdateResult> {
   assertUpdateSelectors(options);
+  try {
+    const stateDir = resolve(getRaviStateDir());
+    // An interrupted update is resolved here, by the operator: there is no autonomous recovery in this version.
+    const interrupted = interruptedUpdateFailure(stateDir);
+    if (interrupted) throw interrupted;
+    const callerId = releaseId(stateDir, findRaviPackageRoot(process.argv[1]));
+    if (process.argv[2] === BOOTSTRAP || callerId || currentId(stateDir))
+      return await updateGitHub(options, reporter, stateDir, callerId);
+  } catch (cause) {
+    if (cause instanceof UpdateFailure) throw cause;
+    throw new UpdateFailure(
+      "GitHub release could not be activated. Check trust, runtime and recovery evidence.",
+      "UPDATE_FAILED",
+      1,
+      { cause },
+    );
+  }
 
   const exactVersion = options.version ? normalizeExactVersion(options.version) : null;
   const expectedIntegrity = options.expectedIntegrity ? validateExpectedIntegrity(options.expectedIntegrity) : null;
@@ -1074,7 +1225,6 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
   const packageTag = exactVersion ? packageTagForVersion(exactVersion) : packageTagForChannel(channel as UpdateChannel);
   const label = exactVersion ?? (channel as UpdateChannel);
 
-  if (!exactVersion && (options.next || options.stable)) persistUpdateChannel(channel as UpdateChannel);
   if (exactVersion && expectedIntegrity) await verifyRegistryIntegrity(exactVersion, expectedIntegrity);
 
   const previousProcesses = readManagedProcesses();
@@ -1129,6 +1279,7 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
       reporter.line("  The daemon now runs from this checkout; `ravi daemon status` from the PATH install reports");
       reporter.line("  drift until that install is updated too.");
     }
+    if (options.next || options.stable) persistUpdateChannel(channel as UpdateChannel);
     outcome.warnings.push(...reportManagedRuntimeWarnings(target, reporter));
     const runnerWarning = await readNativeChannelRunnerUpdateWarning(previousProcesses);
     if (runnerWarning) {
@@ -1208,6 +1359,7 @@ async function performUpdate(options: RaviUpdateOptions, reporter: UpdateReporte
     reporter,
     options.runningRelease ?? null,
   );
+  if (!exactVersion && (options.next || options.stable)) persistUpdateChannel(channel as UpdateChannel);
   warnings.push(...reportManagedRuntimeWarnings(target, reporter));
   const runnerWarning = await readNativeChannelRunnerUpdateWarning(previousProcesses);
   if (runnerWarning) {
@@ -1286,6 +1438,20 @@ function failUpdate(options: RaviUpdateOptions, error: unknown): never {
  * Only a readable "outside" lets the update run inline: a PM2 that cannot be read refuses the update instead of
  * answering "outside". Usage errors still come first, and the run markers decide without reading PM2.
  */
+/** The local diagnosis of an interrupted update (journal only; PM2 is not read). Null when there is none. */
+function interruptedUpdateFailure(stateDir: string): UpdateFailure | null {
+  const interrupted = pending(stateDir);
+  if (!interrupted) return null;
+  return new UpdateFailure(
+    legacyHopRollbackRefusal(stateDir, interrupted) ??
+      `${UPDATE_INTERRUPTED}: uma atualização anterior para o Ravi ${interrupted.candidate.pin.version} foi interrompida ` +
+        "e não terminou. Este comando não mudou nada. Veja o que a volta faz (onde ficam as escritas da versão nova) " +
+        "com `ravi update --rollback`, e volte com `ravi update --rollback --execute`; depois atualize de novo.",
+    UPDATE_INTERRUPTED,
+    1,
+  );
+}
+
 function readDaemonTreePosition(
   options: RaviUpdateOptions,
   deps: UpdateExecutionDeps,
@@ -1333,6 +1499,10 @@ async function runOperatorRollback(
   // would otherwise mean the operator's cwd here and the package directory once that CLI starts.
   const stateDir = resolve(getRaviStateDir(env));
   const rollbackEnv = { ...env, RAVI_STATE_DIR: stateDir };
+  // N14: a first hop from a legacy install (interrupted, or committed and to be undone) is only R's to return.
+  const legacyTx = recoverable(stateDir);
+  const legacyRefusal = legacyTx ? legacyHopRollbackRefusal(stateDir, legacyTx) : null;
+  if (legacyRefusal) throw new UpdateFailure(legacyRefusal, UPDATE_INTERRUPTED, 1);
   // A running supervisor (an update, or a rollback whose command was cut) owns the processes, and its result says
   // what happened: only without one does an empty PM2 next to an unused snapshot mean a cut rollback.
   if (updateSupervisorRunning(stateDir)) {
@@ -1352,6 +1522,67 @@ async function runOperatorRollback(
       : findRaviPackageRoot(process.argv[1] ?? "");
   const installMethod = ownRoot ? globalInstallMethodOf(ownRoot) : null;
   const processes = getProcesses();
+  if (recoverable(stateDir)) {
+    const store = new ReleaseStore(stateDir);
+    const { tx, old, candidate, snapshot } = recoveryPlan(store, processes, rollbackEnv);
+    const id = releaseId(stateDir, ownRoot);
+    check(id && (id === tx.pair.from || id === tx.pair.to), "use a retained release for recovery");
+    const cli = verifiedCli(store, id, process.argv[1], getRuntimeBootObservation());
+    if (!options.execute) {
+      contractDryRun(
+        "ravi update",
+        {
+          action: "recover-local",
+          phase: tx.phase,
+          previous: old.pin,
+          candidate: candidate.pin,
+          snapshotId: snapshot?.id ?? null,
+          snapshotAt: snapshot?.createdAt ?? null,
+          candidateDir: snapshot ? join(updateSnapshotsDir(stateDir), snapshot.id, "candidate") : null,
+          otherVolumes: snapshot
+            ? [...new Set(snapshot.stores.map((path) => join(dirname(path), ".ravi-update-candidate-" + snapshot.id)))]
+            : [],
+          discarded: snapshot
+            ? "Writes since the snapshot move to candidateDir or next to each store on other volumes."
+            : "No further database restore.",
+        },
+        { asJson: options.json },
+      );
+    }
+    check(options.execute, "recovery requires explicit execution");
+    const expected = recoveryId(tx);
+    const supervisor = await (deps.rollbackRuntime?.supervise ?? runManagedRuntimeRebindSupervisor)(
+      { cwd: cli.cwd, version: cli.version, bundlePath: cli.bundlePath },
+      processes,
+      stateDir,
+      { recoveryId: expected, env: rollbackEnv },
+    );
+    const recorded = supervisor.result;
+    if (
+      !supervisor.converged ||
+      recorded?.recoveryId !== expected ||
+      recorded.outcome !== "rolled-back" ||
+      currentId(stateDir) !== old.pin.sha256
+    )
+      throw new UpdateFailure(
+        "Offline recovery unconfirmed. Inspect the journal and supervisor-result.json.",
+        "UPDATE_ROLLBACK_FAILED",
+      );
+    const result: RaviUpdateRollbackResult = {
+      success: true,
+      mode: "rollback",
+      package: PACKAGE_NAME,
+      from: candidate.version,
+      to: old.version,
+      snapshotAt: snapshot?.createdAt ?? null,
+      restoredAt: recorded.restoredAt,
+      candidateDir: recorded.candidateDir,
+      message: recorded.message,
+    };
+    console.log(options.json ? JSON.stringify(result) : result.message);
+    return result;
+  }
+  check(!currentId(stateDir), "no retained managed GitHub rollback receipt");
   let rollback: OperatorRollbackPlan;
   try {
     rollback = planOperatorRollback({
@@ -1381,7 +1612,7 @@ async function runOperatorRollback(
       1,
     );
   const ownRelease = readRaviVersion(ownRoot);
-  if (ownRelease !== target.version)
+  if (ownRelease !== target.version || (plan.method === "github" && ownRoot !== plan.packageRoot))
     throw new UpdateFailure(
       `${UPDATE_ROLLBACK_UNAVAILABLE}: the daemon runs from ${plan.packageRoot}, which holds Ravi ${target.version}, ` +
         `and this ravi is ${ownRelease ? `Ravi ${ownRelease} from ${ownRoot}` : "not an installed Ravi"}. The ` +
@@ -1403,7 +1634,10 @@ async function runOperatorRollback(
         discarded:
           `What Ravi ${manifest.targetRelease} wrote since ${manifest.createdAt} leaves the live state; its files ` +
           `are kept in ${candidateDir}.`,
-        install: `${plan.method} install -g ravi.bot@${plan.previousRelease}`,
+        install:
+          plan.method === "github"
+            ? { source: "local", manifest: plan.distribution?.from }
+            : `${plan.method} install -g ravi.bot@${plan.previousRelease}`,
         processes: rollback.previousProcesses
           .filter((process) => process.status === "online")
           .map((process) => process.name),
@@ -1457,8 +1691,34 @@ export async function runUpdate(
   const reporter = createReporter(options.json === true);
   const env = deps.env ?? process.env;
   let position: DaemonTreePosition = { inside: false, daemonCwd: null };
+  const stateDir = resolve(getRaviStateDir(env));
   try {
-    position = readDaemonTreePosition(options, deps, env);
+    // B27: the LOCAL diagnosis of an interrupted update comes before PM2 is read, at both entries. An update
+    // refuses here; the first hop is R's in both; a managed rollback still needs PM2 below.
+    assertUpdateSelectors(options);
+    if (!options.rollback) {
+      const interrupted = interruptedUpdateFailure(stateDir);
+      if (interrupted) throw interrupted;
+    } else {
+      const tx = recoverable(stateDir);
+      const legacy = tx ? legacyHopRollbackRefusal(stateDir, tx) : null;
+      if (legacy) throw new UpdateFailure(legacy, UPDATE_INTERRUPTED, 1);
+    }
+    try {
+      position = readDaemonTreePosition(options, deps, env);
+    } catch (error) {
+      const tx = options.rollback ? pending(stateDir) : null;
+      if (!tx) throw error;
+      throw new UpdateFailure(
+        `${UPDATE_INTERRUPTED}: há uma atualização interrompida (para o Ravi ${tx.candidate.pin.version}), mas não consegui ` +
+          "ler o PM2 para saber se este comando roda dentro do daemon. Nada foi mudado. Restabeleça a leitura do PM2 " +
+          "(`pm2 ping`, depois confira `pm2 jlist`) e então rode `ravi update --rollback` (prévia) e " +
+          "`ravi update --rollback --execute`.",
+        UPDATE_INTERRUPTED,
+        1,
+        { cause: error },
+      );
+    }
   } catch (error) {
     failUpdate(options, error);
   }

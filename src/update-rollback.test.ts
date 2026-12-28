@@ -476,7 +476,7 @@ describe("update supervisor working directory", () => {
 
   it("is left from the CLI entry, which runs the supervisor only through that entry", () => {
     const entry = readFileSync(join(import.meta.dir, "cli", "index.ts"), "utf8");
-    expect(entry).toMatch(/if \(await runUpdateSupervisorEntry\(\)\) return;/);
+    expect(entry).toMatch(/if \(await runUpdateSupervisorEntry\(\)\) process\.exit\(process\.exitCode \?\? 0\);/);
     expect(entry).not.toContain("maybeRunManagedRuntimeRebindFromEnv");
   });
 });
@@ -2223,6 +2223,7 @@ describe("ravi update --rollback", () => {
       process.env[env] = invocation.env[env];
       expect(await maybeRunManagedRuntimeRebindFromEnv(() => false, undefined, overrides)).toBe(true);
       expect(rolledBack).toEqual([manifest!.id]);
+      expect(existsSync(join(stateDir, "restart-reason.txt"))).toBe(false);
       // Released at the end: the next supervisor gets it.
       acquireUpdateSupervisorLock(stateDir).release();
     } finally {

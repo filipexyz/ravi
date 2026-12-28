@@ -36,3 +36,93 @@ For a missing continuation, inspect `dispatch.restart_skipped` at the restart ep
 For a recomposed request, correlate `dispatch.bound_input_dropped` by inbox ID and dependency. `bound_notes_changed` seals the obsolete preparation and the carrier can still run. `bootstrap_cancelled_before_yield` discards the carrier. External app hooks do not run again.
 
 When tracing a redelivered restart, `restart_already_accepted` indicates a matching local queue entry. A durable receipt rejects a fresh publication with `dispatch.restart_skipped` and `restart_input_already_delivered`. The same reason appears in `dispatch.bound_input_dropped` for a competing queued copy or in the interrupted attempt if the winner reached the adapter during preparation. The winning host binding remains subject to generation checks on every physical retry.
+
+## When restart transfers wait for storage
+
+Check the storage failure first. A failed pass logs `pendingRestarts` (snapshot groups) and `deliveries` (ACKs waiting in that group). `unsettledExpiries` counts batches awaiting a receipt write and `pendingAbandonments` counts local attempts awaiting reconciliation. These are in-memory counts at the time of the failure. They can grow during a prolonged outage.
+
+After storage recovers, check that maintenance retries the transfer and the original pending ID has one claim. An ACK progress signal cannot keep an expired message in the stream. New streams default to 60 seconds of retention and new consumers to a 300-second ACK wait. Check the deployed configuration before reasoning about redelivery. A process exit can lose retries held only in memory. In particular, shutdown with a failed final successor write can lose already acknowledged inputs without notifying the sender. Check the structured error log before assuming the snapshot contains the batch.
+
+| Log message | What to check after restoring SQLite writes |
+| --- | --- |
+| `Will retry paused restart before ACK` | The original wake is still waiting. Check that maintenance or release commits the transfer before acknowledging the wake. |
+| `Expired restart input awaiting storage` | The expired input cannot run. Verify that healthy receipts settle separately on maintenance and that each sender receives at most one notice per check. |
+| `Start attempt requires reconciliation` | Check the referenced local reservation. The operator should not resubmit an input already accepted into paused work. |
+| `Credential reconciliation deferred` | The reservation update still fails. Verify that the attempt eventually closes with its original reason or a previously committed outcome. |
+| `Paused recovery awaiting storage` | Use `sessionRef` and `count` to track the failed batch. Restore writes and check the paused rows on release or maintenance. Shutdown retries the batch, but until commit it exists only in memory and can be lost on exit. The wake pointer does not cover this queue. |
+| `Accepted successors still awaiting storage` | Check the batch count and original session generation. Restore writes and confirm the waiting rows before stopping the process. |
+
+### Paused transfers across a planned stop
+
+A pending wake can expire before its ACK deadline. At the defaults, the stream removes it after 60 seconds and the consumer waits 300 seconds. A progress ACK cannot extend retention. Do not republish the wake manually.
+
+Inspect `pending-restart-transfers/` under the active state directory. Each private JSON file identifies an epoch and session key. Preserve the directory alongside the original database through restart. The bot retries the transfer before the shutdown snapshot and again at boot before subscribing. Failed writes leave the pointer for the next attempt. After recovery, check the original claim and the matching generation in `work_pause_inputs`. A committed pointer left behind by cleanup failure is safe to retry.
+
+If `Paused restart transfer has no durable retry` appears, restore write access and space for both SQLite and the state directory before stopping. If both remain unavailable the bot reports a shutdown error and pending work can be lost. A real disk-full failure can affect both at once.
+
+### Late delivery after a rename or generation change
+
+When the former name is free and its live handle belongs to the renamed session, a late prompt cannot interrupt that handle. With a captured intake target, check the original generation's admission inbox. Without one, look for `Failed to handle prompt before acknowledgement` and a delayed transport NAK. A retry does not guarantee eventual delivery. Check the current name and generation before requesting a fresh admission.
+
+Deleting or recreating the session invalidates the old generation. Release skips an obsolete binding without creating an agent-change notice for the replacement. A missing or inconsistent re-pause receipt raises `Pause receipt no longer owns this input` and rolls back the transfer. For `Skipping inconsistent pause binding`, use the logged row number to reconcile key, creation time and original receipt in a private backup. Preserve the database, WAL and SHM together. Never clear a binding to force release.
+
+### Missing work after releasing a pause
+
+A paused boot records reconciliation once per epoch and session key in `work_pause_snapshots`. If an input names a different key, reconciliation skips that input without a pause row or a sender notice. Check `Skipped foreign inputs in paused restart snapshot` for the count after commit. Repeating reconciliation for that epoch and key does not reconsider it. Check the original snapshot and any earlier claim before concluding that delivery was missed. The ordinary restore path can emit `dispatch.restart_skipped` for a rejected target. Paused reconciliation returns before that path.
+
+A waiting row belongs to its original session key and creation time. A replacement session cannot drain it. No automatic purge runs for an unmatched generation. The row can remain indefinitely, even after release. On a consistent read-only copy, count these rows without reading message bodies.
+
+```sql
+SELECT count(*) AS unmatched_waiting
+FROM work_pause_inputs AS i
+WHERE i.state = 'waiting'
+  AND NOT EXISTS (
+    SELECT 1 FROM sessions AS s
+    WHERE s.session_key = i.session_key AND s.created_at = i.session_created_at
+  )
+```
+
+The count includes missing sessions and missing creation times. It does not establish whether a provider saw the request. Preserve the snapshot, receipts and pause rows for investigation. Do not reassign, replay or delete them based on the count.
+
+### Diagnosing a pending transfer that prevents startup
+
+For `Invalid pending restart transfer`, a JSON parse failure or a filesystem error during recovery, preserve the entire state directory and its matching SQLite database, WAL and SHM files. Check the configured state path, mount, available space, directory traversal and read permissions for the daemon user. A missing directory is normal on a fresh installation. If a listed file disappears, check for another writer using the same state directory.
+
+Inspect a read-only copy locally. In `pending-restart-transfers/`, check each name matching `^[a-f0-9]{64}\.json$` for a readable regular file. Its UTF-8 contents must equal the compact JavaScript `JSON.stringify([epoch, key])` for two nonempty strings, with no trailing newline. The filename stem must equal the SHA-256 digest of those exact bytes. Temporary files are ignored. Report only the filename and failure class, keeping keys, payloads and database contents private.
+
+Compare the original epoch and session generation in `daemon_restart_session_snapshots`, its `claimedHeldInputs` metadata and the matching `work_pause_inputs` rows. Publication alone does not establish ownership. If the pointer or database cannot be verified, preserve both for operator recovery from a consistent backup. Do not delete, rename, rewrite or manually replay an unresolved transfer.
+
+### Agent changed while a request was queued
+
+The local inbox item `runtime_agent_changed` explains why the original owner must seek fresh admission. It contains no request text, prompt, target or caller context. The private records stay in the existing work database with no automatic deletion. Do not export the payload.
+
+In `Session agent changed during delivery`, `count` measures candidate queue entries. A single folded entry may contain several inputs. `recorded` counts newly inserted inputs, including retained task inputs. Repeated receipts, attempts and invalid targets add no rows. These numbers can differ in either direction.
+
+A host-transferred waiting row carries its pending ID and launch identity in `queue_binding`. The daemon adds this nullable column when preparing the database. Existing unbound rows and ordinary paused intake have no recorded launch identity. Keep previous workers stopped while bound work remains pending. Older workers cannot enforce the check. An already handed-off turn is interrupted on reassignment without a new retained request or inbox notice. Check terminal traces for the original attempt.
+
+The host writes `retained_pending_id` only when it records an agent change. The migration leaves existing rows unmarked because ordinary envelopes can contain the same fields. Do not reconstruct this ID from the payload.
+
+Count only historical, non-executable records on an authorized read-only copy without printing message bodies.
+
+```sql
+SELECT count(*) AS historical_agent_change_records
+FROM work_pause_inputs
+WHERE state = 'recorded' AND admitted = 0 AND pause_id IS NULL
+  AND retained_pending_id IS NOT NULL
+```
+
+This is a historical count. A fresh admission leaves the existing record intact, so the count cannot tell how many requests still need admission. These records have no automatic release. An authorized new intake follows normal admission with a separate receipt, even for identical text. The old record never becomes executable. Preserve the original key, creation time and receipt for investigation. Verify the intended agent and ask the sender for fresh admission through the normal route. Never promote the row to waiting or forward a stored prompt, context or authorization.
+
+### Retention write failure
+
+A failed live retirement leaves the queue with the original owner. Restore storage before retrying the change. On graceful shutdown a failed database write leaves a private recovery copy in `pending-agent-change-records` in the state directory. This directory contains request text. Do not inspect, export or replay its contents. Keep it with the database and restrict access to the runtime owner. The next boot retries only the record and inbox notice. It removes each recovery copy after the transaction commits.
+
+For `Invalid pending agent change record`, `Invalid retained input`, malformed JSON or a failed commit, boot stops before subscription and before loading restart pointers. Stop competing writers and preserve the private directory together with SQLite, WAL and SHM. Check storage health, mounts, space and permissions without opening the requests. Repair storage and retry with the same version. For corruption, keep intake stopped and escalate for restoration from a consistent backup. Do not move aside, delete, edit or replay individual records. Verify the retry by counts alone. A successful commit removes its copy, and duplicate receipts do not create another notice.
+
+### Before downgrading a worker
+
+Stop intake and keep older workers stopped. After shutdown, verify that no pending private recovery copies remain. An older worker cannot settle them. If the check fails, keep older workers stopped and restore storage for recovery by this version. If both the database and private storage fail, no durable copy is guaranteed. Escalate the shutdown error and preserve the original process and state where possible.
+
+For each host retention marker (`retained_pending_id`), also rule out restart snapshots and outstanding transport deliveries that could restore the same input under the older version. Match the session key, creation time and original input ID, including folded parts. Check unpublished snapshots and publications with missing receipts. A snapshot can still be admitted for 60 minutes after the original stop. Expiry of that window alone does not settle a previously admitted or in-flight delivery.
+
+An older worker ignores the retention marker. An empty pause queue or a private record alone cannot establish that downgrade is safe. If a copy remains eligible or its status is uncertain, keep the older version stopped and reconcile with the current version. Never invent a delivery acknowledgment, delete a snapshot or replay a request to clear this check.

@@ -1,27 +1,60 @@
-import { afterEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { installCloudAuthTestState } from "../test/cloud-auth-state.js";
 import { getCanonicalTaskDir, getTaskDocPath, readTaskDocFrontmatter, writeTaskDoc } from "./task-doc.js";
-import type { TaskRecord } from "./types.js";
+import type { TaskProfileSnapshot, TaskRecord } from "./types.js";
 
-const tempStateDirs: string[] = [];
+installCloudAuthTestState();
 
-afterEach(() => {
-  while (tempStateDirs.length > 0) {
-    const dir = tempStateDirs.pop();
-    if (dir) rmSync(dir, { recursive: true, force: true });
-  }
-
-  delete process.env.RAVI_STATE_DIR;
-});
+/**
+ * Explicit profile for writeTaskDoc. Without a snapshot it resolves the default profile
+ * through plugin and profile discovery, which read HOME, the working directory and its ancestors.
+ */
+function profileSnapshot(id: string, taskDocument?: { mode: "required" | "optional" }): TaskProfileSnapshot {
+  return {
+    id,
+    version: "1",
+    label: id,
+    description: "task-doc isolation",
+    sessionNameTemplate: "<task-id>-work",
+    workspaceBootstrap: {
+      mode: "task_dir",
+      ensureTaskDir: true,
+    },
+    sync: {
+      artifactFirst: false,
+      ...(taskDocument ? { taskDocument } : {}),
+    },
+    rendererHints: {
+      label: id,
+      showTaskDoc: taskDocument !== undefined,
+      showWorkspace: true,
+    },
+    defaultTags: [],
+    inputs: [],
+    completion: {},
+    progress: {},
+    templates: {
+      create: "create",
+      dispatch: "dispatch",
+      resume: "resume",
+      dispatchSummary: "summary",
+      dispatchEventMessage: "event",
+      reportDoneMessage: "{{report.text}}",
+      reportBlockedMessage: "{{report.text}}",
+      reportFailedMessage: "{{report.text}}",
+    },
+    artifacts: [],
+    state: [],
+    sourceKind: "system",
+    source: `system:${id}`,
+    manifestPath: null,
+  };
+}
 
 describe("task-doc", () => {
   it("parses minimal structured frontmatter from TASK.md", () => {
-    const stateDir = mkdtempSync(join(tmpdir(), "ravi-task-doc-frontmatter-"));
-    tempStateDirs.push(stateDir);
-    process.env.RAVI_STATE_DIR = stateDir;
-
     const task = { id: "task-frontmatter", taskDir: getCanonicalTaskDir("task-frontmatter") };
     const docPath = getTaskDocPath(task);
     mkdirSync(task.taskDir, { recursive: true });
@@ -59,10 +92,6 @@ blocker_reason: "PR dependency"
   });
 
   it("preserves progress_note when the runtime rewrites TASK.md frontmatter", () => {
-    const stateDir = mkdtempSync(join(tmpdir(), "ravi-task-doc-preserve-"));
-    tempStateDirs.push(stateDir);
-    process.env.RAVI_STATE_DIR = stateDir;
-
     const taskDir = getCanonicalTaskDir("task-preserve-progress-note");
     const task: TaskRecord = {
       id: "task-preserve-progress-note",
@@ -73,6 +102,8 @@ blocker_reason: "PR dependency"
       priority: "high",
       progress: 42,
       taskDir,
+      profileId: "doc-enabled-test",
+      profileSnapshot: profileSnapshot("doc-enabled-test", { mode: "optional" }),
       createdAt: 1,
       updatedAt: 1,
     };
@@ -111,10 +142,6 @@ blocker_reason: null
   });
 
   it("rejects TASK.md materialization for profiles without a task document policy", () => {
-    const stateDir = mkdtempSync(join(tmpdir(), "ravi-task-doc-runtime-only-"));
-    tempStateDirs.push(stateDir);
-    process.env.RAVI_STATE_DIR = stateDir;
-
     const taskDir = getCanonicalTaskDir("task-runtime-only");
     const task: TaskRecord = {
       id: "task-runtime-only",
@@ -126,44 +153,7 @@ blocker_reason: null
       progress: 0,
       taskDir,
       profileId: "runtime-only-test",
-      profileSnapshot: {
-        id: "runtime-only-test",
-        version: "1",
-        label: "Runtime only",
-        description: "guard",
-        sessionNameTemplate: "<task-id>-work",
-        workspaceBootstrap: {
-          mode: "task_dir",
-          ensureTaskDir: true,
-        },
-        sync: {
-          artifactFirst: false,
-        },
-        rendererHints: {
-          label: "Runtime only",
-          showTaskDoc: false,
-          showWorkspace: true,
-        },
-        defaultTags: [],
-        inputs: [],
-        completion: {},
-        progress: {},
-        templates: {
-          create: "create",
-          dispatch: "dispatch",
-          resume: "resume",
-          dispatchSummary: "summary",
-          dispatchEventMessage: "event",
-          reportDoneMessage: "{{report.text}}",
-          reportBlockedMessage: "{{report.text}}",
-          reportFailedMessage: "{{report.text}}",
-        },
-        artifacts: [],
-        state: [],
-        sourceKind: "system",
-        source: "system:runtime-only-test",
-        manifestPath: null,
-      },
+      profileSnapshot: profileSnapshot("runtime-only-test"),
       createdAt: 1,
       updatedAt: 1,
     };

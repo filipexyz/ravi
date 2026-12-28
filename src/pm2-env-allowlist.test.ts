@@ -1,11 +1,22 @@
 import { describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serve, sleep, sleepSync, which } from "bun";
 import { applyRaviEnvFile } from "./cli/env-file.js";
 import { buildDaemonPm2StartArgs } from "./daemon-stdin.js";
+import { processExitState } from "./runtime-maintenance.js";
+import { createIsolatedPm2 } from "./test/isolated-pm2.js";
 import { parsePm2Jlist } from "./pm2-output.js";
 import { isPm2EnvNameAllowed, PM2_ENV_ALLOWED_NAMES, pm2AllowedEnv, pm2ReadEnv } from "./pm2-env-allowlist.js";
 import { buildPm2Env, clearedPm2ContextEnv, pm2JlistOptions, runPm2 } from "./pm2.js";
@@ -296,48 +307,69 @@ describe("every pm2 spawn passes the allowed environment in the call", () => {
 
 const pm2 = which("pm2");
 
+// Keep the complete fixture under the private manager's pinned home, outside
+// the Bun supervisor's disposable tree. A killed owner leaves it intact.
+function environmentFixture(kind: "env" | "ca", executable: string) {
+  const fixture = createIsolatedPm2(executable, { trackRegistrations: true });
+  const { pm2Home, pm2Command } = fixture;
+  const home = join(pm2Home, kind);
+  mkdirSync(home);
+  const env = { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: home, PM2_HOME: pm2Home };
+  console.error(`PM2 fixture ${kind}: ${pm2Home} is retained unless its owner confirms shutdown`);
+  try {
+    expect(pm2Command(["ping"], env).status).toBe(0);
+  } catch (error) {
+    fixture.cleanup();
+    throw error;
+  }
+  function list() {
+    const result = pm2Command(["jlist"], env);
+    expect(result.status).toBe(0);
+    return result.stdout;
+  }
+  function cleanup() {
+    fixture.cleanup();
+    expect(existsSync(pm2Home)).toBe(false);
+  }
+  return { home, env, pm2Home, pm2Command, list, cleanup };
+}
+
 describe("a real PM2", () => {
   it.skipIf(!pm2)(
     "a real PM2 neither stores nor dumps the value, and the started process reads it from the file",
     () => {
-      const home = mkdtempSync(join(tmpdir(), "ravi-pm2-env-allowlist-"));
-      const stateDir = join(home, "state");
-      const pm2Home = join(home, "pm2");
-      mkdirSync(stateDir, { recursive: true });
-      writeFileSync(join(stateDir, ".env"), `RAVI_TEST_PM2_ENV_SECRET=${fileSecret}\n`);
-      // Both probes can be live. A late report from the old registration must never satisfy the new one.
-      const report = join(home, "ravi-env-new.json");
-      const envFileModule = new URL("./cli/env-file.ts", import.meta.url).pathname;
-      // What the daemon does at boot (src/cli/env.ts): find the state dir in its environment, reload `.env` over it.
-      const probe = join(home, "probe.ts");
-      writeFileSync(
-        probe,
-        [
-          `import { writeFileSync } from "node:fs";`,
-          `import { join } from "node:path";`,
-          `import { applyRaviEnvFile } from ${JSON.stringify(envFileModule)};`,
-          `const before = process.env.RAVI_TEST_PM2_ENV_SECRET === ${JSON.stringify(fileSecret)};`,
-          `applyRaviEnvFile(process.env, join(process.env.RAVI_STATE_DIR ?? "", ".env"), true);`,
-          `writeFileSync(join(${JSON.stringify(home)}, process.env.name + ".json"), JSON.stringify({ before, after: process.env.RAVI_TEST_PM2_ENV_SECRET === ${JSON.stringify(fileSecret)} }));`,
-          `setInterval(() => {}, 1000);`,
-        ].join("\n"),
-      );
-      const fullEnv = {
-        ...process.env,
-        PM2_HOME: pm2Home,
-        RAVI_STATE_DIR: stateDir,
-        RAVI_TEST_PM2_ENV_SECRET: fileSecret,
-        OPENROUTER_API_KEY: shellSecret,
-      } as Record<string, string>;
-      const listNames = () => {
-        const list = spawnSync(pm2 as string, ["jlist"], { env: pm2ReadEnv(fullEnv), encoding: "utf8" }).stdout ?? "";
-        return list;
-      };
-      const dump = (name: string) => {
-        const file = join(pm2Home, name);
-        return existsSync(file) ? readFileSync(file, "utf8") : "";
-      };
+      const { home, env, pm2Home, list, cleanup } = environmentFixture("env", pm2 as string);
       try {
+        const stateDir = join(home, "state");
+        mkdirSync(stateDir, { recursive: true });
+        writeFileSync(join(stateDir, ".env"), `RAVI_TEST_PM2_ENV_SECRET=${fileSecret}\n`);
+        // Both probes can be live. A late report from the old registration must never satisfy the new one.
+        const report = join(home, "ravi-env-new.json");
+        const envFileModule = new URL("./cli/env-file.ts", import.meta.url).pathname;
+        // What the daemon does at boot (src/cli/env.ts): find the state dir in its environment, reload `.env` over it.
+        const probe = join(home, "probe.ts");
+        writeFileSync(
+          probe,
+          [
+            `import { writeFileSync } from "node:fs";`,
+            `import { join } from "node:path";`,
+            `import { applyRaviEnvFile } from ${JSON.stringify(envFileModule)};`,
+            `const before = process.env.RAVI_TEST_PM2_ENV_SECRET === ${JSON.stringify(fileSecret)};`,
+            `applyRaviEnvFile(process.env, join(process.env.RAVI_STATE_DIR ?? "", ".env"), true);`,
+            `writeFileSync(join(${JSON.stringify(home)}, process.env.name + ".json"), JSON.stringify({ before, after: process.env.RAVI_TEST_PM2_ENV_SECRET === ${JSON.stringify(fileSecret)} }));`,
+            `setInterval(() => {}, 1000);`,
+          ].join("\n"),
+        );
+        const fullEnv = {
+          ...env,
+          RAVI_STATE_DIR: stateDir,
+          RAVI_TEST_PM2_ENV_SECRET: fileSecret,
+          OPENROUTER_API_KEY: shellSecret,
+        } as Record<string, string>;
+        const dump = (name: string) => {
+          const file = join(pm2Home, name);
+          return existsSync(file) ? readFileSync(file, "utf8") : "";
+        };
         // Before this release: the old registration got the whole environment, values included.
         const old = spawnSync(
           pm2 as string,
@@ -348,13 +380,14 @@ describe("a real PM2", () => {
           },
         );
         expect(old.status).toBe(0);
+        expect(parsePm2Jlist(list())).toHaveLength(1);
         expect(spawnSync(pm2 as string, ["save", "--force"], { env: pm2ReadEnv(fullEnv) }).status).toBe(0);
         expect(dump("dump.pm2")).toContain(fileSecret);
 
         // Now: the CLI holds the values (the .env loader and the shell put them in its environment) and an override.
         withProcessEnv(
           {
-            PM2_HOME: pm2Home,
+            ...env,
             RAVI_STATE_DIR: stateDir,
             RAVI_TEST_PM2_ENV_SECRET: fileSecret,
             OPENROUTER_API_KEY: shellSecret,
@@ -371,7 +404,7 @@ describe("a real PM2", () => {
             // The started process did not get the value from PM2, and read it from the file itself.
             expect(JSON.parse(readFileSync(report, "utf8"))).toEqual({ before: false, after: true });
 
-            const listed = listNames();
+            const listed = list();
             const fresh = JSON.parse(listed.slice(listed.indexOf("["))) as Array<{
               name: string;
               pm2_env?: { env?: Record<string, unknown> };
@@ -393,10 +426,9 @@ describe("a real PM2", () => {
           expect(text).toContain("ravi-env-new");
           for (const value of [fileSecret, shellSecret, overrideSecret]) expect(text).not.toContain(value);
         }
-        expect(listNames()).not.toContain(fileSecret);
+        expect(list()).not.toContain(fileSecret);
       } finally {
-        spawnSync(pm2 as string, ["kill"], { env: pm2ReadEnv(fullEnv) });
-        rmSync(home, { recursive: true, force: true });
+        cleanup();
       }
     },
     90_000,
@@ -406,50 +438,49 @@ describe("a real PM2", () => {
 it.skipIf(!pm2 || !which("openssl"))(
   "the daemon trusts the installation CA at exec, after recreation and from a saved PM2 registration",
   async () => {
-    const home = mkdtempSync(join(tmpdir(), "ravi-ca-"));
-    const state = join(home, ".ravi");
-    const pm2Home = join(home, "pm2");
-    const ca = join(home, "test ca.pem");
-    const key = join(home, "key.pem");
-    const bundlePath = join(home, "dist", "bundle", "index.js");
-    const report = join(home, "report.json");
-    const envFile = join(state, ".env");
-    mkdirSync(state);
-    mkdirSync(join(home, "dist", "bundle"), { recursive: true });
-    const env = { PATH: process.env.PATH ?? "", HOME: home, PM2_HOME: pm2Home, RAVI_STATE_DIR: state };
-    const command = (...args: string[]) =>
-      spawnSync(pm2 as string, args, { cwd: home, env, timeout: 15_000, encoding: "utf8" });
-    const generate = spawnSync("openssl", [
-      "req",
-      "-x509",
-      "-newkey",
-      "ec",
-      "-pkeyopt",
-      "ec_paramgen_curve:prime256v1",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      "/CN=localhost",
-      "-addext",
-      "subjectAltName=IP:127.0.0.1",
-      "-keyout",
-      key,
-      "-out",
-      ca,
-    ]);
-    expect(generate.status).toBe(0);
-    const server = serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      tls: { cert: readFileSync(ca), key: readFileSync(key) },
-      fetch: () => new Response("trusted"),
-    });
+    const { home, env: baseEnv, pm2Home, pm2Command, list, cleanup } = environmentFixture("ca", pm2 as string);
     try {
-      writeFileSync(envFile, `NODE_EXTRA_CA_CERTS="${ca}"\nRAVI_TEST_PM2_ENV_SECRET=${fileSecret}\n`);
-      writeFileSync(
-        bundlePath,
-        `
+      const state = join(home, ".ravi");
+      const ca = join(home, "test ca.pem");
+      const key = join(home, "key.pem");
+      const bundlePath = join(home, "dist", "bundle", "index.js");
+      const report = join(home, "report.json");
+      const envFile = join(state, ".env");
+      mkdirSync(state);
+      mkdirSync(join(home, "dist", "bundle"), { recursive: true });
+      const env = { ...baseEnv, RAVI_STATE_DIR: state };
+      const command = (...args: string[]) => pm2Command(args, env);
+      const generate = spawnSync("openssl", [
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=localhost",
+        "-addext",
+        "subjectAltName=IP:127.0.0.1",
+        "-keyout",
+        key,
+        "-out",
+        ca,
+      ]);
+      expect(generate.status).toBe(0);
+      const server = serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        tls: { cert: readFileSync(ca), key: readFileSync(key) },
+        fetch: () => new Response("trusted"),
+      });
+      try {
+        writeFileSync(envFile, `NODE_EXTRA_CA_CERTS="${ca}"\nRAVI_TEST_PM2_ENV_SECRET=${fileSecret}\n`);
+        writeFileSync(
+          bundlePath,
+          `
         import { writeFileSync } from "node:fs";
         import { applyRaviEnvFile } from ${JSON.stringify(new URL("./cli/env-file.ts", import.meta.url).href)};
         const before = process.env.NODE_EXTRA_CA_CERTS ?? null;
@@ -459,47 +490,154 @@ it.skipIf(!pm2 || !which("openssl"))(
         writeFileSync(${JSON.stringify(report)}, JSON.stringify({before, after, tls}));
         setInterval(() => {}, 1000);
       `,
-      );
-      const caller = { ...env };
-      applyRaviEnvFile(caller, envFile, false);
-      const start = () => {
-        const args = buildDaemonPm2StartArgs({ bundlePath });
-        const launch = buildPm2Env(caller, { daemonStateDir: state });
-        expect(launch.PM2_HOME).toBe(pm2Home);
-        expect(spawnSync(pm2 as string, args, { cwd: home, env: launch, timeout: 15_000 }).status).toBe(0);
-      };
-      expect(caller).toMatchObject({ NODE_EXTRA_CA_CERTS: ca, RAVI_TEST_PM2_ENV_SECRET: fileSecret });
-      for (const phase of ["create", "recreate", "resurrect", "remove"]) {
-        rmSync(report, { force: true });
-        if (phase === "resurrect") {
-          expect(command("kill").status).toBe(0);
-          expect(command("resurrect").status).toBe(0);
-        } else {
-          if (phase !== "create") expect(command("delete", "ravi").status).toBe(0);
-          // A supervisor still holding the old path must not restore a removed CA.
-          if (phase === "remove") writeFileSync(envFile, "");
-          start();
-          expect(command("save", "--force").status).toBe(0);
+        );
+        const caller = { ...env };
+        applyRaviEnvFile(caller, envFile, false);
+        const start = () => {
+          const args = buildDaemonPm2StartArgs({ bundlePath });
+          const launch = buildPm2Env(caller, { daemonStateDir: state });
+          expect(launch.PM2_HOME).toBe(pm2Home);
+          expect(spawnSync(pm2 as string, args, { cwd: home, env: launch, timeout: 15_000 }).status).toBe(0);
+        };
+        expect(caller).toMatchObject({ NODE_EXTRA_CA_CERTS: ca, RAVI_TEST_PM2_ENV_SECRET: fileSecret });
+        for (const phase of ["create", "recreate", "resurrect", "remove"]) {
+          rmSync(report, { force: true });
+          if (phase === "resurrect") {
+            expect(command("kill").status).toBe(0);
+            expect(command("resurrect").status).toBe(0);
+          } else {
+            if (phase !== "create") expect(command("delete", "ravi").status).toBe(0);
+            // A supervisor still holding the old path must not restore a removed CA.
+            if (phase === "remove") writeFileSync(envFile, "");
+            start();
+            expect(command("save", "--force").status).toBe(0);
+          }
+          const deadline = Date.now() + 10_000;
+          while (!existsSync(report) && Date.now() < deadline) await sleep(50);
+          const live = list();
+          const dump = readFileSync(join(pm2Home, "dump.pm2"), "utf8");
+          for (const text of [live, dump]) expect(text).not.toContain(fileSecret);
+          const child = JSON.parse(readFileSync(report, "utf8"));
+          const expected = phase === "remove" ? undefined : ca;
+          expect(parsePm2Jlist(live)[0]?.pm2_env.env.NODE_EXTRA_CA_CERTS).toBe(expected);
+          expect(JSON.parse(dump)[0].env.NODE_EXTRA_CA_CERTS).toBe(expected);
+          expect(child.before).toBe(expected ?? null);
+          expect(child.after).toBe(expected);
+          if (expected) expect(child.tls).toBe("trusted");
+          else expect(child.tls).toMatch(/CERT|ISSUER/);
         }
-        const deadline = Date.now() + 10_000;
-        while (!existsSync(report) && Date.now() < deadline) await sleep(50);
-        const live = command("jlist").stdout;
-        const dump = readFileSync(join(pm2Home, "dump.pm2"), "utf8");
-        for (const text of [live, dump]) expect(text).not.toContain(fileSecret);
-        const child = JSON.parse(readFileSync(report, "utf8"));
-        const expected = phase === "remove" ? undefined : ca;
-        expect(parsePm2Jlist(live)[0]?.pm2_env.env.NODE_EXTRA_CA_CERTS).toBe(expected);
-        expect(JSON.parse(dump)[0].env.NODE_EXTRA_CA_CERTS).toBe(expected);
-        expect(child.before).toBe(expected ?? null);
-        expect(child.after).toBe(expected);
-        if (expected) expect(child.tls).toBe("trusted");
-        else expect(child.tls).toMatch(/CERT|ISSUER/);
+      } finally {
+        server.stop(true);
       }
     } finally {
-      server.stop(true);
-      command("kill");
-      rmSync(home, { recursive: true, force: true });
+      cleanup();
     }
   },
   90_000,
 );
+
+// The test retains ownership of a pinned private manager while a separate
+// Bun client starts a persistent app and dies without running its finally.
+for (const kind of ["env", "ca"] as const) {
+  it.skipIf(!pm2)(
+    `keeps the ${kind} PM2 home after SIGKILL and failed shutdown until manager and app exit`,
+    () => {
+      const commands = mkdtempSync(join(tmpdir(), "pm2-client-"));
+      const shim = join(commands, "client");
+      // Fail both stop attempts without touching the real daemon. All other
+      // commands use the actual CI binary and the fixture's forced PM2_HOME.
+      writeFileSync(
+        shim,
+        `#!/bin/sh
+if [ "$1" = kill ]; then
+  if [ -e "$0.fail" ]; then exit 17; fi
+  if [ -e "$0.false-success" ]; then exit 0; fi
+fi
+exec pm2 "$@"
+`,
+        { mode: 0o700 },
+      );
+      const { home, env, pm2Home, list, cleanup } = environmentFixture(kind, shim);
+      const failure = `${shim}.fail`;
+      const falseSuccess = `${shim}.false-success`;
+      const pidFile = join(pm2Home, "pm2.pid");
+      const manager = Number(readFileSync(pidFile, "utf8"));
+      const socket = join(pm2Home, "rpc.sock");
+      const inode = lstatSync(socket).ino;
+      const pidGroup = (pid: number) => {
+        const result = spawnSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" });
+        expect(result.status).toBe(0);
+        const group = Number(result.stdout.trim());
+        expect(group).toBeGreaterThan(1);
+        return group;
+      };
+      let app = 0;
+      try {
+        const probe = join(home, "live.ts");
+        writeFileSync(
+          probe,
+          `
+          import { existsSync, writeFileSync } from "node:fs";
+          writeFileSync("ready", String(process.pid));
+          setInterval(() => {
+            if (existsSync("check") && !existsSync("still-alive")) writeFileSync("still-alive", String(process.pid));
+          }, 50);
+        `,
+        );
+        const worker = spawnSync(
+          process.execPath,
+          [
+            "--no-env-file",
+            "-e",
+            `
+          import { spawnSync } from "node:child_process";
+          import { existsSync, writeFileSync } from "node:fs";
+          const result = spawnSync(${JSON.stringify(shim)}, ["start", "live.ts", "--cwd", process.cwd(),
+            "--name", "fixture-${kind}", "--interpreter", process.execPath, "--no-autorestart"]);
+          if (result.status !== 0) process.exit(2);
+          const deadline = Date.now() + 10000;
+          while (!existsSync("ready") && Date.now() < deadline) Bun.sleepSync(25);
+          if (!existsSync("ready")) process.exit(3);
+          writeFileSync("client-group", spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)]).stdout);
+          process.kill(process.pid, "SIGKILL");
+        `,
+          ],
+          { env, cwd: home, encoding: "utf8", timeout: 25000 },
+        );
+        expect(worker.signal, worker.stderr).toBe("SIGKILL");
+        app = Number(readFileSync(join(home, "ready"), "utf8"));
+        expect(parsePm2Jlist(list()).map((entry) => entry.pid)).toEqual([app]);
+        const clientGroup = Number(readFileSync(join(home, "client-group"), "utf8"));
+        expect(clientGroup).toBeGreaterThan(1);
+        const groups = [pidGroup(manager), pidGroup(app)];
+        expect(groups).not.toContain(clientGroup);
+        writeFileSync(failure, "");
+        expect(cleanup).toThrow("status 17");
+        rmSync(failure);
+        writeFileSync(falseSuccess, "");
+        expect(cleanup).toThrow("did not exit");
+        expect(Number(readFileSync(pidFile, "utf8"))).toBe(manager);
+        expect(lstatSync(socket).ino).toBe(inode);
+        expect(processExitState(manager)).toBe("present");
+        expect(processExitState(app)).toBe("present");
+        writeFileSync(join(home, "check"), "");
+        const late = join(home, "still-alive");
+        const deadline = Date.now() + 5000;
+        while (!existsSync(late) && Date.now() < deadline) sleepSync(25);
+        expect(Number(readFileSync(late, "utf8"))).toBe(app);
+        console.log(
+          `PM2 ${kind} after client SIGKILL and stop failure: manager ${manager}, app ${app}, groups ${clientGroup}/${groups.join("/")}, socket ${inode} retained`,
+        );
+      } finally {
+        rmSync(failure, { force: true });
+        rmSync(falseSuccess, { force: true });
+        cleanup();
+        rmSync(commands, { recursive: true, force: true });
+      }
+      expect(processExitState(manager)).toBe("exited");
+      expect(processExitState(app)).toBe("exited");
+      expect(existsSync(pm2Home)).toBe(false);
+    },
+    90000,
+  );
+}

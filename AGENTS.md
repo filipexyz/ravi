@@ -50,9 +50,10 @@ bun install          # also points git at .githooks/
 bun run build        # gen:commands, bundle CLI (dist/bundle) and TUI (dist/tui), gen:plugins
 make quality         # biome check src/ + tsc --noEmit
 bun run test         # the CI suite, including SDK, OpenAPI, Swift and Dart drift checks
-bun test <path>      # one focused suite
+python3 scripts/supervise-tests.py bun test <path>      # one focused suite
 ```
 
+- For focused checks in a disposable environment, prefix ordinary `bun test` commands in specs with `python3 scripts/supervise-tests.py`. Bare Bun has no interruption cleanup. Linux can reclaim private state after proving all descendants exited. Where this proof is unavailable (including macOS), the supervisor warns and leaves recovery to the fixture owner. Never scan old directories. The review policy below still applies.
 - Pre-commit runs Biome on staged files. Ordinary pre-push runs SDK/build/typecheck/full tests on development machines. On production hosts run focused checks in isolated state and use `ravi pr publish --repo filipexyz/ravi --base dev --title "..." --body-file <file>` (preview), then `--execute`; see CONTRIBUTING.md. Full validation remains mandatory in PR CI. Never disable hooks or use `--no-verify`.
 - Publication, including preview, runs with the installed `ravi`: in a publishing Ravi session through the gateway/agent, or in the operator's terminal with `--reply-session <session>` (the session whose chat receives the CI follow; a destination, not authority). A checkout or worktree CLI cannot publish; never bypass the journal.
 - After publishing through the Git Data API, create or update the ready PR from the publishing Ravi session and register its standard CI follow. Verify the uploaded tree/SHA and record the literal publication commands in the PR. Do not claim persistent follow-up before the watcher exists.

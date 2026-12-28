@@ -72,7 +72,7 @@ Pay particular attention when a PR touches any of these:
 Concrete validation commands to reference instead of generic advice:
 
 - `bun run typecheck` and `bun run build` — repository gates;
-- `bun run test`, or `bun test <path>` for a focused suite listed in a spec's Validation/CHECKS section;
+- `bun run test`, or `python3 scripts/supervise-tests.py bun test <path>` for a focused suite listed in a spec's Validation/CHECKS section;
 - `bin/ravi specs get <spec-id> --mode full --json` — read a spec and its companions;
 - `bin/ravi specs sync --json` — re-index specs after editing any `.ravi/specs/**` file;
 - `bin/ravi specs get <spec-id> --mode checks --json` — read a spec's checks after editing its `CHECKS.md`.
@@ -90,5 +90,5 @@ reminders unrelated to the change. For each finding include:
 When uncertain, ask a verification question or suggest a specific check to run
 instead of asserting an automatic blocker. Prefer a question plus a command
 (e.g. "Does this change the session-key contract? If so, does the `sessions`
-spec still hold — please run `bun test src/router/sessions.test.ts`.") over a
+spec still hold — please run `python3 scripts/supervise-tests.py bun test src/router/sessions.test.ts`.") over a
 hard "must not merge."

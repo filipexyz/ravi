@@ -18,9 +18,11 @@ import { CloudAuthError, isCloudAuthError } from "../cloud-auth/errors.js";
 import { resolveLinkRequester, type LinkRequester } from "../cloud-auth/link-identity.js";
 import {
   deleteCloudCredentials,
+  deleteCloudCredentialsIfHolding,
   persistMeIntoCredentials,
   readCloudCredentials,
   shouldPersistHydratedIdentity,
+  type WriteCloudCredentialsOptions,
   writeCloudCredentials,
 } from "../cloud-auth/storage.js";
 import type { ActorBinding, CloudCredentials } from "../cloud-auth/types.js";
@@ -246,8 +248,13 @@ export async function withCloudSession<T>(
   const client = deps.client ?? new ConsoleApiClient({ consoleUrl: stored.consoleUrl });
   const store = {
     client,
-    write: (credentials: CloudCredentials) => write(credentials, env),
+    // The options (the check a renewal asks the store to run inside its lock) go through to the store's writer.
+    write: (credentials: CloudCredentials, _env?: NodeJS.ProcessEnv, options?: WriteCloudCredentialsOptions) =>
+      write(credentials, env, options),
     delete: () => del(env),
+    ...(deps.deleteCredentials
+      ? {}
+      : { deleteIfHolding: (token: string) => deleteCloudCredentialsIfHolding(token, env) }),
   };
   const session = await getMeWithAutoRefresh({ ...store, credentials: stored });
   let credentials = persistMeIntoCredentials(session.credentials, session.me);

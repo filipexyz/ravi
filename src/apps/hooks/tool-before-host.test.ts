@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dbCreateAgent, dbGetAgent, type ContextCapability } from "../../router/router-db.js";
@@ -15,6 +15,7 @@ import { createRuntimeHostServices, toolPermissionFromApproval } from "../../run
 import { authorizePiToolCall } from "../../runtime/pi-tool-permissions.js";
 import type { RuntimeHookMatcher, RuntimeHostServices, RuntimeToolPermissionHandler } from "../../runtime/types.js";
 import { getRaviStateDir } from "../../utils/paths.js";
+import { effectiveBashCommand, isolateJobsEnv } from "../../test/wrapped-bash-command.js";
 import { manifestFileSha256 } from "../trust.js";
 import { disableAppHooks, enableAppHook } from "./bindings.js";
 import { APP_HOOK_TOOL_BEFORE_RESPONSE_SCHEMA } from "./types.js";
@@ -122,8 +123,16 @@ beforeAll(() => {
   appDir = writeApp();
 });
 
+let restoreJobsEnv: (() => void) | null = null;
+
 beforeEach(() => {
+  restoreJobsEnv = isolateJobsEnv();
   switchOn();
+});
+
+afterEach(() => {
+  restoreJobsEnv?.();
+  restoreJobsEnv = null;
 });
 
 afterAll(() => {
@@ -254,8 +263,8 @@ describe("tool-before parity: every provider's real call reaches the chain", () 
     );
     expect(shell.allowed).toBe(true);
     // Pi runs the app's command (possibly inside its long-command wrapper), never the original `ls`.
-    expect(shell.command).toMatch(/(^|')pwd('|$)/);
-    expect(shell.command).not.toContain("ls");
+    // Compare only the command argument: the wrapper path is a temp dir that may itself contain "ls".
+    expect(effectiveBashCommand(String(shell.command))).toBe("pwd");
     expect(calls()).toHaveLength(1);
 
     setMode("modify-read");

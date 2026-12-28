@@ -19,6 +19,8 @@ import { prepareSlackAutomaticTerminalManifest } from "../channels/slack/automat
 import { renderSlackBackendOutput } from "../channels/slack/driver.js";
 import { backfillProviderSessionId, getRecentHistory, saveMessage } from "../db.js";
 import { executeWrite } from "../db/write-retry.js";
+import { expectCronDelivery } from "../cron/run-db.js";
+import type { CronDeliveryIssue } from "../cron/turn-outcome.js";
 import { getDb } from "../router/router-db.js";
 import { isCommentaryMetadata, isFinalAssistantMessage, type UtteranceClass } from "./utterance-class.js";
 import { HEARTBEAT_OK } from "../heartbeat/index.js";
@@ -88,7 +90,8 @@ import type { RuntimeCredentialFailureSignal } from "./credential-types.js";
 import type { RuntimeProviderLimitRejection } from "./types.js";
 import type { RuntimeCrashRecoveryCoordinator } from "./crash-recovery.js";
 import { hasRuntimeTurnAttemptInputMutation, type RuntimeTurnAttemptTerminalStatus } from "./crash-recovery-store.js";
-import { createQueuedRuntimeUserMessage, withoutTriggerAuthority } from "./delivery-queue.js";
+import { createQueuedRuntimeUserMessage, owedActiveRestartAtoms, withoutTriggerAuthority } from "./delivery-queue.js";
+import { acknowledgeRestartHandoffs } from "./restart-handoff.js";
 import {
   acknowledgeRuntimeRestartNotice,
   dropRuntimeRestartNotices,
@@ -120,6 +123,7 @@ import {
 import {
   LEGACY_RUNTIME_PROVIDER_ID,
   countSilentTurnReplays,
+  currentTurnInputIds,
   getCrashRecoveryReplayablePendingRuntimeMessages,
   getPendingRuntimeTurnSuccessors,
   getRuntimeTurnReplaySafety,
@@ -127,6 +131,8 @@ import {
   isProviderEndedAfterCompletedTools,
   runtimeTurnAttemptTerminalEventType,
   shutdownRuntimeStreamingSession,
+  markUnhandedAfterFailure,
+  bindQueueOwner,
   stashCurrentTurnRuntimeMessages,
   stashPendingRuntimeMessages,
   type RuntimeHostStreamingSession,
@@ -193,6 +199,7 @@ import type {
 } from "./types.js";
 import { classifyTurnProvenance, isObserverOriginated } from "./turn-provenance.js";
 import { buildRuntimeToolPresentation } from "./tool-presentation.js";
+import { recoveryTarget } from "./message-types.js";
 import type {
   ChannelBackendPromptMetadata,
   ResponseContentPart,
@@ -273,6 +280,13 @@ function resolveRuntimeSessionRecoveryPlan(failure: RuntimeSessionRecoveryFailur
     liveSummary: "recovering context",
     logMessage: "Recovering runtime after context window exhaustion",
   };
+}
+
+// A terminal transition can outlive the old slot. Capture its owner before
+// cleanup, even when no provider is available to take the next turn yet.
+export function copyTerminalQueue(streaming: RuntimeHostStreamingSession, pending: RuntimeUserMessage[]) {
+  const copies = pending.map((message) => ({ ...message }));
+  return bindQueueOwner(streaming, copies);
 }
 
 /**
@@ -887,6 +901,12 @@ export interface RunRuntimeEventLoopOptions {
   restartNotices?: RuntimeRestartNotices;
   safeEmit: RuntimeSafeEmit;
   drainPendingStarts(): void;
+  /**
+   * Someone is on a live call with this session (see `RuntimeSessionDispatcherOptions.isRuntimeSessionHeld`).
+   * The idle eviction timer re-checks it when it fires and, while held, waits another idle TTL instead of
+   * evicting. A check that throws holds nothing.
+   */
+  isRuntimeSessionHeld?(sessionName: string): boolean;
   restartStashedSession?(input: {
     sessionName: string;
     reason: string;
@@ -1011,6 +1031,12 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     ownsRuntimeSlot() ? stashPendingRuntimeMessages(sessionName, streaming, stashedMessages, options) : 0;
   const stashOwnedCurrentTurnMessages = (options: Parameters<typeof stashCurrentTurnRuntimeMessages>[3]) =>
     ownsRuntimeSlot() ? stashCurrentTurnRuntimeMessages(sessionName, streaming, stashedMessages, options) : 0;
+  // A restart may carry only successors. Require the full input of this turn.
+  const stashedTurnInput = (ids: readonly string[] | undefined) => {
+    if (!ids?.length) return false;
+    const retained = new Set(stashedMessages.get(sessionName)?.map((message) => message.pendingId));
+    return ids.every((id) => retained.has(id));
+  };
   let lastPersistedProvider = session.runtimeProvider;
   let lastPersistedOverride = session.runtimeProviderOverride;
   let providerConfigurationRevision = session.runtimeProviderConfigRevision ?? 0;
@@ -1068,6 +1094,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       streaming.currentCrashRecoveryAttemptId = undefined;
     }
     const terminal = {
+      attemptId: crashRecoveryAttemptId,
       status,
       completedAt,
       startedTool: terminalAttempt?.startedTool === true || streaming.currentTurnToolStarted === true,
@@ -1505,12 +1532,14 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       deliveryBarrierSource: "inferred",
       ...streaming.currentTurnAuthority,
       ...continuationSource(),
-      _agentId: agent.id,
+      _agentId: streaming.sessionAgentId ?? agent.id,
       _runtimeProviderId: runtimeSession.provider,
     });
 
     stashOwnedPendingMessages({ crashRecovery });
     const queued = stashedMessages.get(sessionName) ?? [];
+    notice.recoveryNotice = true;
+    bindQueueOwner(streaming, [notice]);
     const deduped = notice.clientMessageId
       ? queued.filter((message) => message.clientMessageId !== notice.clientMessageId)
       : queued;
@@ -1710,6 +1739,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         reason: streaming.suppressChatEmit ? "turn_suppress" : "observer_session",
       });
       return { kind: "suppressed" };
+    }
+    // The main session can have an unrelated attached chat or a previous turn's target.
+    if (streaming.currentTurnAuthority?._cronReplyMissing) {
+      return { kind: streaming.agentMode === "sentinel" ? "suppressed" : "unresolved" };
     }
     if (streaming.currentReplyTarget) {
       return { kind: "target", target: streaming.currentReplyTarget };
@@ -1912,6 +1945,18 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         streaming.toolRunning ||
         streaming.pendingMessages.length > 0
       ) {
+        return;
+      }
+
+      let held = false;
+      try {
+        held = options.isRuntimeSessionHeld?.(sessionName) === true;
+      } catch (error) {
+        log.warn("Runtime session hold check failed", { sessionName, error });
+      }
+      if (held) {
+        // A call is open: idle between turns is not idle. Look again after another TTL.
+        scheduleIdleSessionEviction();
         return;
       }
 
@@ -2182,10 +2227,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       terminal === "interrupted"
         ? getCrashRecoveryReplayablePendingRuntimeMessages(streaming, crashRecovery)
         : successors;
-    stashedMessages.set(
-      sessionName,
-      pending.map((message) => ({ ...message })),
-    );
+    stashedMessages.set(sessionName, copyTerminalQueue(streaming, pending));
     restartStashedReason = "provider_change";
     streaming.internalAbortReason = "provider_change";
     streaming.done = true;
@@ -2217,12 +2259,44 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     await safeEmit(`ravi.session.${sessionName}.${legacyEventTopicSuffix}`, augmented);
   };
 
+  // An unregistered response has no gateway receipt. Carry the loss on both
+  // logical terminal paths, scoped to the admission even when the host is reused.
+  let cronIssue: { runId: string; reason: CronDeliveryIssue } | undefined;
+  const noteCronIssue = (runId: string, reason: CronDeliveryIssue) => {
+    if (cronIssue?.runId !== runId || cronIssue.reason !== "missing_target") cronIssue = { runId, reason };
+  };
+
   const emitRuntimeEvent = async (event: Record<string, unknown>) => {
+    let deliveryIssue: CronDeliveryIssue | undefined;
     if (event.type === "turn.complete" || event.type === "turn.failed" || event.type === "turn.interrupted") {
       streaming.runtimeTerminalSseEmitted = true;
+      if (cronIssue && cronIssue.runId === streaming.currentTurnProvenance?.cronRunId) {
+        deliveryIssue = cronIssue.reason;
+        if (event.turnReplayed !== true) cronIssue = undefined;
+      }
+      // A physical failure can be hidden by a retry. Record only a logical
+      // terminal, before best-effort transport, against its winning attempt.
+      const terminal = streaming.currentCrashRecoveryTerminal;
+      if (
+        streaming.currentTurnProvenance?.cronRunId &&
+        terminal?.attemptId &&
+        streaming.currentTraceTurnId &&
+        event.turnReplayed !== true &&
+        event.type === runtimeTurnAttemptTerminalEventType(terminal.status)
+      ) {
+        recordTraceEvent({
+          turnId: streaming.currentTraceTurnId,
+          eventType: "cron.turn_terminal",
+          eventGroup: "turn",
+          status: event.type.slice(5),
+          timestamp: terminal.completedAt,
+          payloadJson: { attemptId: terminal.attemptId, ...(deliveryIssue ? { deliveryIssue } : {}) },
+        });
+      }
     }
     const augmented = {
       ...event,
+      ...(deliveryIssue ? { _cronDeliveryIssue: deliveryIssue } : {}),
       ...(streaming.currentBridgeTurnId ? { _bridgeTurnId: streaming.currentBridgeTurnId } : {}),
       // The waiting producers whose prompts this physical turn carries (voice door ownership).
       _correlationIds: streaming.currentTurnCorrelationIds ?? [],
@@ -2595,7 +2669,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     });
   };
 
-  const recordUnterminatedTurnExit = () => {
+  const recordUnterminatedTurnExit = (turnReplayed: boolean) => {
     const currentTurnId = streaming.currentTraceTurnId;
     const acceptedTerminal = streaming.currentCrashRecoveryTerminal;
     // Losing the live lease cannot revoke accounting for a physical failure
@@ -2692,6 +2766,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         : {}),
       reason,
       phase: "runtime.event_loop.finally",
+      ...(turnReplayed ? { turnReplayed: true } : {}),
     });
   };
 
@@ -2714,10 +2789,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
     if (successors.length === 0) {
       return;
     }
-    stashedMessages.set(
-      sessionName,
-      successors.map((message) => ({ ...message })),
-    );
+    stashedMessages.set(sessionName, copyTerminalQueue(streaming, successors));
     restartStashedReason = reason;
     log.warn("Restarting runtime to deliver prompts queued behind a finished turn", {
       runId,
@@ -2734,7 +2806,23 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         // The prompt was never yielded to the provider. Preserve it even when
         // the failed attempt write made the coordinator reject new work;
         // shutdown snapshots still need the exact original envelope.
-        stashOwnedPendingMessages({ crashRecovery });
+        if (stashOwnedPendingMessages({ crashRecovery })) {
+          // A previous pull may have spent the last restart receipt. Carry
+          // proof for the remaining inputs, even if a client ID was prepared.
+          const stash = stashedMessages.get(sessionName) ?? [];
+          markUnhandedAfterFailure(streaming, stash);
+          for (const atom of stash) {
+            const prompt = atom.launchPrompt;
+            if (!prompt || !atom.unhandedAfterFailure) continue;
+            atom.launchPrompt = {
+              ...prompt,
+              [recoveryTarget]: prompt[recoveryTarget] ?? {
+                sessionKey: session.sessionKey,
+                createdAt: session.createdAt,
+              },
+            };
+          }
+        }
       }
       if (restartStashedReason || !crashRecovery?.acceptingDeliveries) {
         return;
@@ -2801,6 +2889,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       recoveryStrategy: reconcileCurrentTurn ? "provider_reconciliation" : "safe_replay",
       terminalReplayAllowed: safety.replayable,
     });
+    return stashedTurnInput(streaming.currentTurnPendingIds);
   };
 
   const projectUnterminatedChannelTurn = async (terminalRecordedBeforeFinalization: boolean) => {
@@ -3126,7 +3215,18 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       clearPendingGeneratedMedia();
       return;
     }
+    const provenance = streaming.currentTurnProvenance;
+    const delivery =
+      (assistantReply || mediaParts.length > 0) &&
+      provenance?.origin === "cron" &&
+      provenance.cronRunId &&
+      provenance.automationId?.startsWith("cron:")
+        ? { runId: provenance.cronRunId, jobId: provenance.automationId.slice(5) }
+        : undefined;
     if (chatTarget.kind === "unresolved") {
+      if (delivery && (streaming.currentSource || streaming.currentTurnAuthority?._cronReplyExpected)) {
+        noteCronIssue(delivery.runId, "missing_target");
+      }
       log.warn("Response target unresolved — dropping emit", {
         sessionName,
         source: "unresolved",
@@ -3159,7 +3259,17 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       targetSource: resolvedSource,
       channelBackendOwnsText,
     });
+    let tracked = false;
+    if (resolvedTarget && delivery) {
+      try {
+        tracked = expectCronDelivery(delivery, sessionName, emitId);
+      } catch (error) {
+        log.warn("Cron delivery registration failed, publishing once without tracking", { error, emitId });
+      }
+      if (!tracked) noteCronIssue(delivery.runId, "unconfirmed");
+    }
     await nats.emit(`ravi.session.${sessionName}.response`, {
+      ...(tracked ? { _cronDelivery: delivery } : {}),
       traceTurnId,
       response: responseText,
       ...(content ? { content } : {}),
@@ -3296,7 +3406,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           volatileInputMutated: streaming.currentTurnInputMutated === true,
           priorReplays: countSilentTurnReplays(streaming),
         });
-        const currentTurnIds = new Set(streaming.currentTurnPendingIds ?? []);
+        const currentTurnIds = currentTurnInputIds(streaming);
         const stashedCount = stashOwnedPendingMessages({
           crashRecovery,
           reconcileCurrentTurn,
@@ -3390,7 +3500,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
 
       if (event.type !== "turn.interrupted") streaming.currentTurnProviderAcknowledged = true;
       // The provider took the turn: only now is a restart notice written into it consumed.
-      if (runtimeEventAcknowledgesTurn(event.type)) acknowledgeRuntimeRestartNotice(streaming);
+      if (runtimeEventAcknowledgesTurn(event.type)) {
+        acknowledgeRuntimeRestartNotice(streaming);
+        acknowledgeRestartHandoffs(streaming);
+      }
       if (event.type === "turn.complete") {
         const blockedComplete = resolveHostTurnCompleteAfterTools({
           provider: runtimeSession.provider,
@@ -3593,6 +3706,16 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               : undefined;
       if (receivedTerminalStatus) {
         clearProviderInactivityWatch();
+        // Closing the physical attempt releases its binding. Fence queued media
+        // while it is still live, but only publish after completion wins.
+        if (
+          receivedTerminalStatus === "complete" &&
+          !streaming.currentCrashRecoveryTerminal &&
+          !streaming.interrupted &&
+          pendingGeneratedMedia.length > 0
+        ) {
+          markCurrentTurnAttemptSafety({ materializedOutput: true });
+        }
         const terminal = terminalizeCurrentCrashRecoveryAttempt(receivedTerminalStatus);
         if (!terminal) {
           log.warn("Ignoring provider terminal event after crash recovery ownership loss", {
@@ -3637,6 +3760,15 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       );
       const directInterruptedRequest =
         event.type === "turn.interrupted" ? captureDirectInterruptedRequest(streaming) : undefined;
+      const emitDirectCronInterruption =
+        event.type === "turn.interrupted" && streaming.currentTurnProvenance?.cronRunId
+          ? (replayed: boolean) =>
+              emitHostRuntimeTerminal({
+                ...stripRuntimeRawEvent(event),
+                provider: runtimeSession.provider,
+                ...(replayed ? { turnReplayed: true } : {}),
+              })
+          : undefined;
       const directInterruptedWitness =
         directInterruptedRequest && streaming.currentCrashRecoveryTerminal?.status === "interrupted"
           ? {
@@ -3734,7 +3866,18 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       }
 
       try {
-        if (event.type !== "turn.failed" && event.type !== "assistant.message") {
+        // Media with no assistant text would otherwise be emitted after cron consumed the terminal.
+        if (
+          event.type === "turn.complete" &&
+          streaming.currentTurnProvenance?.cronRunId &&
+          !streaming.interrupted &&
+          pendingGeneratedMedia.length > 0
+        ) {
+          await emitResponse("", event.metadata);
+        }
+        // Cron consumes both this live event and its durable receipt. Wait for
+        // the post-interruption queue decision before producing either one.
+        if (event.type !== "turn.failed" && event.type !== "assistant.message" && !emitDirectCronInterruption) {
           await emitRuntimeEvent({ ...stripRuntimeRawEvent(event), provider: runtimeSession.provider });
         }
 
@@ -3744,7 +3887,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         }
       } catch (error) {
         // No continuation was accepted when physical diagnostics aborted this path.
-        if (directInterruptedRequest) await projectDirectInterruption();
+        if (directInterruptedRequest) {
+          if (emitDirectCronInterruption) await emitDirectCronInterruption(false);
+          await projectDirectInterruption();
+        }
         throw error;
       }
 
@@ -4608,7 +4754,6 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
         }
 
         if (!streaming.interrupted && pendingGeneratedMedia.length > 0) {
-          markCurrentTurnAttemptSafety({ materializedOutput: true });
           await emitResponse("", event.metadata);
         }
 
@@ -4756,8 +4901,11 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           if (!retainsAcceptedRequest()) {
             await projectDirectInterruption(() => !retainsAcceptedRequest());
           }
+          // No yield between the retention witness and generator notification.
+          void emitDirectCronInterruption?.(retainsAcceptedRequest());
         } catch (error) {
-          // A failed diagnostic/response did not release this request for replay.
+          // Replay was never released. Record the terminal before another fallible projection.
+          if (emitDirectCronInterruption) await emitDirectCronInterruption(false);
           await projectDirectInterruption();
           throw error;
         }
@@ -5056,14 +5204,16 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           },
         );
 
+        const interruptedEvent = {
+          type: "turn.interrupted",
+          provider: runtimeSession.provider,
+          reason: recoveryReason,
+          metadata: event.metadata,
+        };
+        const deferCronInterruption = suppressedRecoverable && streaming.currentTurnProvenance?.cronRunId;
         if (suppressedRecoverable) {
           try {
-            await emitRuntimeEvent({
-              type: "turn.interrupted",
-              provider: runtimeSession.provider,
-              reason: recoveryReason,
-              metadata: event.metadata,
-            });
+            if (!deferCronInterruption) await emitRuntimeEvent(interruptedEvent);
             await releasePendingProviderRawEvent(correlatedProviderRawEvent);
             suppressProviderRawForCurrentTurn = false;
             recordTerminalTraceOnce({
@@ -5087,6 +5237,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               abortReason: recoveryReason,
             });
           } catch (error) {
+            if (deferCronInterruption) await emitHostRuntimeTerminal(interruptedEvent);
             // A failed physical diagnostic must not leave an open logical
             // request when no continuation was committed to the restart stash.
             await projectInterruptedRequest();
@@ -5122,6 +5273,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           // Its interrupted terminal and usage were already recorded above.
           // An explicit abort wins over the physical recovery restart.
           if (finishPendingTerminalAbort(pendingAbortBeforeCleanup)) {
+            if (deferCronInterruption) await emitHostRuntimeTerminal(interruptedEvent);
             // Retiring the physical attempt must also settle the captured
             // logical request before cleanup removes its projection identity.
             await projectInterruptedRequest();
@@ -5165,6 +5317,7 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               stashedCount = stashPendingRuntimeMessages(sessionName, streaming, stashedMessages, {
                 crashRecovery,
                 keepSupersededTurnWithoutEffects: true,
+                owedSupersededInputs: (successors) => owedActiveRestartAtoms(streaming, successors),
               });
               if (stashedCount > 0) {
                 // Selection, stash inspection and restart arming are synchronous.
@@ -5185,6 +5338,10 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
               await projectInterruptedRequest();
               // Terminal sinks may yield to cancellation or a replacement owner.
               if (!mayContinueInterruptedRequest()) restartStashedReason = undefined;
+            }
+            if (deferCronInterruption) {
+              const replay = restartStashedReason && stashedCount > 0 && stashedTurnInput([...currentPendingIds]);
+              await emitHostRuntimeTerminal({ ...interruptedEvent, ...(replay ? { turnReplayed: true } : {}) });
             }
           }
           if (stashedCount === 0) {
@@ -5213,13 +5370,16 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
           modelBrokerRetryApproved &&
           streaming.currentRuntimeCredential?.credentialId &&
           mayRecoverCurrentTurn() &&
+          // The stash also contains queued successors. Their presence cannot
+          // justify suppressing this turn's failure or replaying partial input.
+          currentTurnReplaySafety.replayable &&
+          !streaming.currentTurnSuperseded &&
+          currentPendingIds.size > 0 &&
+          new Set(ownMessages.map((message) => message.pendingId)).size === currentPendingIds.size &&
           (!accountLimit ||
             (currentTurnReplaySafety.durableBinding === "terminal" &&
-              currentTurnReplaySafety.replayable &&
               !streaming.interrupted &&
-              !streaming.currentTurnSuperseded &&
               !!streaming.currentTraceTurnId &&
-              ownMessages.length > 0 &&
               beginQuotaEpisode(
                 {
                   sessionKey: session.sessionKey,
@@ -5392,11 +5552,12 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
             ...withoutTriggerAuthority(streaming.currentTurnAuthority ?? {}),
             _channelBackend: streaming.currentChannelBackend,
             ...continuationSource(),
-            _agentId: agent.id,
+            _agentId: streaming.sessionAgentId ?? agent.id,
             _runtimeProviderId: runtimeSession.provider,
           });
           // Messages queued behind the failed turn keep their own sender's envelope.
-          stashedMessages.set(sessionName, [recoveredMessage, ...queuedSuccessors]);
+          recoveredMessage.recoveryNotice = true;
+          stashedMessages.set(sessionName, copyTerminalQueue(streaming, [recoveredMessage, ...queuedSuccessors]));
           restartStashedReason = recoveryPlan.reason;
 
           log.warn(recoveryPlan.logMessage, {
@@ -5629,8 +5790,8 @@ export async function runRuntimeEventLoop(options: RunRuntimeEventLoopOptions): 
       const terminalRecordedBeforeFinalization = Boolean(
         streaming.currentCrashRecoveryTerminal || streaming.currentTraceTurnTerminalRecorded,
       );
-      prepareUnterminatedTurnRecovery();
-      recordUnterminatedTurnExit();
+      const turnReplayed = prepareUnterminatedTurnRecovery() === true;
+      recordUnterminatedTurnExit(turnReplayed);
       await projectUnterminatedChannelTurn(terminalRecordedBeforeFinalization);
     } catch (error) {
       // A lost crash-recovery fence has already made the coordinator reject

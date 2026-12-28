@@ -430,6 +430,7 @@ async function defaultNotifySession(job: JobRecord, summary: string, delivery: J
       prompt: summary,
       deliveryBarrier: "after_response",
       deliveryBarrierSource: "default",
+      ...(job.childRunId ? { _automationChildRunId: job.childRunId } : {}),
       _jobOutcome: { jobId: job.id, status: job.status },
     },
     // Mesma chave em toda tentativa: a fila descarta a republicação do mesmo desfecho.

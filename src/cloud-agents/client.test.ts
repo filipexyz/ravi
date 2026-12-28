@@ -1,3 +1,4 @@
+import { installRefreshLockProbe } from "../test/cloud-auth-state.js";
 import { describe, expect, it } from "bun:test";
 
 import { ConsoleApiClient } from "../cloud-auth/client.js";
@@ -12,6 +13,8 @@ import {
   fakeCloudClient,
   fakeCloudRun,
 } from "./test-fixtures.js";
+
+const expectRefreshLock = installRefreshLockProbe();
 
 describe("cloud agents client", () => {
   it("reads the credential hint and sends a new key in the body only", async () => {
@@ -123,6 +126,7 @@ describe("cloud agents client", () => {
     const baseFetch = fake.fetch;
     const fetch = (async (url: string | URL | Request, init?: RequestInit) => {
       if (String(url).endsWith("/api/cli/auth/refresh")) {
+        expectRefreshLock();
         return new Response(JSON.stringify({ accessToken: "access-2", refreshToken: "refresh-2" }), {
           status: 200,
           headers: { "content-type": "application/json" },

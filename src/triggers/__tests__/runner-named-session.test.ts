@@ -203,7 +203,8 @@ describe("thread follow handoff delivery", () => {
         },
         {
           request: (endpoint, method) => {
-            if (endpoint.includes("/git/ref/")) return { object: { sha: pr.head.sha } };
+            if (endpoint.includes("/git/ref/"))
+              return { ref: `refs/heads/${pr.head.ref}`, object: { type: "commit", sha: pr.head.sha } };
             if (endpoint.includes("/pulls?")) return [];
             if (endpoint === "repos/o/r/pulls" && method === "POST") {
               if (timing === "during publication") closeAndPrune();

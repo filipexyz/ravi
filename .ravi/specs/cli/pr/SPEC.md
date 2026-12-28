@@ -36,6 +36,48 @@ a success claim.
 
 - `--repo owner/repo` and `--base branch` are required. New PRs also require
   `--title` and `--body-file`; an existing PR keeps its human title/body.
+- GitHub moves the branch ref before the pull request's own `head.sha`
+  (22/12, #1503: two publications stopped in phase `pr` on `head.sha` alone and
+  the next read was right). When `head.sha` is the ONLY field that differs from
+  the verified publication, the PR MUST be re-read a bounded number of times
+  (4, after 250/500/1000/2000 ms), in the `pr` phase and again in the final
+  verification. The waits add at most 7.5 s of sleeping in total (3.75 s per phase),
+  not counting the I/O, and inside the publication budget: the budget is a wall-clock deadline that the sleeping consumes. Before each re-read the branch ref MUST still be exactly the
+  published SHA, the PR MUST still be the same pull request (number and node
+  id), and any other difference MUST fail at once naming it. Before concluding,
+  the ref MUST be read again, and the publishing context is revalidated before
+  every re-read. The ref is read with the validated reader (a removed branch,
+  another ref name or a non-commit object is not the published ref): a ref that
+  moved or was removed is `REMOTE_REF_CHANGED` on any re-read AND once more after
+  the last re-read, so a branch that changed during the last read is never
+  reported as a lag. Every read of the PR, in both phases, MUST be the pull
+  request the follow was registered for (number and node id). A PR that this
+  publication saw ready at any read (the plan, the first read, a re-read, in
+  either phase) and that reads as a draft later was put back by a person: it is refused with
+  `PR_PUBLICATION_INCOMPLETE` (not retryable, and its next step is to ask
+  that person, since a rerun finds a draft and promotes it) and never promoted
+  again, in the `pr` phase and in the final verification alike, including a
+  draft on the first final read, which is refused without waiting. A draft that
+  was already a draft in the `pr` phase is still promoted exactly once; if the
+  final verification still reads it as a draft, that is a retryable
+  `PR_PUBLICATION_INCOMPLETE` ("still draft"), because the promotion was this
+  publication's own.
+  Once the PR is known to be this publication's, its number is recorded in the
+  partial result even if its head never converges. Exhaustion is a
+  retryable `PR_PUBLICATION_INCOMPLETE` whose phase says where the wait ran:
+  - phase `pr`: the PR was found or created and the follow has NOT been touched;
+    nothing was registered, and a rerun creates the watch and trigger once.
+  - phase `verify`: the follow is already reconciled and the PR was marked ready
+    if it was a draft; a rerun finds both done and changes nothing again.
+  The wait uploads nothing and writes nothing to the PR, so a person's
+  concurrent edit of its title or description is never overwritten.
+- An existing PR keeps its description, and `pr publish` writes its head SHA
+  only into a PR it creates. `pr.bodyHead` reports whether the final PR
+  description names the published head: `current`; `stale` (a reused PR still
+  names an earlier head, which is a divergence to correct by hand, never
+  rewritten here); or `unmarked` (no publication line, no claim). Both
+  human-facing renderings of a result (the terminal line and the agent-turn
+  text) MUST say so when it is `stale`, since only the JSON carries the field.
 - `--expect-sha` optionally pins full HEAD. Default is capture HEAD during
   preflight and verify it again before moving the ref and before success.
 - Without `--execute`, including explicit `--dry-run`, return exit 3 and a

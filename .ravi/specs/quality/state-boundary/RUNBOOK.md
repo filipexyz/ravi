@@ -25,10 +25,12 @@ ravi daemon restart -m "prepare state"
 Select a disposable directory explicitly on the command:
 
 ```bash
-RAVI_STATE_DIR="$(mktemp -d)" bun test src/router/state-boundary.test.ts
+RAVI_STATE_DIR="$(mktemp -d)" python3 scripts/supervise-tests.py bun test src/router/state-boundary.test.ts
 ```
 
 Code run from a checkout, a worktree or a build never reaches real state. Selecting `~/.ravi` explicitly, setting process-name variables or adding `daemon run` to argv does not turn a worktree into the runtime or into the operator's CLI. Do not change HOME or copy real databases into a test path to evade the boundary. An agent's turn carries a runtime context and goes through the installed daemon gateway.
+
+For a supervised run, use a private temporary directory on platforms without Linux child adoption. If the launcher reports uncertain ownership or live descendants, keep the directory until its owner verifies that all users exited. A missing process group does not suffice. Never search for older trees to delete.
 
 A refusal after cleanup means the caller lost its isolated state. Fix its state selection/cleanup; do not disable the guard. `getDb()` is not a readonly operation because it initializes schema.
 

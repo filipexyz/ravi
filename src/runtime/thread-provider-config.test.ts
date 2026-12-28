@@ -1,3 +1,4 @@
+import * as launcher from "./session-launcher.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { finalizeSlackThreadCreation } from "../channels/slack/thread-lifecycle.js";
 import {
@@ -1424,6 +1425,8 @@ async function withGeneratedClaudeTurn(
     let pushMessage: RuntimeHostStreamingSession["pushMessage"] = null;
     return {
       sessionKey: child.sessionKey,
+      sessionCreatedAt: child.createdAt,
+      sessionAgentId: child.agentId,
       agentId: AGENT_ID,
       queryHandle: { provider, events: (async function* () {})(), interrupt: mock(async () => {}) },
       runtimeProviderConfigRevision: revision,
@@ -1626,30 +1629,33 @@ async function withGeneratedClaudeTurn(
         return { inputCost: 0.01, outputCost: 0.02, cacheCost: 0, totalCost: 0.03, pricingStatus: "priced" };
       })
     : undefined;
-  const start = spyOn(dispatcher, "startStreamingSession").mockImplementation(async (name, prompt) => {
-    const resolved = resolveRuntimeSession({ sessionName: name, prompt, defaultRuntimeProviderId: "codex" });
-    if (!resolved) throw new Error("Replacement session was not resolved");
-    startedProviders.push(resolved.runtimeProviderId);
-    if (!prompt._resumeStashedMessages) saveMessage(name, "user", prompt.prompt);
-    const replacement = newStreaming(
-      resolved.runtimeProviderId,
-      resolved.session.modelOverride ?? (resolved.runtimeProviderId === "claude" ? "opus" : "gpt-6-astra"),
-      prompt._resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)],
-      resolved.session.runtimeProviderConfigRevision ?? 0,
-    );
-    dispatcher.streamingSessions.set(name, replacement);
-    const prompts = makePrompts(replacement);
-    replacements.push({ streaming: replacement, prompts });
-    const consume = prompts.next().then((next) => {
-      if (next.done) return;
-      replacementInputs.push(String(next.value.message.content));
-      replacementConsumed.resolve();
-    });
-    replacementConsumers.push(consume);
-    // An active task can legitimately keep the new provider waiting. Starting
-    // that handle must not wait for input and deadlock the old host's cleanup.
-    if (!options.activeTaskBarrier) await consume;
-  });
+  // Exercise actual slot acquisition and the identity-bound queue handoff before replacing the provider.
+  const start = spyOn(launcher, "startRuntimeSession").mockImplementation(
+    async ({ sessionName: name, prompt, restartMessages }) => {
+      const resolved = resolveRuntimeSession({ sessionName: name, prompt, defaultRuntimeProviderId: "codex" });
+      if (!resolved) throw new Error("Replacement session was not resolved");
+      startedProviders.push(resolved.runtimeProviderId);
+      if (!prompt._resumeStashedMessages) saveMessage(name, "user", prompt.prompt);
+      const replacement = newStreaming(
+        resolved.runtimeProviderId,
+        resolved.session.modelOverride ?? (resolved.runtimeProviderId === "claude" ? "opus" : "gpt-6-astra"),
+        restartMessages ?? (prompt._resumeStashedMessages ? [] : [createQueuedRuntimeUserMessage(prompt)]),
+        resolved.session.runtimeProviderConfigRevision ?? 0,
+      );
+      dispatcher.streamingSessions.set(name, replacement);
+      const prompts = makePrompts(replacement);
+      replacements.push({ streaming: replacement, prompts });
+      const consume = prompts.next().then((next) => {
+        if (next.done) return;
+        replacementInputs.push(String(next.value.message.content));
+        replacementConsumed.resolve();
+      });
+      replacementConsumers.push(consume);
+      // An active task can legitimately keep the new provider waiting. Starting
+      // that handle must not wait for input and deadlock the old host's cleanup.
+      if (!options.activeTaskBarrier) await consume;
+    },
+  );
   const loop = runRuntimeEventLoop({
     runId: original.traceRunId!,
     sessionName,
@@ -1803,6 +1809,14 @@ async function withGeneratedClaudeTurn(
         const owner = dispatcher.streamingSessions.get(sessionName)!;
         const pending = owner.pendingMessages.find((message) => String(message.message.content).includes(NEXT_PROMPT))!;
         expect(pending).toBeDefined();
+        if (restarts.includes("provider_change")) {
+          expect(pending.queueOwner).toEqual({
+            sessionKey: child.sessionKey,
+            createdAt: child.createdAt,
+            agentId: child.agentId,
+            executorId: AGENT_ID,
+          });
+        }
         const attempt = getRuntimeTurnAttempt(owner.currentCrashRecoveryAttemptId!)!;
         expect(attempt).toMatchObject({
           status: "running",

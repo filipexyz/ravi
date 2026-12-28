@@ -87,8 +87,8 @@ export const SESSION_PROMPT_PUBLISH_RETRY_DELAY_MS = 250;
 export const SESSION_PROMPT_PUBLISH_MIN_ATTEMPT_MS = 1_000;
 
 /**
- * Where the publish stopped. `connect`, `infrastructure` and `budget` (no time left in the caller's budget) stop
- * before anything is sent, so the prompt is not queued; only `publish` may have reached the stream.
+ * Where the last attempt stopped. A budget can expire after an earlier send across a stream refresh.
+ * Consult mayHaveRun for the outcome of the whole publication.
  */
 export type SessionPromptPublishPhase = "connect" | "infrastructure" | "budget" | "publish";
 
@@ -108,14 +108,17 @@ export class SessionPromptPublishTimeoutError extends Error {
   readonly idempotent: boolean;
   constructor(input: {
     phase: SessionPromptPublishPhase;
+    /** An earlier cycle submitted to the stream before this setup or budget failure. */
+    priorSend?: true;
     attempts: number;
     messageId: string | undefined;
     repeatable?: boolean;
     waitedMs: number;
     cause: unknown;
   }) {
-    const where =
-      input.phase === "publish"
+    const where = input.priorSend
+      ? "the prompt may already be queued. The retry deadline expired after an earlier send"
+      : input.phase === "publish"
         ? `the session prompt stream did not confirm the prompt after ${input.attempts} attempt(s) in ${Math.round(input.waitedMs / 1000)} s`
         : input.phase === "connect"
           ? "the connection to NATS did not answer in time, so nothing was sent"
@@ -128,7 +131,7 @@ export class SessionPromptPublishTimeoutError extends Error {
     this.attempts = input.attempts;
     this.messageId = input.messageId;
     this.waitedMs = input.waitedMs;
-    this.mayHaveRun = input.phase === "publish";
+    this.mayHaveRun = input.phase === "publish" || input.priorSend === true;
     this.idempotent = Boolean(input.messageId) && input.repeatable === true;
   }
 }
@@ -146,6 +149,17 @@ export function isSessionPromptPublishAckTimeout(error: unknown): boolean {
   return code === "TIMEOUT" || name === "TIMEOUT" || message === "TIMEOUT";
 }
 
+/** Keep non-timeout transport errors distinct from a deadline expiry. */
+class SessionPromptTransportError extends Error {
+  constructor(
+    cause: unknown,
+    readonly mayHaveRun: boolean,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "SessionPromptTransportError";
+  }
+}
+
 /** @internal Runs a step before the publish; its timeout becomes a typed failure that says nothing was sent. */
 export async function runSessionPromptPrePublishStep<T>(
   phase: "connect" | "infrastructure",
@@ -157,7 +171,7 @@ export async function runSessionPromptPrePublishStep<T>(
   try {
     return await step();
   } catch (error) {
-    if (!isSessionPromptPublishAckTimeout(error)) throw error;
+    if (!isSessionPromptPublishAckTimeout(error)) throw new SessionPromptTransportError(error, false);
     throw new SessionPromptPublishTimeoutError({
       phase,
       attempts: 0,
@@ -182,7 +196,61 @@ export async function publishSessionPromptWithRetry(
     delay?: (ms: number) => Promise<void>;
     onRetry?: (attempt: number, error: unknown) => void;
     now?: () => number;
+    revalidate?: (error: unknown) => Promise<void>;
   } = {},
+): Promise<void> {
+  // One logical publication can cross a stream refresh. Once the first send
+  // starts, neither setup errors nor a later exhausted budget prove refusal.
+  let sends = 0;
+  const now = hooks.now ?? Date.now;
+  const startedAt = now();
+  let timedOut = false;
+  const send: typeof publish = async (opts) => {
+    sends++;
+    try {
+      return await publish(opts);
+    } catch (error) {
+      if (isSessionPromptPublishAckTimeout(error)) timedOut = true;
+      throw error;
+    }
+  };
+  try {
+    try {
+      await publishSessionPromptAttempts(send, options, hooks);
+    } catch (error) {
+      if (!sends || !hooks.revalidate || !isPromptPublishInfrastructureError(error)) throw error;
+      await hooks.revalidate(error);
+      const afterRefresh = timedOut
+        ? {
+            ...options,
+            onAck: (ack: { duplicate: boolean; confirmedAfterTimeout?: boolean }) =>
+              options.onAck?.(ack.duplicate ? { duplicate: false, confirmedAfterTimeout: true } : ack),
+          }
+        : options;
+      await publishSessionPromptAttempts(send, afterRefresh, hooks);
+    }
+  } catch (error) {
+    if (!sends) throw error;
+    if (isSessionPromptPublishTimeoutError(error)) {
+      if (error.mayHaveRun) throw error;
+      throw new SessionPromptPublishTimeoutError({
+        phase: error.phase,
+        priorSend: true,
+        attempts: sends,
+        messageId: options.messageId,
+        repeatable: options.repeatable,
+        waitedMs: now() - startedAt,
+        cause: error,
+      });
+    }
+    throw new SessionPromptTransportError(error, true);
+  }
+}
+
+async function publishSessionPromptAttempts(
+  publish: Parameters<typeof publishSessionPromptWithRetry>[0],
+  options: PublishSessionPromptOptions,
+  hooks: NonNullable<Parameters<typeof publishSessionPromptWithRetry>[2]>,
 ): Promise<void> {
   const now = hooks.now ?? Date.now;
   const startedAt = now();
@@ -433,6 +501,14 @@ export async function publishSessionPrompt(
   const js = nc.jetstream();
   const publishPrompt = (subject: string, encodedPayload: Uint8Array) =>
     publishSessionPromptWithRetry((publishOptions) => js.publish(subject, encodedPayload, publishOptions), options, {
+      revalidate: async (error) => {
+        sessionPromptInfrastructureReady = false;
+        log.warn("SESSION_PROMPTS publish failed after cached infrastructure; revalidating once", {
+          sessionName,
+          error,
+        });
+        await ensureSessionPromptInfrastructure(undefined, { force: true });
+      },
       onRetry: (attempt, error) =>
         log.warn("SESSION_PROMPTS publish ack timed out; retrying with idempotent msgID", {
           sessionName,
@@ -462,22 +538,7 @@ export async function publishSessionPrompt(
   await publishSessionPromptPublication({
     sessionName,
     payload: enrichedPayload,
-    publishDurably: async () => {
-      try {
-        await publishPrompt(subject, encodedPayload);
-      } catch (error) {
-        if (!isPromptPublishInfrastructureError(error)) {
-          throw error;
-        }
-        sessionPromptInfrastructureReady = false;
-        log.warn("SESSION_PROMPTS publish failed after cached infrastructure; revalidating once", {
-          sessionName,
-          error,
-        });
-        await ensureSessionPromptInfrastructure(undefined, { force: true });
-        await publishPrompt(subject, encodedPayload);
-      }
-    },
+    publishDurably: () => publishPrompt(subject, encodedPayload),
     emitRuntimeEvent: (topic, eventPayload) => nats.emit(topic, eventPayload),
     recordPublishedTrace: recordPromptPublishedTrace,
     onRuntimeEventError: (error) => {

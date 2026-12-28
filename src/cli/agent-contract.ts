@@ -949,10 +949,14 @@ export function wasContractErrorRendered(error: ContractError): boolean {
  * message, so without it an agent never sees the code nor that a retry is the
  * answer, and fills the gap with an invented restriction.
  */
-export function transientFailureNotice(code: string, mayHaveRun = false): string {
-  const next = mayHaveRun
-    ? "The command may have run: retry only a read-only command; for one that changes state, check the state before repeating it."
-    : "Nothing was run: retry the command.";
+export function transientFailureNotice(code: string, mayHaveRun?: boolean): string {
+  // Three states, as in the agent text and the JSON: it ran, it did not run, or nobody knows (the field is absent).
+  const next =
+    mayHaveRun === true
+      ? "The command may have run: retry only a read-only command; for one that changes state, check the state before repeating it."
+      : mayHaveRun === false
+        ? "Nothing was run: retry the command."
+        : "It is not known whether the command ran: a read-only command can be repeated; for one that changes state, check the state before repeating it.";
   return `${code}: transient Ravi failure. ${next} If it keeps failing, report this code as is. It is not a permission, read-only mode or unavailable service.`;
 }
 
@@ -970,8 +974,27 @@ export function renderContractError(error: ContractError, asJson: boolean | unde
     return;
   }
   console.error(envelope.error.message);
-  if (envelope.error.transient === true) {
-    console.error(transientFailureNotice(envelope.error.code, envelope.error.mayHaveRun === true));
+  const interruptionAction = envelope.error.suggestedAction;
+  // This process stopped waiting for the Console (a timeout or a cancel): its own next step says what may have run and
+  // what to do (read the state, or a new login for a login renewal). The generic line would say "retry".
+  const isInterruption =
+    (envelope.error.code === "CONSOLE_REQUEST_TIMEOUT" || envelope.error.code === "CONSOLE_REQUEST_CANCELLED") &&
+    typeof interruptionAction === "string" &&
+    interruptionAction.length > 0;
+  if (isInterruption) {
+    // Not `transient` means a wait for a new login (it lasts until one): not "a temporary failure", no "retry".
+    const kind =
+      envelope.error.transient === true
+        ? "transient Ravi failure, not a permission or a read-only mode"
+        : "waiting for a new login, not a permission or a read-only mode";
+    console.error(`${envelope.error.code}: ${kind}. Next step: ${interruptionAction}`);
+  } else if (envelope.error.transient === true) {
+    console.error(
+      transientFailureNotice(
+        envelope.error.code,
+        typeof envelope.error.mayHaveRun === "boolean" ? envelope.error.mayHaveRun : undefined,
+      ),
+    );
   }
   if (typeof envelope.error.cause === "string" && envelope.error.cause !== envelope.error.message) {
     console.error(`Cause: ${envelope.error.cause}`);
