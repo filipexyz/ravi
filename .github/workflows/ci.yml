@@ -459,7 +459,7 @@ jobs:
       # `mock.module` lasts for the whole process, so the Sentry capture proof runs in its own process.
       - name: Console route Sentry capture (module mocks, own process)
         if: ${{ !cancelled() && steps.install.conclusion == 'success' }}
-        run: bun --no-env-file test "./apps/console/src/app/api/console/[[...segments]]/route.sentry.proof.ts"
+        run: bun test --no-env-file "./apps/console/src/app/api/console/[[...segments]]/route.sentry.proof.ts"
 
       # Three Console tests read files through process.cwd(): this script runs them from apps/console and fails
       # unless all three ran with no failure (src/ci/test-discovery.ts lists them under the script).
