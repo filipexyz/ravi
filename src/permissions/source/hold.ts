@@ -2,7 +2,7 @@
 // agent's break-glass, a relay whose caller did not carry the agent's whole authority, a turn narrowed to a contact's chat
 // grants, and why automation may not be written in each case. Moved from `actor-limit.ts`, `automation-hold.ts` and
 // `user-overlay-automation.ts` without a change of logic (the golden `hold.golden.json` is byte for byte the one taken
-// before). Pure, no imports: the daemon's guards, the remote CLI and the gateway all read it, none of them needs the store.
+// before), except the held mark (`deny_use:turn:below-agent`) added in #1565, pinned by held-turn-read-confinement.test.ts. Pure, no imports: the daemon's guards, the remote CLI and the gateway all read it, none of them needs the store.
 
 /**
  * Whether a turn is a person held below the agent's break-glass. Read from
@@ -77,9 +77,11 @@ export function isTurnHeldBelowAgent(context: ActorLimitContextLike | null | und
 export const CHAT_GRANTS_AUTHORIZATION_MODE = "user-overlay";
 
 /**
- * Whether a turn reads and writes only in the session workspace (and the session's own temp directory) and has no
- * shell: a person held below the agent, a held relay, or a person narrowed to their chat grants. A grant to read or
- * write a file never covers the operator's files; break-glass, checked by each denial itself, does.
+ * Whether a turn's file tools read and write only in the session workspace (and the session's own temp directory): a
+ * person held below the agent, a held relay, or a person narrowed to their chat grants. Such a turn has the shell only
+ * when it holds the shell permission (`use:tool:Bash`), and then its commands are checked by executable, not by path:
+ * an executable that reads files reads outside the workspace too (the operator's choice when granting the shell). A
+ * grant to read or write a file never covers the operator's files; break-glass, checked by each denial itself, does.
  */
 export function confinedToSessionWorkspace(context: ActorLimitContextLike | null | undefined): boolean {
   if (!context) return false;

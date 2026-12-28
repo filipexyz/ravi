@@ -83,6 +83,20 @@ describe("what a relayed turn borrows from its caller", () => {
     expect(result.breakGlassDenies).toHaveLength(1);
   });
 
+  it("a caller who kept the shell without break-glass hands the held mark on, so its relay stays held", () => {
+    // The mark is the only deny such a caller carries (#1565). Read as a positive capability instead, the relay of a
+    // verified human handoff would come out unrestricted and lose the mark: the child turn would no longer be held.
+    const ctx = caller([cap("use", "tool", "Bash"), cap("deny_use", "turn", "below-agent")], {
+      actorPrincipal: "contact:c1",
+    });
+    const result = deriveRelayCaller(input({ callerContextId: ctx.contextId, humanRequest: () => true }));
+    expect(result.breakGlassDenies).toEqual([
+      expect.objectContaining({ permission: "deny_use", objectType: "turn", objectId: "below-agent" }),
+    ]);
+    expect(result.narrowing).toEqual([expect.objectContaining({ permission: "use", objectId: "Bash" })]);
+    expect(result.unrestricted).toBeUndefined();
+  });
+
   it("lends nothing once the caller's profile was revoked, or a human handoff lost its proof", () => {
     const revoked = caller([cap("read", "task", "t1")], { permissionProfileRevokedAt: 1 });
     expect(deriveRelayCaller(input({ callerContextId: revoked.contextId }))).toMatchObject({ narrowing: [] });

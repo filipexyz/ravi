@@ -96,7 +96,14 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   capabilities hold the shell permission (`use:tool:Bash`) or break-glass (rule
   of the operator, 28/12: "todo mundo precisa ter shell se tiver permissão de
   shell"); each command then still needs its executable
-  (`execute:executable:<name>`). Because of the shell's deny, a person's turn in
+  (`execute:executable:<name>`). Where the executables come from: in an
+  ungoverned chat the turn keeps the agent's explicit executables (only the
+  `execute:executable:*` wildcard is withheld), so a person with only the shell
+  permission runs every executable named on the agent; in a chat governed by
+  contact grants, only the executables of those grants. Commands are checked by
+  executable, not by path: an executable that reads files (`cat`, `git`) reads
+  outside the session workspace too; the file tools stay confined. That reach
+  is what the operator grants with the shell. Because of the shell's deny, a person's turn in
   an agent without break-glass is held below the agent too; a person who keeps
   the shell without break-glass carries the held mark instead
   (`HELD_TURN_MARK`, `deny_use:turn:below-agent`, a deny of an object no check
@@ -108,7 +115,9 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   PreToolUse hook honors it before the live executor ceiling, so the person gets
   neither system admin nor arbitrary commands. The contact's own capabilities
   count in full; turns with no contact actor (cron, trigger, agent-to-agent)
-  are unchanged. The withheld list is recorded as `actorBreakGlassWithheld`.
+  are unchanged. The withheld list is recorded as `actorBreakGlassWithheld`;
+  for a person who kept the shell it lists the held mark
+  (`use:turn:below-agent`), which is a marker, not withheld power.
 - A denial born from that rule resolves to a chat-scoped grant for the contact
   (`permissions resolve`), not to the executor agent.
 - The limit follows derived turns. A turn relayed from that person's turn
@@ -201,7 +210,8 @@ Ungoverned chats keep `agent_identity ∩ turn_caps`, with one exception:
   config and shell startup files are always refused for the limited person,
   and moving an agent's `cwd` or creating an agent is refused in a limited
   turn (`dbUpdateAgent`, `dbCreateAgent`).
-- A person held below the agent, or narrowed to chat grants, runs the shell
+- A person held below the agent, a held relay of one, or a person narrowed to
+  chat grants, runs the shell
   only when the turn holds the shell permission (`use:tool:Bash`) or
   break-glass (`confinedShellDenial`, `confinedToSessionWorkspace`); each
   command then still needs its executable. Without it, every shell command of
