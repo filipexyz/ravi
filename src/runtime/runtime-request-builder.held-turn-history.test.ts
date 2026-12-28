@@ -18,7 +18,6 @@ import type { RuntimeHostStreamingSession } from "./host-session.js";
 import type { RuntimeLaunchPrompt } from "./message-types.js";
 import {
   buildHeldTurnHistoryRecovery,
-  heldTurnCurrentInputIds,
   heldTurnCurrentInputs,
   buildRuntimeStartRequest,
   resolveRuntimePromptSource,
@@ -155,6 +154,8 @@ async function launchTurn(input: {
   later?: { prompt: RuntimeLaunchPrompt; before?: () => void };
   /** Inputs restored for this session (a restart stash): they are delivered before the launch input. */
   stashed?: RuntimeLaunchPrompt[];
+  /** The stored session cannot be resumed, so the launch builds the usual cold-start recovery. */
+  cold?: boolean;
 }): Promise<{ text: string; laterText?: string; resume: string | undefined }> {
   const session = resolveSession(input.sessionKey);
   if (!session) throw new Error("expected the session to exist");
@@ -201,10 +202,10 @@ async function launchTurn(input: {
       sources: { model: "agent_default", effort: null, thinking: null },
       hasTaskRuntimeContext: false,
     },
-    storedProviderSessionId: STORED_THREAD,
-    storedRuntimeSessionParams: RESUMABLE_SESSION_PARAMS,
+    storedProviderSessionId: input.cold ? undefined : STORED_THREAD,
+    storedRuntimeSessionParams: input.cold ? undefined : RESUMABLE_SESSION_PARAMS,
     // The stored session is resumable: before the fix this alone left the held turn with no history.
-    canResumeStoredSession: true,
+    canResumeStoredSession: !input.cold,
     resolvedSource,
     streamingSession: streaming,
     stashedMessages: new Map(
@@ -357,6 +358,86 @@ describe("a held contact turn on a provider that does not resume held turns", ()
     expect(text).not.toContain("segredo do chat A");
   });
 
+  it("never gives a contact's turn the cold-start recovery of the agent's own launch", async () => {
+    const chatA = groupChat("120363400000000218@g.us");
+    const chatB = groupChat("120363400000000219@g.us");
+    const stranger = createContact({ phone: "5511900000218", name: "Stranger" });
+    const sessionKey = `agent:${AGENT_ID}:chat:${chatB.id}:held-history-cold-own`;
+    const sessionName = `held-history-cold-own-${chatB.id}`;
+    getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
+    say(sessionName, "user", "sentinela do chat A", chatA.platformChatId);
+    say(sessionName, "assistant", "narracao interna do agente", chatB.platformChatId, "commentary");
+    say(sessionName, "user", "conversa do chat B", chatB.platformChatId);
+
+    const { text } = await launchTurn({
+      sessionKey,
+      sessionName,
+      first: agentPrompt("rodar o relatório"),
+      stashed: [contactPrompt(stranger.id, chatB, "pergunta do chat B")],
+      resumesHeldTurns: false,
+      cold: true,
+    });
+
+    expect(text).toContain("pergunta do chat B");
+    expect(text).toContain("conversa do chat B");
+    expect(text).toContain("This is the recent history of this conversation in this chat");
+    expect(text).not.toContain("sentinela do chat A");
+    expect(text).not.toContain("narracao interna do agente");
+    expect(text).not.toContain("could not be safely resumed");
+  });
+
+  it("gives the agent's own turn the usual recovery after a held launch on a cold session", async () => {
+    const chat = groupChat("120363400000000220@g.us");
+    const stranger = createContact({ phone: "5511900000220", name: "Stranger" });
+    const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-cold-held`;
+    const sessionName = `held-history-cold-held-${chat.id}`;
+    getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
+    say(sessionName, "user", "conversa anterior do chat", chat.platformChatId);
+
+    const { text } = await launchTurn({
+      sessionKey,
+      sessionName,
+      first: contactPrompt(stranger.id, chat, "pergunta do contato"),
+      stashed: [agentPrompt("tarefa propria do agente")],
+      resumesHeldTurns: false,
+      cold: true,
+    });
+
+    expect(text).toContain("tarefa propria do agente");
+    expect(text).toContain("conversa anterior do chat");
+    expect(text).toContain("could not be safely resumed");
+    expect(text).not.toContain("This is the recent history of this conversation in this chat");
+  });
+
+  it("leaves every restored input out of the history, even with a reply saved after it", async () => {
+    const chat = groupChat("120363400000000221@g.us");
+    const stranger = createContact({ phone: "5511900000221", name: "Stranger" });
+    const sessionKey = `agent:${AGENT_ID}:chat:${chat.id}:held-history-restored`;
+    const sessionName = `held-history-restored-${chat.id}`;
+    getOrCreateSession(sessionKey, AGENT_ID, stateDir!, { name: sessionName });
+    const u1 = contactPrompt(stranger.id, chat, "marcador-um");
+    const u2 = contactPrompt(stranger.id, chat, "marcador-dois-x");
+    say(sessionName, "user", "conversa anterior", chat.platformChatId);
+    say(sessionName, "user", "marcador-um", chat.platformChatId, undefined, String(u1.context?.messageId));
+    say(sessionName, "user", "marcador-dois-x", chat.platformChatId, undefined, String(u2.context?.messageId));
+    // The previous turn's reply is saved after the inputs queued behind it.
+    say(sessionName, "assistant", "resposta do turno anterior", chat.platformChatId);
+
+    const { text } = await launchTurn({
+      sessionKey,
+      sessionName,
+      first: contactPrompt(stranger.id, chat, "pergunta de abertura"),
+      stashed: [u1, u2],
+      resumesHeldTurns: false,
+    });
+
+    expect(text).toContain("resposta do turno anterior");
+    expect(text.split("marcador-um").length).toBe(2);
+    for (const marker of ["marcador-dois-x", "pergunta de abertura"]) {
+      expect(text.split(marker).length).toBeLessThanOrEqual(2);
+    }
+  });
+
   it("sends no history when the provider resumes held turns (control)", async () => {
     const chat = groupChat("120363400000000204@g.us");
     const stranger = createContact({ phone: "5511900000204", name: "Stranger" });
@@ -487,7 +568,7 @@ describe("a later held turn in the same live session", () => {
       ...base,
       resumesHeldTurns: false,
       sessionName,
-      currentInputs: ["novembro de 2026"],
+      currentInputs: [{ texts: ["novembro de 2026"] }],
       chatId: DIRECT_CHAT,
     });
 
@@ -502,7 +583,12 @@ describe("a later held turn in the same live session", () => {
     const sessionName = "held-later-turn-control";
     getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-control`, AGENT_ID, stateDir!, { name: sessionName });
     say(sessionName, "user", "pergunta antiga", DIRECT_CHAT);
-    const common = { sessionName, historyResetAfterId: undefined, currentInputs: ["nova"], chatId: DIRECT_CHAT };
+    const common = {
+      sessionName,
+      historyResetAfterId: undefined,
+      currentInputs: [{ texts: ["nova"] }],
+      chatId: DIRECT_CHAT,
+    };
 
     expect(
       buildHeldTurnHistoryRecovery({
@@ -567,13 +653,56 @@ describe("a later held turn in the same live session", () => {
       resumesHeldTurns: false,
       sessionName,
       currentInputs: heldTurnCurrentInputs([delivery]),
-      currentInputIds: heldTurnCurrentInputIds([delivery]),
       chatId: chat.platformChatId,
     });
 
     expect(prompt).toContain("Resposta do turno anterior.");
     expect(prompt).toContain("Anotado.");
     expect(prompt?.split("novembro de 2026").length).toBe(2);
+  });
+
+  it("keeps an older row with the same text and its own id when the turn's input leaves by id", () => {
+    const chat = groupChat("120363400000000222@g.us");
+    const stranger = createContact({ phone: "5511900000222", name: "Stranger" });
+    const sessionName = "held-later-turn-same-text";
+    getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-same-text`, AGENT_ID, stateDir!, { name: sessionName });
+    const delivery = createQueuedRuntimeUserMessage(contactPrompt(stranger.id, chat, "sim"));
+    say(sessionName, "assistant", "Confirma o envio?", chat.platformChatId);
+    say(sessionName, "user", "sim", chat.platformChatId, undefined, "msg_older_sim");
+    say(sessionName, "user", "sim", chat.platformChatId, undefined, String(delivery.launchPrompt?.context?.messageId));
+
+    const prompt = buildHeldTurnHistoryRecovery({
+      ...base,
+      resumesHeldTurns: false,
+      sessionName,
+      currentInputs: heldTurnCurrentInputs([delivery]),
+      chatId: chat.platformChatId,
+    });
+
+    expect(prompt).toContain("Confirma o envio?");
+    expect(prompt?.split("sim").length).toBe(2);
+  });
+
+  it("never drops by text a trailing row saved with another input's id", () => {
+    const chat = groupChat("120363400000000223@g.us");
+    const stranger = createContact({ phone: "5511900000223", name: "Stranger" });
+    const sessionName = "held-later-turn-other-id";
+    getOrCreateSession(`agent:${AGENT_ID}:held-later-turn-other-id`, AGENT_ID, stateDir!, { name: sessionName });
+    // The current input's own row is not in the history; the last row has the same text and an older input's id.
+    const delivery = createQueuedRuntimeUserMessage(contactPrompt(stranger.id, chat, "sim"));
+    say(sessionName, "assistant", "Confirma o envio?", chat.platformChatId);
+    say(sessionName, "user", "sim", chat.platformChatId, undefined, "msg_older_sim");
+
+    const prompt = buildHeldTurnHistoryRecovery({
+      ...base,
+      resumesHeldTurns: false,
+      sessionName,
+      currentInputs: heldTurnCurrentInputs([delivery]),
+      chatId: chat.platformChatId,
+    });
+
+    expect(prompt).toContain("Confirma o envio?");
+    expect(prompt?.split("sim").length).toBe(2);
   });
 
   it("drops every input folded into the turn, each saved as its own row", () => {
@@ -609,7 +738,6 @@ describe("a later held turn in the same live session", () => {
       resumesHeldTurns: false,
       sessionName,
       currentInputs: heldTurnCurrentInputs([carrier]),
-      currentInputIds: heldTurnCurrentInputIds([carrier]),
       chatId: chat.platformChatId,
     });
 
@@ -630,7 +758,7 @@ describe("a later held turn in the same live session", () => {
       ...base,
       resumesHeldTurns: false,
       sessionName,
-      currentInputs: ["continua"],
+      currentInputs: [{ texts: ["continua"] }],
       chatId: DIRECT_CHAT,
     });
 

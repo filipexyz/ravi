@@ -911,17 +911,19 @@ async function buildRuntimeStartRequestInternal(
         isSkillAuthorizedForAgent(agent.id, skillId, { capabilities: runtimeContext.capabilities }),
       ),
   });
-  // The held turn sees only what was said in its own chat, and of the agent's rows only the final replies.
-  const recoveryHistory = heldTurnStartsFresh ? heldTurnVisibleHistory(history, resolvedSource?.chatId) : history;
+  // The launch recovery is the usual cold-start recovery and only reaches a turn that is not held. A held turn on a
+  // provider that does not resume it builds its own history when it is delivered (applySignalsToTurnPrompt), from the
+  // chat and the inputs of that turn, whichever input the queue delivers first.
   const recovery =
-    (!resumeProviderSessionId || heldTurnStartsFresh) && recoveryHistory.length > 0
+    !resumeProviderSessionId && history.length > 0
       ? buildRuntimeContextRecoveryPrompt({
           sessionName,
-          history: recoveryHistory,
-          recoveryKind: heldTurnStartsFresh ? "held_turn" : "cold_start",
+          history,
+          recoveryKind: "cold_start",
           latestUserRequest: "Use the current request after the recovered context below.",
         })
       : undefined;
+  let launchRecoveryUsedByTurn = false;
   let recoveryPending = Boolean(recovery);
   let recoveryPendingIds: Set<string> | undefined;
   recordRuntimeTraceEvent({
@@ -1664,7 +1666,8 @@ async function buildRuntimeStartRequestInternal(
       }
       const { prompt, inbox } = inboxWiring.beginTurn(combinedPrompt, deliverableMessages);
       const transformed = applySignalsToTurnPrompt(prompt, deliverableMessages);
-      if (!recoveryPending) return composeInboxWithTurnPrompt(inbox, transformed);
+      // A held turn builds its own history and leaves the launch recovery for the first turn that is not held.
+      if (!recoveryPending || !launchRecoveryUsedByTurn) return composeInboxWithTurnPrompt(inbox, transformed);
       // Until handoff, cancellation must leave cold history for the first actual turn.
       const result = typeof transformed === "string" ? { prompt: transformed } : transformed;
       return composeInboxWithTurnPrompt(inbox, {
@@ -1686,7 +1689,6 @@ async function buildRuntimeStartRequestInternal(
       sessionName,
       historyResetAfterId: session.historyResetAfterId,
       currentInputs: heldTurnCurrentInputs(deliverableMessages),
-      currentInputIds: heldTurnCurrentInputIds(deliverableMessages),
       chatId: streamingSession.currentSource?.chatId,
     });
   }
@@ -1705,11 +1707,13 @@ async function buildRuntimeStartRequestInternal(
       );
     // Capacity rejection did not consume the recovered context. Keep it on
     // retries of that logical input, without adding it to a successor.
-    // The launch recovery of a held turn carries the launch input's chat: a turn of another chat (a restored input
-    // delivered first) builds its own, never receiving that chat's history.
-    const launchRecoveryFitsTurn =
-      !heldTurnStartsFresh || streamingSession.currentSource?.chatId === resolvedSource?.chatId;
-    if (recovery && launchRecoveryFitsTurn && (recoveryPending || retriesRecoveredCapacityRequest)) {
+    // The held mark of the turn being delivered decides, not the launch input's: a contact's turn never receives the
+    // launch recovery, which reads every chat of the session and the agent's commentary.
+    const turnHeldStartsFresh =
+      runtimeEnv[RAVI_TURN_HELD_BELOW_AGENT_ENV] === "1" && runtimeCapabilities.resumesHeldTurns === false;
+    launchRecoveryUsedByTurn = false;
+    if (!turnHeldStartsFresh && recovery && (recoveryPending || retriesRecoveredCapacityRequest)) {
+      launchRecoveryUsedByTurn = true;
       if (recoveryPending) {
         recoveryPendingIds = new Set(
           deliverableMessages.flatMap((message) => (message.pendingId ? [message.pendingId] : [])),
@@ -1940,24 +1944,29 @@ export function heldTurnVisibleHistory(messages: readonly Message[], chatId: str
   );
 }
 
-/**
- * The texts a held turn's own inputs may have in the session history. History stores the persisted text of the
- * launch prompt, while the delivered content can carry a preamble (a Knowledge block, a surface hint), so both are
- * compared.
- */
-export function heldTurnCurrentInputs(messages: readonly HeldTurnInput[]): string[] {
-  return heldTurnInputParts(messages).flatMap((message) => [
-    message.message.content,
-    ...(message.launchPrompt ? [resolvePersistedUserText(message.launchPrompt)] : []),
-  ]);
+/** One input of a held turn as its history row may hold it: the platform message id, and the texts it may carry. */
+export interface HeldTurnCurrentInput {
+  id?: string;
+  texts: readonly string[];
 }
 
-/** The platform message ids of a held turn's own inputs, folded parts included: history rows keep them. */
-export function heldTurnCurrentInputIds(messages: readonly HeldTurnInput[]): string[] {
-  return heldTurnInputParts(messages).flatMap((message) => {
-    const launch = message.launchPrompt;
-    return [launch?.source?.sourceMessageId, launch?.context?.messageId].filter((id): id is string => Boolean(id));
-  });
+/**
+ * Each input of a held turn, folded parts included, as its history row may hold it. The id follows the precedence
+ * used when the row is saved (the source message id, then the context message id). History stores the persisted
+ * text of the launch prompt, while the delivered content can carry a preamble (a Knowledge block, a surface hint), so
+ * both texts are kept. An input bound to the bootstrap is not saved as a row and is left out.
+ */
+export function heldTurnCurrentInputs(messages: readonly HeldTurnInput[]): HeldTurnCurrentInput[] {
+  return heldTurnInputParts(messages)
+    .filter((message) => !message.launchPrompt?.[bootstrapBinding])
+    .map((message) => {
+      const launch = message.launchPrompt;
+      const id = launch?.source?.sourceMessageId ?? launch?.context?.messageId;
+      return {
+        ...(id ? { id } : {}),
+        texts: [message.message.content, ...(launch ? [resolvePersistedUserText(launch)] : [])],
+      };
+    });
 }
 
 type HeldTurnInput = Pick<RuntimeUserMessage, "message" | "launchPrompt" | "foldedFrom">;
@@ -1979,23 +1988,32 @@ export function buildHeldTurnHistoryRecovery(input: {
   statelessObservation: boolean;
   sessionName: string;
   historyResetAfterId: number | undefined;
-  currentInputs: readonly string[];
-  /** Platform message ids of the turn's own inputs: their rows leave the history wherever they sit. */
-  currentInputIds?: readonly string[];
+  currentInputs: readonly HeldTurnCurrentInput[];
   chatId: string | null | undefined;
 }): string | undefined {
   if (input.resumesHeldTurns !== false || !input.heldTurn || input.statelessObservation) return undefined;
-  const currentInput = new Set(input.currentInputs);
-  const currentIds = new Set(input.currentInputIds ?? []);
-  // A reply saved after a queued input leaves that input behind it, so the turn's own rows go by id first; the text
-  // match only covers a trailing input saved with no id.
+  const byId = new Set(input.currentInputs.flatMap((current) => (current.id ? [current.id] : [])));
+  const matchedIds = new Set<string>();
+  // A reply saved after a queued input leaves that input behind it, so the turn's own rows go by id first, wherever
+  // they sit.
   const turnHistory = heldTurnVisibleHistory(
     getRecentHistory(input.sessionName, 48).filter((message) => message.id > (input.historyResetAfterId ?? 0)),
     input.chatId,
-  ).filter(
-    (message) => !(message.role === "user" && message.source_message_id && currentIds.has(message.source_message_id)),
-  );
-  while (turnHistory.at(-1)?.role === "user" && currentInput.has(turnHistory.at(-1)!.content)) turnHistory.pop();
+  ).filter((message) => {
+    if (message.role !== "user" || !message.source_message_id || !byId.has(message.source_message_id)) return true;
+    matchedIds.add(message.source_message_id);
+    return false;
+  });
+  // The text match only covers trailing rows saved with no id, at most one row per input no id matched, so an older
+  // row with the same text and its own id stays.
+  const unmatched = input.currentInputs.filter((current) => !current.id || !matchedIds.has(current.id));
+  for (let last = turnHistory.at(-1); last?.role === "user" && !last.source_message_id; last = turnHistory.at(-1)) {
+    const text = last.content;
+    const index = unmatched.findIndex((current) => current.texts.includes(text));
+    if (index < 0) break;
+    unmatched.splice(index, 1);
+    turnHistory.pop();
+  }
   if (turnHistory.length === 0) return undefined;
   return buildRuntimeContextRecoveryPrompt({
     sessionName: input.sessionName,
